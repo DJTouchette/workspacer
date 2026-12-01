@@ -40,7 +40,7 @@ impl Brief {
     pub fn method(self) -> &'static str {
         match self {
             Self::Agent => methods::CLAUDE_HANDOFF_AGENT_BRIEF,
-            Self::Summary => "claude.handoffSummaryBrief",
+            Self::Summary => methods::CLAUDE_HANDOFF_SUMMARY_BRIEF,
             Self::Mechanical => methods::CLAUDE_HANDOFF_BRIEF,
         }
     }

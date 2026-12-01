@@ -17,7 +17,8 @@ use crate::ui::shell::portrait;
 use chrome::{Tone, interactive_control};
 use gpui::{AnyElement, ListHorizontalSizingBehavior, ScrollStrategy, ScrollWheelEvent, deferred};
 use gpui_component::tooltip::Tooltip;
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::SessionsRequest;
 use wks_native::sessions::background_tasks::{self as bg, Kind, Log, Source};
 
 /// Same slide as the file viewer.
@@ -192,14 +193,14 @@ impl Workspace {
         if log.done || self.tasks.failed.is_some() || !self.view.shell.connected {
             return;
         }
-        let request = Request::TaskOutput {
+        let request = SessionsRequest::TaskOutput {
             session: log.session.clone(),
             task: log.task.clone(),
             source: log.source,
             offset: log.next_offset,
         };
         // Not `request()`: a once-a-second read must not clear notices.
-        self.command(Command::Request(request), cx);
+        self.command(Command::Request(request.into()), cx);
     }
 
     fn ensure_task_clock(&mut self, cx: &mut Context<Self>) {
@@ -250,28 +251,32 @@ impl Workspace {
             Some(_) => {}
         }
         let mut read_more = false;
-        if let Some(state) = view.requests.get("task-output")
+        let output = &view.sessions.task_output;
+        if let Some(state) = output.status()
             && !state.loading
             && state.number > self.tasks.applied
         {
             self.tasks.applied = state.number;
             if let (
                 Some(log),
-                Request::TaskOutput {
+                SessionsRequest::TaskOutput {
                     session,
                     task,
                     source,
                     ..
                 },
-            ) = (&mut self.tasks.log, &state.request)
+            ) = (&mut self.tasks.log, state.request)
                 && log.session == *session
                 && log.task == *task
                 && log.source == *source
             {
-                match &state.error {
-                    Some(error) => self.tasks.failed = Some(error.clone()),
+                match state.error {
+                    Some(error) => self.tasks.failed = Some(error.to_owned()),
                     None => {
-                        let changed = log.apply(&state.value);
+                        let changed = output
+                            .value
+                            .as_deref()
+                            .is_some_and(|chunk| log.apply_chunk(chunk));
                         read_more = log.behind();
                         if changed {
                             self.refresh_log_lines();
@@ -280,14 +285,14 @@ impl Workspace {
                 }
             }
         }
-        if let Some(state) = view.requests.get("task-stop")
+        if let Some(state) = view.sessions.task_stop.status()
             && !state.loading
             && state.number > self.tasks.stop_seen
         {
             self.tasks.stop_seen = state.number;
-            if matches!(&state.request, Request::TaskStop { session, .. } if *session == self.tasks.session)
+            if matches!(state.request, SessionsRequest::TaskStop { session, .. } if *session == self.tasks.session)
             {
-                self.tasks.notice = Some(match &state.error {
+                self.tasks.notice = Some(match state.error {
                     Some(error) => (
                         format!("Could not stop the task: {error}").into(),
                         Tone::Error,
@@ -347,10 +352,10 @@ impl Workspace {
         self.tasks.confirm_stop = None;
         self.tasks.notice = Some(("Stopping…".into(), Tone::Loading));
         self.command(
-            Command::Request(Request::TaskStop {
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskStop {
                 session: self.tasks.session.clone(),
                 task: task.to_owned(),
-            }),
+            })),
             cx,
         );
         cx.notify();

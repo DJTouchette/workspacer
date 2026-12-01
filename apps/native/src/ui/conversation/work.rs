@@ -234,7 +234,11 @@ impl Workspace {
                     .selected_session()
                     .map(|s| s.cwd.as_str())
                     .unwrap_or("");
-                let link = file_viewer::tool_link(cwd, &input, path);
+                let link = file_viewer::tool_link(
+                    cwd,
+                    wks_native::conversation::links::tool_line(&input),
+                    path,
+                );
                 step = step.child(div().px_3().pb_2().child(self.file_button(
                     &format!("live:{session}:{key}-file"),
                     link,

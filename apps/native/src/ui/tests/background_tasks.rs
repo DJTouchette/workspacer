@@ -1,7 +1,7 @@
 //! Background tasks: the title-bar chip, the task list, a following log,
 //! agents opening as their own chat, and a confirmed stop.
 use super::*;
-use wks_native::features::RequestState;
+use wks_native::requests::RequestState;
 
 fn task_rows() -> serde_json::Value {
     serde_json::json!([
@@ -40,12 +40,12 @@ fn drain(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
 
 fn log_request(commands: &[Command]) -> Option<Option<u64>> {
     commands.iter().find_map(|c| match c {
-        Command::Request(Request::TaskOutput {
+        Command::Request(ContextRequest::Sessions(SessionsRequest::TaskOutput {
             session,
             task,
             offset,
             ..
-        }) if session == "a" && task == "sh1" => Some(*offset),
+        })) if session == "a" && task == "sh1" => Some(*offset),
         _ => None,
     })
 }
@@ -59,21 +59,19 @@ fn log_answer(
     value: serde_json::Value,
 ) {
     let mut view = (*workspace.read_with(visual, |this, _| this.view.clone())).clone();
-    view.requests.insert(
-        "task-output",
-        RequestState {
-            number,
-            request: Request::TaskOutput {
-                session: "a".into(),
-                task: "sh1".into(),
-                source: wks_native::sessions::background_tasks::Source::Task,
-                offset,
-            },
-            loading: false,
-            value: Arc::new(value),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number,
+        request: SessionsRequest::TaskOutput {
+            session: "a".into(),
+            task: "sh1".into(),
+            source: wks_native::sessions::background_tasks::Source::Task,
+            offset,
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(value),
+        error: None,
+    });
     show(workspace, visual, view);
 }
 
@@ -190,7 +188,10 @@ fn a_redirected_shell_follows_its_log_file_and_can_switch_back(cx: &mut TestAppC
     drain(&mut commands);
     let source = |commands: &[Command]| {
         commands.iter().find_map(|c| match c {
-            Command::Request(Request::TaskOutput { source, .. }) => Some(*source),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskOutput {
+                source,
+                ..
+            })) => Some(*source),
             _ => None,
         })
     };
@@ -261,33 +262,32 @@ fn stopping_asks_first_and_sends_the_task_stop(cx: &mut TestAppContext) {
     click(&mut visual, "task-stop-sh1");
     let none = drain(&mut commands);
     assert!(
-        !none
-            .iter()
-            .any(|c| matches!(c, Command::Request(Request::TaskStop { .. }))),
+        !none.iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskStop { .. }))
+        )),
         "the first click only asks"
     );
     click(&mut visual, "task-stop-confirm-sh1");
     let issued = drain(&mut commands);
     assert!(
         issued.iter().any(|c| matches!(c,
-            Command::Request(Request::TaskStop { session, task }) if session == "a" && task == "sh1")),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::TaskStop { session, task })) if session == "a" && task == "sh1")),
         "expected command not issued"
     );
     // The stop's answer surfaces as a notice in the panel.
     let mut view = (*workspace.read_with(&visual, |this, _| this.view.clone())).clone();
-    view.requests.insert(
-        "task-stop",
-        RequestState {
-            number: 9,
-            request: Request::TaskStop {
-                session: "a".into(),
-                task: "sh1".into(),
-            },
-            loading: false,
-            value: Arc::new(serde_json::json!({"ok":true})),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number: 9,
+        request: SessionsRequest::TaskStop {
+            session: "a".into(),
+            task: "sh1".into(),
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({"ok":true})),
+        error: None,
+    });
     show(&workspace, &mut visual, view);
     assert!(visual.debug_bounds("tasks-notice").is_some());
 }
@@ -313,16 +313,13 @@ fn diagnosis_answer(
     value: serde_json::Value,
 ) {
     let mut view = (*workspace.read_with(visual, |this, _| this.view.clone())).clone();
-    view.requests.insert(
-        "diagnose",
-        RequestState {
-            number: 9,
-            request: Request::Diagnose(subject),
-            loading: false,
-            value: Arc::new(value),
-            error: None,
-        },
-    );
+    view.put_request(RequestState {
+        number: 9,
+        request: ShellRequest::Diagnose(subject).into(),
+        loading: false,
+        value: Arc::new(value),
+        error: None,
+    });
     show(workspace, visual, view);
 }
 
@@ -353,7 +350,9 @@ fn diagnose_sends_the_open_log_and_offers_an_issue_for_our_bugs(cx: &mut TestApp
     let subject = drain(&mut commands)
         .into_iter()
         .find_map(|c| match c {
-            Command::Request(Request::Diagnose(subject)) => Some(subject),
+            Command::Request(ContextRequest::Shell(ShellRequest::Diagnose(subject))) => {
+                Some(subject)
+            }
             _ => None,
         })
         .expect("Diagnose asks the hub");

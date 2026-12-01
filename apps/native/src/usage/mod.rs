@@ -4,4 +4,5 @@ pub mod accounts;
 pub mod context_usage;
 pub mod prompt_cache;
 pub mod state;
+pub mod usage_controller;
 pub mod usage_window;

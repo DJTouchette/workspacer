@@ -4,9 +4,14 @@ use super::*;
 use crate::ui::workspace::file_viewer;
 use gpui::{TestAppContext, VisualTestContext, size};
 use gpui_component::Root;
+#[allow(unused_imports)]
+use wks_native::requests::{
+    ContextRequest, ConversationRequest, FleetRequest, LaunchRequest, RequestState,
+    SessionsRequest, ShellRequest, TopologyRequest, WorkspaceRequest,
+};
 use wks_native::{
     controller::ActionReceipt, conversation::transcript::ConversationSnapshot,
-    conversation::transcript::Item, conversation::transcript::Transcript, features::Request,
+    conversation::transcript::Item, conversation::transcript::Transcript,
     sessions::session::Session,
 };
 
@@ -80,15 +85,16 @@ pub(super) fn fixture(
 /// Reads the launch form and project list issue on their own; none of
 /// them launches, selects or writes anything.
 fn project_read(command: &Command) -> bool {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     matches!(
         command,
         Command::LoadModels { .. }
             | Command::Request(
-                Request::Projects
-                    | Request::ProjectGroups
-                    | Request::InspectProject { .. }
-                    | Request::BrowseFolders { .. }
+                ContextRequest::Workspace(WorkspaceRequest::Projects)
+                    | ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
+                    | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
+                    | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
             )
     )
 }
@@ -144,16 +150,14 @@ fn preview_state(
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "file-preview",
-                wks_native::features::RequestState {
-                    request: wks_native::features::Request::FilePreview { session, target },
-                    number,
-                    loading,
-                    error,
-                    value: Arc::new(value),
-                },
-            );
+            view.put_request(wks_native::requests::RequestState {
+                request: wks_native::requests::WorkspaceRequest::FilePreview { session, target }
+                    .into(),
+                number,
+                loading,
+                error,
+                value: Arc::new(value),
+            });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -266,14 +270,14 @@ fn press(visual: &mut VisualTestContext, key: &str) {
 fn request_state(
     workspace: &Entity<Workspace>,
     visual: &mut VisualTestContext,
-    request: wks_native::features::Request,
+    request: wks_native::requests::ContextRequest,
     number: u64,
     value: serde_json::Value,
 ) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.put_request(wks_native::features::RequestState {
+            view.put_request(wks_native::requests::RequestState {
                 request,
                 number,
                 loading: false,

@@ -2,7 +2,8 @@
 //! Settings → About card, the sidebar "Update" pill, and the installer
 //! handoff once a verified download lands.
 use super::*;
-use wks_native::features::Request;
+use wks_native::requests::ShellRequest;
+use wks_native::shell::updates::UpdateCheck;
 
 /// First check shortly after launch, then this often.
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
@@ -16,7 +17,7 @@ impl Workspace {
             .ok()
             .and_then(|dir| wks_native::shell::updates::take_outcome(&dir))
         {
-            self.extras.update_notice = outcome_notice(&outcome);
+            self.extras.update_notice = wks_native::shell::updates::outcome_notice(&outcome);
         }
         self.extras._update_timer = Some(cx.spawn(async move |this, cx| {
             let mut wait = std::time::Duration::from_secs(8);
@@ -27,7 +28,7 @@ impl Workspace {
                     .update(cx, |this, cx| {
                         let downloading = this.view.loading("update-download");
                         if !downloading {
-                            this.request(Request::Updates, cx);
+                            this.request(ShellRequest::Updates, cx);
                         }
                     })
                     .is_err();
@@ -39,22 +40,19 @@ impl Workspace {
     }
 
     /// The last successful check.
-    pub(in crate::ui) fn update_status(&self) -> Option<&serde_json::Value> {
-        self.view
-            .requests
-            .get("updates")
-            .filter(|s| !s.loading && s.error.is_none() && s.value.is_object())
-            .map(|s| s.value.as_ref())
+    pub(in crate::ui) fn update_status(&self) -> Option<&UpdateCheck> {
+        self.view.shell.updates.ready()
     }
 
     pub(in crate::ui) fn update_available(&self) -> bool {
         self.update_status()
-            .is_some_and(|s| s["update_available"] == true)
+            .is_some_and(|s| s.update_available == Some(true))
     }
 
     /// Once the installer is downloaded and verified, hand it off.
     pub(in crate::ui) fn hand_off_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.view.requests.get("update-download") else {
+        let slot = &self.view.shell.update_download;
+        let Some(state) = slot.status() else {
             return;
         };
         if state.loading || state.number <= self.extras.update_handoff {
@@ -65,9 +63,10 @@ impl Workspace {
         if state.error.is_some() {
             return;
         }
+        let downloaded = slot.value.as_deref();
         let (Some(installer), Some(version)) = (
-            state.value["installer"].as_str(),
-            state.value["version"].as_str(),
+            downloaded.and_then(|d| d.installer.as_deref()),
+            downloaded.and_then(|d| d.version.as_deref()),
         ) else {
             self.extras.update_notice =
                 "Update could not start: the download did not report its version.".into();
@@ -170,7 +169,7 @@ impl Workspace {
     /// Settings → About: channel, versions, status and actions.
     pub(in crate::ui) fn render_update_card(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let installed = wks_native::features::installed_version();
+        let installed = wks_native::shell::updates::installed_version();
         let channel = wks_native::shell::updates::Channel::of(&installed);
         let checking = self.view.loading("updates");
         let downloading = self.view.loading("update-download");
@@ -178,25 +177,23 @@ impl Workspace {
         let status = self.update_status().cloned();
         let available = status
             .as_ref()
-            .is_some_and(|s| s["update_available"] == true);
-        let installable = status.as_ref().is_some_and(|s| s["installable"] == true);
-        let latest = status
-            .as_ref()
-            .and_then(|s| s["latest"].as_str().map(str::to_owned));
+            .is_some_and(|s| s.update_available == Some(true));
+        let installable = status.as_ref().is_some_and(|s| s.installable);
+        let latest = status.as_ref().and_then(|s| s.latest.clone());
         let release_url = status
             .as_ref()
-            .and_then(|s| s["release_url"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| wks_native::features::RELEASES_URL.to_owned());
+            .and_then(|s| s.release_url.clone())
+            .unwrap_or_else(|| wks_native::shell::updates::RELEASES_URL.to_owned());
         // Where the app cannot install the update itself, Download fetches
         // this platform's package directly.
         let download_url = status
             .as_ref()
-            .and_then(|s| s["download_url"].as_str().map(str::to_owned))
+            .and_then(|s| s.download_url.clone())
             .filter(|_| available && !installable);
-        let asset = status.as_ref().map(|s| s["asset"].clone());
+        let asset = status.as_ref().map(|s| s.asset.clone());
         let (line, tone) = match (&status, latest.as_deref()) {
             (_, _) if checking => ("Checking…".to_owned(), p.muted),
-            (Some(s), _) if s["update_available"].is_null() => (
+            (Some(s), _) if s.update_available.is_none() => (
                 "Development build: version comparison is unavailable".to_owned(),
                 p.muted,
             ),
@@ -268,7 +265,7 @@ impl Workspace {
                                     if this.extras.update_installer.is_some() {
                                         this.install_update(window, cx);
                                     } else if let Some(asset) = asset.clone() {
-                                        this.request(Request::DownloadUpdate { asset }, cx);
+                                        this.request(ShellRequest::DownloadUpdate { asset }, cx);
                                     }
                                 }))
                             }),
@@ -286,7 +283,9 @@ impl Workspace {
                         )
                         .when(!checking && !downloading, |d| {
                             d.on_click(
-                                cx.listener(|this, _, _, cx| this.request(Request::Updates, cx)),
+                                cx.listener(|this, _, _, cx| {
+                                    this.request(ShellRequest::Updates, cx)
+                                }),
                             )
                         }),
                     )
@@ -333,24 +332,6 @@ const UNSAVED_BEFORE_UPDATE: &str =
     "Save or discard your unsaved edits, then choose Install and restart.";
 const UNSAVED_DURING_UPDATE: &str = "Save or discard your unsaved edits to finish the update. \
      It installs when Workspacer closes.";
-
-/// The About card line for the last update's recorded outcome.
-fn outcome_notice(outcome: &serde_json::Value) -> String {
-    let version = outcome["expected"].as_str().unwrap_or("the new version");
-    match outcome["state"].as_str() {
-        Some("succeeded") => format!("Updated to {version}."),
-        _ => {
-            let detail = outcome["detail"]
-                .as_str()
-                .filter(|d| !d.is_empty())
-                .unwrap_or("The update did not finish.");
-            match outcome["log"].as_str() {
-                Some(log) => format!("Update to {version} failed: {detail} Log: {log}"),
-                None => format!("Update to {version} failed: {detail}"),
-            }
-        }
-    }
-}
 
 /// Unsaved-edit notices mention "saved", so the shared classifier would call
 /// them successes.

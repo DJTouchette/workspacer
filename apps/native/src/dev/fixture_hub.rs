@@ -461,7 +461,7 @@ impl Fixture {
                 let contents = self.contents(path);
                 json!({"path": path, "contents": contents, "size": contents.len()})
             }
-            "fs.compareWrite" => {
+            methods::FS_COMPARE_WRITE => {
                 let path = params["path"].as_str().unwrap_or_default().to_owned();
                 let current = self.contents(&path);
                 if params["force"] != true && params["expected"].as_str() != Some(&current) {
@@ -569,7 +569,7 @@ impl Fixture {
             // the successor is the fake spawn above.
             methods::CLAUDE_HANDOFF_BRIEF
             | methods::CLAUDE_HANDOFF_AGENT_BRIEF
-            | "claude.handoffSummaryBrief" => {
+            | methods::CLAUDE_HANDOFF_SUMMARY_BRIEF => {
                 json!({
                     "ok": true,
                     "path": "/fixture/home/.workspacer/handoffs/20261005-120000-fixture.md",
@@ -626,7 +626,7 @@ impl Fixture {
                     page(&self.seed, self.seed.len() as u64, limit, before)
                 }
             }
-            methods::USAGE_REPORT | "usage.refresh" => usage_report(),
+            methods::USAGE_REPORT | methods::USAGE_REFRESH => usage_report(),
             methods::AGENTS_SEND_MESSAGE => {
                 self.send_message(socket, id, &params["text"]).await;
                 json!({"ok": true})
@@ -671,7 +671,7 @@ impl Fixture {
                 self.config["agents"][key] = enabled.clone();
             }
         }
-        // Settings → Background and the Fleet rows (`features::HubChange`).
+        // Settings → Background and the Fleet rows (`shell::hub_settings::HubChange`).
         for (section, key) in [
             ("agents", "fleetFullAccess"),
             ("agents", "managerProvider"),

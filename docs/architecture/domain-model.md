@@ -430,23 +430,49 @@ small PRs that keep tests green.
   `workspace::state::WorkspaceState`, `topology::state::TopologyState` and
   `shell::state::ShellState`. The shared session sets, the usage report and
   the project registry are parsed in `wire::dto` on arrival and read
-  through typed queries. `features::Slot<T>` slots (listed per slice with
-  `typed_slots!`, parsed by a `wire::dto` `Reply` impl) cover jobs, runs,
-  hosts, queue targets and submits, remote access, project groups, project
-  links, pull request threads, the access settings, cleanup and uploads.
-  The rest are still keyed in `View::requests`; views read only their status
-  (`View::status`, `View::loading`) except the conversation, file, review,
-  history, setup and hub-settings slots, whose replies are still `Value`.
+  through typed queries. Every slot whose reply a view reads is a
+  `requests::Slot<T, R>` on its slice (listed with `typed_slots!`, `R` the
+  context's request type, `T` parsed by a `wire::dto` or context `Reply`
+  impl): history and child transcripts, review (status, diffs, log, turn
+  line counts, card diffs), the file viewer, explorer and folder picker,
+  project inspection and icons, pull request lookups, setup and provider
+  CLIs, titles, the terminal shell, hub settings, diagnose and updates,
+  besides jobs, hosts, remote access, project groups and links. Slots whose
+  views need only their status hold `requests::Done`. Fourteen
+  status-only requests (the shared archive/open/seen sets and their
+  writes, `session-end`, `session-forget`, the project registry reads and
+  writes, `link-action`, `pr-link`) stay keyed in `View::requests`; their
+  replies are folded into typed slice state by the owning context's
+  `apply`, and views read only their status. `tests/ui_boundary.rs` fails
+  when a non-test file under `ui/` names `serde_json`; four files are
+  allow-listed with a reason (two render `Session` fields still held as
+  JSON).
 - **`features::Request`** (about 75 variants) becomes one enum per context
   (`workspace::Request`, `fleet::Request`, …), each with a `run(&Backend)`
   next to its own wire calls. `Command::Request` wraps a `ContextRequest`
   enum of those.
+
+  *Status:* done. `features.rs` is gone: `<context>/requests.rs` holds
+  each context's `Request`, its `run` and its `apply`; `requests.rs`
+  holds `ContextRequest`, the `Policy` trait (slot key, bus method,
+  supersede/queue/keep rules) and the slot machinery.
 - **`controller::Worker`** becomes `ControllerLoop`:
   - The run loop, connection and event fan-out stay.
   - `complete()` (one match of about 700 lines) becomes a call to the
     owning context's `apply(completion, &mut slice)`.
   - Terminal management (lines 3198–3782) moves to `sessions/terminal`.
   - Event folding (lines 1965–2240) moves per context.
+
+  *Status:* `controller.rs` keeps the loop, connection, routing and event
+  fan-out (about 1,000 lines, from 3,854). A finished request folds through
+  `ContextRequest::apply` into its context (`sessions`, `launch`,
+  `workspace`, `topology` `requests::apply`), which returns a `FollowUp`
+  for what only the loop holds. The other completions are methods in each
+  context's `*_controller.rs`: `conversation/conversation_controller.rs`,
+  `launch/launch_controller.rs`, `sessions/session_controller.rs`,
+  `sessions/terminal_controller.rs` (agent shells), `usage/usage_controller.rs`.
+  `Action` lives in `sessions/controls.rs`, `NewSession` in
+  `launch/new_session.rs`, `View` in `shell/view.rs`.
 - **`model.rs`** splits four ways:
   - the `Session` read model → `sessions/session.rs`, with typed `subagents`,
     `skills`, `approval` and `questions` in place of `Value`;

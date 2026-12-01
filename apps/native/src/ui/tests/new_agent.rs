@@ -60,8 +60,9 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     });
     // The acknowledged launch marks its project recently used on the hub,
     // exactly once, and does nothing else.
-    let Ok(Command::Request(wks_native::features::Request::TouchProject { path, at })) =
-        commands.try_recv()
+    let Ok(Command::Request(ContextRequest::Workspace(
+        wks_native::requests::WorkspaceRequest::TouchProject { path, at },
+    ))) = commands.try_recv()
     else {
         panic!("an acknowledged launch records its project")
     };
@@ -95,7 +96,9 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).all(|c| !matches!(
             c,
-            Command::Request(wks_native::features::Request::TouchProject { .. })
+            Command::Request(ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::TouchProject { .. }
+            ))
         )),
         "another window's launch never records this window's failed folder"
     );
@@ -1454,9 +1457,9 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
 /// A hub registry reply, as the controller would publish it.
 fn with_registry(view: &mut View, number: u64, mut registry: serde_json::Value) {
     registry["revision"] = serde_json::json!(number);
-    view.put_request(wks_native::features::RequestState {
+    view.put_request(wks_native::requests::RequestState {
         number,
-        request: wks_native::features::Request::Projects,
+        request: wks_native::requests::WorkspaceRequest::Projects.into(),
         loading: false,
         value: Arc::new(registry),
         error: None,
@@ -1465,7 +1468,8 @@ fn with_registry(view: &mut View, number: u64, mut registry: serde_json::Value) 
 
 #[gpui::test]
 fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1503,8 +1507,10 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
         );
     });
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok())
-            .any(|c| matches!(c, Command::Request(Request::Projects))),
+        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::Projects))
+        )),
         "opening the form reads the hub's registry"
     );
     // Launching without a folder explains itself and does not create.
@@ -1523,7 +1529,9 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
         assert!(this.spawn_error.is_empty());
     });
     let inspected = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::InspectProject { path }) => Some(path),
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::InspectProject { path })) => {
+            Some(path)
+        }
         _ => None,
     });
     assert_eq!(
@@ -1566,7 +1574,9 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
 
 #[gpui::test]
 fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::WorkspaceRequest;
+
+    use wks_native::requests::RequestState;
     use wks_native::workspace::projects::Inspection;
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
@@ -1609,33 +1619,29 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
             assert_eq!(this.prompt.read(cx).value().as_ref(), "my draft");
             // A check for a folder that is no longer chosen is not shown.
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 50,
-                    request: Request::InspectProject {
-                        path: "/work/beta".into(),
-                    },
-                    loading: false,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 50,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/beta".into(),
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert!(this.inspection().is_none());
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 51,
-                    request: Request::InspectProject {
-                        path: "/work/alpha".into(),
-                    },
-                    loading: false,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 51,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/alpha".into(),
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert_eq!(
                 this.inspection(),
@@ -1644,18 +1650,16 @@ fn fresh_forms_drop_resumed_context_and_stale_folder_checks(cx: &mut TestAppCont
             // Re-checking the same folder keeps the last answer up rather
             // than blanking it to "Checking folder…" on every open.
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "project-inspect",
-                RequestState {
-                    number: 52,
-                    request: Request::InspectProject {
-                        path: "/work/alpha".into(),
-                    },
-                    loading: true,
-                    value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
-                    error: None,
-                },
-            );
+            view.put_request(RequestState {
+                number: 52,
+                request: WorkspaceRequest::InspectProject {
+                    path: "/work/alpha".into(),
+                }
+                .into(),
+                loading: true,
+                value: Arc::new(serde_json::json!({"exists":false,"error":"gone"})),
+                error: None,
+            });
             this.update_view(Arc::new(view), window, cx);
             assert!(!this.inspecting());
             assert_eq!(

@@ -1,0 +1,556 @@
+//! The Sessions context's part of the controller loop: the roster read and
+//! the snapshots folded into it, and live controls (sends, decisions,
+//! settings) with the receipts and notices they settle into.
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::time::Instant;
+
+use crate::controller::*;
+use crate::kernel::{Provider, SessionId};
+use crate::launch::Permission;
+use crate::sessions::session::Session;
+use crate::sessions::state::{ActionReceipt, PendingMessage};
+
+impl ControllerLoop {
+    pub(crate) fn reconcile_messages(&mut self) {
+        if self.view.conversation.loading {
+            return;
+        }
+        let rows = &self.view.conversation.transcript.rows;
+        let mut consumed_through: Option<usize> = None;
+        self.view.sessions.pending_messages.retain_mut(|pending| {
+            if self.view.sessions.selected.as_ref() != Some(&pending.session) {
+                return true;
+            }
+            let start = match &pending.before {
+                Some(anchor) => match anchor.locate(rows) {
+                    Some(ix) => ix + 1,
+                    None => return true,
+                },
+                None => 0,
+            };
+            let start = start.max(consumed_through.map_or(0, |ix| ix + 1));
+            if let Some((ix, _)) = rows
+                .iter()
+                .enumerate()
+                .skip(start)
+                .find(|(_, r)| r.role == "You" && r.text == pending.text)
+            {
+                consumed_through = Some(ix);
+                false
+            } else {
+                // Retain the consumed boundary across frames. Otherwise a second
+                // identical queued send could reuse the first send's echo later.
+                if let Some(ix) = consumed_through {
+                    pending.before = crate::conversation::reading::Anchor::at(rows, ix);
+                }
+                true
+            }
+        });
+    }
+
+    pub(crate) fn fetch_fleet(&mut self) {
+        if !self.view.shell.connected || self.fleet_pending {
+            return;
+        }
+        self.fleet_pending = true;
+        self.view.sessions.loading = true;
+        self.dirty = true;
+        self.fleet_overlay.clear();
+        self.last_fleet = Instant::now();
+        let backend = self.backend.clone();
+        let epoch = self.epoch;
+        // The hub's roster is the whole list: it keeps open (Paused) and
+        // recently ended sessions itself, so nothing is read back by id here.
+        self.push_in_flight(Box::pin(async move {
+            Completion::Fleet(epoch, backend.snapshots().await)
+        }));
+    }
+
+    pub(crate) fn upsert(&mut self, data: &Value) {
+        let Some(id) = crate::wire::dto::session_id(data) else {
+            return;
+        };
+        if self.is_shell(id) {
+            return;
+        }
+        if !self.sessions.contains_key(id) && self.sessions.len() >= MAX_SESSIONS {
+            return;
+        }
+        let session = self.sessions.entry(id.into()).or_default();
+        let before = session.clone();
+        crate::wire::dto::merge_session_row(session, data);
+        if *session != before {
+            self.fleet_dirty = true;
+        }
+    }
+
+    /// Folds a snapshot event into the fleet read in flight, so its reply
+    /// cannot roll this newer state back.
+    pub(crate) fn overlay_snapshot(&mut self, data: &Value) {
+        if self.fleet_pending
+            && let Some(id) = crate::wire::dto::session_id(data)
+            && self.fleet_overlay.len() < MAX_SESSIONS
+        {
+            // Store the projection rather than retaining rich transcripts.
+            let mut merged = self.fleet_overlay.remove(id).unwrap_or(json!({}));
+            for key in [
+                "sessionId",
+                "session_id",
+                "label",
+                "customName",
+                "cwd",
+                "mode",
+                "ambientState",
+                "starting",
+                "status",
+                "transport",
+                "provider",
+                "parentSessionId",
+                "parent_session_id",
+                "model",
+                "requestedSelection",
+                "settings",
+                "pending",
+                "pendingApproval",
+                "pendingQuestions",
+            ] {
+                if let Some(v) = data.get(key) {
+                    merged[key] = v.clone();
+                }
+            }
+            // Child membership and status too, or a fleet read
+            // served before this event rolls finished children
+            // back to running (or drops new ones) until the next
+            // event. Kept as the bounded projection.
+            if let Some(session) = self.sessions.get(id) {
+                // Clear uses completed tool calls as work evidence.
+                // Carry the parsed scalar, not an arbitrary payload,
+                // and cover aliases a stale read may have supplied.
+                if ["toolCalls", "totalToolCalls", "tool_calls"]
+                    .iter()
+                    .any(|key| data.get(*key).is_some())
+                {
+                    for key in ["toolCalls", "totalToolCalls", "tool_calls"] {
+                        merged[key] = json!(session.telemetry.tool_calls);
+                    }
+                }
+                for (key, value) in [
+                    ("subagents", &session.subagents),
+                    ("workflows", &session.workflows),
+                ] {
+                    if data.get(key).is_some() {
+                        merged[key] = Value::clone(value);
+                    }
+                }
+            }
+            self.fleet_overlay.insert(id.into(), merged);
+        }
+    }
+
+    pub(crate) fn act(&mut self, session: SessionId, action: Action) {
+        if self.view.shell.busy {
+            return;
+        }
+        self.action_number += 1;
+        let number = self.action_number;
+        let valid = self.view.shell.connected
+            && self.view.sessions.selected.as_ref() == Some(&session)
+            && self.view.may_call(action.method())
+            && self.sessions.get(&session).is_some_and(|s| {
+                (!s.stopped()
+                    || matches!(&action, Action::Queue(op) if !op.needs_live_session())
+                    || matches!(&action, Action::Rename(_)))
+                    && match &action {
+                        Action::Approve(..) => s.approval.is_some(),
+                        Action::DenyWithNote(note, _) => {
+                            s.approval.is_some() && !note.trim().is_empty() && note.len() <= 4000
+                        }
+                        // Only an option the card on screen offered, on that card.
+                        Action::AlwaysAllow { option, .. } => {
+                            s.approval.as_ref().is_some_and(|a| {
+                                crate::sessions::session_controls::always_options(a)
+                                    .iter()
+                                    .any(|o| &o.id == option)
+                            })
+                        }
+                        Action::Compact(instructions) => instructions.len() <= 4000,
+                        Action::Revert(uuid) => {
+                            s.provider == Provider::Codex
+                                && crate::sessions::session_controls::usable_uuid(uuid)
+                        }
+                        Action::SetPlanMode { posture, .. } => {
+                            s.plan_mode_available() && matches!(posture.as_str(), "ask" | "yolo")
+                        }
+                        Action::Review(target) => {
+                            s.provider == Provider::Codex && target.wire().is_ok()
+                        }
+                        Action::Goal(change) => s.provider == Provider::Codex && change.valid(),
+                        Action::SandboxSetup => s.windows_sandbox.is_some(),
+                        Action::Rename(name) => {
+                            !name.trim().is_empty()
+                                && name.trim().len() <= 200
+                                && !name.chars().any(char::is_control)
+                        }
+                        Action::McpStatus => true,
+                        Action::McpReconnect(server) => {
+                            !server.is_empty()
+                                && s.status
+                                    .mcp_servers
+                                    .iter()
+                                    .flatten()
+                                    .any(|m| &m.name == server)
+                        }
+                        Action::SetFastMode(_) => s.status.fast_mode.is_some(),
+                        Action::Answer(text, _) => {
+                            s.questions.is_some() && !text.trim().is_empty() && text.len() <= 65536
+                        }
+                        Action::Send(text) | Action::SendNow(text) => {
+                            !self.view.conversation.loading
+                                && !text.trim().is_empty()
+                                && text.len() <= 65536
+                        }
+                        Action::SendImages { text, images, .. } => {
+                            !self.view.conversation.loading
+                                && !text.trim().is_empty()
+                                && text.len() <= 65536
+                                && !images.is_empty()
+                                && images.len() <= crate::sessions::attachments::MAX_IMAGES
+                                && s.takes_images()
+                        }
+                        Action::Queue(op) => op.text().is_none_or(|text| {
+                            !text.trim().is_empty()
+                                && text.len() <= crate::sessions::message_queue::MAX_TEXT_BYTES
+                        }),
+                        Action::Stop | Action::Terminate => true,
+                        Action::Answers(answers, _) => {
+                            // An MCP form's optional fields may be blank; its
+                            // consent (the last answer) never is.
+                            let blank_ok = s.elicitation_server.is_some();
+                            s.questions.is_some()
+                                && !answers.is_empty()
+                                && answers.len() <= 20
+                                && answers.last().is_some_and(|a| !a.trim().is_empty())
+                                && answers
+                                    .iter()
+                                    .all(|a| (blank_ok || !a.trim().is_empty()) && a.len() <= 65536)
+                        }
+                        Action::SetModel { model, effort, .. } => {
+                            !model.trim().is_empty()
+                                && model.len() < 256
+                                && effort.as_deref().is_none_or(crate::launch::valid_effort)
+                        }
+                        Action::SetEffort(effort) => crate::launch::valid_effort(effort),
+                        Action::SetPermission { mode, .. } => {
+                            Permission::from_wire(&s.provider, mode).is_some()
+                        }
+                    }
+            });
+        if !valid {
+            self.view.sessions.receipt = Some(ActionReceipt {
+                number,
+                session,
+                action,
+                error: Some(
+                    "Action unavailable for this session or connection; nothing was sent".into(),
+                ),
+            });
+        } else {
+            if let Some(text) = action.sent_text() {
+                if self.view.sessions.pending_messages.len() >= 32 {
+                    self.view.sessions.receipt = Some(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
+                    self.dirty = true;
+                    return;
+                }
+                let rows = &self.view.conversation.transcript.rows;
+                let before = rows
+                    .iter()
+                    .rposition(|r| r.role == "You")
+                    .and_then(|ix| crate::conversation::reading::Anchor::at(rows, ix));
+                let steered = self.sessions.get(&session).is_some_and(Session::busy)
+                    || self
+                        .view
+                        .sessions
+                        .pending_messages
+                        .iter()
+                        .any(|p| p.session == session);
+                self.view.sessions.pending_messages.push(PendingMessage {
+                    number,
+                    session: session.clone(),
+                    text: text.to_owned(),
+                    steered,
+                    now: matches!(
+                        action,
+                        Action::SendNow(_) | Action::SendImages { now: true, .. }
+                    ),
+                    queued: false,
+                    accepted: false,
+                    uuid: None,
+                    before,
+                });
+            }
+            self.view.shell.busy = true;
+            let backend = self.backend.clone();
+            let stream = self
+                .sessions
+                .get(&session)
+                .is_some_and(|s| s.transport.is_stream());
+            self.push_in_flight(Box::pin(async move {
+                let result = backend.action(session.as_str(), &action, stream).await;
+                Completion::Action(number, session, action, result)
+            }));
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn session_list(&self) -> Arc<Vec<Session>> {
+        Arc::new(
+            self.sessions
+                .values()
+                .filter(|s| !self.is_shell(s.id.as_str()))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    pub(crate) fn is_shell(&self, id: &str) -> bool {
+        self.retired_shells.contains(id)
+            || self.shells.values().any(|s| s.id.as_deref() == Some(id))
+    }
+
+    pub(crate) async fn fleet_read(&mut self, result: Result<Value>) -> bool {
+        self.fleet_pending = false;
+        self.log_first_reply("fleet", self.last_fleet);
+        self.view.sessions.loading = false;
+        match result {
+            Ok(Value::Array(rows)) => {
+                if self.view.shell.notice.starts_with("Sessions unavailable:") {
+                    self.view.shell.notice.clear();
+                }
+                // The open session stays whatever its state: a read
+                // that omits it (a launch the hub has not listed yet,
+                // a history row, a session aged out while watched)
+                // must not pull the conversation out from under you.
+                let retained = self
+                    .view
+                    .sessions
+                    .selected
+                    .as_ref()
+                    .and_then(|id| self.sessions.get(id))
+                    .cloned();
+                self.sessions.clear();
+                if let Some(s) = retained {
+                    self.sessions.insert(s.id.clone(), s);
+                }
+                for row in rows.into_iter().take(MAX_SESSIONS) {
+                    if row
+                        .get("hub")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                    {
+                        self.upsert(&row);
+                    }
+                }
+                for (_, row) in std::mem::take(&mut self.fleet_overlay) {
+                    self.upsert(&row);
+                }
+                if let Some(row) = self.created_row.take() {
+                    let id = row["sessionId"].as_str().unwrap();
+                    if !self.sessions.contains_key(id) {
+                        self.upsert(&row);
+                        self.created_row = Some(row);
+                    }
+                }
+                self.fleet_dirty = true;
+                // Pick a first session only when none is open, or
+                // the selected id never had a row here. A held one
+                // was retained above, so this never moves away from it.
+                if self
+                    .view
+                    .sessions
+                    .selected
+                    .as_ref()
+                    .is_none_or(|id| !self.sessions.contains_key(id))
+                {
+                    self.select(self.sessions.keys().next().cloned()).await;
+                }
+            }
+            Ok(_) => {
+                self.view.shell.notice =
+                    "Sessions unavailable: hub returned an invalid session list".into()
+            }
+            Err(e) => self.view.shell.notice = format!("Sessions unavailable: {e}"),
+        }
+        true
+    }
+
+    pub(crate) fn action_settled(
+        &mut self,
+        number: u64,
+        session: SessionId,
+        action: Action,
+        result: Result<Value>,
+    ) -> bool {
+        self.view.shell.busy = false;
+        let queued = result
+            .as_ref()
+            .is_ok_and(|v| v["queued"] == true || v["disposition"] == "queued");
+        // After Stop: which of the user's messages still run.
+        let interrupt = match (&action, &result) {
+            (Action::Stop, Ok(reply)) => crate::sessions::provider_status::Interrupt::parse(reply)
+                .map(|interrupt| {
+                    interrupt.notice(|uuid| {
+                        self.view
+                            .conversation
+                            .transcript
+                            .rows
+                            .iter()
+                            .rev()
+                            .find(|r| r.role == "You" && r.uuid == uuid)
+                            .map(|r| r.text.clone())
+                            .or_else(|| {
+                                self.view
+                                    .sessions
+                                    .pending_messages
+                                    .iter()
+                                    .find(|p| p.uuid.as_deref() == Some(uuid))
+                                    .map(|p| p.text.clone())
+                            })
+                    })
+                })
+                .or_else(|| {
+                    reply["interruptError"].as_str().map(|e| {
+                        format!(
+                            "Stopped. The agent did not say which of your messages still run: {}",
+                            crate::conversation::presentation::head(e, 300)
+                        )
+                    })
+                }),
+            _ => None,
+        };
+        // The uuid stamped on a delivered send, so its receipts and an
+        // interrupt's report can name it.
+        let message_uuid = result
+            .as_ref()
+            .ok()
+            .and_then(|v| v["messageUuid"].as_str())
+            .filter(|u| crate::sessions::session_controls::usable_uuid(u))
+            .map(str::to_owned);
+        // The hub could only hand the images over as file paths
+        // (held for later, or a session without image input).
+        let as_markers = result.as_ref().is_ok_and(|v| v["imagesAsMarkers"] == true);
+        let error = result
+            .and_then(|v| {
+                anyhow::ensure!(
+                    v["ok"] != false,
+                    "{}",
+                    v["error"].as_str().unwrap_or("Request refused")
+                );
+                Ok(v)
+            })
+            .err()
+            .map(|e| e.to_string());
+        if error.is_some() {
+            self.view
+                .sessions
+                .pending_messages
+                .retain(|p| p.number != number);
+        } else if let Some(pending) = self
+            .view
+            .sessions
+            .pending_messages
+            .iter_mut()
+            .find(|p| p.number == number)
+        {
+            pending.accepted = true;
+            pending.queued |= queued && !pending.now;
+            pending.uuid = message_uuid;
+        }
+        // A refused live switch says what was refused: the title chip
+        // keeps the hub's recorded value, so the notice is the only
+        // sign the pick did not take.
+        let error = error.map(|error| match &action {
+            _ if error.starts_with("The model change was accepted") => error,
+            // The card moved on: never retried; the refreshed row
+            // below shows the current one.
+            _ if action.card().is_some()
+                && crate::sessions::session_controls::stale_card(&error) =>
+            {
+                crate::sessions::session_controls::STALE_NOTICE.into()
+            }
+            Action::SetPlanMode { .. } => format!("Plan mode change refused: {error}"),
+            Action::Compact(_) => format!("Compaction refused: {error}"),
+            Action::Revert(_) => format!("Undo refused: {error}"),
+            Action::Review(_) => format!("Review not started: {error}"),
+            Action::Goal(_) => format!("Goal change refused: {error}"),
+            Action::SandboxSetup => format!("Sandbox setup refused: {error}"),
+            Action::Rename(_) => {
+                format!("Name saved on this device; the hub did not rename it: {error}")
+            }
+            Action::McpReconnect(server) => {
+                format!("Reconnecting {server} failed: {error}")
+            }
+            Action::SetFastMode(_) => format!("Fast mode change refused: {error}"),
+            Action::SetModel { .. } => format!("Model change refused: {error}"),
+            Action::SetEffort(_) => format!("Effort change refused: {error}"),
+            Action::SetPermission { .. } => format!("Access change refused: {error}"),
+            Action::Queue(op) => op.failure(&error),
+            _ => error,
+        });
+        self.view.shell.notice = error.clone().unwrap_or_else(|| {
+            if queued && action.sent_text().is_none() {
+                "Change queued; the provider will apply it when ready".into()
+            } else {
+                match &action {
+                    Action::SetModel { model, effort, .. } => {
+                        let model = crate::launch::model_catalog::model_display_name(model);
+                        match effort {
+                            Some(effort) => format!(
+                                "Model change accepted: {model} · {} effort",
+                                crate::launch::effort_label(effort)
+                            ),
+                            None => format!("Model change accepted: {model}"),
+                        }
+                    }
+                    Action::SetEffort(effort) => format!(
+                        "Effort change accepted: {}",
+                        crate::launch::effort_label(effort)
+                    ),
+                    Action::SetPermission { label, .. } => {
+                        format!("Access change accepted: {label}")
+                    }
+                    Action::Queue(op) => op.success().into(),
+                    Action::Stop => interrupt.clone().unwrap_or_default(),
+                    Action::AlwaysAllow { label, .. } => format!("Allowed · {label}"),
+                    Action::Compact(_) => "Compacting context…".into(),
+                    Action::Revert(_) => {
+                        "Undone: the conversation now ends before that message".into()
+                    }
+                    Action::SetPlanMode { plan: true, .. } => "Plan mode on".into(),
+                    Action::SetPlanMode { plan: false, .. } => "Plan mode off".into(),
+                    Action::Review(target) => {
+                        format!("Review started: {}", target.label())
+                    }
+                    Action::Goal(crate::sessions::codex_extras::GoalChange::Clear) => {
+                        "Goal cleared".into()
+                    }
+                    Action::Goal(_) => "Goal saved".into(),
+                    Action::SandboxSetup => "Setting up the Windows sandbox…".into(),
+                    Action::McpReconnect(server) => format!("Reconnecting {server}…"),
+                    Action::SendImages { .. } if as_markers => IMAGES_AS_MARKERS.into(),
+                    _ => String::new(),
+                }
+            }
+        });
+        self.view.sessions.receipt = Some(ActionReceipt {
+            number,
+            session,
+            action,
+            error,
+        });
+        self.fetch_fleet();
+        self.fetch_conversation();
+        true
+    }
+}

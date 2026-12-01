@@ -8,9 +8,10 @@ use super::*;
 use crate::ui::shell::settings;
 use gpui_component::{Disableable, select::SelectEvent, switch::Switch};
 use launch::PickerItem;
-use serde_json::Value;
-use wks_native::features::{Request, TitleChange};
 use wks_native::kernel::Provider;
+use wks_native::requests::SessionsRequest;
+use wks_native::sessions::titles::TitleChange;
+use wks_native::sessions::titles::TitleSettings;
 
 /// Native catalogs (and the provider choices) cover these harnesses.
 use launch::HARNESSES;
@@ -60,8 +61,8 @@ pub(in crate::ui) fn title_model_items(
 }
 
 impl Workspace {
-    fn title_value(&self) -> Option<&Value> {
-        self.extras.titles.as_ref()
+    fn title_value(&self) -> Option<&TitleSettings> {
+        self.extras.titles.as_deref()
     }
 
     /// The harness whose title model the picker edits: the open harness tab
@@ -73,7 +74,7 @@ impl Workspace {
         }
         match self
             .title_value()
-            .and_then(|v| v["provider"].as_str())
+            .map(|v| v.provider.as_str())
             .filter(|p| !p.is_empty())
         {
             Some(pinned) => pinned.to_owned(),
@@ -84,7 +85,7 @@ impl Workspace {
     fn title_model(&self) -> String {
         let harness = self.title_harness();
         self.title_value()
-            .map(|v| wks_native::features::effective_title_model(v, &Provider::from(harness)))
+            .map(|v| v.effective_model(&Provider::from(harness)))
             .unwrap_or_default()
     }
 
@@ -101,7 +102,7 @@ impl Workspace {
             return;
         }
         if !self.view.loading("titles") {
-            self.request(Request::Titles { set: None }, cx);
+            self.request(SessionsRequest::Titles { set: None }, cx);
         }
         self.load_title_models(false, cx);
     }
@@ -117,9 +118,9 @@ impl Workspace {
     /// One change per user action: a repeat of the change already in flight
     /// (a menu confirming twice) is not sent again.
     fn change_titles(&mut self, change: TitleChange, cx: &mut Context<Self>) {
-        if let Some(state) = self.view.requests.get("titles")
+        if let Some(state) = self.view.sessions.titles.status()
             && state.loading
-            && matches!(&state.request, Request::Titles { set: Some(sent) } if *sent == change)
+            && matches!(state.request, SessionsRequest::Titles { set: Some(sent) } if *sent == change)
         {
             return;
         }
@@ -130,7 +131,7 @@ impl Workspace {
         }
         self.extras.title_sent = Some(change.clone());
         self.extras.title_sent_after = self.extras.titles_receipt + 1;
-        self.request(Request::Titles { set: Some(change) }, cx);
+        self.request(SessionsRequest::Titles { set: Some(change) }, cx);
     }
 
     /// Keep the dropdown on the edited harness's catalog and saved choice.
@@ -195,8 +196,8 @@ impl Workspace {
     }
 
     fn titles_status(&self) -> Option<(String, chrome::Tone)> {
-        let state = self.view.requests.get("titles");
-        let error = state.filter(|s| !s.loading).and_then(|s| s.error.clone());
+        let state = self.view.sessions.titles.status();
+        let error = state.filter(|s| !s.loading).and_then(|s| s.error);
         Some(match (self.title_value(), error) {
             (_, Some(error)) => (
                 format!("Couldn't reach the hub's setting: {error}"),
@@ -214,7 +215,7 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn render_titles_switch(&self, cx: &mut Context<Self>) -> Div {
-        let enabled = self.title_value().is_none_or(|v| v["enabled"] != false);
+        let enabled = self.title_value().is_none_or(|v| v.enabled);
         div()
             .debug_selector(|| "auto-title-switch".into())
             .flex_shrink_0()
@@ -266,7 +267,7 @@ impl Workspace {
         let writable = self.titles_writable();
         let pinned = self
             .title_value()
-            .and_then(|v| v["provider"].as_str())
+            .map(|v| v.provider.as_str())
             .unwrap_or("")
             .to_owned();
         let mut providers: Vec<(String, String)> = vec![(String::new(), "Agent's own".into())];
@@ -359,10 +360,10 @@ impl Workspace {
     pub(in crate::ui) fn render_harness_title_model(&self, harness: &'static str) -> Div {
         let p = self.palette();
         let writable = self.titles_writable();
-        let enabled = self.title_value().is_none_or(|v| v["enabled"] != false);
+        let enabled = self.title_value().is_none_or(|v| v.enabled);
         let pinned = self
             .title_value()
-            .and_then(|v| v["provider"].as_str())
+            .map(|v| v.provider.as_str())
             .unwrap_or("");
         let label = harness_label(harness);
         let explain = if !enabled {
@@ -410,7 +411,7 @@ impl Workspace {
         let writable = self.titles_writable();
         let pinned = self
             .title_value()
-            .and_then(|v| v["provider"].as_str())
+            .map(|v| v.provider.as_str())
             .unwrap_or("")
             .to_owned();
         let harness = self.title_harness();

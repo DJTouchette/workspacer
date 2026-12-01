@@ -7,8 +7,9 @@ use crate::ui::shell::features;
 use gpui::Subscription;
 use gpui_component::input::{Input, InputEvent};
 use wks_native::{
-    features::{PrAction, Request},
+    requests::WorkspaceRequest,
     workspace::pull_requests::{self, Link, Thread, Threads},
+    workspace::requests::PrAction,
 };
 
 pub(in crate::ui) const DESCRIPTION: &str = "Review comments from the pull request this session works on. Replies and resolutions are posted as you.";
@@ -90,7 +91,7 @@ impl Workspace {
         self.pr.relinking = false;
         match &session.pull_request {
             Some(link) => self.request(
-                Request::PrThreads {
+                WorkspaceRequest::PrThreads {
                     url: link.url.clone(),
                 },
                 cx,
@@ -102,7 +103,7 @@ impl Workspace {
     fn suggest_pull_request(&mut self, cwd: &str, cx: &mut Context<Self>) {
         if !cwd.is_empty() {
             self.request(
-                Request::PrForBranch {
+                WorkspaceRequest::PrForBranch {
                     cwd: cwd.to_owned(),
                 },
                 cx,
@@ -113,10 +114,12 @@ impl Workspace {
     /// The newest discussion for `url`: a plain refresh or the answer to a
     /// reply or resolution, whichever came last.
     fn pr_threads(&self, url: &str) -> (Option<Threads>, bool, Option<String>) {
-        let read = Some(&self.view.workspace.pr_threads)
-            .filter(|s| matches!(&s.request, Some(Request::PrThreads { url: u }) if u == url));
-        let wrote = Some(&self.view.workspace.pr_action)
-            .filter(|s| matches!(&s.request, Some(Request::PrAction(a)) if a.url() == url));
+        let read = Some(&self.view.workspace.pr_threads).filter(
+            |s| matches!(&s.request, Some(WorkspaceRequest::PrThreads { url: u }) if u == url),
+        );
+        let wrote = Some(&self.view.workspace.pr_action).filter(
+            |s| matches!(&s.request, Some(WorkspaceRequest::PrAction(a)) if a.url() == url),
+        );
         let newest = match (read, wrote) {
             (Some(r), Some(w)) if w.number > r.number && !w.loading && w.error.is_none() => Some(w),
             (Some(r), _) => Some(r),
@@ -144,14 +147,14 @@ impl Workspace {
         };
         self.pr.relinking = false;
         self.request(
-            Request::PrLink {
+            WorkspaceRequest::PrLink {
                 session: session.to_string(),
                 url: Some(url.clone()),
             },
             cx,
         );
         // The snapshot carries the link; the threads can load now.
-        self.request(Request::PrThreads { url }, cx);
+        self.request(WorkspaceRequest::PrThreads { url }, cx);
     }
 
     /// Link the URL typed in the linker, from its button or Enter.
@@ -167,7 +170,7 @@ impl Workspace {
     }
 
     fn pr_action(&mut self, action: PrAction, cx: &mut Context<Self>) {
-        self.request(Request::PrAction(action), cx);
+        self.request(WorkspaceRequest::PrAction(action), cx);
     }
 
     /// "Send to agent": the threads, quoted, in the composer for the user to
@@ -302,7 +305,7 @@ impl Workspace {
                             .when(connected, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
                                     this.request(
-                                        Request::PrThreads {
+                                        WorkspaceRequest::PrThreads {
                                             url: refresh.clone(),
                                         },
                                         cx,
@@ -336,7 +339,7 @@ impl Workspace {
                             d.on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(session) = this.view.sessions.selected.clone() {
                                     this.request(
-                                        Request::PrLink {
+                                        WorkspaceRequest::PrLink {
                                             session: session.to_string(),
                                             url: None,
                                         },
@@ -354,20 +357,21 @@ impl Workspace {
     fn render_pr_linker(&self, session: &Session, relinking: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let connected = self.view.shell.connected;
-        let branch =
-            self.view.requests.get("pr-branch").filter(
-                |s| matches!(&s.request, Request::PrForBranch { cwd } if *cwd == session.cwd),
-            );
+        let lookup = &self.view.workspace.pr_branch;
+        let branch = lookup.status().filter(
+            |s| matches!(s.request, WorkspaceRequest::PrForBranch { cwd } if *cwd == session.cwd),
+        );
+        let found = lookup.value.as_deref();
         let suggestion = branch
             .filter(|s| !s.loading)
-            .and_then(|s| Link::parse(&s.value["pullRequest"]))
+            .and_then(|_| found?.pull_request.clone())
             .filter(|found| {
                 session
                     .pull_request
                     .as_ref()
                     .is_none_or(|current| current.url != found.url)
             });
-        let detected = branch.map(|s| &s.value["detected"]);
+        let detected = branch.and(found);
         // The branch lookup only offers a shortcut: when it cannot answer,
         // that is a quiet aside, never the first thing the page shouts.
         let status: Option<(String, chrome::Tone)> = match branch {
@@ -375,7 +379,7 @@ impl Workspace {
                 "Looking for a pull request on this branch…".into(),
                 chrome::Tone::Loading,
             )),
-            Some(s) => match (&s.error, suggestion.as_ref()) {
+            Some(s) => match (s.error, suggestion.as_ref()) {
                 (Some(error), _) => Some((
                     format!(
                         "Couldn’t look for one on this branch ({error}). Paste its URL instead."
@@ -384,15 +388,14 @@ impl Workspace {
                 )),
                 (None, Some(_)) => None,
                 (None, None) => Some((
-                    detected
-                        .and_then(|d| d["problem"].as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| match detected.and_then(|d| d["branch"].as_str()) {
+                    detected.and_then(|d| d.problem.clone()).unwrap_or_else(|| {
+                        match detected.and_then(|d| d.branch.as_deref()) {
                             Some(branch) => format!(
                                 "No open pull request for {branch}. Paste a URL to link another."
                             ),
                             None => "No branch is checked out here.".into(),
-                        }),
+                        }
+                    }),
                     chrome::Tone::Info,
                 )),
             },

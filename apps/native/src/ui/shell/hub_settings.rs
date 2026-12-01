@@ -2,13 +2,13 @@
 //! (`claude.keepWarm`), worktree artifact cleanup (`agents.artifactCleanup`),
 //! Fleet workers' access, the Fleet Manager's provider and the hub's startup
 //! checks. The hub runs all of them, so they are its shared settings, read
-//! and verified on readback like child access (see `features::hub_settings`).
+//! and verified on readback like child access (see `wks_native::shell::hub_settings`).
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
-use serde_json::{Value, json};
-use wks_native::features::{
-    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, KEEP_WARM_PROVIDERS, MANAGER_PROVIDERS,
-    Request, shift_daily_at,
+use wks_native::requests::ShellRequest;
+use wks_native::shell::hub_settings::{
+    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, KEEP_WARM_PROVIDERS,
+    MANAGER_PROVIDERS, shift_daily_at,
 };
 
 const INTERVALS: [f64; 6] = [1., 2., 3., 5., 8., 12.];
@@ -46,8 +46,8 @@ fn provider_label(provider: &Provider) -> &'static str {
 }
 
 impl Workspace {
-    fn hub_value(&self) -> Option<&Value> {
-        self.extras.hub_settings.as_ref()
+    fn hub_value(&self) -> Option<&HubSettings> {
+        self.extras.hub_settings.as_deref()
     }
 
     fn hub_writable(&self) -> bool {
@@ -61,18 +61,18 @@ impl Workspace {
         if !self.hub_writable() {
             return;
         }
-        self.request(Request::HubSettings { set: Some(change) }, cx);
+        self.request(ShellRequest::HubSettings { set: Some(change) }, cx);
     }
 
     /// The status for one group: a failed write shows only under the group
     /// whose setting it was; reading and offline show under every group.
     fn hub_status(&self, prefixes: &[&str]) -> Option<(String, chrome::Tone)> {
-        let state = self.view.requests.get("hub-settings");
+        let state = self.view.shell.hub_settings.status();
         if let Some(state) = state.filter(|s| !s.loading)
-            && let Some(error) = &state.error
+            && let Some(error) = state.error
         {
-            let mine = match &state.request {
-                Request::HubSettings { set: Some(change) } => {
+            let mine = match state.request {
+                ShellRequest::HubSettings { set: Some(change) } => {
                     prefixes.iter().any(|p| change.pointer.starts_with(p))
                 }
                 // A failed read leaves every group unknown.
@@ -97,10 +97,8 @@ impl Workspace {
         }
     }
 
-    fn hub_bool(&self, pointer: &str) -> Option<bool> {
-        self.hub_value()
-            .and_then(|v| v.pointer(pointer))
-            .and_then(Value::as_bool)
+    fn hub_bool(&self, read: fn(&HubSettings) -> bool) -> Option<bool> {
+        self.hub_value().map(read)
     }
 
     /// A switch bound to one boolean the snapshot reports at `read`, saved
@@ -108,7 +106,7 @@ impl Workspace {
     fn hub_switch(
         &self,
         id: &'static str,
-        read: &'static str,
+        read: fn(&HubSettings) -> bool,
         write: &'static str,
         tooltip: &'static str,
         cx: &mut Context<Self>,
@@ -150,17 +148,11 @@ impl Workspace {
     pub(in crate::ui) fn render_keep_warm(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let writable = self.hub_writable();
-        let warm = self.hub_value().map(|v| v["keepWarm"].clone());
-        let enabled = self.hub_bool("/keepWarm/enabled") == Some(true);
+        let warm = self.hub_value().map(|v| v.keep_warm.clone());
+        let enabled = self.hub_bool(|s| s.keep_warm.enabled) == Some(true);
         let providers: Vec<String> = warm
             .as_ref()
-            .and_then(|w| w["providers"].as_array())
-            .map(|list| {
-                list.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
+            .map(|w| w.providers.clone())
             .unwrap_or_default();
         let has = |id: &str| providers.iter().any(|p| p == id);
         let chosen = match (has("claude"), has("codex")) {
@@ -170,18 +162,11 @@ impl Workspace {
         };
         let mode = warm
             .as_ref()
-            .and_then(|w| w["mode"].as_str())
-            .unwrap_or("auto")
-            .to_owned();
-        let interval = warm
-            .as_ref()
-            .and_then(|w| w["intervalHours"].as_f64())
-            .unwrap_or(5.);
+            .map_or_else(|| "auto".to_owned(), |w| w.mode.clone());
+        let interval = warm.as_ref().map_or(5., |w| w.interval_hours);
         let daily_at = warm
             .as_ref()
-            .and_then(|w| w["dailyAt"].as_str())
-            .unwrap_or("08:00")
-            .to_owned();
+            .map_or_else(|| "08:00".to_owned(), |w| w.daily_at.clone());
         let settings_enabled = writable && enabled;
 
         let mode_detail = match mode.as_str() {
@@ -316,7 +301,7 @@ impl Workspace {
                     .gap_3()
                     .child(self.hub_switch(
                         "settings-keep-warm",
-                        "/keepWarm/enabled",
+                        |s| s.keep_warm.enabled,
                         "/claude/keepWarm/enabled",
                         "Keep usage windows warm",
                         cx,
@@ -343,10 +328,7 @@ impl Workspace {
                             "both" => KEEP_WARM_PROVIDERS.iter().map(Provider::as_str).collect(),
                             one => vec![one],
                         };
-                        this.change_hub(
-                            HubChange::new("/claude/keepWarm/providers", json!(list)),
-                            cx,
-                        )
+                        this.change_hub(HubChange::new("/claude/keepWarm/providers", list), cx)
                     },
                     cx,
                 ),
@@ -379,17 +361,13 @@ impl Workspace {
     pub(in crate::ui) fn render_artifact_cleanup(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let writable = self.hub_writable();
-        let cleanup = self.hub_value().map(|v| v["artifactCleanup"].clone());
-        let enabled = self.hub_bool("/artifactCleanup/enabled") == Some(true);
-        let min_age = cleanup
-            .as_ref()
-            .and_then(|c| c["minAgeHours"].as_f64())
-            .unwrap_or(1.);
+        let cleanup = self.hub_value().map(|v| v.artifact_cleanup.clone());
+        let enabled = self.hub_bool(|s| s.artifact_cleanup.enabled) == Some(true);
+        let min_age = cleanup.as_ref().map_or(1., |c| c.min_age_hours);
         let root = cleanup
             .as_ref()
-            .and_then(|c| c["worktreeRoot"].as_str())
+            .map(|c| c.worktree_root.clone())
             .filter(|r| !r.is_empty())
-            .map(str::to_owned)
             .unwrap_or_else(|| "~/.workspacer/worktrees".into());
         let summary = if enabled {
             (
@@ -417,7 +395,7 @@ impl Workspace {
                     .gap_3()
                     .child(self.hub_switch(
                         "settings-artifact-cleanup",
-                        "/artifactCleanup/enabled",
+                        |s| s.artifact_cleanup.enabled,
                         "/agents/artifactCleanup/enabled",
                         "Clean up stopped sessions' build output",
                         cx,
@@ -454,13 +432,13 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn fleet_access_parts(&self, cx: &mut Context<Self>) -> (Div, Option<Div>) {
-        let on = self.hub_bool("/fleetFullAccess") == Some(true);
+        let on = self.hub_bool(|s| s.fleet_full_access) == Some(true);
         let switch = div()
             .debug_selector(|| "fleet-access-switch".into())
             .flex_shrink_0()
             .child(self.hub_switch(
                 "settings-fleet-access",
-                "/fleetFullAccess",
+                |s| s.fleet_full_access,
                 "/agents/fleetFullAccess",
                 "Fleet workers start with full access",
                 cx,
@@ -485,8 +463,7 @@ impl Workspace {
     pub(in crate::ui) fn render_manager_provider(&self, cx: &mut Context<Self>) -> Div {
         let current = self
             .hub_value()
-            .and_then(|v| v["managerProvider"].as_str())
-            .map(Provider::from)
+            .map(|v| v.manager_provider.clone())
             .filter(|p| MANAGER_PROVIDERS.contains(p))
             .unwrap_or(Provider::Claude);
         div()
@@ -516,9 +493,11 @@ impl Workspace {
 
     fn diagnose_value(&self, key: &str) -> String {
         self.hub_value()
-            .and_then(|v| v["diagnose"][key].as_str())
-            .unwrap_or("")
-            .to_owned()
+            .map(|v| match key {
+                "provider" => v.diagnose_provider.clone(),
+                _ => v.diagnose_claude_model.clone(),
+            })
+            .unwrap_or_default()
     }
 
     fn diagnose_segmented(
@@ -665,7 +644,7 @@ impl Workspace {
             .child(row(
                 self.hub_switch(
                     "settings-poll-usage",
-                    "/pollUsageOnBoot",
+                    |s| s.poll_usage_on_boot,
                     "/usage/pollOnBoot",
                     "Read account usage at startup",
                     cx,
@@ -676,7 +655,7 @@ impl Workspace {
             .child(row(
                 self.hub_switch(
                     "settings-provider-check",
-                    "/checkProviderOnStartup",
+                    |s| s.check_provider_on_startup,
                     "/agents/checkProviderOnStartup",
                     "Check the Fleet Manager's provider at startup",
                     cx,

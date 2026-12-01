@@ -2,7 +2,7 @@
 //! in Needs you as Finished, and looking at it on a focused window clears the
 //! mark once.
 use super::*;
-use wks_native::{features::Request, shell::navigation::SessionSection};
+use wks_native::{requests::SessionsRequest, shell::navigation::SessionSection};
 
 fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::UnseenSet> {
     let unseen: serde_json::Map<_, _> = ids
@@ -21,7 +21,9 @@ fn marks(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<String> {
     archive_effects(commands)
         .into_iter()
         .filter_map(|c| match c {
-            Command::Request(Request::MarkSeen { session }) => Some(session),
+            Command::Request(wks_native::requests::ContextRequest::Sessions(
+                SessionsRequest::MarkSeen { session },
+            )) => Some(session),
             _ => None,
         })
         .collect()

@@ -296,3 +296,37 @@ mod tests {
         assert!(brief.contains("  > rev: Rename this\n  > and add a test"));
     }
 }
+
+/// `pr.forBranch`: the open pull request for the branch in a folder, and
+/// what the hub detected there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchLookup {
+    pub pull_request: Option<Link>,
+    /// The branch checked out, when there is one.
+    pub branch: Option<String>,
+    /// Why the hub could not look (no remote, no CLI, ...).
+    pub problem: Option<String>,
+}
+
+/// `pr.detect`: the pull request provider a folder resolves to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Detected {
+    pub provider: Option<String>,
+    pub repo: Option<String>,
+    /// How many remotes could serve; more than one means the choice matters.
+    pub candidates: usize,
+    pub problem: Option<String>,
+}
+
+/// One pull request provider CLI on the hub (`pr.providers`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderCli {
+    pub label: String,
+    pub cli: String,
+    pub available: bool,
+    pub signed_in: bool,
+}
+
+/// `pr.providers`: whether `gh` and `az` are installed and signed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderClis(pub Vec<ProviderCli>);

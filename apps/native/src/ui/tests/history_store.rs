@@ -10,7 +10,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::time::Duration;
-use wks_native::features::Request;
+use wks_native::requests::SessionsRequest;
 
 fn row(id: &str, name: &str, at: i64, hidden: bool) -> Value {
     json!({"sessionId": id, "name": name, "cwd": "/work/app", "provider": "claude",
@@ -57,7 +57,13 @@ fn history_fixture(
             this.open_feature(Screen::Recent, window, cx);
         })
     });
-    request_state(&workspace, &mut visual, Request::Recent, 1, value);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Sessions(SessionsRequest::Recent),
+        1,
+        value,
+    );
     (workspace, visual, commands)
 }
 
@@ -71,7 +77,7 @@ fn ids(workspace: &Entity<Workspace>, visual: &VisualTestContext) -> Vec<String>
     })
 }
 
-fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request> {
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     effects(commands)
         .into_iter()
         .filter_map(|c| match c {
@@ -124,7 +130,7 @@ fn older_sessions_load_from_the_page_cursor(cx: &mut TestAppContext) {
     click(&mut visual, "history-load-more");
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::HistoryPage { query, cursor: Some(c) }]
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: Some(c) })]
             if query.is_empty() && c == "700:live"),
         "{sent:?}"
     );
@@ -145,7 +151,7 @@ fn delete_asks_first_and_never_offers_a_live_session(cx: &mut TestAppContext) {
     click(&mut visual, "recent-delete-confirm-0");
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::ForgetSession { session }] if session == "h1"),
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::ForgetSession { session })] if session == "h1"),
         "{sent:?}"
     );
     workspace.read_with(&visual, |this, _| {
@@ -168,16 +174,17 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
     visual.simulate_input("zeta");
     visual.run_until_parked();
     assert!(
-        !requests(&mut commands)
-            .iter()
-            .any(|r| matches!(r, Request::HistoryPage { .. })),
+        !requests(&mut commands).iter().any(|r| matches!(
+            r,
+            ContextRequest::Sessions(SessionsRequest::HistoryPage { .. })
+        )),
         "nothing until typing pauses"
     );
     visual.executor().advance_clock(Duration::from_millis(400));
     visual.run_until_parked();
     let sent = requests(&mut commands);
     assert!(
-        matches!(sent.as_slice(), [Request::HistoryPage { query, cursor: None }] if query == "zeta"),
+        matches!(sent.as_slice(), [ContextRequest::Sessions(SessionsRequest::HistoryPage { query, cursor: None })] if query == "zeta"),
         "{sent:?}"
     );
     assert!(ids(&workspace, &visual).is_empty(), "no local match");
@@ -186,10 +193,10 @@ fn typing_asks_the_hub_to_search_and_lists_what_it_found(cx: &mut TestAppContext
     request_state(
         &workspace,
         &mut visual,
-        Request::HistoryPage {
+        ContextRequest::Sessions(SessionsRequest::HistoryPage {
             query: "zeta".into(),
             cursor: None,
-        },
+        }),
         2,
         json!({"history": true, "query": "zeta", "sessions": [row("z9", "Unrelated", 50, false)]}),
     );
@@ -210,10 +217,9 @@ fn an_older_hub_keeps_local_search_without_paging_or_delete(cx: &mut TestAppCont
     visual.simulate_input("deploy");
     visual.executor().advance_clock(Duration::from_millis(400));
     visual.run_until_parked();
-    assert!(
-        !requests(&mut commands)
-            .iter()
-            .any(|r| matches!(r, Request::HistoryPage { .. }))
-    );
+    assert!(!requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Sessions(SessionsRequest::HistoryPage { .. })
+    )));
     assert_eq!(ids(&workspace, &visual), ["h1"], "local search still works");
 }

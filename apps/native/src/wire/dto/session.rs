@@ -494,3 +494,74 @@ fn inventory_from(value: &Value, skip: usize, fields: &[&str]) -> Value {
             .collect(),
     )
 }
+
+/// A `recent` reply: `sessions.history`'s page (see
+/// [`crate::sessions::history::history_page`]) or an older hub's bare
+/// `sessions.recent` array. Anything else is no answer.
+impl crate::requests::Reply for crate::sessions::history::HistoryList {
+    fn parse(reply: &Value) -> Option<Self> {
+        let rows = reply
+            .as_array()
+            .or_else(|| reply.get("sessions").and_then(Value::as_array))?;
+        let rows = rows
+            .iter()
+            .map(|row| {
+                let mut session = Session::default();
+                merge_session_row(&mut session, row);
+                crate::sessions::history::HistoryRow {
+                    session,
+                    updated_at: row["updatedAt"].as_i64().unwrap_or(0),
+                    hidden: row["hidden"] == true,
+                }
+            })
+            .collect();
+        Some(Self {
+            paged: reply["history"] == true,
+            query: reply["query"].as_str().unwrap_or("").to_owned(),
+            next: reply["next"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            rows,
+        })
+    }
+}
+
+/// `agents.autoTitle` as `crate::sessions::titles::title_settings` reads
+/// it; no answer unless an object.
+impl crate::requests::Reply for crate::sessions::titles::TitleSettings {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(Self {
+            enabled: reply["enabled"] != false,
+            provider: reply["provider"].as_str().unwrap_or("").to_owned(),
+            models: reply["models"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect(),
+            legacy_model: reply["legacyModel"].as_str().unwrap_or("").to_owned(),
+        })
+    }
+}
+
+/// The default-shell setting (`crate::sessions::terminal::shell_settings`);
+/// no answer unless an object.
+impl crate::requests::Reply for crate::sessions::terminal::ShellSettings {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(Self {
+            shell: reply["shell"].as_str().unwrap_or("").to_owned(),
+            list_error: reply["listError"].as_str().map(str::to_owned),
+            choices: crate::sessions::terminal::shell_choices(reply),
+        })
+    }
+}
+
+/// `claude.rewindFiles` (a preview or a real rewind).
+impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Self::parse(reply))
+    }
+}

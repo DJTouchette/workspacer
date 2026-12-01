@@ -7,7 +7,8 @@
 //! across clients. A cleanup offers a short Undo that restores exactly the ids
 //! the hub reported hiding. Hidden sessions stay in History.
 use super::*;
-use wks_native::features::Request;
+use wks_native::requests::ContextRequest;
+use wks_native::requests::SessionsRequest;
 
 /// How long the Undo after a cleanup stays up.
 pub(in crate::ui) const UNDO_MS: i64 = 8_000;
@@ -118,7 +119,9 @@ impl Workspace {
         self.cleanup.undo = None;
         if let Err(error) = self
             .controller
-            .command(Command::Request(Request::CleanupSessions { older_than_ms }))
+            .command(Command::Request(ContextRequest::Sessions(
+                SessionsRequest::CleanupSessions { older_than_ms },
+            )))
         {
             self.extras.notice = error.to_string();
         }
@@ -128,7 +131,9 @@ impl Workspace {
     pub(in crate::ui) fn snooze_cleanup(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self
             .controller
-            .command(Command::Request(Request::SnoozeCleanup))
+            .command(Command::Request(ContextRequest::Sessions(
+                SessionsRequest::SnoozeCleanup,
+            )))
         {
             self.extras.notice = error.to_string();
         }
@@ -142,9 +147,9 @@ impl Workspace {
         self.cleanup.expiry = None;
         if let Err(error) = self
             .controller
-            .command(Command::Request(Request::UndoCleanup {
-                sessions: undo.ids,
-            }))
+            .command(Command::Request(ContextRequest::Sessions(
+                SessionsRequest::UndoCleanup { sessions: undo.ids },
+            )))
         {
             self.extras.notice = error.to_string();
         }

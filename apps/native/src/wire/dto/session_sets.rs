@@ -75,7 +75,7 @@ pub fn unseen_set(value: &Value) -> Result<UnseenSet> {
 }
 
 /// `sessionOpen.cleanup`: the ids it hid.
-impl crate::features::Reply for HiddenSessions {
+impl crate::requests::Reply for HiddenSessions {
     fn parse(reply: &Value) -> Option<Self> {
         Some(HiddenSessions(
             reply["hidden"]
@@ -89,7 +89,7 @@ impl crate::features::Reply for HiddenSessions {
 }
 
 /// `files.upload`; no answer without the stored path.
-impl crate::features::Reply for Uploaded {
+impl crate::requests::Reply for Uploaded {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Uploaded {
             name: reply["name"].as_str().map(str::to_owned),

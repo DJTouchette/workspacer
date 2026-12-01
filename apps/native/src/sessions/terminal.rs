@@ -260,6 +260,18 @@ pub fn shell_settings(
     })
 }
 
+/// The hub's default terminal shell setting as [`shell_settings`] reads it;
+/// parsed in `wire::dto::session`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellSettings {
+    /// The configured `terminal.shell` ("" = the hub's default).
+    pub shell: String,
+    /// Why the hub could not list its shells.
+    pub list_error: Option<String>,
+    /// The picker's rows (see [`shell_choices`]).
+    pub choices: Vec<ShellChoice>,
+}
+
 /// One row of the default-shell picker; `path` is what gets saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellChoice {

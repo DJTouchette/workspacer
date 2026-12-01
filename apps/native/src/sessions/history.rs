@@ -16,8 +16,85 @@
 //!
 //! Anything else is grouped by its own folder. Groups and their rows are
 //! ordered by most recent activity.
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
 use crate::sessions::session::Session;
 use crate::workspace::projects::{self, KnownProject, Source, WorktreeRepo};
+
+/// A session history list as the History page holds it: one
+/// `sessions.history` page (`paged`, with the `query` it answered and the
+/// `next` cursor), or an older hub's whole `sessions.recent` list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HistoryList {
+    /// Answered by `sessions.history`, which pages, searches server-side
+    /// and can delete; an older hub's `sessions.recent` cannot.
+    pub paged: bool,
+    /// The search this page answered ("" for the unfiltered list).
+    pub query: String,
+    /// Where the next older page starts, when the hub has more.
+    pub next: Option<String>,
+    pub rows: Vec<HistoryRow>,
+}
+
+/// One history row: the session as its stored row describes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HistoryRow {
+    pub session: Session,
+    /// Last activity (epoch ms), for ordering.
+    pub updated_at: i64,
+    /// The row says the session is archived (hidden from the normal list).
+    pub hidden: bool,
+}
+
+impl HistoryList {
+    /// Fold one older page in: rows this list does not hold yet, and the
+    /// page's cursor.
+    pub fn append(&mut self, page: &HistoryList) {
+        let known: BTreeSet<String> = self
+            .rows
+            .iter()
+            .map(|row| row.session.id.as_str().to_owned())
+            .collect();
+        self.rows.extend(
+            page.rows
+                .iter()
+                .filter(|row| {
+                    !row.session.id.is_empty() && !known.contains(row.session.id.as_str())
+                })
+                .cloned(),
+        );
+        self.next = page.next.clone();
+    }
+
+    /// Drop `id`'s row; returns whether there was one.
+    pub fn forget(&mut self, id: &str) -> bool {
+        let before = self.rows.len();
+        self.rows.retain(|row| row.session.id.as_str() != id);
+        self.rows.len() != before
+    }
+}
+
+/// Rows one `sessions.history` read asks for.
+pub const HISTORY_PAGE: u32 = 200;
+
+/// A `sessions.history` reply as the page holds it:
+/// `{history: true, query, cursor, sessions, next}`. `None` for anything
+/// that is not one (an `{ok:false}` result, a missing `sessions` array).
+pub fn history_page(page: Value, query: &str, cursor: Option<&str>) -> Option<Value> {
+    let sessions = page.get("sessions")?.as_array()?.clone();
+    let next = page
+        .get("next")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    Some(json!({
+        "history": true,
+        "query": query,
+        "cursor": cursor,
+        "sessions": sessions,
+        "next": next,
+    }))
+}
 
 /// One history row as the screen shows it.
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -1,0 +1,117 @@
+//! The Topology context's requests: Hosts, the work queue's placement and
+//! remote access.
+use anyhow::{Result, ensure};
+use serde_json::Value;
+
+use crate::requests::{FollowUp, Policy, Settled};
+use crate::topology::state::TopologyState;
+use crate::wire::backend::Backend;
+
+/// The owner's writes from the Hosts view, each answered with a fresh
+/// Hosts snapshot (see `Backend::hosts_snapshot`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostAction {
+    /// Cancel a queued item on `host` (`local` or a peer).
+    Cancel { id: String, host: String },
+    /// A `queue.setConfig` patch for this hub's limits.
+    SetConfig(Value),
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    /// Every host's resources, queue and limits (`host.resources`,
+    /// `queue.list {includePeers}`, `queue.targets`, `queue.config`), read
+    /// together; see `hosts::Snapshot`.
+    Hosts,
+    /// A Hosts write, answered with a fresh snapshot. Never superseded.
+    HostAction(HostAction),
+    /// Where a spawn of `provider` could run (`queue.targets`), for the
+    /// launch host picker. With `cwd` (the local project), each target also
+    /// says where that folder is there (`resolvedCwd`, `resolvedVia`,
+    /// `suggestions`).
+    QueueTargets {
+        provider: Option<String>,
+        cwd: Option<String>,
+    },
+    /// A launch through the work queue (`queue.submit` params). Never
+    /// superseded: the hub may already have enqueued it.
+    QueueSubmit(Value),
+    /// Tailscale sharing and phone pairings on the connected hub.
+    Remote,
+    /// An owner change to sharing; answers with the refreshed `Remote` state.
+    /// Its own key, so a refresh never cancels a half-applied change.
+    RemoteAction(crate::topology::remote::Action),
+}
+
+impl Policy for Request {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Hosts => "hosts",
+            Self::HostAction(_) => "host-action",
+            Self::QueueTargets { .. } => "queue-targets",
+            Self::QueueSubmit(_) => "queue-submit",
+            Self::Remote => "remote",
+            Self::RemoteAction(_) => "remote-action",
+        }
+    }
+
+    fn never_superseded(&self) -> bool {
+        matches!(self, Self::HostAction(_) | Self::QueueSubmit(_))
+    }
+
+    /// Hosts' launch targets stay on screen while a re-read (another
+    /// folder, a refresh) is running.
+    fn keeps(&self, _before: &Self, before_failed: bool) -> bool {
+        matches!(self, Self::QueueTargets { .. }) && !before_failed
+    }
+}
+
+impl Request {
+    /// Make the wire calls that answer this request.
+    pub async fn run(&self, backend: &Backend) -> Result<Value> {
+        match self {
+            Self::Hosts => Ok(backend.hosts_snapshot().await),
+            Self::HostAction(action) => {
+                match action {
+                    HostAction::Cancel { id, host } => {
+                        backend.queue_cancel(id, host).await?;
+                    }
+                    HostAction::SetConfig(patch) => {
+                        ensure!(patch.is_object(), "A limits change must be an object.");
+                        backend.queue_set_config(patch.clone()).await?;
+                    }
+                }
+                Ok(backend.hosts_snapshot().await)
+            }
+            Self::QueueTargets { provider, cwd } => {
+                backend
+                    .queue_targets(provider.as_deref(), cwd.as_deref())
+                    .await
+            }
+            Self::QueueSubmit(params) => {
+                let submitted = backend.queue_submit(params.clone()).await?;
+                ensure!(
+                    crate::topology::hosts::parse_submitted(&submitted).is_some(),
+                    "The hub accepted the work but did not say where it landed."
+                );
+                Ok(submitted)
+            }
+            Self::Remote => crate::topology::remote::state(backend).await,
+            Self::RemoteAction(action) => crate::topology::remote::apply(backend, action).await,
+        }
+    }
+}
+
+/// Fold a finished Topology request: a fresh Hosts snapshot already shows
+/// what the events since the last one reported.
+pub fn apply(
+    request: &Request,
+    settled: &Settled<'_>,
+    state: &mut TopologyState,
+) -> Option<FollowUp> {
+    if matches!(request, Request::Hosts | Request::HostAction(_)) && settled.ok() {
+        let snapshot = crate::topology::hosts::Snapshot::parse(settled.reply);
+        state.hosts_live.settle(&snapshot);
+    }
+    None
+}

@@ -1,5 +1,6 @@
 //! Projects: the shared registry, navigation and bookmarks.
 use super::*;
+use wks_native::requests::Policy;
 
 /// `state("a")` with both sessions working in `cwd`.
 fn state_at(cwd: &str) -> View {
@@ -132,12 +133,14 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
 #[gpui::test]
 fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut TestAppContext) {
     use base64::Engine;
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
+    use wks_native::requests::WorkspaceRequest;
     use wks_native::workspace::projects::{Identity, Patch};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let registry = |projects: serde_json::Value, revision: u64| RequestState {
         number: revision,
-        request: Request::Projects,
+        request: WorkspaceRequest::Projects.into(),
         loading: false,
         value: Arc::new(serde_json::json!({"projects":projects,"favourites":[],
             "recent":[],"configured":[],"revision":revision})),
@@ -189,7 +192,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     let save = visual.debug_bounds("project-identity-save").unwrap();
     visual.simulate_click(save.center(), gpui::Modifiers::none());
     let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::SaveProject { path, change }) => Some((path, change)),
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+            path,
+            change,
+        })) => Some((path, change)),
         _ => None,
     });
     let identity = Identity {
@@ -207,10 +213,11 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         "icon":"🦀","favicon":"https://example.com/i.png","iconFile":file}});
     let saved = RequestState {
         number: 1,
-        request: Request::SaveProject {
+        request: WorkspaceRequest::SaveProject {
             path: "/work/app".into(),
             change: Patch::Identity(identity),
-        },
+        }
+        .into(),
         loading: false,
         value: registry(stored.clone(), 2).value,
         error: None,
@@ -228,7 +235,9 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         })
     });
     let wanted = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::ProjectIcons { files }) => Some(files),
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { files })) => {
+            Some(files)
+        }
         _ => None,
     });
     assert_eq!(wanted, Some(vec![file.to_owned()]));
@@ -239,9 +248,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         .unwrap();
     let icons = RequestState {
         number: 1,
-        request: Request::ProjectIcons {
+        request: WorkspaceRequest::ProjectIcons {
             files: vec![file.into()],
-        },
+        }
+        .into(),
         loading: false,
         value: Arc::new(serde_json::json!({file:{"png":
             base64::engine::general_purpose::STANDARD.encode(png.into_inner())}})),
@@ -276,10 +286,10 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         })
     });
     let kept = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
-        Command::Request(Request::SaveProject {
+        Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
             change: Patch::Identity(identity),
             ..
-        }) => Some(identity),
+        })) => Some(identity),
         _ => None,
     });
     assert_eq!(
@@ -290,7 +300,9 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
 
 #[gpui::test]
 fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppContext) {
-    use wks_native::features::{Request, RequestState};
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::RequestState;
+    use wks_native::requests::WorkspaceRequest;
     use wks_native::workspace::projects::Patch;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
@@ -319,7 +331,10 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
             "the hub is asked first"
         );
     });
-    let Some(Command::Request(Request::SaveProject { path, change })) = next_effect(&mut commands)
+    let Some(Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+        path,
+        change,
+    }))) = next_effect(&mut commands)
     else {
         panic!("pinning asks the hub's registry")
     };
@@ -336,7 +351,7 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
                 let mut view = (*this.view).clone();
                 view.put_request(RequestState {
                     number,
-                    request: Request::SaveProject { path, change },
+                    request: WorkspaceRequest::SaveProject { path, change }.into(),
                     loading: false,
                     value: Arc::new(value),
                     error,
@@ -391,7 +406,7 @@ fn project_bookmark_can_be_saved_without_launching_an_agent(cx: &mut TestAppCont
 #[gpui::test]
 fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAppContext) {
     use wks_native::{
-        features::{Request, RequestState},
+        requests::ContextRequest, requests::RequestState, requests::WorkspaceRequest,
         workspace::projects::Patch,
     };
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -404,17 +419,18 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     };
     let read = |value| RequestState {
         number: 9,
-        request: Request::Projects,
+        request: WorkspaceRequest::Projects.into(),
         loading: false,
         value,
         error: None,
     };
     let save = |number, change, value| RequestState {
         number,
-        request: Request::SaveProject {
+        request: WorkspaceRequest::SaveProject {
             path: "/work/web".into(),
             change,
-        },
+        }
+        .into(),
         loading: false,
         value,
         error: None,
@@ -443,10 +459,10 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
     assert!(
         std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
             command,
-            Command::Request(Request::SaveProject {
+            Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
                 change: Patch::Pin(false),
                 ..
-            })
+            }))
         )),
         "the selected summary offers Unpin after the acknowledged pin"
     );

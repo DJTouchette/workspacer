@@ -2,14 +2,13 @@
 use super::*;
 use crate::ui::sessions::async_questions;
 use crate::ui::workspace::file_viewer;
-use base64::Engine;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wks_native::{
     conversation::presentation::{self as content, AssistantBlock, CardAction, FileChange},
-    conversation::reading::Anchor,
     conversation::transcript::Row,
-    features::Request,
+    requests::SessionsRequest,
+    requests::WorkspaceRequest,
 };
 
 #[derive(Default)]
@@ -38,7 +37,7 @@ struct Frozen {
 }
 
 fn turn_id(rows: &std::collections::VecDeque<Arc<Row>>, start: usize) -> String {
-    serde_json::to_string(&Anchor::at(rows, start)).unwrap_or_default()
+    wks_native::conversation::reading::turn_key(rows, start)
 }
 pub(in crate::ui) fn literal(
     id: String,
@@ -86,25 +85,26 @@ impl Workspace {
         self.chat.restored = true;
     }
     pub(in crate::ui) fn receive_chat_requests(&mut self, view: &View, cx: &mut Context<Self>) {
-        if let Some(state) = view
-            .requests
-            .get("previews")
+        let previews = &view.sessions.previews;
+        if let Some(state) = previews
+            .status()
             .filter(|s| !s.loading && s.number > self.chat.preview_number)
         {
             self.chat.preview_number = state.number;
             self.chat.preview_inflight = false;
-            if let Request::Previews { paths } = &state.request {
+            if let SessionsRequest::Previews { paths } = state.request {
                 for path in paths {
-                    let value = &state.value[path];
-                    let image = value["dataUrl"].as_str().and_then(|url| {
-                        let (mime, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
-                        let format = gpui::ImageFormat::from_mime_type(mime)?;
-                        if format == gpui::ImageFormat::Svg || data.len() > 3 * 1024 * 1024 {
+                    let thumbnail = previews
+                        .value
+                        .as_deref()
+                        .and_then(|t| t.0.get(path))
+                        .and_then(Option::as_ref);
+                    let image = thumbnail.and_then(|thumbnail| {
+                        let format = gpui::ImageFormat::from_mime_type(&thumbnail.mime)?;
+                        if format == gpui::ImageFormat::Svg {
                             return None;
                         }
-                        let bytes = base64::engine::general_purpose::STANDARD
-                            .decode(data)
-                            .ok()?;
+                        let bytes = thumbnail.bytes.as_ref().clone();
                         Some((
                             bytes.len(),
                             Arc::new(gpui::Image::from_bytes(format, bytes)),
@@ -141,15 +141,16 @@ impl Workspace {
                 self.view.conversation.transcript.rows.len(),
             );
         }
-        if let Some(state) = view
-            .requests
-            .get("turn-changes")
+        let turn_changes = &view.workspace.turn_changes;
+        if let Some(state) = turn_changes
+            .status()
             .filter(|s| !s.loading && s.number > self.chat.capture_number)
         {
             self.chat.capture_number = state.number;
-            if let Request::TurnChanges { session, turn, cwd } = &state.request
+            if let WorkspaceRequest::TurnChanges { session, turn, cwd } = state.request
                 && let Some(frozen) = self.chat.frozen.get_mut(&format!("{session}\0{turn}"))
                 && state.error.is_none()
+                && let Some(counts) = turn_changes.value.as_deref()
             {
                 let mut all_exact = true;
                 for file in &mut frozen.files {
@@ -157,24 +158,9 @@ impl Workspace {
                         .path
                         .strip_prefix(&format!("{}/", cwd.trim_end_matches('/')))
                         .unwrap_or(&file.path);
-                    let mut found = false;
-                    let mut added = 0;
-                    let mut removed = 0;
-                    for mode in ["staged", "unstaged"] {
-                        for entry in state.value[mode]["files"].as_array().into_iter().flatten() {
-                            if entry["path"] == relative
-                                && entry["added"].is_u64()
-                                && entry["deleted"].is_u64()
-                            {
-                                added += entry["added"].as_u64().unwrap() as usize;
-                                removed += entry["deleted"].as_u64().unwrap() as usize;
-                                found = true;
-                            }
-                        }
-                    }
-                    if found {
-                        file.added = added;
-                        file.removed = removed;
+                    if let Some((added, removed)) = counts.counted(relative) {
+                        file.added = added as usize;
+                        file.removed = removed as usize;
                     } else {
                         all_exact = false;
                     }
@@ -227,7 +213,7 @@ impl Workspace {
                             self.chat.frozen.remove(&key);
                         }
                         self.request(
-                            Request::TurnChanges {
+                            WorkspaceRequest::TurnChanges {
                                 session: id.to_string(),
                                 turn,
                                 cwd: new.unwrap().cwd.clone(),
@@ -276,10 +262,11 @@ impl Workspace {
                 }
                 let paths = this.chat.wanted.iter().take(8).cloned().collect::<Vec<_>>();
                 if !paths.is_empty() {
-                    match this
-                        .controller
-                        .command(Command::Request(Request::Previews { paths }))
-                    {
+                    match this.controller.command(Command::Request(
+                        wks_native::requests::ContextRequest::Sessions(SessionsRequest::Previews {
+                            paths,
+                        }),
+                    )) {
                         Ok(()) => this.chat.preview_inflight = true,
                         Err(error) => this.local_notice = error.to_string(),
                     }
@@ -848,7 +835,11 @@ impl Workspace {
                     .selected_session()
                     .map(|s| s.cwd.as_str())
                     .unwrap_or("");
-                let link = file_viewer::tool_link(cwd, &input, path);
+                let link = file_viewer::tool_link(
+                    cwd,
+                    wks_native::conversation::links::tool_line(&input),
+                    path,
+                );
                 trail.push(
                     self.file_button(&format!("{key}-file"), link, path, cx)
                         .into_any_element(),
@@ -861,14 +852,8 @@ impl Workspace {
                 );
             }
             if tool.category() == "Workflow" {
-                let result =
-                    serde_json::from_str::<serde_json::Value>(&tool.output).unwrap_or_default();
-                let run_id = input["runId"]
-                    .as_str()
-                    .or_else(|| input["run_id"].as_str())
-                    .or_else(|| result["runId"].as_str())
-                    .or_else(|| result["run_id"].as_str());
-                if let Some(run) = run_id.and_then(|id| {
+                let run_id = tool.workflow_run_id();
+                if let Some(run) = run_id.as_deref().and_then(|id| {
                     self.selected_session()
                         .and_then(|s| s.workflows.as_array())
                         .into_iter()
@@ -937,8 +922,7 @@ impl Workspace {
                         &if tool.clipped {
                             tool.input.clone()
                         } else {
-                            serde_json::to_string_pretty(&tool.value())
-                                .unwrap_or_else(|_| tool.input.clone())
+                            tool.pretty_input()
                         },
                         window,
                         cx,
@@ -973,21 +957,16 @@ impl Workspace {
             );
         }
         if row.role == "Plan"
-            && let Ok(steps) = serde_json::from_str::<serde_json::Value>(&row.text)
-            && let Some(steps) = steps.as_array()
+            && let Some(steps) = wks_native::conversation::plan::row_steps(&row.text)
         {
-            return body.children(steps.iter().map(|step| {
+            return body.children(steps.into_iter().map(|(status, content)| {
                 div()
-                    .text_color(rgb(if step["status"] == "completed" {
+                    .text_color(rgb(if status == "completed" {
                         p.success
                     } else {
                         p.text
                     }))
-                    .child(format!(
-                        "{} · {}",
-                        step["status"].as_str().unwrap_or("pending"),
-                        step["content"].as_str().unwrap_or("")
-                    ))
+                    .child(format!("{status} · {content}"))
             }));
         }
         // A sent MCP prompt reads like the `/` menu showed it (`demo: greet`);
@@ -1461,7 +1440,7 @@ impl Workspace {
                 }
             }
             CardAction::ViewDiff { path, .. } => self.request(
-                Request::CardDiff {
+                WorkspaceRequest::CardDiff {
                     session: owner.into(),
                     path: path.clone(),
                 },
@@ -1557,22 +1536,22 @@ impl Workspace {
         if self.view.conversation.transcript.rows.is_empty() {
             body = body.children(self.render_pending_messages(window, cx));
         }
-        if let Some(state) = self
-            .view
-            .requests
-            .get("card-diff")
+        let card = &self.view.workspace.card_diff;
+        if let Some(state) = card
+            .status()
             .filter(|s| self.chat.dismissed.get("card-diff") != Some(&s.number))
-            && let Request::CardDiff { session, .. } = &state.request
+            && let WorkspaceRequest::CardDiff { session, .. } = state.request
             && self.view.is_selected(session)
         {
             body = body.child(self.close_preview("card-diff", state.number, cx));
-            if let Some(error) = &state.error {
-                body = body.child(div().text_color(rgb(p.warning)).child(error.clone()));
+            if let Some(error) = state.error {
+                body = body.child(div().text_color(rgb(p.warning)).child(error.to_owned()));
             } else if state.loading {
                 body = body.child("Loading diff…");
             } else {
-                let before = state.value["before"].as_str().unwrap_or("");
-                let after = state.value["after"].as_str().unwrap_or("");
+                let texts = card.value.as_deref();
+                let before = texts.map_or("", |t| t.before.as_str());
+                let after = texts.map_or("", |t| t.after.as_str());
                 let diff = before
                     .lines()
                     .map(|l| format!("-{l}\n"))

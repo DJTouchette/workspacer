@@ -11,9 +11,10 @@ use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::methods;
 use wks_native::{
     conversation::transcript::Row,
-    features::Request,
+    requests::LaunchRequest,
+    requests::SessionsRequest,
     sessions::codex_extras::{GoalChange, ReviewTarget},
-    sessions::session_controls::{GoBack, Rewind, refusal, usable_uuid},
+    sessions::session_controls::{GoBack, refusal, usable_uuid},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,7 +389,7 @@ impl Workspace {
         };
         action.applied = apply;
         action.asked_at = std::time::Instant::now();
-        let request = Request::RewindFiles {
+        let request = SessionsRequest::RewindFiles {
             session: action.session.clone(),
             message: action.uuid.clone(),
             preview: !apply,
@@ -437,11 +438,7 @@ impl Workspace {
             self.tools.message_action = None;
             return;
         }
-        let state = |view: &View| {
-            view.requests
-                .get("rewind-files")
-                .map(|s| (s.number, s.loading))
-        };
+        let state = |view: &View| view.sessions.rewind.status().map(|s| (s.number, s.loading));
         if state(&self.view) != state(next) {
             let count = next
                 .conversation
@@ -477,11 +474,13 @@ impl Workspace {
         let card = panel(p).debug_selector(|| "message-action-panel".into());
         Some(match action.kind {
             MessageActionKind::Rewind => {
-                let state = self.view.requests.get("rewind-files").filter(|s| {
-                    matches!(&s.request, Request::RewindFiles { session, message, preview }
+                let rewind = &self.view.sessions.rewind;
+                let state = rewind.status().filter(|s| {
+                    matches!(s.request, SessionsRequest::RewindFiles { session, message, preview }
                         if *session == action.session && *message == action.uuid
                             && *preview != action.applied)
                 });
+                let answer = rewind.value.as_deref().cloned().unwrap_or_default();
                 let line = |text: String, tone: chrome::Tone| {
                     chrome::notice_line(text, tone, p)
                         .debug_selector(|| "message-action-status".into())
@@ -496,8 +495,12 @@ impl Workspace {
                         })
                 };
                 let late = action.asked_at.elapsed() >= REWIND_WAIT;
-                let other_real = self.view.requests.get("rewind-files").is_some_and(|s| {
-                    s.loading && matches!(&s.request, Request::RewindFiles { preview: false, .. })
+                let other_real = rewind.status().is_some_and(|s| {
+                    s.loading
+                        && matches!(
+                            s.request,
+                            SessionsRequest::RewindFiles { preview: false, .. }
+                        )
                 });
                 let buttons = |retry_too: bool, close: &'static str| {
                     div()
@@ -544,12 +547,12 @@ impl Workspace {
                         )),
                     Some(s) if s.error.is_some() => card
                         .child(line(
-                            refusal(s.error.as_deref().unwrap_or_default()),
+                            refusal(s.error.unwrap_or_default()),
                             chrome::Tone::Error,
                         ))
                         .child(buttons(true, "Close")),
-                    Some(s) if action.applied => {
-                        let result = Rewind::parse(&s.value);
+                    Some(_) if action.applied => {
+                        let result = answer;
                         let (text, tone) = match result.error {
                             Some(error) => (error, chrome::Tone::Error),
                             None => (
@@ -560,8 +563,8 @@ impl Workspace {
                         card.child(line(text, tone))
                             .child(div().flex().justify_end().child(cancel("Close")))
                     }
-                    Some(s) => {
-                        let preview = Rewind::parse(&s.value);
+                    Some(_) => {
+                        let preview = answer;
                         let can = preview.can_rewind && preview.error.is_none();
                         let more = preview.files.len().saturating_sub(8);
                         card.child(
@@ -683,7 +686,7 @@ impl Workspace {
                                 .when(enabled && !forking, |d| {
                                     d.on_click(cx.listener(move |this, _, _, cx| {
                                         this.request(
-                                            Request::Fork {
+                                            LaunchRequest::Fork {
                                                 session: session.clone(),
                                                 at: Some(uuid.clone()),
                                                 label: None,
@@ -718,8 +721,8 @@ impl Workspace {
         }
         let live = self.view.shell.connected && !s.stopped();
         let can_compact = live && !self.view.shell.busy && !s.compacting;
-        let forking = self.view.requests.get("fork").filter(|state| {
-            matches!(&state.request, Request::Fork { session, at: None, .. } if *session == s.id)
+        let forking = self.view.launch.fork.status().filter(|state| {
+            matches!(state.request, LaunchRequest::Fork { session, at: None, .. } if *session == s.id)
         });
         let history = match (s.compaction_count, s.last_compact_at) {
             (0, _) => None,
@@ -809,7 +812,7 @@ impl Workspace {
                             match forking {
                                 Some(f) if f.loading => "Forking…".to_owned(),
                                 Some(f) if f.error.is_some() => {
-                                    refusal(f.error.as_deref().unwrap_or_default())
+                                    refusal(f.error.unwrap_or_default())
                                 }
                                 _ => "A new session with this conversation; this one keeps running."
                                     .to_owned(),
@@ -820,7 +823,7 @@ impl Workspace {
                                     .when(enabled, |d| {
                                         d.on_click(cx.listener(move |this, _, _, cx| {
                                             this.request(
-                                                Request::Fork {
+                                                LaunchRequest::Fork {
                                                     session: id.to_string(),
                                                     at: None,
                                                     label: None,

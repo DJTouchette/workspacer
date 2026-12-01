@@ -50,7 +50,7 @@ fn acts(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Action> {
         .collect()
 }
 
-fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Request> {
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
     effects(commands)
         .into_iter()
         .filter_map(|c| match c {
@@ -241,43 +241,40 @@ fn rewind_files_previews_first_and_only_then_restores(cx: &mut TestAppContext) {
         "Codex's undo is not offered on Claude"
     );
     tap(&mut visual, "rewind-files");
-    let preview = Request::RewindFiles {
+    let preview = SessionsRequest::RewindFiles {
         session: "a".into(),
         message: UUID.into(),
         preview: true,
     };
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: true, .. }] if message == UUID));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: true, .. })] if message == UUID));
     assert!(visual.debug_bounds("message-action-panel").is_some());
     assert!(visual.debug_bounds("rewind-files-confirm").is_none());
     request_state(
         &workspace,
         &mut visual,
-        preview,
+        preview.into(),
         1,
         json!({"ok":true,"result":{"canRewind":true,"filesChanged":["/w/a.rs"],"insertions":0,"deletions":3}}),
     );
     tap(&mut visual, "rewind-files-confirm");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: false, .. }] if message == UUID));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: false, .. })] if message == UUID));
     // A refusal is shown in the CLI's words.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.insert(
-                "rewind-files",
-                wks_native::features::RequestState {
-                    request: Request::RewindFiles {
+            view.put_request(wks_native::requests::RequestState {
+                    request: SessionsRequest::RewindFiles {
                         session: "a".into(),
                         message: UUID.into(),
                         preview: false,
-                    },
+                    }.into(),
                     number: 2,
                     loading: false,
                     error: Some("daemon returned 502 Bad Gateway: {\"ok\":false,\"error\":\"No file checkpoint found for this message.\"}".into()),
                     value: Arc::new(serde_json::Value::Null),
-                },
-            );
+                });
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -310,7 +307,7 @@ fn codex_messages_offer_undo_and_fork_only_with_a_uuid_and_access(cx: &mut TestA
     tap(&mut visual, "fork-from-here");
     tap(&mut visual, "fork-confirm");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::Fork { session, at: Some(at), label: None }] if session == "a" && at == "u-1"));
+        [ContextRequest::Launch(LaunchRequest::Fork { session, at: Some(at), label: None })] if session == "a" && at == "u-1"));
 }
 
 // Debug bounds outlive the frame that drew them, so each "not offered"
@@ -405,7 +402,7 @@ fn session_page_compacts_forks_and_reconnects_mcp_servers(cx: &mut TestAppContex
     tap(&mut visual, "fork-session");
     assert!(matches!(
         requests(&mut commands).as_slice(),
-        [Request::Fork { at: None, .. }]
+        [ContextRequest::Launch(LaunchRequest::Fork { at: None, .. })]
     ));
     assert!(visual.debug_bounds("mcp-reconnect-0").is_none());
     tap(&mut visual, "mcp-reconnect-1");
@@ -811,23 +808,23 @@ fn a_new_rewind_preview_supersedes_and_a_late_one_offers_retry(cx: &mut TestAppC
     effects(&mut commands);
     tap(&mut visual, "rewind-files");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: true, .. }] if message == "u-1"));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: true, .. })] if message == "u-1"));
     // Still loading: the panel can always be left.
     request_state(
         &workspace,
         &mut visual,
-        Request::RewindFiles {
+        ContextRequest::Sessions(SessionsRequest::RewindFiles {
             session: "a".into(),
             message: "u-1".into(),
             preview: true,
-        },
+        }),
         1,
         serde_json::Value::Null,
     );
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
-            view.requests.get_mut("rewind-files").unwrap().loading = true;
+            view.sessions.rewind.loading = true;
             if let Some(action) = this.tools.message_action.as_mut() {
                 action.asked_at = std::time::Instant::now() - session_tools::REWIND_WAIT;
             }
@@ -841,7 +838,7 @@ fn a_new_rewind_preview_supersedes_and_a_late_one_offers_retry(cx: &mut TestAppC
     // Late: Retry asks again (a fresh preview, which supersedes the old).
     tap(&mut visual, "rewind-retry");
     assert!(matches!(requests(&mut commands).as_slice(),
-        [Request::RewindFiles { message, preview: true, .. }] if message == "u-1"));
+        [ContextRequest::Sessions(SessionsRequest::RewindFiles { message, preview: true, .. })] if message == "u-1"));
     tap(&mut visual, "message-action-cancel");
     workspace.read_with(&visual, |this, _| {
         assert!(this.tools.message_action.is_none())

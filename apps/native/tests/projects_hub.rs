@@ -4,10 +4,15 @@
 //! handlers. No provider is started.
 use serde_json::Value;
 use std::{path::Path, sync::Arc, time::Duration};
+use wks_native::requests::{ContextRequest, Policy};
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::{HubChange, Request, RequestState},
+    requests::RequestState,
+    requests::SessionsRequest,
+    requests::ShellRequest,
+    requests::WorkspaceRequest,
+    shell::hub_settings::HubChange,
     workspace::projects::{self, Inspection, Patch},
 };
 
@@ -29,7 +34,8 @@ async fn settle(controller: &Controller, key: &'static str, after: u64) -> Reque
     .unwrap_or_else(|_| panic!("{key} never completed"))
 }
 
-async fn run(controller: &Controller, request: Request) -> RequestState {
+async fn run(controller: &Controller, request: impl Into<ContextRequest>) -> RequestState {
+    let request = request.into();
     let key = request.key();
     let before = controller
         .views
@@ -43,7 +49,8 @@ async fn run(controller: &Controller, request: Request) -> RequestState {
 
 /// Send `request` and return the first view in which it has settled, for a
 /// request whose answer is a typed slot.
-async fn run_view(controller: &Controller, request: Request) -> Arc<View> {
+async fn run_view(controller: &Controller, request: impl Into<ContextRequest>) -> Arc<View> {
+    let request = request.into();
     let key = request.key();
     let mut views = controller.views.clone();
     let before = views.borrow().status(key).map_or(0, |s| s.number);
@@ -130,13 +137,13 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
 
     // A project the desktop configured with identity the native client must
     // carry through its wholesale rewrite.
-    let other = run(&controller, Request::Projects).await;
+    let other = run(&controller, WorkspaceRequest::Projects).await;
     assert!(other.error.is_none(), "{:?}", other.error);
     let repo_path = repo.to_string_lossy().into_owned();
     let plain_path = plain.to_string_lossy().into_owned();
     let saved = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: repo_path.clone(),
             change: Patch::Pin(true),
         },
@@ -165,7 +172,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
 
     let touched = run(
         &controller,
-        Request::TouchProject {
+        WorkspaceRequest::TouchProject {
             path: plain_path.clone(),
             at: 1_700_000_000_000,
         },
@@ -191,7 +198,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     // Configured projects are never deleted from this client.
     let refused = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: "/elsewhere/desktop-project".into(),
             change: Patch::Remove,
         },
@@ -200,7 +207,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     assert!(refused.error.unwrap().contains("Settings"));
     let removed = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: plain_path.clone(),
             change: Patch::Remove,
         },
@@ -240,22 +247,26 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
         view.requests["project-touch"].number,
     );
     controller
-        .command(Command::Request(Request::SaveProject {
-            path: plain_path.clone(),
-            change: Patch::Pin(true),
-        }))
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::SaveProject {
+                path: plain_path.clone(),
+                change: Patch::Pin(true),
+            }),
+        ))
         .unwrap();
     controller
-        .command(Command::Request(Request::TouchProject {
-            path: repo_path.clone(),
-            at: 1_800_000_000_000,
-        }))
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::TouchProject {
+                path: repo_path.clone(),
+                at: 1_800_000_000_000,
+            }),
+        ))
         .unwrap();
     let pinned = settle(&controller, "project-save", save_before).await;
     let touched = settle(&controller, "project-touch", touch_before).await;
     assert!(pinned.error.is_none(), "{:?}", pinned.error);
     assert!(touched.error.is_none(), "{:?}", touched.error);
-    let reread = run(&controller, Request::Projects).await;
+    let reread = run(&controller, WorkspaceRequest::Projects).await;
     let map = &reread.value["projects"];
     assert_eq!(
         map[projects::project_key(&plain_path).as_str()]["favourite"],
@@ -270,7 +281,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
 
     let forgotten = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: legacy.into(),
             change: Patch::Remove,
         },
@@ -318,10 +329,12 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
         ("/protected", 700),
     ] {
         controller
-            .command(Command::Request(Request::TouchProject {
-                path: path.into(),
-                at,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::TouchProject {
+                    path: path.into(),
+                    at,
+                }),
+            ))
             .unwrap();
     }
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -336,7 +349,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     assert!(receipts.iter().skip(before).all(|r| r.error.is_none()));
     let protected = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: "/protected".into(),
             change: Patch::Remove,
         },
@@ -345,7 +358,7 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     assert!(protected.error.as_deref().unwrap().contains("settings"));
     let removed = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: "/imported".into(),
             change: Patch::Remove,
         },
@@ -370,9 +383,10 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     let inspect = |path: String| {
         let controller = controller.clone();
         async move {
-            let state = run(&controller, Request::InspectProject { path }).await;
+            let view = run_view(&controller, WorkspaceRequest::InspectProject { path }).await;
+            let state = &view.workspace.inspect;
             assert!(state.error.is_none(), "{:?}", state.error);
-            projects::parse_inspection(&state.value).unwrap()
+            state.ready().unwrap().clone()
         }
     };
     assert_eq!(
@@ -389,27 +403,27 @@ async fn projects_round_trip_through_the_hubs_shared_config() {
     ));
 
     // The hub's folder browser lists children and names its parent.
-    let listing = run(
+    let listing = run_view(
         &controller,
-        Request::BrowseFolders {
+        WorkspaceRequest::BrowseFolders {
             path: repo_path.clone(),
         },
     )
     .await;
-    let listing = projects::parse_listing(&listing.value).unwrap();
+    let listing = listing.workspace.browse.ready().unwrap().clone();
     assert!(listing.dirs.is_empty(), "hidden .git is not offered");
     assert_eq!(
         Path::new(&listing.parent),
         std::fs::canonicalize(repo.parent().unwrap()).unwrap()
     );
-    let home = run(
+    let home = run_view(
         &controller,
-        Request::BrowseFolders {
+        WorkspaceRequest::BrowseFolders {
             path: String::new(),
         },
     )
     .await;
-    let home = projects::parse_listing(&home.value).unwrap();
+    let home = home.workspace.browse.ready().unwrap().clone();
     assert!(home.dirs.contains(&"plain".to_owned()) && home.dirs.contains(&"repo".to_owned()));
 
     drop(views);
@@ -490,7 +504,7 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     let url = format!("http://127.0.0.1:{port}/favicon.png");
     let saved = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: "/work/app".into(),
             change: Patch::Identity(projects::Identity {
                 label: "My App".into(),
@@ -526,28 +540,26 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
     assert_eq!(row.title(), "My App");
     assert_eq!(row.icon_file.as_deref(), Some(file.as_str()));
 
-    let icons = run(
+    let view = run_view(
         &controller,
-        Request::ProjectIcons {
+        WorkspaceRequest::ProjectIcons {
             files: vec![file.clone(), "ffffffffffffffffffffffffffffffff.png".into()],
         },
     )
     .await;
+    let icons = &view.workspace.icons;
     assert!(icons.error.is_none(), "{:?}", icons.error);
+    let icons = icons.ready().unwrap();
+    assert!(icons.0[&file].as_ref().is_some_and(|png| !png.is_empty()));
     assert!(
-        icons.value[&file]["png"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
-    assert!(
-        icons.value["ffffffffffffffffffffffffffffffff.png"]["error"].is_string(),
+        icons.0["ffffffffffffffffffffffffffffffff.png"].is_none(),
         "a missing icon is reported per file"
     );
 
     // A refused download (not an image) saves nothing.
     let refused = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: "/work/app".into(),
             change: Patch::Identity(projects::Identity {
                 label: "Renamed".into(),
@@ -563,7 +575,7 @@ async fn project_identity_and_icon_round_trip_through_the_hub() {
 
     let reset = run(
         &controller,
-        Request::SaveProject {
+        WorkspaceRequest::SaveProject {
             path: "/work/app".into(),
             change: Patch::Identity(projects::Identity::default()),
         },
@@ -618,44 +630,45 @@ async fn child_access_setting_round_trips_through_the_hub() {
     .await
     .unwrap();
     let child = |view: &View| view.shell.child_access.clone();
-    let read = child(&*run_view(&controller, Request::ChildAccess { set: None }).await);
+    let read = child(&*run_view(&controller, ShellRequest::ChildAccess { set: None }).await);
     assert!(read.error.is_none(), "{:?}", read.error);
     assert!(
         !read.ready().unwrap().child_full_access,
         "off unless chosen"
     );
-    let on = child(&*run_view(&controller, Request::ChildAccess { set: Some(true) }).await);
+    let on = child(&*run_view(&controller, ShellRequest::ChildAccess { set: Some(true) }).await);
     assert!(on.error.is_none(), "{:?}", on.error);
     assert!(on.ready().unwrap().child_full_access);
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(text.contains("childFullAccess: true"), "{text}");
-    let reread = child(&*run_view(&controller, Request::ChildAccess { set: None }).await);
+    let reread = child(&*run_view(&controller, ShellRequest::ChildAccess { set: None }).await);
     let reread = reread.ready().unwrap();
     assert!(reread.child_full_access);
     assert!(!reread.fleet_full_access);
     let job_access = |view: &View| view.shell.job_access.ready().map(|a| a.full_access);
-    let jobs = run_view(&controller, Request::JobAccess { set: Some(true) }).await;
+    let jobs = run_view(&controller, ShellRequest::JobAccess { set: Some(true) }).await;
     assert_eq!(job_access(&jobs), Some(true));
-    let jobs = run_view(&controller, Request::JobAccess { set: None }).await;
+    let jobs = run_view(&controller, ShellRequest::JobAccess { set: None }).await;
     assert_eq!(
         job_access(&jobs),
         Some(true),
         "persisted beside childFullAccess"
     );
     let ignore = |view: &View| view.shell.external_mcp.ready().map(|m| m.ignore);
-    let mcp = run_view(&controller, Request::ExternalMcp { set: Some(true) }).await;
+    let mcp = run_view(&controller, ShellRequest::ExternalMcp { set: Some(true) }).await;
     assert_eq!(ignore(&mcp), Some(true));
-    let mcp = run_view(&controller, Request::ExternalMcp { set: None }).await;
+    let mcp = run_view(&controller, ShellRequest::ExternalMcp { set: None }).await;
     assert_eq!(ignore(&mcp), Some(true), "persisted in agents");
-    let off = child(&*run_view(&controller, Request::ChildAccess { set: Some(false) }).await);
+    let off = child(&*run_view(&controller, ShellRequest::ChildAccess { set: Some(false) }).await);
     assert!(off.error.is_none(), "{:?}", off.error);
     assert!(!off.ready().unwrap().child_full_access);
 
     // Settings → Background: every path a bus `config.save` must keep (none
     // is host-trusted), each verified on readback and persisted.
-    let read = run(&controller, Request::HubSettings { set: None }).await;
+    let hub = |view: &View| view.shell.hub_settings.clone();
+    let read = hub(&*run_view(&controller, ShellRequest::HubSettings { set: None }).await);
     assert!(read.error.is_none(), "{:?}", read.error);
-    assert_eq!(read.value["keepWarm"]["enabled"], false, "off by default");
+    assert!(!read.ready().unwrap().keep_warm.enabled, "off by default");
     for change in [
         HubChange::new("/claude/keepWarm/enabled", true),
         HubChange::new(
@@ -673,32 +686,30 @@ async fn child_access_setting_round_trips_through_the_hub() {
         HubChange::new("/usage/pollOnBoot", false),
     ] {
         let pointer = change.pointer;
-        let saved = run(&controller, Request::HubSettings { set: Some(change) }).await;
+        let saved =
+            hub(&*run_view(&controller, ShellRequest::HubSettings { set: Some(change) }).await);
         assert!(saved.error.is_none(), "{pointer}: {:?}", saved.error);
     }
-    let reread = run(&controller, Request::HubSettings { set: None }).await;
-    let v = &reread.value;
-    assert_eq!(v["keepWarm"]["enabled"], true);
-    assert_eq!(
-        v["keepWarm"]["providers"],
-        serde_json::json!(["claude", "codex"])
-    );
-    assert_eq!(v["keepWarm"]["mode"], "daily");
-    assert_eq!(v["keepWarm"]["dailyAt"], "06:30");
-    assert_eq!(v["keepWarm"]["intervalHours"], 8.0);
-    assert_eq!(v["artifactCleanup"]["enabled"], false);
-    assert_eq!(v["artifactCleanup"]["minAgeHours"], 6.0);
-    assert_eq!(v["fleetFullAccess"], true);
-    assert_eq!(v["managerProvider"], "codex");
-    assert_eq!(v["checkProviderOnStartup"], false);
-    assert_eq!(v["pollUsageOnBoot"], false);
+    let reread = hub(&*run_view(&controller, ShellRequest::HubSettings { set: None }).await);
+    let v = reread.ready().unwrap();
+    assert!(v.keep_warm.enabled);
+    assert_eq!(v.keep_warm.providers, ["claude", "codex"]);
+    assert_eq!(v.keep_warm.mode, "daily");
+    assert_eq!(v.keep_warm.daily_at, "06:30");
+    assert_eq!(v.keep_warm.interval_hours, 8.0);
+    assert!(!v.artifact_cleanup.enabled);
+    assert_eq!(v.artifact_cleanup.min_age_hours, 6.0);
+    assert!(v.fleet_full_access);
+    assert_eq!(v.manager_provider, "codex");
+    assert!(!v.check_provider_on_startup);
+    assert!(!v.poll_usage_on_boot);
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(
         text.contains("dailyAt: 06:30") || text.contains("dailyAt: '06:30'"),
         "{text}"
     );
     // Siblings in `agents` survived the nested patches.
-    let still = run_view(&controller, Request::JobAccess { set: None }).await;
+    let still = run_view(&controller, ShellRequest::JobAccess { set: None }).await;
     assert_eq!(job_access(&still), Some(true));
     drop(views);
     drop(controller);
@@ -713,7 +724,7 @@ async fn child_access_setting_round_trips_through_the_hub() {
 /// Settings keeps it.
 #[tokio::test]
 async fn title_settings_round_trip_through_the_hub() {
-    use wks_native::features::TitleChange;
+    use wks_native::sessions::titles::TitleChange;
     let root = std::env::temp_dir().join(format!(
         "wks-native-titles-{}-{}",
         std::process::id(),
@@ -741,12 +752,14 @@ async fn title_settings_round_trip_through_the_hub() {
     })
     .await
     .unwrap();
-    let read = run(&controller, Request::Titles { set: None }).await;
+    let titles = |view: &View| view.sessions.titles.clone();
+    let read = titles(&*run_view(&controller, SessionsRequest::Titles { set: None }).await);
     assert!(read.error.is_none(), "{:?}", read.error);
     // Shared defaults: on, each agent's own harness, the legacy Claude alias.
-    assert_eq!(read.value["enabled"], true);
-    assert_eq!(read.value["provider"], "");
-    assert_eq!(read.value["legacyModel"], "haiku");
+    let value = read.ready().unwrap();
+    assert!(value.enabled);
+    assert_eq!(value.provider, "");
+    assert_eq!(value.legacy_model, "haiku");
     for change in [
         TitleChange::Model {
             provider: "claude".into(),
@@ -759,18 +772,20 @@ async fn title_settings_round_trip_through_the_hub() {
         },
         TitleChange::Enabled(false),
     ] {
-        let saved = run(&controller, Request::Titles { set: Some(change) }).await;
+        let saved =
+            titles(&*run_view(&controller, SessionsRequest::Titles { set: Some(change) }).await);
         assert!(saved.error.is_none(), "{:?}", saved.error);
     }
-    let reread = run(&controller, Request::Titles { set: None }).await;
-    assert_eq!(reread.value["enabled"], false);
-    assert_eq!(reread.value["provider"], "codex");
-    assert_eq!(reread.value["models"]["codex"], "gpt-5.4-mini");
+    let reread = titles(&*run_view(&controller, SessionsRequest::Titles { set: None }).await);
+    let reread = reread.ready().unwrap();
+    assert!(!reread.enabled);
+    assert_eq!(reread.provider, "codex");
+    assert_eq!(reread.models["codex"], "gpt-5.4-mini");
     assert_eq!(
-        reread.value["models"]["claude"], "claude-haiku-4-5",
+        reread.models["claude"], "claude-haiku-4-5",
         "a harness's model survives choosing another provider"
     );
-    assert_eq!(reread.value["legacyModel"], "gpt-5.4-mini");
+    assert_eq!(reread.legacy_model, "gpt-5.4-mini");
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(text.contains("provider: codex"), "{text}");
     // Back to each agent's own harness with titles on.
@@ -779,20 +794,14 @@ async fn title_settings_round_trip_through_the_hub() {
         TitleChange::Enabled(true),
     ] {
         assert!(
-            run(&controller, Request::Titles { set: Some(change) })
-                .await
+            titles(&*run_view(&controller, SessionsRequest::Titles { set: Some(change) }).await)
                 .error
                 .is_none()
         );
     }
-    let last = run(&controller, Request::Titles { set: None }).await;
-    assert_eq!(
-        (
-            last.value["provider"].as_str(),
-            last.value["enabled"].as_bool()
-        ),
-        (Some(""), Some(true))
-    );
+    let last = titles(&*run_view(&controller, SessionsRequest::Titles { set: None }).await);
+    let last = last.ready().unwrap();
+    assert_eq!((last.provider.as_str(), last.enabled), ("", true));
     drop(views);
     drop(controller);
     host.shutdown().await.unwrap();

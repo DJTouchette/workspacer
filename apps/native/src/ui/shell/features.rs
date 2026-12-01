@@ -8,9 +8,15 @@ use crate::ui::topology::hosts;
 use crate::ui::workspace::projects;
 use crate::ui::workspace::pull_request;
 use gpui::AnyElement;
-use serde_json::Value;
-use wks_native::features::{Request, attention_transition};
 use wks_native::kernel::{Provider, methods};
+use wks_native::requests::ContextRequest;
+use wks_native::requests::ConversationRequest;
+use wks_native::requests::FleetRequest;
+use wks_native::requests::LaunchRequest;
+use wks_native::requests::SessionsRequest;
+use wks_native::requests::TopologyRequest;
+use wks_native::requests::WorkspaceRequest;
+use wks_native::sessions::session::attention_transition;
 
 const HANDOFF_DESCRIPTION: &str = "Start a new session in this session’s folder with a brief of its work. The handoff message waits in the new session’s composer for you to review and send.";
 const MODEL_DESCRIPTION: &str = "Choose the model, reasoning effort and access for this session.";
@@ -207,19 +213,19 @@ pub(in crate::ui) struct Extras {
     pub external_mcp_receipt: u64,
     /// The hub's keep-warm, artifact cleanup, Fleet and startup settings as
     /// last read or saved (see `features::hub_settings`); `None` until read.
-    pub hub_settings: Option<Value>,
+    pub hub_settings: Option<std::sync::Arc<wks_native::shell::hub_settings::HubSettings>>,
     pub hub_settings_receipt: u64,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
-    pub titles: Option<Value>,
+    pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
     pub titles_receipt: u64,
     /// The hub's default terminal shell and installable shells as last read
     /// or saved (see `terminal::shell_settings`); `None` until read.
-    pub terminal_shell: Option<Value>,
+    pub terminal_shell: Option<std::sync::Arc<wks_native::sessions::terminal::ShellSettings>>,
     pub terminal_shell_receipt: u64,
     /// Each provider CLI's binary, version and update plan as last read (see
     /// `wks_native::launch::provider_cli::report`); `None` until read.
-    pub provider_clis: Option<Value>,
+    pub provider_clis: Option<std::sync::Arc<wks_native::launch::state::CliReport>>,
     pub provider_clis_receipt: u64,
     /// One path field per `provider_cli::PROVIDERS` entry, in order, and
     /// the saved value last copied into each.
@@ -238,7 +244,7 @@ pub(in crate::ui) struct Extras {
     /// Provider, choice and rows the picker was last built for.
     pub title_picker_key: String,
     /// The last change sent, until a newer titles receipt arrives.
-    pub title_sent: Option<wks_native::features::TitleChange>,
+    pub title_sent: Option<wks_native::sessions::titles::TitleChange>,
     pub title_sent_after: u64,
     /// Archive changes sent to the hub and not yet confirmed: shown at once,
     /// settled by the hub's document or by the request's receipt.
@@ -585,9 +591,13 @@ impl Workspace {
             .cloned()
             .unwrap_or_else(|| session.title().into())
     }
-    pub(in crate::ui) fn request(&mut self, request: Request, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn request(
+        &mut self,
+        request: impl Into<ContextRequest>,
+        cx: &mut Context<Self>,
+    ) {
         self.extras.notice.clear();
-        self.command(Command::Request(request), cx);
+        self.command(Command::Request(request.into()), cx);
     }
     pub(in crate::ui) fn open_feature(
         &mut self,
@@ -606,25 +616,25 @@ impl Workspace {
         self.extras.confirm_end = None;
         match screen {
             Screen::Recent => {
-                self.request(Request::Recent, cx);
+                self.request(SessionsRequest::Recent, cx);
                 self.enter_recent(window, cx);
             }
             Screen::Jobs => {
                 self.extras.job_confirm_remove = None;
-                self.request(Request::Jobs, cx);
-                self.request(Request::JobRuns, cx);
+                self.request(FleetRequest::Jobs, cx);
+                self.request(FleetRequest::JobRuns, cx);
             }
             Screen::Hosts => self.open_hosts(cx),
             Screen::Changes => {
                 if let Some(s) = self.selected_session() {
-                    self.request(Request::Changes { cwd: s.cwd.clone() }, cx);
+                    self.request(WorkspaceRequest::Changes { cwd: s.cwd.clone() }, cx);
                 }
             }
             Screen::History => {
                 if let Some(s) = self.selected_session().cloned() {
                     self.extras.history_page = 0;
                     self.request(
-                        Request::History {
+                        ConversationRequest::History {
                             session: s.id.to_string(),
                         },
                         cx,
@@ -641,7 +651,7 @@ impl Workspace {
                 }
             }
             Screen::Setup => self.request(
-                Request::Setup {
+                LaunchRequest::Setup {
                     provider: self.provider.clone(),
                     check: false,
                 },
@@ -755,33 +765,36 @@ impl Workspace {
                 self.extras.external_mcp = Some(setting.ignore);
             }
         }
-        if let Some(state) = next.requests.get("hub-settings")
+        let hub = &next.shell.hub_settings;
+        if let Some(state) = hub.status()
             && !state.loading
             && state.number > self.extras.hub_settings_receipt
         {
             self.extras.hub_settings_receipt = state.number;
             // A failed write leaves the last verified state, never the guess.
             if state.error.is_none() {
-                self.extras.hub_settings = Some((*state.value).clone());
+                self.extras.hub_settings = hub.value.clone();
             }
         }
-        if let Some(state) = next.requests.get("titles")
+        let titles = &next.sessions.titles;
+        if let Some(state) = titles.status()
             && !state.loading
             && state.number > self.extras.titles_receipt
         {
             self.extras.titles_receipt = state.number;
             // A failed write leaves the last verified state, never the guess.
             if state.error.is_none() {
-                self.extras.titles = Some((*state.value).clone());
+                self.extras.titles = titles.value.clone();
             }
         }
-        if let Some(state) = next.requests.get("terminal-shell")
+        let shell = &next.sessions.terminal_shell;
+        if let Some(state) = shell.status()
             && !state.loading
             && state.number > self.extras.terminal_shell_receipt
         {
             self.extras.terminal_shell_receipt = state.number;
             if state.error.is_none() {
-                self.extras.terminal_shell = Some((*state.value).clone());
+                self.extras.terminal_shell = shell.value.clone();
             }
         }
         self.sync_provider_clis(next, window, cx);
@@ -855,10 +868,10 @@ impl Workspace {
     /// The request's loading or error line, toned; empty when settled.
     pub(in crate::ui) fn feature_message(&self, key: &str) -> Div {
         let p = self.palette();
-        match self.view.requests.get(key) {
+        match self.view.status(key) {
             Some(s) if s.loading => chrome::notice_line("Loading…", chrome::Tone::Loading, p),
-            Some(s) => match s.error.as_ref().filter(|e| !e.is_empty()) {
-                Some(error) => chrome::notice_line(error.clone(), chrome::Tone::Error, p),
+            Some(s) => match s.error.filter(|e| !e.is_empty()) {
+                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
                 None => div(),
             },
             None => div(),
@@ -902,7 +915,9 @@ impl Workspace {
                     self.view.shell.connected,
                 )
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.request(Request::Recent, cx)))
+                    d.on_click(
+                        cx.listener(|this, _, _, cx| this.request(SessionsRequest::Recent, cx)),
+                    )
                 })
                 .into_any_element(),
             ),
@@ -915,8 +930,8 @@ impl Workspace {
                 )
                 .when(self.view.shell.connected, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
-                        this.request(Request::Jobs, cx);
-                        this.request(Request::JobRuns, cx);
+                        this.request(FleetRequest::Jobs, cx);
+                        this.request(FleetRequest::JobRuns, cx);
                     }))
                 })
                 .into_any_element(),
@@ -930,7 +945,9 @@ impl Workspace {
                 )
                 .debug_selector(|| "hosts-refresh".into())
                 .when(self.view.shell.connected, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.request(Request::Hosts, cx)))
+                    d.on_click(
+                        cx.listener(|this, _, _, cx| this.request(TopologyRequest::Hosts, cx)),
+                    )
                 })
                 .into_any_element(),
             ),
@@ -943,7 +960,7 @@ impl Workspace {
                             d.on_click(cx.listener(|this, _, _, cx| {
                                 let provider = this.provider.clone();
                                 this.request(
-                                    Request::Setup {
+                                    LaunchRequest::Setup {
                                         provider,
                                         check: false,
                                     },
@@ -1316,7 +1333,8 @@ impl Workspace {
                 None,
             ))
             .when(
-                self.view.may_call("pr.threads") || self.view.may_call("pr.forBranch"),
+                self.view.may_call(methods::PR_THREADS)
+                    || self.view.may_call(methods::PR_FOR_BRANCH),
                 |d| {
                     let linked = s.pull_request.is_some();
                     let text = match &s.pull_request {
@@ -1553,9 +1571,9 @@ impl Workspace {
     }
     fn render_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let history = self.view.requests.get("history").cloned();
-        let state = history.as_ref();
-        let items = state.and_then(|s| s.value["rows"].as_array());
+        let history = self.view.conversation.history.value.clone();
+        let state = history.as_deref();
+        let items = state.map(|s| &s.rows);
         let count = items.map(Vec::len).unwrap_or(0);
         let pages = count.div_ceil(50).max(1);
         let page = self.extras.history_page.min(pages - 1);
@@ -1612,12 +1630,17 @@ impl Workspace {
                         }),
                     ),
             )
+            .when(state.is_some_and(|s| s.first_seq > 1), |d| {
+                d.child(chrome::notice_line(HISTORY_TRIMMED, chrome::Tone::Info, p))
+            })
             .when(
-                state.is_some_and(|s| s.value["first_seq"].as_u64().unwrap_or(0) > 1),
-                |d| d.child(chrome::notice_line(HISTORY_TRIMMED, chrome::Tone::Info, p)),
-            )
-            .when(
-                count == 0 && state.is_some_and(|s| !s.loading && s.error.is_none()),
+                count == 0
+                    && self
+                        .view
+                        .conversation
+                        .history
+                        .status()
+                        .is_some_and(|s| !s.loading && s.error.is_none()),
                 |d| {
                     d.child(empty_note(
                         "No retained messages are available for this session.",
@@ -1631,33 +1654,30 @@ impl Workspace {
                     .max_h(px(600.))
                     .overflow_y_scroll()
                     .track_scroll(&self.extras.history_scroll)
-                    .children(items.into_iter().flatten().skip(start).take(50).filter_map(
-                        |value| {
-                            let row = serde_json::from_value::<
-                                wks_native::conversation::transcript::Row,
-                            >(value.clone())
-                            .ok()?;
-                            Some(
+                    .children(
+                        items
+                            .into_iter()
+                            .flatten()
+                            .skip(start)
+                            .take(50)
+                            .map(|part| {
+                                let row = &part.row;
                                 div()
-                                    .when(value["continued"] == true, |d| {
+                                    .when_some(part.part, |d, number| {
                                         d.child(overline(
-                                            format!(
-                                                "Long message · part {} · literal text",
-                                                value["part"]
-                                            ),
+                                            format!("Long message · part {number} · literal text"),
                                             p,
                                         ))
                                     })
                                     .child(self.render_message(
-                                        &row,
+                                        row,
                                         "history",
-                                        value["continued"] == true,
+                                        part.part.is_some(),
                                         window,
                                         cx,
-                                    )),
-                            )
-                        },
-                    )),
+                                    ))
+                            }),
+                    ),
             )
     }
     fn render_setup(&self, cx: &mut Context<Self>) -> Div {
@@ -1682,10 +1702,11 @@ impl Workspace {
     /// One provider: whether it is installed, and its connection check.
     fn render_setup_card(&self, provider: Provider, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let state = self.view.requests.get("setup");
+        let slot = &self.view.launch.setup;
+        let state = slot.status();
         let busy = state.is_some_and(|s| s.loading);
         let can_check = !busy && self.view.shell.connected;
-        let value = state.map(|s| s.value.as_ref()).unwrap_or(&Value::Null);
+        let setup = slot.value.as_deref();
         let (title, subtitle, install, command) = match provider {
             Provider::Claude => (
                 "Claude",
@@ -1706,16 +1727,15 @@ impl Workspace {
                 "codex login",
             ),
         };
-        let found = value["installed"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|r| r["provider"] == provider.as_str()))
-            .and_then(|r| r["found"].as_bool());
+        let found = setup.and_then(|setup| setup.found(provider.as_str()));
         let current = state.is_some_and(|s| {
-            matches!(&s.request, Request::Setup { provider: checked, .. } if *checked == provider)
+            matches!(s.request, LaunchRequest::Setup { provider: checked, .. } if *checked == provider)
         });
         let checking = busy && current;
         let status = if current && !busy {
-            value["readiness"]["state"].as_str().unwrap_or("unchecked")
+            setup
+                .and_then(|setup| setup.readiness.as_deref())
+                .unwrap_or("unchecked")
         } else {
             "unchecked"
         };
@@ -1858,7 +1878,7 @@ impl Workspace {
                     let provider = provider.clone();
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.request(
-                            Request::Setup {
+                            LaunchRequest::Setup {
                                 provider: provider.clone(),
                                 check: true,
                             },
@@ -1882,16 +1902,23 @@ impl Workspace {
             )
             .child(check)
             .when(current && !busy, |d| {
-                d.when_some(state.and_then(|s| s.error.as_ref()), |d, error| {
-                    d.child(chrome::notice_line(error.clone(), chrome::Tone::Error, p))
-                })
-                .when_some(value["readinessError"].as_str(), |d, error| {
+                d.when_some(state.and_then(|s| s.error), |d, error| {
                     d.child(chrome::notice_line(
                         error.to_owned(),
-                        chrome::Tone::Warning,
+                        chrome::Tone::Error,
                         p,
                     ))
                 })
+                .when_some(
+                    setup.and_then(|s| s.readiness_error.as_deref()),
+                    |d, error| {
+                        d.child(chrome::notice_line(
+                            error.to_owned(),
+                            chrome::Tone::Warning,
+                            p,
+                        ))
+                    },
+                )
             })
     }
 

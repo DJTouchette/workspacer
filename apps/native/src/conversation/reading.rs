@@ -42,6 +42,13 @@ impl Anchor {
             .map(|(i, _)| i)
     }
 }
+
+/// A stable key for the turn that starts at `rows[start]`: its anchor,
+/// encoded.
+pub fn turn_key(rows: &VecDeque<Arc<Row>>, start: usize) -> String {
+    serde_json::to_string(&Anchor::at(rows, start)).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

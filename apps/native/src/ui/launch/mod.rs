@@ -1699,7 +1699,7 @@ impl Workspace {
     /// it runs too (so a choice does not ask twice).
     fn targets_asked_cwd(&self) -> Option<String> {
         match self.view.topology.targets.request.as_ref()? {
-            wks_native::features::Request::QueueTargets { cwd, .. } => cwd.clone(),
+            wks_native::requests::TopologyRequest::QueueTargets { cwd, .. } => cwd.clone(),
             _ => None,
         }
     }
@@ -1722,10 +1722,12 @@ impl Workspace {
     pub(super) fn refresh_launch_targets(&mut self, cx: &mut Context<Self>) {
         let cwd = (!self.projects.cwd.is_empty()).then(|| self.projects.cwd.clone());
         self.command(
-            Command::Request(wks_native::features::Request::QueueTargets {
-                provider: Some(self.provider.as_str().to_owned()),
-                cwd,
-            }),
+            Command::Request(wks_native::requests::ContextRequest::Topology(
+                wks_native::requests::TopologyRequest::QueueTargets {
+                    provider: Some(self.provider.as_str().to_owned()),
+                    cwd,
+                },
+            )),
             cx,
         );
     }
@@ -1769,12 +1771,14 @@ impl Workspace {
         self.extras.link_use = Some((after, peer.clone(), path.clone()));
         self.spawn_error.clear();
         self.command(
-            Command::Request(wks_native::features::Request::LinkAction(
-                wks_native::features::LinkAction::Set {
-                    local_path,
-                    peer,
-                    peer_path: path,
-                },
+            Command::Request(wks_native::requests::ContextRequest::Workspace(
+                wks_native::requests::WorkspaceRequest::LinkAction(
+                    wks_native::workspace::requests::LinkAction::Set {
+                        local_path,
+                        peer,
+                        peer_path: path,
+                    },
+                ),
             )),
             cx,
         );
@@ -2175,7 +2179,9 @@ impl Workspace {
                 self.spawn_error.clear();
                 self.extras.queue_sent = true;
                 self.command(
-                    Command::Request(wks_native::features::Request::QueueSubmit(params)),
+                    Command::Request(wks_native::requests::ContextRequest::Topology(
+                        wks_native::requests::TopologyRequest::QueueSubmit(params),
+                    )),
                     cx,
                 );
             }

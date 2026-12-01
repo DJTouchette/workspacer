@@ -3,17 +3,22 @@
 //! Rust hub (`docs/host-work-queue.md`): resources, queue, targets and
 //! limits read together, a limits change, and a refused cancel.
 use std::{sync::Arc, time::Duration};
+use wks_native::requests::{ContextRequest, Policy};
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::{HostAction, LinkAction, Request},
+    requests::TopologyRequest,
+    requests::WorkspaceRequest,
     topology::hosts::{self, Snapshot, Support},
+    topology::requests::HostAction,
     workspace::project_links,
+    workspace::requests::LinkAction,
 };
 
 /// Send `request` and return the first view in which it has settled; its
 /// answer is in the request's slot (typed, or keyed in `requests`).
-async fn run(controller: &Controller, request: Request) -> Arc<View> {
+async fn run(controller: &Controller, request: impl Into<ContextRequest>) -> Arc<View> {
+    let request = request.into();
     let key = request.key();
     let mut views = controller.views.clone();
     let before = views.borrow().status(key).map_or(0, |s| s.number);
@@ -69,7 +74,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     // slow enough that an immediate read can still carry `sampledAt: 0`.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let (snapshot, resources) = loop {
-        let read = run(&controller, Request::Hosts).await;
+        let read = run(&controller, TopologyRequest::Hosts).await;
         assert_eq!(read.topology.hosts.error, None);
         let snapshot: Snapshot = read.topology.hosts.value.as_deref().cloned().unwrap();
         assert_eq!(snapshot.support(), Support::Supported, "{snapshot:?}");
@@ -97,7 +102,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     // The launch picker's own read, with a provider.
     let picker = run(
         &controller,
-        Request::QueueTargets {
+        TopologyRequest::QueueTargets {
             provider: Some("claude".into()),
             cwd: None,
         },
@@ -110,7 +115,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     let project = root.join("home").to_string_lossy().into_owned();
     let resolved = run(
         &controller,
-        Request::QueueTargets {
+        TopologyRequest::QueueTargets {
             provider: Some("claude".into()),
             cwd: Some(project.clone()),
         },
@@ -120,7 +125,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     assert!(resolved.topology.targets.value.is_some());
 
     // Saved project links and the matrix the Projects section draws.
-    let read = run(&controller, Request::ProjectLinks).await;
+    let read = run(&controller, WorkspaceRequest::ProjectLinks).await;
     assert_eq!(read.workspace.links.error, None);
     let links = read.workspace.links.value.as_deref().cloned().unwrap();
     assert!(!links.unsupported(), "{links:?}");
@@ -132,7 +137,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
         // (it may be offline), then removes it.
         let set = run(
             &controller,
-            Request::LinkAction(LinkAction::Set {
+            WorkspaceRequest::LinkAction(LinkAction::Set {
                 local_path: project.clone(),
                 peer: "mac".into(),
                 peer_path: "/Users/dev/app".into(),
@@ -144,12 +149,12 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
         let saved = project_links::parse_links(&set.value).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].peer_path, "/Users/dev/app");
-        let reread = run(&controller, Request::ProjectLinks).await;
+        let reread = run(&controller, WorkspaceRequest::ProjectLinks).await;
         let reread = reread.workspace.links.value.as_deref().cloned().unwrap();
         assert_eq!(reread.saved().len(), 1, "{reread:?}");
         let removed = run(
             &controller,
-            Request::LinkAction(LinkAction::Remove {
+            WorkspaceRequest::LinkAction(LinkAction::Remove {
                 local_path: project.clone(),
                 peer: "mac".into(),
             }),
@@ -171,7 +176,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
         .unwrap();
     let saved = run(
         &controller,
-        Request::HostAction(HostAction::SetConfig(patch)),
+        TopologyRequest::HostAction(HostAction::SetConfig(patch)),
     )
     .await;
     assert_eq!(saved.topology.host_action.error, None);
@@ -187,7 +192,7 @@ async fn hosts_view_reads_and_owner_writes_round_trip_through_the_hub() {
     // A cancel of nothing is refused with the hub's reason.
     let refused = run(
         &controller,
-        Request::HostAction(HostAction::Cancel {
+        TopologyRequest::HostAction(HostAction::Cancel {
             id: "q_missing".into(),
             host: "local".into(),
         }),

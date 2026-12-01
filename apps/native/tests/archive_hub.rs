@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::Request,
+    requests::SessionsRequest,
 };
 
 async fn until(controller: &Controller, what: &str, check: impl Fn(&View) -> bool) -> Arc<View> {
@@ -54,10 +54,12 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
     ));
     let (host, controller) = start(&root).await;
     controller
-        .command(Command::Request(Request::SetArchive {
-            session: "native-archived".into(),
-            archived: true,
-        }))
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Sessions(SessionsRequest::SetArchive {
+                session: "native-archived".into(),
+                archived: true,
+            }),
+        ))
         .unwrap();
     let view = until(&controller, "the archive receipt", |v| {
         !v.sessions.archive_receipts.is_empty()
@@ -80,10 +82,12 @@ async fn native_archive_is_the_hubs_shared_document_and_survives_restart() {
     let view = controller.views.borrow().clone();
     assert!(view.sessions.is_archived("native-archived"));
     controller
-        .command(Command::Request(Request::SetArchive {
-            session: "native-archived".into(),
-            archived: false,
-        }))
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Sessions(SessionsRequest::SetArchive {
+                session: "native-archived".into(),
+                archived: false,
+            }),
+        ))
         .unwrap();
     let view = until(&controller, "the restore", |v| {
         v.sessions

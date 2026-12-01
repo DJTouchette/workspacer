@@ -2,8 +2,11 @@
 //! power pauses, the notice line, UI requests and the caller's access tier.
 use std::sync::Arc;
 
-use crate::features::Slot;
+use crate::requests::{ShellRequest, Slot};
+use crate::shell::diagnose::Diagnosis;
+use crate::shell::hub_settings::HubSettings;
 use crate::shell::ui_requests;
+use crate::shell::updates::{Downloaded, UpdateCheck};
 
 #[derive(Clone, Debug, Default)]
 pub struct ShellState {
@@ -21,11 +24,20 @@ pub struct ShellState {
     /// still refuses what the caller may not do.
     pub methods: Option<Arc<Vec<String>>>,
     /// Whether child agents (and fleet workers) run with full access.
-    pub child_access: Slot<ChildAccess>,
+    pub child_access: Slot<ChildAccess, ShellRequest>,
     /// Whether scheduled jobs' agents run with full access.
-    pub job_access: Slot<JobAccess>,
+    pub job_access: Slot<JobAccess, ShellRequest>,
     /// Whether agents ignore MCP servers configured outside Workspacer.
-    pub external_mcp: Slot<ExternalMcp>,
+    pub external_mcp: Slot<ExternalMcp, ShellRequest>,
+    /// The hub's background and fleet settings; a write's request names the
+    /// changed path.
+    pub hub_settings: Slot<HubSettings, ShellRequest>,
+    /// An explanation of an error on screen; its request names the error.
+    pub diagnose: Slot<Result<Diagnosis, String>, ShellRequest>,
+    /// Whether a newer release is out.
+    pub updates: Slot<UpdateCheck, ShellRequest>,
+    /// The downloaded, verified installer.
+    pub update_download: Slot<Downloaded, ShellRequest>,
 }
 
 /// The hub's child-agent access setting (`childFullAccess`,
@@ -52,6 +64,10 @@ crate::typed_slots!(ShellState {
     "child-access" => child_access,
     "job-access" => job_access,
     "external-mcp" => external_mcp,
+    "hub-settings" => hub_settings,
+    "diagnose" => diagnose,
+    "updates" => updates,
+    "update-download" => update_download,
 });
 
 impl ShellState {
@@ -61,7 +77,7 @@ impl ShellState {
         self.methods.as_ref().is_none_or(|methods| {
             methods
                 .iter()
-                .any(|m| crate::controller::method_matches(m, method))
+                .any(|m| crate::wire::bus::method_matches(m, method))
         })
     }
 }

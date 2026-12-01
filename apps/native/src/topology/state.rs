@@ -1,6 +1,6 @@
 //! The Topology slice of the published view: Hosts, the work queue's
 //! placement and remote access.
-use crate::features::Slot;
+use crate::requests::{Slot, TopologyRequest};
 use crate::topology::hosts::{Item, Live, Snapshot, Targets};
 use crate::topology::remote::Remote;
 
@@ -10,17 +10,17 @@ pub struct TopologyState {
     /// snapshot, local and forwarded from peers; see [`Live`].
     pub hosts_live: Live,
     /// The Hosts snapshot (`Request::Hosts`).
-    pub hosts: Slot<Snapshot>,
+    pub hosts: Slot<Snapshot, TopologyRequest>,
     /// A Hosts write (cancel, limits), answered with a fresh snapshot.
-    pub host_action: Slot<Snapshot>,
+    pub host_action: Slot<Snapshot, TopologyRequest>,
     /// `queue.targets` for the launch picker; its request names the folder.
-    pub targets: Slot<Targets>,
+    pub targets: Slot<Targets, TopologyRequest>,
     /// A launch sent through the queue, and where it was placed.
-    pub submit: Slot<Submitted>,
+    pub submit: Slot<Submitted, TopologyRequest>,
     /// Remote access (`Request::Remote`).
-    pub remote: Slot<Remote>,
+    pub remote: Slot<Remote, TopologyRequest>,
     /// A remote-access change, answered with the new state.
-    pub remote_action: Slot<Remote>,
+    pub remote_action: Slot<Remote, TopologyRequest>,
 }
 
 crate::typed_slots!(TopologyState {
@@ -45,7 +45,7 @@ impl TopologyState {
 }
 
 /// The answer of whichever settled slot started last.
-fn newest<T, const N: usize>(slots: [&Slot<T>; N]) -> Option<&T> {
+fn newest<T, const N: usize>(slots: [&Slot<T, TopologyRequest>; N]) -> Option<&T> {
     slots
         .into_iter()
         .filter_map(|slot| Some((slot.number, slot.ready()?)))

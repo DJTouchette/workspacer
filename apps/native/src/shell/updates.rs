@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha2::Digest;
 use std::{cmp::Ordering, path::PathBuf};
 
+pub const RELEASES_URL: &str = "https://github.com/DJTouchette/workspacer/releases";
 const REPO_API: &str = "https://api.github.com/repos/DJTouchette/workspacer/releases";
 const RELEASE_DOWNLOADS: &str = "https://github.com/DJTouchette/workspacer/releases/download/";
 /// Current installer name first; the pre-0.170 preview name stays accepted so
@@ -741,6 +742,71 @@ pub fn take_outcome(state_dir: &std::path::Path) -> Option<Value> {
     }
     let _ = std::fs::rename(&path, state_dir.join(SEEN_FILE));
     Some(value)
+}
+
+/// A release check (`check`) as Settings → About reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateCheck {
+    /// `None` on a development build: versions cannot be compared.
+    pub update_available: Option<bool>,
+    /// This app can download and run the installer itself.
+    pub installable: bool,
+    pub latest: Option<String>,
+    pub release_url: Option<String>,
+    /// This platform's package, where the app cannot install it itself.
+    pub download_url: Option<String>,
+    /// The installer asset a `DownloadUpdate` fetches, as the check found it.
+    pub asset: Value,
+}
+
+/// A downloaded, verified installer (`ShellRequest::DownloadUpdate`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Downloaded {
+    pub installer: Option<String>,
+    pub version: Option<String>,
+}
+
+/// The About card line for the last update's recorded outcome.
+pub fn outcome_notice(outcome: &Value) -> String {
+    let version = outcome["expected"].as_str().unwrap_or("the new version");
+    match outcome["state"].as_str() {
+        Some("succeeded") => format!("Updated to {version}."),
+        _ => {
+            let detail = outcome["detail"]
+                .as_str()
+                .filter(|d| !d.is_empty())
+                .unwrap_or("The update did not finish.");
+            match outcome["log"].as_str() {
+                Some(log) => format!("Update to {version} failed: {detail} Log: {log}"),
+                None => format!("Update to {version} failed: {detail}"),
+            }
+        }
+    }
+}
+
+/// The installer records the release independently of Cargo's crate version.
+pub fn installed_version() -> String {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|p| p.join("build-stamp.json")))
+                // In a macOS app bundle, codesign treats everything in
+                // Contents/MacOS as code, so the stamp sits in Resources.
+                .map(|p| {
+                    let bundled = p.parent().map(|d| d.join("../Resources/build-stamp.json"));
+                    match bundled {
+                        Some(b) if cfg!(target_os = "macos") && !p.exists() && b.exists() => b,
+                        _ => p,
+                    }
+                })
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v["version"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{} (development build)", env!("CARGO_PKG_VERSION")))
+        })
+        .clone()
 }
 
 #[cfg(test)]

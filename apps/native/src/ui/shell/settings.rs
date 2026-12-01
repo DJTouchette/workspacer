@@ -5,7 +5,7 @@ use super::*;
 use chrome::ControlTextStyle;
 use gpui::AnyElement;
 use gpui_component::{Disableable, switch::Switch};
-use wks_native::features::Request;
+use wks_native::requests::ShellRequest;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) enum AgentsTab {
@@ -998,7 +998,7 @@ impl Workspace {
                     .tooltip("Child sessions start with full access")
                     .on_click(cx.listener(|this, checked, _, cx| {
                         this.request(
-                            Request::ChildAccess {
+                            ShellRequest::ChildAccess {
                                 set: Some(*checked),
                             },
                             cx,
@@ -1050,7 +1050,7 @@ impl Workspace {
                     .tooltip("Jobs start sessions with full access")
                     .on_click(cx.listener(|this, checked, _, cx| {
                         this.request(
-                            Request::JobAccess {
+                            ShellRequest::JobAccess {
                                 set: Some(*checked),
                             },
                             cx,
@@ -1102,7 +1102,7 @@ impl Workspace {
                     .tooltip("Skip external MCP servers in new sessions")
                     .on_click(cx.listener(|this, checked, _, cx| {
                         this.request(
-                            Request::ExternalMcp {
+                            ShellRequest::ExternalMcp {
                                 set: Some(*checked),
                             },
                             cx,

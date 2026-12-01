@@ -25,7 +25,7 @@ fn sidebar_archive_hides_session_and_ends_its_agent_without_selecting_it(cx: &mu
     // no select, no act on the selected session.
     let sent = archive_effects(&mut commands);
     assert!(
-        matches!(&sent[..], [Command::Request(wks_native::features::Request::EndSession { session })] if session == "b"),
+        matches!(&sent[..], [Command::Request(ContextRequest::Sessions(wks_native::requests::SessionsRequest::EndSession { session }))] if session == "b"),
         "unexpected effects: {}",
         sent.len()
     );
@@ -84,7 +84,9 @@ fn archive_doc(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets:
 
 #[gpui::test]
 fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestAppContext) {
-    use wks_native::{controller::ArchiveReceipt, features::Request};
+    use wks_native::{
+        controller::ArchiveReceipt, requests::ContextRequest, requests::SessionsRequest,
+    };
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let path =
         std::env::temp_dir().join(format!("native-shared-archive-{}.json", std::process::id()));
@@ -118,8 +120,8 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
     let sent = archive_effects(&mut commands);
     assert!(
         matches!(&sent[..], [
-            Command::Request(Request::EndSession { session: ended }),
-            Command::Request(Request::SetArchive { session, archived: true }),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { session: ended })),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: true })),
         ] if ended == "b" && session == "b"),
         "unexpected effects: {}",
         sent.len()
@@ -151,7 +153,10 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
     // Restoring never starts or stops anything; re-archiving ends it again.
     assert!(archive_effects(&mut commands).iter().all(|c| matches!(
         c,
-        Command::Request(Request::SetArchive { .. } | Request::EndSession { .. })
+        Command::Request(
+            ContextRequest::Sessions(SessionsRequest::SetArchive { .. })
+                | ContextRequest::Sessions(SessionsRequest::EndSession { .. })
+        )
     )));
     // Later saves (teardown included) would write it back.
     visual.update(|_, cx| workspace.update(cx, |this, _| this.settings_path = None));
@@ -160,7 +165,8 @@ fn sidebar_archive_is_shared_through_the_hub_and_ends_the_agent(cx: &mut TestApp
 
 #[gpui::test]
 fn device_archives_move_to_the_hub_once_and_stay_hidden(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::SessionsRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let path = std::env::temp_dir().join(format!(
         "native-archive-migrate-{}.json",
@@ -183,7 +189,7 @@ fn device_archives_move_to_the_hub_once_and_stay_hidden(cx: &mut TestAppContext)
     });
     let sent = archive_effects(&mut commands);
     assert!(
-        matches!(&sent[..], [Command::Request(Request::SetArchive { session, archived: true })] if session == "a"),
+        matches!(&sent[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: true }))] if session == "a"),
         "unexpected effects: {}",
         sent.len()
     );
@@ -227,7 +233,7 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     });
     let first = archive_effects(&mut commands);
     assert!(
-        matches!(&first[..], [Command::Request(Request::SetArchive { session, archived: true })] if session == "a")
+        matches!(&first[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: true }))] if session == "a")
     );
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -249,14 +255,17 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     // The archive click ended the live agent (a restore never revives it);
     // the hub sees only the latest choice.
     let second = archive_effects(&mut commands);
-    let (ends, writes): (Vec<_>, Vec<_>) = second
-        .iter()
-        .partition(|c| matches!(c, Command::Request(Request::EndSession { .. })));
+    let (ends, writes): (Vec<_>, Vec<_>) = second.iter().partition(|c| {
+        matches!(
+            c,
+            Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { .. }))
+        )
+    });
     assert!(
-        matches!(&ends[..], [Command::Request(Request::EndSession { session })] if session == "a")
+        matches!(&ends[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { session }))] if session == "a")
     );
     assert!(
-        matches!(&writes[..], [Command::Request(Request::SetArchive { session, archived: false })] if session == "a")
+        matches!(&writes[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: false }))] if session == "a")
     );
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -291,8 +300,11 @@ fn archive_restore_during_migration_serializes_writes_and_preserves_the_latest_c
     assert!(matches!(
         &sent[..],
         [
-            Command::Request(Request::EndSession { .. }),
-            Command::Request(Request::SetArchive { archived: true, .. })
+            Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { .. })),
+            Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive {
+                archived: true,
+                ..
+            }))
         ]
     ));
     visual.update(|_, cx| {
@@ -312,16 +324,13 @@ fn archive_first_read_hides_rows_until_visibility_is_known(cx: &mut TestAppConte
         workspace.update(cx, |this, cx| {
             this.demo = false;
             let mut next = state("a");
-            next.requests.insert(
-                "archive",
-                wks_native::features::RequestState {
-                    number: 1,
-                    request: Request::Archive,
-                    loading: true,
-                    value: Arc::new(serde_json::Value::Null),
-                    error: None,
-                },
-            );
+            next.put_request(wks_native::requests::RequestState {
+                number: 1,
+                request: SessionsRequest::Archive.into(),
+                loading: true,
+                value: Arc::new(serde_json::Value::Null),
+                error: None,
+            });
             this.update_view(Arc::new(next.clone()), window, cx);
             assert!(this.visible_sessions(cx).is_empty());
             next.sessions.set_archive(archive_doc(1, &["a"]));
@@ -349,7 +358,8 @@ fn archived_sessions_are_filtered_per_connection(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppContext) {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::SessionsRequest;
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -365,7 +375,7 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
     visual.update(|_, cx| workspace.update(cx, |this, cx| this.toggle_archive("b", cx)));
     let sent = archive_effects(&mut commands);
     assert!(
-        matches!(&sent[..], [Command::Request(Request::SetArchive { session, archived: true })] if session == "b"),
+        matches!(&sent[..], [Command::Request(ContextRequest::Sessions(SessionsRequest::SetArchive { session, archived: true }))] if session == "b"),
         "a stopped session is only hidden: {}",
         sent.len()
     );
@@ -386,9 +396,10 @@ fn archiving_a_stopped_session_or_restoring_one_never_signals(cx: &mut TestAppCo
         })
     });
     assert!(
-        archive_effects(&mut commands)
-            .iter()
-            .all(|c| !matches!(c, Command::Request(Request::EndSession { .. }))),
+        archive_effects(&mut commands).iter().all(|c| !matches!(
+            c,
+            Command::Request(ContextRequest::Sessions(SessionsRequest::EndSession { .. }))
+        )),
         "restoring never signals"
     );
 }

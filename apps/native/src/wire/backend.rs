@@ -404,7 +404,7 @@ impl Backend {
     pub async fn usage_refresh(&self) -> Result<Value> {
         match self
             .hub
-            .call_with_timeout("usage.refresh", json!({}), Duration::from_secs(35))
+            .call_with_timeout(methods::USAGE_REFRESH, json!({}), Duration::from_secs(35))
             .await
         {
             Ok(report) if report["providers"].is_array() => Ok(report),

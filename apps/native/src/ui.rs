@@ -1238,10 +1238,12 @@ impl Workspace {
                 // records it as recently used. Best effort; never blocks.
                 if own_launch && !self.demo && wks_native::launch::absolute_directory(&launched) {
                     let _ = self.controller.command(Command::Request(
-                        wks_native::features::Request::TouchProject {
-                            path: launched,
-                            at: timing::now_ms(),
-                        },
+                        wks_native::requests::ContextRequest::Workspace(
+                            wks_native::requests::WorkspaceRequest::TouchProject {
+                                path: launched,
+                                at: timing::now_ms(),
+                            },
+                        ),
                     ));
                 }
                 self.new_session = false;
@@ -1575,9 +1577,11 @@ impl Workspace {
         }
         self.seen_sent = Some((id.to_string(), at));
         self.command(
-            Command::Request(wks_native::features::Request::MarkSeen {
-                session: id.to_string(),
-            }),
+            Command::Request(wks_native::requests::ContextRequest::Sessions(
+                wks_native::requests::SessionsRequest::MarkSeen {
+                    session: id.to_string(),
+                },
+            )),
             cx,
         );
     }

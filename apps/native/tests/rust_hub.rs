@@ -1,6 +1,7 @@
 #![cfg(feature = "rust-hub")]
 use serde_json::json;
 use std::time::Duration;
+use wks_native::workspace::files::SaveOutcome;
 use wks_native::{wire::backend::Backend, wire::bus::Event};
 
 #[tokio::test]
@@ -197,7 +198,7 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     use wks_native::{
         controller::{Command, View},
         embedded::{EmbeddedBackend, Mode, RustOptions},
-        features::Request,
+        requests::WorkspaceRequest,
         sessions::terminal::{self, Status},
     };
     let root = std::env::temp_dir().join(format!(
@@ -261,39 +262,44 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     // Explorer listings: ignored entries only on request; `.git` never.
     let list = |include_ignored| {
         controller
-            .command(Command::Request(Request::ListDir {
-                path: project_str.clone(),
-                include_ignored,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::ListDir {
+                    path: project_str.clone(),
+                    include_ignored,
+                }),
+            ))
             .unwrap()
     };
     let names = |view: &View| -> Vec<String> {
-        view.requests["file-tree"].value["entries"]
-            .as_array()
+        view.workspace
+            .file_tree
+            .ready()
             .unwrap()
+            .entries
             .iter()
-            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .map(|e| e.name.clone())
             .collect()
     };
     list(false);
     let view = wait(&mut views, "listing", |v| {
-        v.requests.get("file-tree").is_some_and(|s| !s.loading)
+        v.workspace.file_tree.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(view.requests["file-tree"].error, None);
+    assert_eq!(view.workspace.file_tree.error, None);
     // Folders first, then files; `target` is git-ignored and `.git` omitted.
     assert_eq!(names(&view), ["src", ".gitignore"]);
-    let first = view.requests["file-tree"].number;
+    let first = view.workspace.file_tree.number;
     list(true);
     let view = wait(&mut views, "listing with ignored", |v| {
-        v.requests
-            .get("file-tree")
+        v.workspace
+            .file_tree
+            .status()
             .is_some_and(|s| !s.loading && s.number > first)
     })
     .await;
     let all = names(&view);
     assert!(all.contains(&"target".to_owned()) && !all.contains(&".git".to_owned()));
-    assert_eq!(view.requests["file-tree"].value["includeIgnored"], true);
+    assert!(view.workspace.file_tree.ready().unwrap().include_ignored);
 
     // Saves compare against what the editor loaded, then verify the write.
     let file = project_path
@@ -302,31 +308,34 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
         .into_owned();
     let save = |contents: &str, base: &str, force: bool| {
         controller
-            .command(Command::Request(Request::SaveFile {
-                session: String::new(),
-                path: file.clone(),
-                contents: contents.into(),
-                base: base.into(),
-                force,
-            }))
+            .command(Command::Request(
+                wks_native::requests::ContextRequest::Workspace(WorkspaceRequest::SaveFile {
+                    session: String::new(),
+                    path: file.clone(),
+                    contents: contents.into(),
+                    base: base.into(),
+                    force,
+                }),
+            ))
             .unwrap()
     };
     let mut last = 0;
     let mut saved = async |views: &mut tokio::sync::watch::Receiver<Arc<View>>| {
         let view = wait(views, "save", |v| {
-            v.requests
-                .get("file-save")
+            v.workspace
+                .file_save
+                .status()
                 .is_some_and(|s| !s.loading && s.number > last)
         })
         .await;
-        last = view.requests["file-save"].number;
-        let state = view.requests["file-save"].clone();
+        let state = view.workspace.file_save.clone();
+        last = state.number;
         assert_eq!(state.error, None);
-        (*state.value).clone()
+        state.ready().unwrap().clone()
     };
     save("fn two() {}\n", "fn one() {}\n", false);
     let result = saved(&mut views).await;
-    assert_eq!(result["saved"], true);
+    assert!(matches!(result, SaveOutcome::Saved(_)));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn two() {}\n"
@@ -335,14 +344,13 @@ async fn editor_explorer_and_agent_terminal_round_trip_through_the_owned_hub() {
     std::fs::write(project.join("src/lib.rs"), "fn theirs() {}\n").unwrap();
     save("fn mine() {}\n", "fn two() {}\n", false);
     let result = saved(&mut views).await;
-    assert_eq!(result["conflict"], "changed");
-    assert_eq!(result["current"], "fn theirs() {}\n");
+    assert_eq!(result, SaveOutcome::Changed("fn theirs() {}\n".into()));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn theirs() {}\n"
     );
     save("fn mine() {}\n", "fn two() {}\n", true);
-    assert_eq!(saved(&mut views).await["saved"], true);
+    assert!(matches!(saved(&mut views).await, SaveOutcome::Saved(_)));
     assert_eq!(
         std::fs::read_to_string(project.join("src/lib.rs")).unwrap(),
         "fn mine() {}\n"

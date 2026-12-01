@@ -739,7 +739,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     let bounds = visual.debug_bounds("child-agent-native-one").unwrap();
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
     assert!(
-        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::features::Request::SubagentHistory{session,agent}) if session=="a" && agent=="native-one")
+        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::requests::ContextRequest::Conversation(wks_native::requests::ConversationRequest::SubagentHistory{session,agent})) if session=="a" && agent=="native-one")
     );
     assert!(commands.try_recv().is_err());
     visual.update(|window,cx|workspace.update(cx,|this,cx|{
@@ -748,8 +748,8 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
             {"id":"native-one","status":"complete","completedAt":5000,"tokens":2000},
             {"id":"native-two"}
         ]}));
-        view.requests.insert("subagent-history",wks_native::features::RequestState{
-            request:wks_native::features::Request::SubagentHistory{session:"a".into(),agent:"native-one".into()},number:1,loading:false,error:None,
+        view.put_request(wks_native::requests::RequestState{
+            request:wks_native::requests::ConversationRequest::SubagentHistory{session:"a".into(),agent:"native-one".into()}.into(),number:1,loading:false,error:None,
             value:Arc::new(serde_json::json!({"rows":[{"key":1,"role":"Assistant","text":"The parser handles these aliases.\n```wks-result\n{\"ok\":true,\"caveats\":[]}\n```"}]}))
         });
         this.update_view(Arc::new(view),window,cx);
@@ -786,6 +786,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
             Arc::make_mut(&mut other.sessions.roster)[1]
                 .merge(&serde_json::json!({"subagents":[{"id":"native-one","status":"running"}]}));
             other.requests = this.view.requests.clone();
+            other.conversation.subagent_history = this.view.conversation.subagent_history.clone();
             this.update_view(Arc::new(other), window, cx);
         })
     });
@@ -797,7 +798,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     assert!(visual.debug_bounds("child-only-list").is_some());
     workspace.read_with(&visual, |this,_| {
         assert_eq!(this.view.selected_id(),Some("b"));
-        assert!(matches!(&this.view.requests["subagent-history"].request,wks_native::features::Request::SubagentHistory{session,..} if session!="b"));
+        assert!(matches!(&this.view.conversation.subagent_history.request,Some(wks_native::requests::ConversationRequest::SubagentHistory{session,..}) if session!="b"));
         assert!(this.child_ui.agents.by_tool.is_empty());
     });
 }

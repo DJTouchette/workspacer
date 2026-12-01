@@ -1,9 +1,9 @@
 //! Fleet replies read into the Fleet slice's slots.
 use serde_json::Value;
 
-use crate::features::Reply;
 use crate::fleet::jobs;
 use crate::fleet::state::{JobList, RunList};
+use crate::requests::Reply;
 
 /// `jobs.list` (or a job write's refreshed list); no answer without a
 /// `jobs` array.

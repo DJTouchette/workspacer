@@ -390,6 +390,79 @@ pub fn since(at: i64, now: i64) -> String {
     }
 }
 
+/// A job's trigger in plain words: "Every 4 hours", "Weekdays at 7:00 AM".
+/// `None` for a kind this client does not know, which then reads as the
+/// hub's own summary.
+pub fn schedule_label(trigger: &Value, twelve_hour: bool) -> Option<String> {
+    let time = |at: &str| -> String {
+        match chrono::NaiveTime::parse_from_str(at, "%H:%M") {
+            Ok(t) if twelve_hour => t.format("%-I:%M %p").to_string(),
+            Ok(t) => t.format("%H:%M").to_string(),
+            Err(_) => at.to_owned(),
+        }
+    };
+    Some(match trigger["kind"].as_str()? {
+        "interval" => match trigger["everyMinutes"].as_i64()? {
+            1 => "Every minute".into(),
+            60 => "Every hour".into(),
+            1440 => "Every day".into(),
+            m if m > 0 && m % 1440 == 0 => format!("Every {} days", m / 1440),
+            m if m > 0 && m % 60 == 0 => format!("Every {} hours", m / 60),
+            m => format!("Every {m} minutes"),
+        },
+        "daily" => {
+            let at = time(trigger["at"].as_str()?);
+            let mut days: Vec<u64> = trigger["days"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.as_u64().filter(|d| *d < 7))
+                .collect();
+            days.sort_unstable();
+            days.dedup();
+            const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            const PLURAL: [&str; 7] = [
+                "Sundays",
+                "Mondays",
+                "Tuesdays",
+                "Wednesdays",
+                "Thursdays",
+                "Fridays",
+                "Saturdays",
+            ];
+            match days.as_slice() {
+                [] | [0, 1, 2, 3, 4, 5, 6] => format!("Every day at {at}"),
+                [1, 2, 3, 4, 5] => format!("Weekdays at {at}"),
+                [0, 6] => format!("Weekends at {at}"),
+                [day] => format!("{} at {at}", PLURAL[*day as usize]),
+                days => format!(
+                    "{} at {at}",
+                    days.iter()
+                        .map(|d| NAMES[*d as usize])
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            }
+        }
+        "once" => {
+            let at = trigger["once"].as_str()?;
+            match chrono::DateTime::parse_from_rfc3339(at) {
+                Ok(t) => t
+                    .with_timezone(&chrono::Local)
+                    .format(if twelve_hour {
+                        "Once, %a %b %-d at %-I:%M %p"
+                    } else {
+                        "Once, %a %b %-d at %H:%M"
+                    })
+                    .to_string(),
+                Err(_) => format!("Once, {at}"),
+            }
+        }
+        "manual" => "Only when run by hand".into(),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

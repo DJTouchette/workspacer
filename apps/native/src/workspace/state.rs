@@ -2,29 +2,66 @@
 //! recency updates.
 use std::{collections::VecDeque, sync::Arc};
 
-use crate::features::Slot;
+use crate::requests::{Done, Slot, WorkspaceRequest};
+use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
+use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
-use crate::workspace::pull_requests::Threads;
+use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
+use crate::workspace::pull_requests::{BranchLookup, Detected, ProviderClis, Threads};
 
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceState {
     /// Latest successful snapshot survives replacement/loading of request slots.
     registry: Option<Arc<Registry>>,
     /// `projectGroups.list`.
-    pub groups: Slot<Groups>,
+    pub groups: Slot<Groups, WorkspaceRequest>,
     /// A project save, answered with the refreshed list.
-    pub group_save: Slot<Groups>,
+    pub group_save: Slot<Groups, WorkspaceRequest>,
     /// A project removal, answered with the refreshed list.
-    pub group_remove: Slot<Groups>,
+    pub group_remove: Slot<Groups, WorkspaceRequest>,
     /// Project links and the matrix the Hosts page draws; kept on screen
     /// while a re-read runs.
-    pub links: Slot<project_links::Snapshot>,
+    pub links: Slot<project_links::Snapshot, WorkspaceRequest>,
     /// A pull request's review threads; its request names the URL.
-    pub pr_threads: Slot<Threads>,
+    pub pr_threads: Slot<Threads, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
-    pub pr_action: Slot<Threads>,
+    pub pr_action: Slot<Threads, WorkspaceRequest>,
+    /// `git.status` for Review; its request names the folder.
+    pub changes: Slot<GitStatus, WorkspaceRequest>,
+    /// A working-tree file's diff or one commit's patch; its request says
+    /// which.
+    pub diff: Slot<DiffText, WorkspaceRequest>,
+    /// Recent commits for Review.
+    pub git_log: Slot<GitLog, WorkspaceRequest>,
+    /// A stage, unstage, commit, push, pull or discard.
+    pub git_action: Slot<Done, WorkspaceRequest>,
+    /// A finished turn's exact line counts.
+    pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
+    /// An HTML card's before/after text.
+    pub card_diff: Slot<CardDiff, WorkspaceRequest>,
+    /// Whether a folder exists on the hub and what git says; its request
+    /// names the folder, and a re-check of it keeps the answer up.
+    pub inspect: Slot<Inspection, WorkspaceRequest>,
+    /// One level of the hub's filesystem, for choosing a remote folder.
+    pub browse: Slot<Listing, WorkspaceRequest>,
+    /// Downloaded project icons; its request names the files.
+    pub icons: Slot<Icons, WorkspaceRequest>,
+    /// One directory of a file explorer; its request names it.
+    pub file_tree: Slot<DirListing, WorkspaceRequest>,
+    /// The open pull request for a folder's branch.
+    pub pr_branch: Slot<BranchLookup, WorkspaceRequest>,
+    /// The pull request provider a folder resolves to.
+    pub pr_detect: Slot<Detected, WorkspaceRequest>,
+    /// Whether `gh` and `az` are installed and signed in on the hub.
+    pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
+    /// A chat-linked file for the viewer; its request names it.
+    pub file_preview: Slot<FilePreview, WorkspaceRequest>,
+    /// An editor save; its request names the file.
+    pub file_save: Slot<SaveOutcome, WorkspaceRequest>,
+    /// A previewed document's pictures.
+    pub document_images: Slot<Pictures, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -36,6 +73,22 @@ crate::typed_slots!(WorkspaceState {
     "project-links" => links,
     "pr-threads" => pr_threads,
     "pr-action" => pr_action,
+    "changes" => changes,
+    "diff" => diff,
+    "git-log" => git_log,
+    "git-action" => git_action,
+    "turn-changes" => turn_changes,
+    "card-diff" => card_diff,
+    "project-inspect" => inspect,
+    "project-browse" => browse,
+    "project-icons" => icons,
+    "file-tree" => file_tree,
+    "pr-branch" => pr_branch,
+    "pr-detect" => pr_detect,
+    "pr-providers" => pr_providers,
+    "file-preview" => file_preview,
+    "file-save" => file_save,
+    "document-images" => document_images,
 });
 
 impl WorkspaceState {

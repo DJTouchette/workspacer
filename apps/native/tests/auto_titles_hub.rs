@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use wks_native::{
     controller::{Command, Controller, NewSession, View},
     embedded::{EmbeddedBackend, Mode, RustOptions},
-    features::Request,
+    requests::SessionsRequest,
 };
 
 async fn until(
@@ -143,21 +143,15 @@ async fn unnamed_native_launch_is_titled_by_the_hub_with_the_configured_model() 
     // History (the hub's sessions.history page, or sessions.recent on an
     // older hub) names it the same way.
     controller
-        .command(Command::Request(Request::Recent))
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Sessions(SessionsRequest::Recent),
+        ))
         .unwrap();
     until(&controller, "history row", |v| {
-        v.requests.get("recent").is_some_and(|s| {
-            !s.loading
-                && s.value
-                    .get("sessions")
-                    .unwrap_or(&s.value)
-                    .as_array()
-                    .is_some_and(|rows| {
-                        rows.iter().any(|row| {
-                            row["sessionId"] == id.as_str()
-                                && row["name"] == "Fix the login redirect loop"
-                        })
-                    })
+        v.sessions.recent.ready().is_some_and(|list| {
+            list.rows.iter().any(|row| {
+                row.session.id == *id.as_str() && row.session.label == "Fix the login redirect loop"
+            })
         })
     })
     .await;

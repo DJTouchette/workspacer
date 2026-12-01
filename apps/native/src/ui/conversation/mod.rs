@@ -9,6 +9,7 @@ pub(super) mod transcript;
 pub(super) mod work;
 use super::*;
 use crate::ui::sessions::attachments;
+use wks_native::sessions::session_controls::ApprovalCard;
 
 /// How far each sloped side of the status tab runs in from its base.
 const NOTCH_SLANT: f32 = 14.;
@@ -464,7 +465,12 @@ impl Workspace {
                 d.child(self.render_pending(window, cx))
             })
             .when_some(selected.and_then(|s| s.approval.as_ref()), |d, approval| {
-                d.child(self.render_approval_card(approval, layout, window, cx))
+                d.child(self.render_approval_card(
+                    &wks_native::sessions::session_controls::approval_card(approval),
+                    layout,
+                    window,
+                    cx,
+                ))
             })
             .children(selected.and_then(|session| self.render_limit_card(session, compact, cx)))
             .when_some(selected.filter(|s| s.questions.is_some()), |d, session| {
@@ -582,51 +588,25 @@ impl Workspace {
 
     fn render_approval_card(
         &self,
-        approval: &serde_json::Value,
+        approval: &ApprovalCard,
         layout: ChatLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        use serde_json::Value;
         let p = self.palette();
         let (compact, enabled) = (layout.compact, layout.enabled);
-        if let Some(plan) = approval
-            .get("toolName")
-            .and_then(Value::as_str)
-            .filter(|tool| *tool == "ExitPlanMode")
-            .and(approval.pointer("/toolInput/plan"))
-            .and_then(Value::as_str)
-            .filter(|plan| !plan.trim().is_empty())
-        {
+        if let Some(plan) = &approval.plan {
             return self.render_plan_card(plan, layout, window, cx);
         }
         let mono = gpui_component::Theme::global(cx).mono_font_family.clone();
-        let label = approval
-            .get("toolName")
-            .or_else(|| approval.get("tool"))
-            .and_then(Value::as_str)
-            .unwrap_or("Tool");
-        let summary = approval
-            .pointer("/toolInput/command")
-            .or_else(|| approval.pointer("/toolInput/file_path"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_owned();
-        let details = serde_json::to_string_pretty(
-            approval
-                .get("toolInput")
-                .or_else(|| approval.get("raw"))
-                .unwrap_or(approval),
-        )
-        .unwrap_or_default();
+        let label = approval.label.as_str();
+        let summary = approval.summary.clone();
+        let details = approval.details.clone();
         let open = self.extras.approval_details;
         // The card the user is deciding on, sent with the decision so it can
         // never land on a newer one.
         let card = self.selected_session().and_then(Session::card);
-        let always = wks_native::sessions::session_controls::always_options(approval);
+        let always = approval.always.clone();
         div()
             .debug_selector(|| "approval-card".into())
             .occlude()

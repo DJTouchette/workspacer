@@ -621,6 +621,15 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// The first line a file-reading tool read: a Read tool's `offset`
+/// (Claude) or `StartLine` (Antigravity), from its input.
+pub fn tool_line(input: &serde_json::Value) -> Option<u32> {
+    input["offset"]
+        .as_u64()
+        .or_else(|| input["StartLine"].as_u64())
+        .and_then(|l| u32::try_from(l).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

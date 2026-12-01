@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
+use wks_native::requests::ContextRequest;
 use wks_native::{
     controller::{Action, Command, Controller, View},
     dev::fixture_hub::event,
@@ -836,7 +837,9 @@ async fn decisions_carry_their_card_and_a_stale_card_is_reread_not_retried() {
 
 #[tokio::test]
 async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_never_recalled() {
-    use wks_native::features::Request;
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
@@ -845,11 +848,11 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
     conversation.result(snapshot(1, "Start")).await;
     view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     let rewind = |message: &str, preview: bool| {
-        Command::Request(Request::RewindFiles {
+        Command::Request(ContextRequest::Sessions(SessionsRequest::RewindFiles {
             session: "a".into(),
             message: message.into(),
             preview,
-        })
+        }))
     };
     controller.command(rewind("u-1", true)).unwrap();
     let first = hub.frame("call", Some("claude.rewindFiles")).await;
@@ -863,9 +866,9 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
         .result(json!({"ok":true,"result":{"canRewind":true,"filesChanged":["/w/a"]}}))
         .await;
     view(&controller, |v| {
-        v.requests.get("rewind-files").is_some_and(|s| {
+        v.sessions.rewind.status().is_some_and(|s| {
             !s.loading
-                && matches!(&s.request, Request::RewindFiles { message, .. } if message == "u-2")
+                && matches!(s.request, SessionsRequest::RewindFiles { message, .. } if message == "u-2")
         })
     })
     .await;
@@ -874,18 +877,15 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
     let real = hub.frame("call", Some("claude.rewindFiles")).await;
     assert_eq!(real.value["params"]["preview"], false);
     controller.command(rewind("u-1", true)).unwrap();
-    let v = view(&controller, |v| {
-        v.requests.get("rewind-files").is_some_and(|s| s.loading)
-    })
-    .await;
+    let v = view(&controller, |v| v.sessions.rewind.is_loading()).await;
     assert!(matches!(
-        &v.requests["rewind-files"].request,
-        Request::RewindFiles { preview: false, .. }
+        &v.sessions.rewind.request,
+        Some(SessionsRequest::RewindFiles { preview: false, .. })
     ));
     real.result(json!({"ok":true,"result":{"canRewind":true}}))
         .await;
     view(&controller, |v| {
-        v.requests.get("rewind-files").is_some_and(|s| !s.loading)
+        v.sessions.rewind.status().is_some_and(|s| !s.loading)
     })
     .await;
 }
@@ -1547,7 +1547,8 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
 
 #[tokio::test]
 async fn secondary_reads_are_superseded_and_never_cross_sessions() {
-    use wks_native::features::Request;
+    use wks_native::requests::ContextRequest;
+    use wks_native::requests::WorkspaceRequest;
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -1563,40 +1564,47 @@ async fn secondary_reads_are_superseded_and_never_cross_sessions() {
     })
     .await;
     controller
-        .command(Command::Request(Request::Diff {
-            cwd: "/test".into(),
-            path: "old.rs".into(),
-            staged: false,
-            untracked: false,
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::Diff {
+                cwd: "/test".into(),
+                path: "old.rs".into(),
+                staged: false,
+                untracked: false,
+            },
+        )))
         .unwrap();
     let old = hub.frame("call", Some("git.diff")).await;
     controller
-        .command(Command::Request(Request::Diff {
-            cwd: "/test".into(),
-            path: "new.rs".into(),
-            staged: true,
-            untracked: false,
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::Diff {
+                cwd: "/test".into(),
+                path: "new.rs".into(),
+                staged: true,
+                untracked: false,
+            },
+        )))
         .unwrap();
     let new = hub.frame("call", Some("git.diff")).await;
     assert_eq!(new.value["params"]["staged"], true);
     new.result(json!({"diff":"+new"})).await;
     old.result(json!({"diff":"+old"})).await;
     view(&controller, |v| {
-        v.requests
-            .get("diff")
-            .is_some_and(|s| s.value["diff"] == "+new")
+        v.workspace
+            .diff
+            .ready()
+            .is_some_and(|diff| diff.0 == "+new")
     })
     .await;
     controller.command(Command::Select("b".into())).unwrap();
     let selected = view(&controller, |v| v.selected_id() == Some("b")).await;
-    assert!(!selected.requests.contains_key("diff"));
+    assert!(selected.workspace.diff.request.is_none());
 }
 
 #[tokio::test]
 async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
-    use wks_native::features::Request;
+    use wks_native::requests::ConversationRequest;
+
+    use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots")).await
@@ -1611,10 +1619,12 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
     })
     .await;
     let request = |agent: &str| {
-        Command::Request(Request::SubagentHistory {
-            session: "a".into(),
-            agent: agent.into(),
-        })
+        Command::Request(ContextRequest::Conversation(
+            ConversationRequest::SubagentHistory {
+                session: "a".into(),
+                agent: agent.into(),
+            },
+        ))
     };
     controller.command(request("old-child")).unwrap();
     let old = hub
@@ -1640,19 +1650,19 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .await;
     old.result(snapshot(1, "stale child")).await;
     let loaded = view(&controller, |v| {
-        v.requests
-            .get("subagent-history")
-            .is_some_and(|state| !state.loading && state.value["agent_id"] == "native-child")
+        v.conversation.subagent_history.status().is_some_and(|state| {
+            !state.loading
+                && state.error.is_none()
+                && matches!(state.request, ConversationRequest::SubagentHistory { agent, .. } if agent == "native-child")
+        })
     })
     .await;
     assert_eq!(loaded.selected_id(), Some("a"));
     assert_eq!(loaded.conversation.transcript.rows[0].text, "parent");
-    let rows = loaded.requests["subagent-history"].value["rows"]
-        .as_array()
-        .unwrap();
+    let rows = &loaded.conversation.subagent_history.ready().unwrap().rows;
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[1]["tool"]["output"], "/test");
-    assert_eq!(rows[2]["text"], "child done");
+    assert_eq!(rows[1].row.tool.as_ref().unwrap().output, "/test");
+    assert_eq!(rows[2].row.text, "child done");
 
     controller.command(request("unavailable")).unwrap();
     hub.frame("call", Some("sessions.subagentConversation"))
@@ -1660,9 +1670,8 @@ async fn provider_child_history_uses_parent_route_and_fences_old_child_reads() {
         .result(Value::Null)
         .await;
     view(&controller, |v| {
-        v.requests.get("subagent-history").is_some_and(|state| {
-            state.error.as_deref() == Some("Child transcript is not available yet")
-        })
+        v.conversation.subagent_history.error.as_deref()
+            == Some("Child transcript is not available yet")
     })
     .await;
     controller.command(request("pending-child")).unwrap();
@@ -1843,7 +1852,11 @@ async fn end_model_and_question_controls_use_structured_contracts() {
 
 #[tokio::test]
 async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
-    use wks_native::features::{AttachmentSource, Request};
+    use wks_native::sessions::attachments::AttachmentSource;
+
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -1859,13 +1872,15 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
     })
     .await;
     controller
-        .command(Command::Request(Request::Upload {
-            session: "a".into(),
-            source: AttachmentSource::Image {
-                name: "screen.png".into(),
-                bytes: Arc::new(vec![1, 2, 3]),
+        .command(Command::Request(ContextRequest::Sessions(
+            SessionsRequest::Upload {
+                session: "a".into(),
+                source: AttachmentSource::Image {
+                    name: "screen.png".into(),
+                    bytes: Arc::new(vec![1, 2, 3]),
+                },
             },
-        }))
+        )))
         .unwrap();
     let upload = hub.frame("call", Some("files.upload")).await;
     assert_eq!(upload.value["params"]["dataBase64"], "AQID");
@@ -1879,7 +1894,7 @@ async fn attachment_upload_is_bound_to_original_session_and_checks_limits() {
     })
     .await;
     assert!(
-        matches!(&result.sessions.upload.request, Some(Request::Upload { session, .. }) if session == "a")
+        matches!(&result.sessions.upload.request, Some(SessionsRequest::Upload { session, .. }) if session == "a")
     );
     assert_eq!(
         result.sessions.upload.ready().unwrap().path,
@@ -2140,10 +2155,12 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
         .await;
     view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
     controller
-        .command(Command::Request(wks_native::features::Request::CardDiff {
-            session: "a".into(),
-            path: "src/lib.rs".into(),
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            wks_native::requests::WorkspaceRequest::CardDiff {
+                session: "a".into(),
+                path: "src/lib.rs".into(),
+            },
+        )))
         .unwrap();
     let request = hub.frame("call", Some("desktop.htmlCardReadDiff")).await;
     assert_eq!(
@@ -2153,14 +2170,10 @@ async fn native_card_diffs_use_the_owner_validated_desktop_service() {
     request
         .result(json!({"ok":false,"error":"Path is outside the owning project"}))
         .await;
-    let v = view(&controller, |v| {
-        v.requests
-            .get("card-diff")
-            .is_some_and(|r| r.error.is_some())
-    })
-    .await;
+    let v = view(&controller, |v| v.workspace.card_diff.error.is_some()).await;
     assert!(
-        v.requests["card-diff"]
+        v.workspace
+            .card_diff
             .error
             .as_ref()
             .unwrap()
@@ -2391,10 +2404,15 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
     assert!(paused.shell.can_resume_power_pause);
     assert!(!paused.shell.notice.contains("Reconnecting"));
     controller
-        .command(Command::Request(wks_native::features::Request::Recent))
+        .command(Command::Request(ContextRequest::Sessions(
+            wks_native::requests::SessionsRequest::Recent,
+        )))
         .unwrap();
     view(&controller, |v| {
-        v.requests.get("recent").is_some_and(|s| s.error.is_some())
+        v.sessions
+            .recent
+            .status()
+            .is_some_and(|s| s.error.is_some())
     })
     .await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -2438,7 +2456,8 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     use base64::Engine;
     use wks_native::{
         conversation::links::{FileKind, Link, classify},
-        features::Request,
+        requests::ContextRequest,
+        requests::WorkspaceRequest,
     };
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
@@ -2456,16 +2475,19 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
             panic!("{raw} is a file link");
         };
         controller
-            .command(Command::Request(Request::FilePreview {
-                session: "a".into(),
-                target,
-            }))
+            .command(Command::Request(ContextRequest::Workspace(
+                WorkspaceRequest::FilePreview {
+                    session: "a".into(),
+                    target,
+                },
+            )))
             .unwrap();
     };
     let done = |number: u64| {
         move |v: &View| {
-            v.requests
-                .get("file-preview")
+            v.workspace
+                .file_preview
+                .status()
                 .is_some_and(|r| !r.loading && r.number > number)
         }
     };
@@ -2479,10 +2501,13 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     )
     .await;
     let v = view(&controller, done(0)).await;
-    let state = &v.requests["file-preview"];
+    let state = &v.workspace.file_preview;
     assert!(state.error.is_none());
-    assert_eq!(state.value["contents"], "fn main() {\n    start();\n}\n");
-    let Request::FilePreview { target, .. } = &state.request else {
+    assert_eq!(
+        state.ready().unwrap().contents.as_deref(),
+        Some("fn main() {\n    start();\n}\n")
+    );
+    let Some(WorkspaceRequest::FilePreview { target, .. }) = &state.request else {
         unreachable!()
     };
     assert_eq!(
@@ -2503,10 +2528,10 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
         .unwrap();
     let v = view(&controller, done(last)).await;
     assert_eq!(
-        v.requests["file-preview"].error.as_deref(),
+        v.workspace.file_preview.error.as_deref(),
         Some("No file at this path on the session's machine.")
     );
-    let last = v.requests["file-preview"].number;
+    let last = v.workspace.file_preview.number;
 
     open("big.log");
     hub.frame("call", Some("fs.read"))
@@ -2515,13 +2540,14 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
         .await;
     let v = view(&controller, done(last)).await;
     assert!(
-        v.requests["file-preview"]
+        v.workspace
+            .file_preview
             .error
             .as_deref()
             .unwrap()
             .contains("lines")
     );
-    let last = v.requests["file-preview"].number;
+    let last = v.workspace.file_preview.number;
 
     // Images use the bounded image read and arrive as a PNG for the viewer.
     open("out/shot.png");
@@ -2537,16 +2563,11 @@ async fn chat_file_links_read_on_the_session_hub_with_visible_errors() {
     )
     .await;
     let v = view(&controller, done(last)).await;
-    let state = &v.requests["file-preview"];
+    let state = &v.workspace.file_preview;
     assert!(state.error.is_none(), "{:?}", state.error);
-    assert_eq!(
-        (
-            state.value["width"].as_u64(),
-            state.value["height"].as_u64()
-        ),
-        (Some(40), Some(20))
-    );
-    assert!(state.value["png"].as_str().is_some_and(|s| !s.is_empty()));
+    let picture = state.ready().unwrap().image.clone().unwrap();
+    assert_eq!((picture.width, picture.height), (40, 20));
+    assert!(!picture.png.is_empty());
 }
 
 /// The hub's `config.save` contract as far as projects need it: a deep merge,
@@ -2578,7 +2599,9 @@ fn save_config(state: &mut Value, patch: &Value) {
 /// others while all three report success.
 #[tokio::test]
 async fn overlapping_project_writes_queue_and_every_change_survives() {
-    use wks_native::{features::Request, workspace::projects::Patch};
+    use wks_native::{
+        requests::ContextRequest, requests::WorkspaceRequest, workspace::projects::Patch,
+    };
     let mut hub = Hub::shared().await;
     let a = Controller::start(hub.config.clone());
     let b = Controller::start(hub.config.clone());
@@ -2596,21 +2619,27 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
         "directories": {"favourites": ["/legacy"], "recent": ["/legacy", "/old"]},
         "plugins": {"other": "untouched"}
     });
-    a.command(Command::Request(Request::SaveProject {
-        path: "/pin".into(),
-        change: Patch::Pin(true),
-    }))
+    a.command(Command::Request(ContextRequest::Workspace(
+        WorkspaceRequest::SaveProject {
+            path: "/pin".into(),
+            change: Patch::Pin(true),
+        },
+    )))
     .unwrap();
     let first = hub.frame("call", Some("config.get")).await;
-    a.command(Command::Request(Request::TouchProject {
-        path: "/launch".into(),
-        at: 100,
-    }))
+    a.command(Command::Request(ContextRequest::Workspace(
+        WorkspaceRequest::TouchProject {
+            path: "/launch".into(),
+            at: 100,
+        },
+    )))
     .unwrap();
-    b.command(Command::Request(Request::SaveProject {
-        path: "/legacy".into(),
-        change: Patch::Remove,
-    }))
+    b.command(Command::Request(ContextRequest::Workspace(
+        WorkspaceRequest::SaveProject {
+            path: "/legacy".into(),
+            change: Patch::Remove,
+        },
+    )))
     .unwrap();
     // Give the unserialized ordering every chance to send its reads first.
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2662,7 +2691,7 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
     }
     assert!(matches!(
         a_view.requests["project-touch"].request,
-        Request::TouchProject { .. }
+        ContextRequest::Workspace(WorkspaceRequest::TouchProject { .. })
     ));
     assert_eq!(state["projects"]["/pin"]["favourite"], true);
     assert_eq!(state["projects"]["/launch"]["lastOpened"], 100);
@@ -2682,7 +2711,9 @@ async fn overlapping_project_writes_queue_and_every_change_survives() {
 /// removal is reported as refused, not as "Removed".
 #[tokio::test]
 async fn skipped_legacy_only_removal_is_reported_as_refused() {
-    use wks_native::{features::Request, workspace::projects::Patch};
+    use wks_native::{
+        requests::ContextRequest, requests::WorkspaceRequest, workspace::projects::Patch,
+    };
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -2693,10 +2724,12 @@ async fn skipped_legacy_only_removal_is_reported_as_refused() {
     let unchanged =
         json!({"projects": {}, "directories": {"favourites": ["/legacy"], "recent": ["/legacy"]}});
     controller
-        .command(Command::Request(Request::SaveProject {
-            path: "/legacy".into(),
-            change: Patch::Remove,
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::SaveProject {
+                path: "/legacy".into(),
+                change: Patch::Remove,
+            },
+        )))
         .unwrap();
     hub.frame("call", Some("config.get"))
         .await
@@ -2720,7 +2753,9 @@ async fn skipped_legacy_only_removal_is_reported_as_refused() {
 /// pending. Exercise each visible mutation, including imported-key removal.
 #[tokio::test]
 async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
-    use wks_native::{features::Request, workspace::projects::Patch};
+    use wks_native::{
+        requests::ContextRequest, requests::WorkspaceRequest, workspace::projects::Patch,
+    };
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -2733,10 +2768,12 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
     let mut revision = 0;
     for change in [Patch::Pin(true), Patch::Pin(false), Patch::Remove] {
         controller
-            .command(Command::Request(Request::SaveProject {
-                path: "/web".into(),
-                change: change.clone(),
-            }))
+            .command(Command::Request(ContextRequest::Workspace(
+                WorkspaceRequest::SaveProject {
+                    path: "/web".into(),
+                    change: change.clone(),
+                },
+            )))
             .unwrap();
         hub.frame("call", Some("config.get"))
             .await
@@ -2744,7 +2781,9 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
             .await;
         let save = hub.frame("call", Some("config.save")).await;
         controller
-            .command(Command::Request(Request::Projects))
+            .command(Command::Request(ContextRequest::Workspace(
+                WorkspaceRequest::Projects,
+            )))
             .unwrap();
         view(&controller, |v| {
             v.requests.get("projects").is_some_and(|s| s.loading)
@@ -2792,7 +2831,9 @@ async fn registry_refresh_waits_for_pin_unpin_and_remove_transactions() {
 
 #[tokio::test]
 async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
-    use wks_native::{features::Request, workspace::projects::Patch};
+    use wks_native::{
+        requests::ContextRequest, requests::WorkspaceRequest, workspace::projects::Patch,
+    };
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -2803,28 +2844,36 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     let mut state =
         json!({"projects":{"/a/":{"label":"A","lastOpened":50},"/gone/":{"lastOpened":1}}});
     controller
-        .command(Command::Request(Request::TouchProject {
-            path: "/a".into(),
-            at: 200,
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::TouchProject {
+                path: "/a".into(),
+                at: 200,
+            },
+        )))
         .unwrap();
     let first = hub.frame("call", Some("config.get")).await;
     for (path, at) in [("/b", 300), ("/a", 100), ("/b", 400), ("/refused", 500)] {
         controller
-            .command(Command::Request(Request::TouchProject {
-                path: path.into(),
-                at,
-            }))
+            .command(Command::Request(ContextRequest::Workspace(
+                WorkspaceRequest::TouchProject {
+                    path: path.into(),
+                    at,
+                },
+            )))
             .unwrap();
     }
     controller
-        .command(Command::Request(Request::SaveProject {
-            path: "/b".into(),
-            change: Patch::Pin(true),
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::SaveProject {
+                path: "/b".into(),
+                change: Patch::Pin(true),
+            },
+        )))
         .unwrap();
     controller
-        .command(Command::Request(Request::Projects))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::Projects,
+        )))
         .unwrap();
     // Wait until the later request has been accepted, before the first reply.
     view(&controller, |v| {
@@ -2894,17 +2943,21 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
     // Removal queued after a touch must remove its alias, without resurrecting
     // it from an older read. Neither operation starts or retries an agent.
     controller
-        .command(Command::Request(Request::TouchProject {
-            path: "/gone".into(),
-            at: 600,
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::TouchProject {
+                path: "/gone".into(),
+                at: 600,
+            },
+        )))
         .unwrap();
     let first = hub.frame("call", Some("config.get")).await;
     controller
-        .command(Command::Request(Request::SaveProject {
-            path: "/gone".into(),
-            change: Patch::Remove,
-        }))
+        .command(Command::Request(ContextRequest::Workspace(
+            WorkspaceRequest::SaveProject {
+                path: "/gone".into(),
+                change: Patch::Remove,
+            },
+        )))
         .unwrap();
     first.result(state.clone()).await;
     for i in 0..2 {
@@ -2924,10 +2977,10 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
                 !s.loading
                     && matches!(
                         s.request,
-                        Request::SaveProject {
+                        ContextRequest::Workspace(WorkspaceRequest::SaveProject {
                             change: Patch::Remove,
                             ..
-                        }
+                        })
                     )
             })
     })
@@ -2943,12 +2996,12 @@ async fn rapid_touches_keep_every_receipt_and_maximum_recency_across_writes() {
 
 #[tokio::test]
 async fn guarded_save_on_an_old_hub_never_falls_back_to_an_unconditional_write() {
-    use wks_native::{features::Request, wire::backend::Backend};
+    use wks_native::{requests::WorkspaceRequest, wire::backend::Backend};
     let mut hub = Hub::new().await;
     let (backend, events) = Backend::connect(hub.config.clone());
     connected(&events).await;
     let save = tokio::spawn(async move {
-        Request::SaveFile {
+        WorkspaceRequest::SaveFile {
             session: "remote-session".into(),
             path: "/remote/project/source.rs".into(),
             contents: "mine".into(),
@@ -3098,12 +3151,12 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
 
     // Restoring b is exactly one sessionArchive.set — and nothing else.
     controller
-        .command(Command::Request(
-            wks_native::features::Request::SetArchive {
+        .command(Command::Request(ContextRequest::Sessions(
+            wks_native::requests::SessionsRequest::SetArchive {
                 session: "b".into(),
                 archived: false,
             },
-        ))
+        )))
         .unwrap();
     let (more, _) = serve_until(
         &mut hub,
@@ -3129,12 +3182,12 @@ async fn shared_archive_is_read_on_connect_followed_live_and_changed_only_by_its
 
     // A reply that does not hold the change is a failure, never a success.
     controller
-        .command(Command::Request(
-            wks_native::features::Request::SetArchive {
+        .command(Command::Request(ContextRequest::Sessions(
+            wks_native::requests::SessionsRequest::SetArchive {
                 session: "c".into(),
                 archived: true,
             },
-        ))
+        )))
         .unwrap();
     let (more, _) = serve_until(
         &mut hub,
@@ -3610,7 +3663,9 @@ async fn agent_terminals_start_the_hubs_configured_default_shell() {
 
 #[tokio::test]
 async fn background_task_logs_and_stops_name_ids_never_paths() {
-    use wks_native::features::Request;
+    use wks_native::requests::SessionsRequest;
+
+    use wks_native::requests::ContextRequest;
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let mut row = session("a");
@@ -3640,13 +3695,15 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     assert_eq!(tasks[0].pid, Some(77));
 
     // The first read asks for the tail; nothing but ids and integers go out.
-    let read = |offset| Request::TaskOutput {
+    let read = |offset| SessionsRequest::TaskOutput {
         session: "a".into(),
         task: "t1".into(),
         source: wks_native::sessions::background_tasks::Source::Task,
         offset,
     };
-    controller.command(Command::Request(read(None))).unwrap();
+    controller
+        .command(Command::Request(read(None).into()))
+        .unwrap();
     let call = hub.frame("call", Some("sessions.taskOutput")).await;
     assert_eq!(
         call.value["params"],
@@ -3658,14 +3715,17 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     )
     .await;
     view(&controller, |v| {
-        v.requests
-            .get("task-output")
-            .is_some_and(|s| !s.loading && s.value["text"] == "ready\n")
+        v.sessions
+            .task_output
+            .ready()
+            .is_some_and(|chunk| chunk.text() == "ready\n")
     })
     .await;
     // A follow-up continues from an offset; an answer for another task is
     // refused rather than shown as this task's log.
-    controller.command(Command::Request(read(Some(6)))).unwrap();
+    controller
+        .command(Command::Request(read(Some(6)).into()))
+        .unwrap();
     let call = hub.frame("call", Some("sessions.taskOutput")).await;
     assert_eq!(call.value["params"]["offset"], 6);
     assert!(
@@ -3678,19 +3738,19 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     )
     .await;
     view(&controller, |v| {
-        v.requests
-            .get("task-output")
-            .is_some_and(|s| s.error.as_deref() == Some("The log belongs to another task"))
+        v.sessions.task_output.error.as_deref() == Some("The log belongs to another task")
     })
     .await;
     // The redirected file is asked for by name of source, never by path.
     controller
-        .command(Command::Request(Request::TaskOutput {
-            session: "a".into(),
-            task: "t1".into(),
-            source: wks_native::sessions::background_tasks::Source::Redirect,
-            offset: None,
-        }))
+        .command(Command::Request(ContextRequest::Sessions(
+            SessionsRequest::TaskOutput {
+                session: "a".into(),
+                task: "t1".into(),
+                source: wks_native::sessions::background_tasks::Source::Redirect,
+                offset: None,
+            },
+        )))
         .unwrap();
     let call = hub.frame("call", Some("sessions.taskOutput")).await;
     assert_eq!(
@@ -3704,24 +3764,28 @@ async fn background_task_logs_and_stops_name_ids_never_paths() {
     )
     .await;
     view(&controller, |v| {
-        v.requests
-            .get("task-output")
-            .is_some_and(|s| !s.loading && s.value["text"] == "step 1\n")
+        v.sessions
+            .task_output
+            .ready()
+            .is_some_and(|chunk| chunk.text() == "step 1\n")
     })
     .await;
 
     controller
-        .command(Command::Request(Request::TaskStop {
-            session: "a".into(),
-            task: "t1".into(),
-        }))
+        .command(Command::Request(ContextRequest::Sessions(
+            SessionsRequest::TaskStop {
+                session: "a".into(),
+                task: "t1".into(),
+            },
+        )))
         .unwrap();
     let call = hub.frame("call", Some("sessions.taskStop")).await;
     assert_eq!(call.value["params"], json!({"sessionId":"a","taskId":"t1"}));
     call.result(json!({"ok":true,"task_id":"t1"})).await;
     view(&controller, |v| {
-        v.requests
-            .get("task-stop")
+        v.sessions
+            .task_stop
+            .status()
             .is_some_and(|s| !s.loading && s.error.is_none())
     })
     .await;
@@ -3891,7 +3955,8 @@ async fn shared_open_set_is_read_on_connect_followed_live_and_resynced() {
 /// and a cleanup reply that does not name what it hid is an error.
 #[tokio::test]
 async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
-    use wks_native::features::Request;
+    use wks_native::requests::SessionsRequest;
+
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     serve_until(
@@ -3910,8 +3975,8 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     })
     .await;
 
-    let request = |r: Request| controller.command(Command::Request(r)).unwrap();
-    request(Request::CleanupSessions {
+    let request = |r: SessionsRequest| controller.command(Command::Request(r.into())).unwrap();
+    request(SessionsRequest::CleanupSessions {
         older_than_ms: Some(86_400_000),
     });
     let call = hub.frame("call", Some("sessionOpen.cleanup")).await;
@@ -3923,7 +3988,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     .await;
     assert_eq!(v.sessions.cleanup.ready().unwrap().0, ["x", "y"]);
 
-    request(Request::CleanupSessions {
+    request(SessionsRequest::CleanupSessions {
         older_than_ms: None,
     });
     let call = hub.frame("call", Some("sessionOpen.cleanup")).await;
@@ -3937,7 +4002,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     })
     .await;
 
-    request(Request::UndoCleanup {
+    request(SessionsRequest::UndoCleanup {
         sessions: vec!["x".into(), "y".into()],
     });
     let call = hub.frame("call", Some("sessionArchive.setMany")).await;
@@ -3951,7 +4016,7 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
     })
     .await;
 
-    request(Request::SnoozeCleanup);
+    request(SessionsRequest::SnoozeCleanup);
     let call = hub.frame("call", Some("sessionOpen.snoozeCleanup")).await;
     assert_eq!(call.value["params"], json!({}));
     call.result(json!({"version":9,"open":{},"ended":{},
@@ -3970,7 +4035,8 @@ async fn cleanup_prompt_calls_carry_their_parameters_and_adopt_replies() {
 /// the list it continues; a delete drops the row everywhere it is shown.
 #[tokio::test]
 async fn history_pages_fall_back_append_and_forget() {
-    use wks_native::features::Request;
+    use wks_native::requests::SessionsRequest;
+
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     serve_until(
@@ -3986,10 +4052,10 @@ async fn history_pages_fall_back_append_and_forget() {
         v.shell.connected && !v.sessions.roster.is_empty()
     })
     .await;
-    let request = |r: Request| controller.command(Command::Request(r)).unwrap();
+    let request = |r: SessionsRequest| controller.command(Command::Request(r.into())).unwrap();
 
     // An older hub: sessions.history is refused, sessions.recent answers.
-    request(Request::Recent);
+    request(SessionsRequest::Recent);
     let call = hub.frame("call", Some("sessions.history")).await;
     assert_eq!(call.value["params"], json!({"limit":200}));
     call.send
@@ -4002,25 +4068,28 @@ async fn history_pages_fall_back_append_and_forget() {
     call.result(json!([{"sessionId":"r1","mode":"stopped"}]))
         .await;
     let v = view(&controller, |v| {
-        v.requests.get("recent").is_some_and(|s| !s.loading)
+        v.sessions.recent.status().is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(v.requests["recent"].value[0]["sessionId"], "r1");
+    let list = v.sessions.recent.ready().unwrap();
+    assert!(!list.paged);
+    assert_eq!(list.rows[0].session.id, "r1");
 
     // A hub with history: the page carries its cursor.
-    request(Request::Recent);
+    request(SessionsRequest::Recent);
     let call = hub.frame("call", Some("sessions.history")).await;
     call.result(json!({"sessions":[{"sessionId":"h1"},{"sessionId":"h2"}],"next":"800:h2"}))
         .await;
     let v = view(&controller, |v| {
-        v.requests
-            .get("recent")
-            .is_some_and(|s| !s.loading && s.value["history"] == true)
+        v.sessions.recent.ready().is_some_and(|list| list.paged)
     })
     .await;
-    assert_eq!(v.requests["recent"].value["next"], "800:h2");
+    assert_eq!(
+        v.sessions.recent.ready().unwrap().next.as_deref(),
+        Some("800:h2")
+    );
 
-    request(Request::HistoryPage {
+    request(SessionsRequest::HistoryPage {
         query: String::new(),
         cursor: Some("800:h2".into()),
     });
@@ -4030,15 +4099,19 @@ async fn history_pages_fall_back_append_and_forget() {
     call.result(json!({"sessions":[{"sessionId":"h2"},{"sessionId":"h3"}]}))
         .await;
     let v = view(&controller, |v| {
-        v.requests["recent"].value["sessions"]
-            .as_array()
-            .is_some_and(|rows| rows.len() == 3)
+        v.sessions
+            .recent
+            .ready()
+            .is_some_and(|list| list.rows.len() == 3)
     })
     .await;
-    assert!(v.requests["recent"].value["next"].is_null(), "last page");
+    assert!(
+        v.sessions.recent.ready().unwrap().next.is_none(),
+        "last page"
+    );
 
     // A server search keeps its own slot and says which query it answers.
-    request(Request::HistoryPage {
+    request(SessionsRequest::HistoryPage {
         query: " deploy ".into(),
         cursor: None,
     });
@@ -4046,12 +4119,15 @@ async fn history_pages_fall_back_append_and_forget() {
     assert_eq!(call.value["params"], json!({"limit":200,"query":"deploy"}));
     call.result(json!({"sessions":[{"sessionId":"h3"}]})).await;
     let v = view(&controller, |v| {
-        v.requests.get("recent-search").is_some_and(|s| !s.loading)
+        v.sessions
+            .recent_search
+            .status()
+            .is_some_and(|s| !s.loading)
     })
     .await;
-    assert_eq!(v.requests["recent-search"].value["query"], "deploy");
+    assert_eq!(v.sessions.recent_search.ready().unwrap().query, "deploy");
 
-    request(Request::ForgetSession {
+    request(SessionsRequest::ForgetSession {
         session: "h3".into(),
     });
     let call = hub.frame("call", Some("sessions.forget")).await;
@@ -4061,16 +4137,14 @@ async fn history_pages_fall_back_append_and_forget() {
         v.requests.get("session-forget").is_some_and(|s| !s.loading)
     })
     .await;
-    let ids = |key: &str| -> Vec<String> {
-        v.requests[key].value["sessions"]
-            .as_array()
-            .unwrap()
+    let ids = |list: &wks_native::sessions::history::HistoryList| -> Vec<String> {
+        list.rows
             .iter()
-            .map(|r| r["sessionId"].as_str().unwrap().to_owned())
+            .map(|r| r.session.id.as_str().to_owned())
             .collect()
     };
-    assert_eq!(ids("recent"), ["h1", "h2"]);
-    assert!(ids("recent-search").is_empty());
+    assert_eq!(ids(v.sessions.recent.ready().unwrap()), ["h1", "h2"]);
+    assert!(ids(v.sessions.recent_search.ready().unwrap()).is_empty());
 }
 
 /// Projects as groups of folders (docs/features/projects.md): the list
@@ -4079,13 +4153,14 @@ async fn history_pages_fall_back_append_and_forget() {
 /// a delete carries the revision.
 #[tokio::test]
 async fn project_groups_list_watch_save_and_remove() {
-    use wks_native::features::Request;
+    use wks_native::requests::WorkspaceRequest;
+
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     let fleet = hub.frame("call", Some("sessions.snapshots")).await;
     fleet.result(json!([])).await;
     view(&controller, |v| v.shell.connected).await;
-    let request = |r: Request| controller.command(Command::Request(r)).unwrap();
+    let request = |r: WorkspaceRequest| controller.command(Command::Request(r.into())).unwrap();
     async fn next(hub: &mut Hub) -> Frame {
         timeout(DEADLINE, hub.frames.recv()).await.unwrap().unwrap()
     }
@@ -4095,7 +4170,7 @@ async fn project_groups_list_watch_save_and_remove() {
         }).collect::<Vec<_>>()})
     };
 
-    request(Request::ProjectGroups);
+    request(WorkspaceRequest::ProjectGroups);
     let (mut list, mut watched) = (None, false);
     while list.is_none() || !watched {
         let frame = next(&mut hub).await;
@@ -4127,7 +4202,7 @@ async fn project_groups_list_watch_save_and_remove() {
     assert_eq!(v.workspace.groups.ready().unwrap().groups[1].name, "mono");
 
     let params = json!({"name":"web","folders":["/w/web"],"revision":2});
-    request(Request::SaveProjectGroup {
+    request(WorkspaceRequest::SaveProjectGroup {
         params: params.clone(),
     });
     let save = hub.frame("call", Some("projectGroups.save")).await;
@@ -4144,7 +4219,7 @@ async fn project_groups_list_watch_save_and_remove() {
     assert_eq!(saved.saved.as_deref(), Some("p_9"));
     assert_eq!(saved.revision, 3);
 
-    request(Request::RemoveProjectGroup {
+    request(WorkspaceRequest::RemoveProjectGroup {
         id: "p_9".into(),
         revision: 3,
     });

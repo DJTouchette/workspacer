@@ -9,8 +9,9 @@
 //! last runs so a failing job stands out without opening it.
 use super::*;
 use wks_native::conversation::timing::now_ms;
-use wks_native::features::{JobAction, Request};
 use wks_native::fleet::jobs::{self, Job, Run};
+use wks_native::fleet::requests::JobAction;
+use wks_native::requests::FleetRequest;
 
 pub(in crate::ui) const JOBS_DESCRIPTION: &str =
     "Work the hub runs on a schedule, even while this window is closed.";
@@ -41,7 +42,7 @@ impl Workspace {
 
     fn job_action(&mut self, action: JobAction, cx: &mut Context<Self>) {
         self.extras.job_confirm_remove = None;
-        self.request(Request::JobAction(action), cx);
+        self.request(FleetRequest::JobAction(action), cx);
     }
 
     fn toggle_job(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -50,7 +51,7 @@ impl Workspace {
             self.extras.job_expanded = None;
         } else {
             self.extras.job_expanded = Some(id.to_owned());
-            self.request(Request::JobHistory { id: id.to_owned() }, cx);
+            self.request(FleetRequest::JobHistory { id: id.to_owned() }, cx);
         }
         cx.notify();
     }
@@ -151,8 +152,8 @@ impl Workspace {
                     .debug_selector(|| "jobs-retry".into())
                     .when(connected, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| {
-                            this.request(Request::Jobs, cx);
-                            this.request(Request::JobRuns, cx);
+                            this.request(FleetRequest::Jobs, cx);
+                            this.request(FleetRequest::JobRuns, cx);
                         }))
                     }),
             ),
@@ -209,7 +210,7 @@ impl Workspace {
                         if this.extras.job_runs_tab != runs_tab {
                             this.extras.job_runs_tab = runs_tab;
                             if runs_tab {
-                                this.request(Request::JobRuns, cx);
+                                this.request(FleetRequest::JobRuns, cx);
                             }
                             cx.notify();
                         }
@@ -630,8 +631,11 @@ impl Workspace {
         let now = now_ms();
         let proposal = job.proposal();
         let paused = !job.enabled && !proposal;
-        let mut when = schedule(&job.spec["trigger"], self.settings.twelve_hour_clock)
-            .unwrap_or_else(|| job.trigger_summary());
+        let mut when = wks_native::fleet::jobs::schedule_label(
+            &job.spec["trigger"],
+            self.settings.twelve_hour_clock,
+        )
+        .unwrap_or_else(|| job.trigger_summary());
         if job.enabled
             && let Some(at) = job.next_run_at
         {
@@ -933,7 +937,10 @@ impl Workspace {
     /// The spec field by field, its schedule in the same plain words as
     /// the row.
     fn job_details(&self, job: &Job) -> Vec<(String, String)> {
-        let plain = schedule(&job.spec["trigger"], self.settings.twelve_hour_clock);
+        let plain = wks_native::fleet::jobs::schedule_label(
+            &job.spec["trigger"],
+            self.settings.twelve_hour_clock,
+        );
         job.details()
             .into_iter()
             .map(|(label, value)| match (&plain, label.as_str()) {
@@ -987,7 +994,7 @@ impl Workspace {
     fn job_history(&self, id: &str) -> Div {
         let p = self.palette();
         let state = Some(&self.view.fleet.history).filter(
-            |s| matches!(&s.request, Some(Request::JobHistory { id: asked }) if asked == id),
+            |s| matches!(&s.request, Some(FleetRequest::JobHistory { id: asked }) if asked == id),
         );
         let caption = |text: &'static str| {
             div()
@@ -1179,77 +1186,4 @@ pub(in crate::ui) fn jobs_state(
                 .text_color(rgb(p.muted))
                 .child(body),
         )
-}
-
-/// A job's trigger in plain words: "Every 4 hours", "Weekdays at 7:00 AM".
-/// `None` for a kind this client does not know, which then reads as the
-/// hub's own summary.
-fn schedule(trigger: &serde_json::Value, twelve_hour: bool) -> Option<String> {
-    let time = |at: &str| -> String {
-        match chrono::NaiveTime::parse_from_str(at, "%H:%M") {
-            Ok(t) if twelve_hour => t.format("%-I:%M %p").to_string(),
-            Ok(t) => t.format("%H:%M").to_string(),
-            Err(_) => at.to_owned(),
-        }
-    };
-    Some(match trigger["kind"].as_str()? {
-        "interval" => match trigger["everyMinutes"].as_i64()? {
-            1 => "Every minute".into(),
-            60 => "Every hour".into(),
-            1440 => "Every day".into(),
-            m if m > 0 && m % 1440 == 0 => format!("Every {} days", m / 1440),
-            m if m > 0 && m % 60 == 0 => format!("Every {} hours", m / 60),
-            m => format!("Every {m} minutes"),
-        },
-        "daily" => {
-            let at = time(trigger["at"].as_str()?);
-            let mut days: Vec<u64> = trigger["days"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|d| d.as_u64().filter(|d| *d < 7))
-                .collect();
-            days.sort_unstable();
-            days.dedup();
-            const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-            const PLURAL: [&str; 7] = [
-                "Sundays",
-                "Mondays",
-                "Tuesdays",
-                "Wednesdays",
-                "Thursdays",
-                "Fridays",
-                "Saturdays",
-            ];
-            match days.as_slice() {
-                [] | [0, 1, 2, 3, 4, 5, 6] => format!("Every day at {at}"),
-                [1, 2, 3, 4, 5] => format!("Weekdays at {at}"),
-                [0, 6] => format!("Weekends at {at}"),
-                [day] => format!("{} at {at}", PLURAL[*day as usize]),
-                days => format!(
-                    "{} at {at}",
-                    days.iter()
-                        .map(|d| NAMES[*d as usize])
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            }
-        }
-        "once" => {
-            let at = trigger["once"].as_str()?;
-            match chrono::DateTime::parse_from_rfc3339(at) {
-                Ok(t) => t
-                    .with_timezone(&chrono::Local)
-                    .format(if twelve_hour {
-                        "Once, %a %b %-d at %-I:%M %p"
-                    } else {
-                        "Once, %a %b %-d at %H:%M"
-                    })
-                    .to_string(),
-                Err(_) => format!("Once, {at}"),
-            }
-        }
-        "manual" => "Only when run by hand".into(),
-        _ => return None,
-    })
 }

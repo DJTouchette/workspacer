@@ -1868,7 +1868,7 @@ mod tests {
         let now = wall_now();
         let mut catalog = Catalog::new(now);
         let rows = live(6);
-        let first = crate::features::history_page(
+        let first = crate::sessions::history::history_page(
             catalog
                 .call("sessions.history", &json!({"limit": 200}), &rows)
                 .unwrap(),

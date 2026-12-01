@@ -8,8 +8,8 @@
 //! helpers here are how they ask what it holds.
 use super::chrome::interactive_control;
 use super::*;
-use wks_native::features::Request;
 use wks_native::kernel::methods;
+use wks_native::requests::WorkspaceRequest;
 use wks_native::workspace::project_groups::{Draft, Group, Groups};
 
 const GROUP_FILTER: &str = "group:";
@@ -55,7 +55,7 @@ impl Workspace {
             return;
         }
         if !self.view.workspace.groups.is_loading() {
-            self.request(Request::ProjectGroups, cx);
+            self.request(WorkspaceRequest::ProjectGroups, cx);
         }
     }
 
@@ -201,7 +201,7 @@ impl Workspace {
             Ok(params) => {
                 self.extras.group_error.clear();
                 self.extras.group_save_sent = true;
-                self.request(Request::SaveProjectGroup { params }, cx);
+                self.request(WorkspaceRequest::SaveProjectGroup { params }, cx);
             }
             Err(error) => self.extras.group_error = error.to_string(),
         }
@@ -220,7 +220,7 @@ impl Workspace {
         let revision = self.project_groups().revision;
         self.extras.group_save_sent = true;
         self.request(
-            Request::RemoveProjectGroup {
+            WorkspaceRequest::RemoveProjectGroup {
                 id: id.clone(),
                 revision,
             },
@@ -263,7 +263,7 @@ impl Workspace {
                     .unwrap_or_else(|| error.to_owned());
             }
             None => {
-                let removed = matches!(state.request, Request::RemoveProjectGroup { .. });
+                let removed = matches!(state.request, WorkspaceRequest::RemoveProjectGroup { .. });
                 self.extras.group_draft = None;
                 self.extras.group_confirm_delete = false;
                 self.extras.group_error.clear();

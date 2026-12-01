@@ -9,8 +9,10 @@
 //! `projects.linksChanged` (watched with the Hosts view) and after a write.
 use super::*;
 use crate::ui::topology::hosts;
-use wks_native::features::{LinkAction, Request};
+use wks_native::requests::ContextRequest;
+use wks_native::requests::WorkspaceRequest;
 use wks_native::workspace::project_links::{CellState, CellView, Directory, PeerCell, Project};
+use wks_native::workspace::requests::LinkAction;
 
 const DESCRIPTION: &str = "The same project on each peer, under that machine's own path. Launches on a peer use the folder shown here.";
 
@@ -34,7 +36,12 @@ impl Workspace {
                 .debug_selector(|| "projects-refresh".into())
                 .when(self.view.shell.connected && !loading, |d| {
                     d.on_click(cx.listener(|this, _, _, cx| {
-                        this.command(Command::Request(Request::ProjectLinks), cx)
+                        this.command(
+                            Command::Request(ContextRequest::Workspace(
+                                WorkspaceRequest::ProjectLinks,
+                            )),
+                            cx,
+                        )
                     }))
                 }),
             );
@@ -154,19 +161,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let action = self.view.status("link-action");
+        let action = self.view.requests.get("link-action").map(|s| s.status());
         let busy = action.is_some_and(|s| s.loading);
         let enabled = self.view.shell.connected && !busy;
         let pair = (project.path.clone(), cell.peer.clone());
         let error = action
             .filter(|s| !s.loading)
             .filter(|s| {
-                matches!(&s.request, Request::LinkAction(a)
+                matches!(&s.request, ContextRequest::Workspace(WorkspaceRequest::LinkAction(a))
                     if a.pair() == (pair.0.as_str(), pair.1.as_str()))
             })
             .and_then(|s| s.error.map(str::to_owned));
         let set = move |peer_path: String| {
-            Request::LinkAction(LinkAction::Set {
+            WorkspaceRequest::LinkAction(LinkAction::Set {
                 local_path: pair.0.clone(),
                 peer: pair.1.clone(),
                 peer_path,
@@ -246,7 +253,7 @@ impl Workspace {
                                 .when(enabled, |d| {
                                     d.on_click(cx.listener(move |this, _, _, cx| {
                                         this.extras.link_choose = None;
-                                        this.command(Command::Request(request.clone()), cx);
+                                        this.command(Command::Request(request.clone().into()), cx);
                                         cx.notify();
                                     }))
                                 }),
@@ -298,7 +305,7 @@ impl Workspace {
             );
         }
         if view.saved.is_some() {
-            let request = Request::LinkAction(LinkAction::Remove {
+            let request = WorkspaceRequest::LinkAction(LinkAction::Remove {
                 local_path: project.path.clone(),
                 peer: cell.peer.clone(),
             });
@@ -313,7 +320,7 @@ impl Workspace {
                 .when(enabled, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.extras.link_choose = None;
-                        this.command(Command::Request(request.clone()), cx);
+                        this.command(Command::Request(request.clone().into()), cx);
                         cx.notify();
                     }))
                 }),
@@ -334,7 +341,7 @@ impl Workspace {
                         .when(enabled, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.extras.link_choose = None;
-                                this.command(Command::Request(request.clone()), cx);
+                                this.command(Command::Request(request.clone().into()), cx);
                                 cx.notify();
                             }))
                         }),

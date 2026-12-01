@@ -2,9 +2,8 @@
 use super::*;
 use gpui_component::tooltip::Tooltip;
 use wks_native::{
-    conversation::transcript::Row,
-    features::Request,
     kernel::Provider,
+    requests::ConversationRequest,
     sessions::child_agents::{ChildAgent, ChildAgents},
 };
 
@@ -102,13 +101,15 @@ impl Workspace {
             })
             .unwrap_or_default();
         let details_changed = view
-            .requests
-            .get("subagent-history")
+            .conversation
+            .subagent_history
+            .status()
             .map(|s| (s.number, s.loading))
             != self
                 .view
-                .requests
-                .get("subagent-history")
+                .conversation
+                .subagent_history
+                .status()
                 .map(|s| (s.number, s.loading));
         if self.view.sessions.selected != view.sessions.selected
             || self.view.sessions.child != view.sessions.child
@@ -312,7 +313,7 @@ impl Workspace {
                                 this.child_ui.page = 0;
                                 this.child_ui.closed = None;
                                 this.request(
-                                    Request::SubagentHistory {
+                                    ConversationRequest::SubagentHistory {
                                         session: owner.as_str().into(),
                                         agent: child_id.as_str().into(),
                                     },
@@ -419,13 +420,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let p = self.palette();
-        let Some(state)=self.view.requests.get("subagent-history").filter(|s|matches!(&s.request,Request::SubagentHistory{session,agent:target} if session==parent && target==agent)).cloned() else{return div().into_any_element();};
+        let slot = &self.view.conversation.subagent_history;
+        let Some(state) = slot
+            .status()
+            .filter(|s| {
+                matches!(s.request, ConversationRequest::SubagentHistory { session, agent: target } if session == parent && target == agent)
+            })
+            .map(|s| SlotState {
+                number: s.number,
+                loading: s.loading,
+                error: s.error.map(str::to_owned),
+            })
+        else {
+            return div().into_any_element();
+        };
+        let history = slot.value.clone();
         if self.child_ui.closed == Some(state.number) {
             return div()
                 .debug_selector(|| "closed-child-transcript".into())
                 .into_any_element();
         }
-        let rows = state.value["rows"].as_array();
+        let rows = history.as_deref().map(|h| &h.rows);
         let count = rows.map_or(0, Vec::len);
         let pages = count.div_ceil(50).max(1);
         let page = self.child_ui.page.min(pages - 1);
@@ -481,7 +496,7 @@ impl Workspace {
                             |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
                                     this.request(
-                                        Request::SubagentHistory {
+                                        ConversationRequest::SubagentHistory {
                                             session: owner.as_str().into(),
                                             agent: target.as_str().into(),
                                         },
@@ -513,7 +528,10 @@ impl Workspace {
         if state.loading {
             return body.child("Loading child transcript…").into_any_element();
         }
-        if state.value["omitted"] == true || state.value["first_seq"].as_u64().unwrap_or(0) > 1 {
+        if history
+            .as_deref()
+            .is_some_and(|h| h.omitted || h.first_seq > 1)
+        {
             body = body.child(
                 div()
                     .text_size(px(scale::CAPTION))
@@ -530,11 +548,9 @@ impl Workspace {
             .id(SharedString::from(format!("{key}-messages")))
             .max_h(px(280.))
             .overflow_y_scroll();
-        for value in rows.into_iter().flatten().skip(page * 50).take(50) {
-            if let Ok(row) = serde_json::from_value::<Row>(value.clone()) {
-                content =
-                    content.child(self.render_message(&row, "child-history", false, window, cx));
-            }
+        for part in rows.into_iter().flatten().skip(page * 50).take(50) {
+            content =
+                content.child(self.render_message(&part.row, "child-history", false, window, cx));
         }
         body.child(super::smooth_scroll::scroll_zone(content))
             .when(pages > 1, |d| {
@@ -967,4 +983,11 @@ impl Workspace {
                 )
             })
     }
+}
+
+/// Where the shown subagent transcript's read stands, copied out of the view.
+struct SlotState {
+    number: u64,
+    loading: bool,
+    error: Option<String>,
 }

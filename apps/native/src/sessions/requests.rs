@@ -1,0 +1,574 @@
+//! The Sessions context's requests: history, the hub's shared
+//! archive/open/seen sets, attachments, background tasks and the session
+//! settings the hub keeps (titles, the terminal shell).
+use anyhow::{Result, ensure};
+use base64::Engine;
+use serde_json::{Value, json};
+
+use crate::kernel::methods;
+use crate::requests::{FollowUp, Policy, Reply, Settled};
+use crate::sessions::attachments::{
+    AttachmentSource, MAX_ATTACHMENT_BYTES, normalize_clipboard, thumbnail, validate_attachment,
+};
+use crate::sessions::history::HistoryList;
+use crate::sessions::history::{HISTORY_PAGE, history_page};
+use crate::sessions::state::{ArchiveReceipt, SessionsState};
+use crate::sessions::titles::{TitleChange, title_settings};
+use crate::wire::backend::Backend;
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    /// Session history, first page. Prefers `sessions.history` (every
+    /// session the hub has ever seen, paged) and answers
+    /// `{history: true, sessions, next}`; a hub without it answers the bare
+    /// `sessions.recent` array instead.
+    Recent,
+    /// One more page of `sessions.history`: `cursor` set loads older rows for
+    /// the list already shown (its own `recent-more` slot); `None` is a
+    /// server-side search for `query` (the `recent-search` slot), kept apart
+    /// from the unfiltered list so clearing a search costs no reload.
+    HistoryPage {
+        query: String,
+        cursor: Option<String>,
+    },
+    /// Delete one stopped session from history for good
+    /// (`sessions.forget`): its row, events and transcript copy. The only
+    /// way anything leaves history. Never superseded while in flight.
+    ForgetSession {
+        session: String,
+    },
+    /// The hub's shared archived-session document (`sessionArchive.get`):
+    /// which sessions every client of this hub hides from its normal list.
+    Archive,
+    /// The hub's shared open-session document (`sessionOpen.get`): which
+    /// sessions are open across every client; a stopped one reads as Paused.
+    OpenSessions,
+    /// The hub's shared finished-turn document (`sessionSeen.get`): which
+    /// sessions ended a turn no client has opened since.
+    Unseen,
+    /// The user looked at `session`: clear its finished-turn mark on the hub
+    /// (`sessionSeen.mark`), for every client.
+    MarkSeen {
+        session: String,
+    },
+    /// Hide (archive) the sidebar's ended sessions on the hub
+    /// (`sessionOpen.cleanup`): every one, or those that ended at least
+    /// `older_than_ms` ago. Never touches Paused or live sessions. Answers
+    /// `{hidden: [ids]}`, which an undo restores.
+    CleanupSessions {
+        older_than_ms: Option<u64>,
+    },
+    /// "Not now" for the hub's cleanup prompt (`sessionOpen.snoozeCleanup`):
+    /// it returns after ten more sessions end. Answers the open document.
+    SnoozeCleanup,
+    /// Undo a cleanup: restore exactly the ids it hid, in one archive change
+    /// (`sessionArchive.setMany` with `archived: false`).
+    UndoCleanup {
+        sessions: Vec<String>,
+    },
+    /// Archive or restore one session on the hub. View state only: the stop
+    /// that archiving a live session also needs is [`Request::EndSession`].
+    /// Its own key, and never superseded, so archiving two sessions quickly
+    /// keeps both.
+    SetArchive {
+        session: String,
+        archived: bool,
+    },
+    /// End a live session's agent process (`claude.signal` SIGTERM), as
+    /// "End session" does. Archiving sends it first, so an archived session
+    /// holds no running agent and resuming it starts a fresh one. Never
+    /// superseded: ending two sessions quickly ends both.
+    EndSession {
+        session: String,
+    },
+    /// Claude stream: restore files to how they were at a user message
+    /// (`claude.rewindFiles`). `preview` is the dry run that says what would
+    /// change; only a confirmed preview is followed by the real call.
+    RewindFiles {
+        session: String,
+        message: String,
+        preview: bool,
+    },
+    /// One read of a background task's log (`sessions.taskOutput`): from
+    /// `offset` when following, else the tail. The daemon resolves the file
+    /// from the task id; no path is ever sent.
+    TaskOutput {
+        session: String,
+        task: String,
+        /// The task file, or the file its command redirects into.
+        source: crate::sessions::background_tasks::Source,
+        offset: Option<u64>,
+    },
+    /// Stop one background task through the CLI's own `stop_task` request
+    /// (`sessions.taskStop`). Never superseded while in flight.
+    TaskStop {
+        session: String,
+        task: String,
+    },
+    Upload {
+        session: String,
+        source: AttachmentSource,
+    },
+    Previews {
+        paths: Vec<String>,
+    },
+    /// The hub's shared `agents.autoTitle` (automatic session names): read
+    /// (`None`) or change one field and verify it on readback. The owning hub
+    /// writes the titles, so this is hub configuration, not a device setting.
+    Titles {
+        set: Option<TitleChange>,
+    },
+    /// The hub's default shell for new terminals (shared `terminal.shell`)
+    /// and the shells its host can start: read (`None`) or set and verified
+    /// on readback. It is argv[0] of the hub host's next terminal, so only
+    /// the hub's owner may write it (`desktop.saveConfig`; `config.save`
+    /// drops it).
+    TerminalShell {
+        set: Option<String>,
+    },
+}
+
+impl Policy for Request {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Recent => "recent",
+            Self::HistoryPage {
+                cursor: Some(_), ..
+            } => "recent-more",
+            Self::HistoryPage { cursor: None, .. } => "recent-search",
+            Self::ForgetSession { .. } => "session-forget",
+            Self::Archive => "archive",
+            Self::OpenSessions => "session-open",
+            Self::Unseen => "session-unseen",
+            Self::MarkSeen { .. } => "session-seen",
+            Self::CleanupSessions { .. } => "session-cleanup",
+            Self::SnoozeCleanup => "session-snooze",
+            Self::UndoCleanup { .. } => "session-undo",
+            Self::SetArchive { .. } => "archive-set",
+            Self::EndSession { .. } => "session-end",
+            Self::RewindFiles { .. } => "rewind-files",
+            Self::TaskOutput { .. } => "task-output",
+            Self::TaskStop { .. } => "task-stop",
+            Self::Upload { .. } => "upload",
+            Self::Previews { .. } => "previews",
+            Self::Titles { .. } => "titles",
+            Self::TerminalShell { .. } => "terminal-shell",
+        }
+    }
+
+    fn never_superseded(&self) -> bool {
+        // A rewind PREVIEW changes nothing: a newer one (another message, or
+        // a retry) supersedes it. Only a real rewind is never recalled.
+        matches!(
+            self,
+            Self::ForgetSession { .. }
+                | Self::CleanupSessions { .. }
+                | Self::SnoozeCleanup
+                | Self::UndoCleanup { .. }
+                | Self::TaskStop { .. }
+                | Self::Upload { .. }
+                | Self::RewindFiles { preview: false, .. }
+        )
+    }
+
+    fn method(&self) -> Option<&'static str> {
+        match self {
+            // Hubs before shared finished-turn marks do not list these.
+            Self::Unseen => Some(methods::SESSION_SEEN_GET),
+            Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
+            Self::RewindFiles { .. } => Some(methods::CLAUDE_REWIND_FILES),
+            Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
+            Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
+            Self::EndSession { .. } => Some(methods::CLAUDE_SIGNAL),
+            _ => None,
+        }
+    }
+
+    /// Archive changes, ends and seen marks each keep their own job: opening
+    /// or archiving one session never recalls another's.
+    fn queued(&self) -> bool {
+        matches!(
+            self,
+            Self::SetArchive { .. } | Self::EndSession { .. } | Self::MarkSeen { .. }
+        )
+    }
+
+    /// Every archive change settles its own receipt.
+    fn settles_out_of_order(&self) -> bool {
+        matches!(self, Self::SetArchive { .. })
+    }
+}
+
+impl Request {
+    /// Make the wire calls that answer this request.
+    pub async fn run(&self, backend: &Backend) -> Result<Value> {
+        match self {
+            Self::Recent => {
+                match backend
+                    .call(methods::SESSIONS_HISTORY, json!({"limit": HISTORY_PAGE}))
+                    .await
+                    .ok()
+                    .and_then(|page| history_page(page, "", None))
+                {
+                    Some(page) => Ok(page),
+                    // An older hub (or one that refuses this connection the
+                    // method) still has the in-memory recent list.
+                    None => backend.call(methods::SESSIONS_RECENT, json!({})).await,
+                }
+            }
+            Self::HistoryPage { query, cursor } => {
+                let mut params = json!({"limit": HISTORY_PAGE});
+                if !query.trim().is_empty() {
+                    params["query"] = json!(query.trim());
+                }
+                if let Some(cursor) = cursor {
+                    params["cursor"] = json!(cursor);
+                }
+                let page = backend.call(methods::SESSIONS_HISTORY, params).await?;
+                history_page(page, query.trim(), cursor.as_deref())
+                    .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
+            }
+            Self::ForgetSession { session } => {
+                backend
+                    .call(methods::SESSIONS_FORGET, json!({"sessionId": session}))
+                    .await
+            }
+            Self::Archive => archive_document(
+                backend
+                    .call(methods::SESSION_ARCHIVE_GET, json!({}))
+                    .await?,
+            ),
+            Self::OpenSessions => {
+                open_document(backend.call(methods::SESSION_OPEN_GET, json!({})).await?)
+            }
+            Self::Unseen => {
+                unseen_document(backend.call(methods::SESSION_SEEN_GET, json!({})).await?)
+            }
+            Self::MarkSeen { session } => unseen_document(
+                backend
+                    .call(methods::SESSION_SEEN_MARK, json!({"sessionId": session}))
+                    .await?,
+            ),
+            Self::CleanupSessions { older_than_ms } => {
+                let params = match older_than_ms {
+                    Some(ms) => json!({"olderThanMs": ms}),
+                    None => json!({}),
+                };
+                let value = backend.call(methods::SESSION_OPEN_CLEANUP, params).await?;
+                ensure!(
+                    value["hidden"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().all(Value::is_string)),
+                    "The hub did not say which sessions it hid."
+                );
+                Ok(value)
+            }
+            Self::SnoozeCleanup => open_document(
+                backend
+                    .call(methods::SESSION_OPEN_SNOOZE_CLEANUP, json!({}))
+                    .await?,
+            ),
+            Self::UndoCleanup { sessions } => archive_document(
+                backend
+                    .call(
+                        methods::SESSION_ARCHIVE_SET_MANY,
+                        json!({"sessionIds":sessions,"archived":false}),
+                    )
+                    .await?,
+            ),
+            Self::SetArchive { session, archived } => {
+                let document = archive_document(
+                    backend
+                        .call(
+                            methods::SESSION_ARCHIVE_SET,
+                            json!({"sessionId":session,"archived":archived}),
+                        )
+                        .await?,
+                )?;
+                ensure!(
+                    crate::wire::dto::session_sets::archive_set(&document)?.contains(session)
+                        == *archived,
+                    "The hub did not save the archive change; try again"
+                );
+                Ok(document)
+            }
+            Self::EndSession { session } => {
+                backend
+                    .call(
+                        methods::CLAUDE_SIGNAL,
+                        json!({"sessionId":session,"signal":"SIGTERM"}),
+                    )
+                    .await
+            }
+            Self::RewindFiles {
+                session,
+                message,
+                preview,
+            } => {
+                ensure!(
+                    crate::sessions::session_controls::usable_uuid(message),
+                    "This message cannot be named to Claude."
+                );
+                backend
+                    .call(
+                        methods::CLAUDE_REWIND_FILES,
+                        json!({"sessionId":session,"userMessageId":message,"preview":preview}),
+                    )
+                    .await
+            }
+            Self::TaskOutput {
+                session,
+                task,
+                source,
+                offset,
+            } => {
+                let mut params = json!({"sessionId":session,"taskId":task,
+                    "maxBytes":crate::sessions::background_tasks::READ_BYTES});
+                if let Some(offset) = offset {
+                    params["offset"] = json!(offset);
+                }
+                if *source == crate::sessions::background_tasks::Source::Redirect {
+                    params["source"] = json!("redirect");
+                }
+                let value = backend.call(methods::SESSIONS_TASK_OUTPUT, params).await?;
+                ensure!(
+                    value["task_id"].as_str() == Some(task.as_str())
+                        && value["session_id"].as_str().is_none_or(|id| id == session),
+                    "The log belongs to another task"
+                );
+                Ok(value)
+            }
+            Self::TaskStop { session, task } => {
+                backend
+                    .call(
+                        methods::SESSIONS_TASK_STOP,
+                        json!({"sessionId":session,"taskId":task}),
+                    )
+                    .await
+            }
+            Self::Upload { source, .. } => {
+                let source = source.clone();
+                let (name, bytes) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    match source {
+                        AttachmentSource::Image { name, bytes } => {
+                            normalize_clipboard(name, &bytes)
+                        }
+                        #[cfg(target_os = "windows")]
+                        AttachmentSource::WindowsClipboard => {
+                            let mut clipboard = arboard::Clipboard::new()?;
+                            let data = clipboard.get_image()?;
+                            ensure!(
+                                data.width <= 8192
+                                    && data.height <= 8192
+                                    && data.width.saturating_mul(data.height) <= 16_000_000,
+                                "Screenshot dimensions exceed the 16 megapixel limit"
+                            );
+                            let image = image::RgbaImage::from_raw(
+                                data.width as u32,
+                                data.height as u32,
+                                data.bytes.into_owned(),
+                            )
+                            .ok_or_else(|| anyhow::anyhow!("Invalid clipboard bitmap"))?;
+                            crate::sessions::attachments::encode_png(
+                                image::DynamicImage::ImageRgba8(image),
+                            )
+                        }
+                        AttachmentSource::File(path) => {
+                            use std::io::Read;
+                            let file = std::fs::File::open(&path)?;
+                            ensure!(
+                                file.metadata()?.len() <= MAX_ATTACHMENT_BYTES as u64,
+                                "Attachment exceeds 8 MiB"
+                            );
+                            let mut bytes = Vec::new();
+                            file.take((MAX_ATTACHMENT_BYTES + 1) as u64)
+                                .read_to_end(&mut bytes)?;
+                            Ok((
+                                path.file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                bytes,
+                            ))
+                        }
+                    }
+                })
+                .await??;
+                validate_attachment(&name, bytes.len())?;
+                let response = backend.call(methods::FILES_UPLOAD, json!({"name":name,"dataBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).await?;
+                let path = response["path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Upload returned no path"))?;
+                ensure!(
+                    !path.contains(['\n', '\r', ']']),
+                    "Upload returned an invalid path"
+                );
+                Ok(json!({"name":name,"path":path}))
+            }
+            Self::Previews { paths } => {
+                let mut previews = serde_json::Map::new();
+                for path in paths.iter().take(8) {
+                    let preview = backend
+                        .call(methods::FS_READ_IMAGE, json!({"path":path}))
+                        .await;
+                    let preview = match preview {
+                        Ok(value) => tokio::task::spawn_blocking(move || thumbnail(value))
+                            .await
+                            .unwrap_or_else(|e| Err(e.into())),
+                        Err(error) => Err(error),
+                    };
+                    previews.insert(
+                        path.clone(),
+                        preview.unwrap_or_else(|e| json!({"error":e.to_string()})),
+                    );
+                }
+                Ok(Value::Object(previews))
+            }
+            Self::Titles { set } => {
+                let config = match set {
+                    // `agents` deep-merges on save, so only this field changes.
+                    Some(change) => {
+                        let saved = backend.call(methods::CONFIG_SAVE, change.patch()).await?;
+                        ensure!(
+                            change.kept(&title_settings(&saved)),
+                            "The hub did not save the setting (its config may be busy); try again"
+                        );
+                        saved
+                    }
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
+                };
+                Ok(title_settings(&config))
+            }
+            Self::TerminalShell { set } => {
+                let config = match set {
+                    Some(shell) => {
+                        let saved = backend
+                            .call(
+                                methods::DESKTOP_SAVE_CONFIG,
+                                json!({"partial":{"terminal":{"shell":shell}}}),
+                            )
+                            .await?;
+                        ensure!(
+                            crate::sessions::terminal::configured_shell(&saved) == *shell,
+                            "The hub did not save the setting (its config may be busy); try again"
+                        );
+                        saved
+                    }
+                    None => backend.call(methods::CONFIG_GET, json!({})).await?,
+                };
+                let listed = backend.call(methods::TERMINALS_SHELLS, json!({})).await;
+                Ok(crate::sessions::terminal::shell_settings(&config, listed))
+            }
+        }
+    }
+}
+
+/// Fold a finished Sessions request into the slice: adopt the shared set a
+/// reply carries, join an older history page to the list it continues, and
+/// keep a receipt for each archive change.
+pub fn apply(
+    request: &Request,
+    settled: &Settled<'_>,
+    state: &mut SessionsState,
+) -> Option<FollowUp> {
+    let reply = settled.reply;
+    if let Request::SetArchive { session, archived } = request {
+        state.archive_receipts.push_back(ArchiveReceipt {
+            number: settled.number,
+            session: session.clone(),
+            archived: *archived,
+            error: settled.error.map(str::to_owned),
+        });
+        if state.archive_receipts.len() > 128 {
+            state.archive_receipts.pop_front();
+        }
+    }
+    if !settled.ok() {
+        return None;
+    }
+    match request {
+        // An undo answers the archive, a snooze the open document: adopt
+        // them now rather than waiting for their change events.
+        Request::Archive | Request::SetArchive { .. } | Request::UndoCleanup { .. } => {
+            state.adopt_archive_document(reply);
+        }
+        Request::OpenSessions | Request::SnoozeCleanup => {
+            state.adopt_open_document(reply);
+        }
+        Request::Unseen | Request::MarkSeen { .. } => {
+            state.adopt_unseen_document(reply);
+        }
+        // An older page joins the list it was asked for; one asked for a
+        // list since replaced (a refresh) is dropped.
+        Request::HistoryPage {
+            cursor: Some(cursor),
+            ..
+        } => {
+            if let Some(page) = HistoryList::parse(reply)
+                && let Some(list) = state.recent.value.as_mut()
+                && list.paged
+                && list.next.as_deref() == Some(cursor.as_str())
+            {
+                std::sync::Arc::make_mut(list).append(&page);
+            }
+        }
+        // A session deleted from history leaves every history list on
+        // screen, and its stopped sidebar row.
+        Request::ForgetSession { session } => {
+            for slot in [&mut state.recent, &mut state.recent_search] {
+                if let Some(list) = slot.value.as_mut()
+                    && list.rows.iter().any(|row| row.session.id == *session)
+                {
+                    std::sync::Arc::make_mut(list).forget(session);
+                }
+            }
+            return Some(FollowUp::Forgotten(session.clone()));
+        }
+        _ => {}
+    }
+    None
+}
+
+/// A `sessionArchive` reply, checked to be the document shape (see
+/// [`crate::wire::dto::session_sets::archive_set`]); the controller parses it on arrival.
+fn archive_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::archive_set(&value)?;
+    Ok(value)
+}
+
+/// A `sessionOpen` reply, checked like [`archive_document`]. Any other shape
+/// (an older hub's `{ok:false}` answer) is refused, so it never reads as an
+/// empty open set that would un-pause every session.
+fn open_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::open_set(&value)?;
+    Ok(value)
+}
+
+/// A `sessionSeen` reply, checked like [`archive_document`].
+fn unseen_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::unseen_set(&value)?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ending_a_session_is_the_hubs_signal_and_never_superseded_by_another() {
+        let end = Request::EndSession {
+            session: "s1".into(),
+        };
+        assert_eq!(end.key(), "session-end");
+        // Gated on the same bus method as "End session".
+        assert_eq!(end.method(), Some("claude.signal"));
+        assert_eq!(
+            crate::controller::Action::Terminate.wire("s1"),
+            (
+                "claude.signal",
+                json!({"sessionId":"s1","signal":"SIGTERM"})
+            )
+        );
+    }
+}

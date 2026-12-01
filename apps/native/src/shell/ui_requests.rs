@@ -173,6 +173,15 @@ pub fn parse(topic: &str, data: &Value) -> Result<Option<(Intent, Value)>> {
     }
     Ok(Some((intent, payload)))
 }
+/// A UI request's payload as its notice's Copy action hands it over:
+/// pretty JSON, and only for a non-empty object.
+pub fn copyable_payload(payload: &Value) -> Option<String> {
+    payload
+        .as_object()
+        .filter(|fields| !fields.is_empty())
+        .and_then(|_| serde_json::to_string_pretty(payload).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
