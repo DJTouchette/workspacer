@@ -8,11 +8,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub fn load() -> HashMap<String, String> {
+use crate::types::ProjectPath;
+
+pub fn load() -> HashMap<ProjectPath, String> {
     read().unwrap_or_default()
 }
 
-fn read() -> Option<HashMap<String, String>> {
+fn read() -> Option<HashMap<ProjectPath, String>> {
     let text = std::fs::read_to_string(path()?).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -20,7 +22,7 @@ fn read() -> Option<HashMap<String, String>> {
 /// Persist the map. Returns `Err(message)` on failure — see
 /// [`crate::names::save`] for why a silent write here lost every note on a
 /// TUI-only machine.
-pub fn save(notes: &HashMap<String, String>) -> Result<(), String> {
+pub fn save(notes: &HashMap<ProjectPath, String>) -> Result<(), String> {
     let path = path().ok_or_else(|| "no config directory".to_string())?;
     save_at(&path, notes)
 }
@@ -28,7 +30,7 @@ pub fn save(notes: &HashMap<String, String>) -> Result<(), String> {
 /// Test seam — see [`crate::names::save_at`].
 pub(crate) fn save_at(
     path: &std::path::Path,
-    notes: &HashMap<String, String>,
+    notes: &HashMap<ProjectPath, String>,
 ) -> Result<(), String> {
     crate::store::ensure_parent(path)?;
     let text = serde_json::to_string_pretty(notes).map_err(|e| e.to_string())?;

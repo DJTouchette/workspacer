@@ -46,7 +46,7 @@ impl App {
         tokio::task::spawn_blocking(move || {
             let runs = crate::runs::read(&path);
             let _ = tx.send(AppMsg::Runs {
-                session_id: sid,
+                session_id: sid.into(),
                 runs: Box::new(runs),
             });
         });
