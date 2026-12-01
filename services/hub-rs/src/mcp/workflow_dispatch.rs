@@ -10,7 +10,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
 }
 fn failure(phase: &str, error: impl ToString, uncertain: bool) -> Value {
-    json!({"ok":false,"phase":phase,"error":error.to_string(),"admissionUncertain":uncertain,"instructions":if uncertain{"Spawn admission or delivery may be uncertain. Do not repeat this call; inspect manager_context, list_agents and list_dispatches to reconcile the existing worker first."}else{"No worker was dispatched; an explicit conditional decision may already be recorded. Refresh task state before retrying."}})
+    json!({"ok":false,"phase":phase,"error":error.to_string(),"admissionUncertain":uncertain,"instructions":if uncertain{"Spawn admission or delivery may be uncertain. Do not repeat this call; inspect manager_context and list_agents to reconcile the existing worker first."}else{"No worker was dispatched; an explicit conditional decision may already be recorded. Refresh task state before retrying."}})
 }
 fn route_receipt(decision: &Value) -> Value {
     let mut value = json!({});
