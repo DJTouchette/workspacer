@@ -29,6 +29,10 @@ pub struct Decision {
 pub struct Surface {
     pub full: Vec<String>,
     pub catalog: Vec<String>,
+    /// The hub's own methods (hub-to-hub and host plumbing), which a rename
+    /// may also target.
+    #[serde(default)]
+    pub hub: Vec<String>,
     pub architectural_retirements: BTreeMap<String, serde_json::Value>,
     /// Methods deleted with a dropped feature: no handler, no surface entry.
     #[serde(default)]
@@ -97,7 +101,34 @@ fn carry<V: Clone>(map: &mut BTreeMap<String, V>, renamed: &BTreeMap<String, Str
         }
     }
 }
+/// `map` with each merged method's per-field entries also under the method
+/// that answers it now, where that method has none of its own for the field.
+fn carry_fields<V: Clone>(
+    map: &mut BTreeMap<String, BTreeMap<String, V>>,
+    merged: &BTreeMap<String, String>,
+) {
+    for (old, into) in merged {
+        if let Some(fields) = map.get(old).cloned() {
+            let target = map.entry(into.clone()).or_default();
+            for (field, value) in fields {
+                target.entry(field).or_insert(value);
+            }
+        }
+    }
+}
 impl Policy {
+    /// This policy as it reads after `merged` (a dropped method to the
+    /// method it merged into, `droppedMethods[..].mergedInto`): the merged
+    /// method's field decisions apply to the parameters the target now
+    /// takes on its behalf, where the target has none of its own.
+    pub fn merged(&self, merged: &BTreeMap<String, String>) -> Self {
+        let mut policy = self.clone();
+        carry_fields(&mut policy.parameter_decisions, merged);
+        carry_fields(&mut policy.opaque_decisions, merged);
+        carry_fields(&mut policy.inspection_decisions, merged);
+        carry_fields(&mut policy.source_parameter_decisions, merged);
+        policy
+    }
     /// This policy as it reads after `renamed` (old name to new): decisions
     /// recorded under an old name apply to its new one. The policy file is
     /// shared with the frozen desktop tests and keeps the old names.
@@ -157,10 +188,19 @@ impl Policy {
         surface: &Surface,
         vocabulary: &serde_json::Value,
     ) -> Check {
-        if surface.renamed_methods.is_empty() {
+        let merged: BTreeMap<String, String> = surface
+            .dropped_methods
+            .iter()
+            .filter_map(|(old, evidence)| {
+                let into = evidence.get("mergedInto")?.as_str()?;
+                Some((old.clone(), into.to_owned()))
+            })
+            .collect();
+        if surface.renamed_methods.is_empty() && merged.is_empty() {
             self.check_current(report, surface, vocabulary)
         } else {
             self.renamed(&surface.renamed_methods)
+                .merged(&merged)
                 .check_current(report, surface, vocabulary)
         }
     }
@@ -248,7 +288,7 @@ impl Policy {
                 out.errors
                     .push(format!("renamed method still has a handler {old}"))
             }
-            if !methods.contains(new) {
+            if !methods.contains(new) && !surface.hub.contains(new) {
                 out.errors.push(format!(
                     "renamed method's new name is not on the surface {new}"
                 ))
