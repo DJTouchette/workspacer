@@ -4,7 +4,7 @@ date: 2026-09-28
 suggested_doc: hub-federation
 related_paths:
   - services/hub-rs/src/services/agent_spawn.rs
-  - services/hub-rs/src/services/remote_dispatch/receiver.rs
+  - services/hub-rs/src/services/topology/remote_dispatch/receiver.rs
 promoted: false
 ---
 

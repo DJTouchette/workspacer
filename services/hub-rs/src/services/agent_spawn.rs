@@ -210,7 +210,7 @@ impl SpawnCoordinator {
     pub async fn spawn_remote(
         self: &Arc<Self>,
         caller: crate::Caller,
-        admission: super::remote_dispatch::RemoteAdmission,
+        admission: crate::services::topology::remote_dispatch::RemoteAdmission,
         input: Value,
     ) -> Result<Value> {
         if !input.is_object()
@@ -263,7 +263,7 @@ impl SpawnCoordinator {
         self: &Arc<Self>,
         params: Value,
         caller: Option<crate::Caller>,
-        remote: Option<super::remote_dispatch::RemoteAdmission>,
+        remote: Option<crate::services::topology::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
     ) -> Result<Value> {
         {
@@ -544,7 +544,7 @@ impl SpawnCoordinator {
         &self,
         mut params: Value,
         caller: Option<crate::Caller>,
-        remote: Option<super::remote_dispatch::RemoteAdmission>,
+        remote: Option<crate::services::topology::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
     ) -> Result<Value> {
         let map = params

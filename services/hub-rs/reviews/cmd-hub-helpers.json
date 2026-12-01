@@ -30,7 +30,7 @@
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs"
       ],
       "tests": [
         "services/hub-rs/tests/bus_ceiling.rs",

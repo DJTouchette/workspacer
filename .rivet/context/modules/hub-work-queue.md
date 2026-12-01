@@ -9,7 +9,7 @@ related_paths:
   - "services/hub-rs/src/services/scheduling/work_queue/routing.rs"
   - "services/hub-rs/src/services/scheduling/work_queue/spawn_watch.rs"
   - "services/hub-rs/src/services/scheduling/work_queue/project_links.rs"
-  - "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+  - "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
   - "services/hub-rs/src/services/scheduling/work_queue/tests.rs"
   - "services/hub-rs/src/services/scheduling/host_resources.rs"
   - "services/hub-rs/src/services/scheduling/jobs.rs"

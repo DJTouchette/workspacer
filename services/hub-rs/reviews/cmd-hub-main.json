@@ -14,8 +14,8 @@
         "services/hub-rs/src/server/web.rs",
         "services/hub-rs/src/plugins/http.rs",
         "services/hub-rs/src/services/mod.rs",
-        "services/hub-rs/src/services/nodes/mod.rs",
-        "services/hub-rs/src/services/push/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/mod.rs",
+        "services/hub-rs/src/services/topology/push/mod.rs"
       ],
       "tests": [
         "services/hub-rs/tests/cli.rs",

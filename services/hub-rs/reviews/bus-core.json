@@ -12,12 +12,12 @@
         "services/hub-rs/src/admission.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/paired.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
       "tests": [
         "services/hub-rs/tests/bus_remaining.rs",
@@ -96,12 +96,12 @@
         "services/hub-rs/src/admission.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/paired.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
       "tests": [
         "services/hub-rs/tests/bus_remaining.rs",

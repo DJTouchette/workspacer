@@ -4,7 +4,7 @@ date: 2026-09-28
 confidence: high
 suggested_doc: hub-jobs
 related_paths:
-  - services/hub-rs/src/services/quiescence.rs
+  - services/hub-rs/src/services/topology/quiescence.rs
   - contracts/fleet-quiescence-cases.json
 promoted: false
 ---

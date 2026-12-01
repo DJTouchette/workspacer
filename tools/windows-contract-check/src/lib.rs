@@ -44,7 +44,7 @@ mod pty;
 #[path = "../../../services/claudemon/src/daemon/pty_output.rs"]
 mod pty_output;
 
-#[path = "../../../services/hub-rs/src/services/nodes/exposure.rs"]
+#[path = "../../../services/hub-rs/src/services/topology/nodes/exposure.rs"]
 mod node_exposure;
 
 extern crate self as claudemon;

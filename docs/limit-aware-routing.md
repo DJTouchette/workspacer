@@ -17,7 +17,7 @@ Current Rust owners:
   `preview.rs` own safe preference mutation and read-only preview.
 - `services/hub-rs/src/services/usage/routing/audit.rs` records admission outcomes.
 - `services/hub-rs/src/services/usage/limits.rs` owns window validity and pacing.
-- `services/hub-rs/src/runtime.rs` and `src/services/remote_dispatch/origin.rs`
+- `services/hub-rs/src/runtime.rs` and `src/services/topology/remote_dispatch/origin.rs`
   enforce local and qualified source-side spawn admission.
 
 The policy/wire descriptions below are retained across the Rust migration.

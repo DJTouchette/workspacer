@@ -304,7 +304,7 @@ pub(super) async fn run(
     options.machine_power_provider = if relay.is_some() {
         None
     } else {
-        match crate::services::machine_power::standalone_from_environment() {
+        match crate::services::topology::machine_power::standalone_from_environment() {
             Ok(provider) => provider,
             Err(_) => {
                 writeln!(err, "Machine power configuration invalid; stop disabled")?;

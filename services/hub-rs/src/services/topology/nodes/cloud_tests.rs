@@ -277,7 +277,7 @@ fn cloud_interface_stays_reversible_and_deployment_restart_spelling_stays_distin
     );
 
     // These are different provider surfaces; this client never sets either policy.
-    let toml = include_str!("../../../../../deploy/fly/node/fly.toml");
+    let toml = include_str!("../../../../../../deploy/fly/node/fly.toml");
     assert!(toml.contains("policy  = \"on-failure\"") || toml.contains("policy = \"on-failure\""));
     assert!(
         toml.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))

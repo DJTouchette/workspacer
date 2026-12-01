@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: headless-desktop-services
 related_paths:
-  - services/hub-rs/src/services/nodes/mod.rs
+  - services/hub-rs/src/services/topology/nodes/mod.rs
   - services/hub-rs/tests/headless_completeness.rs
 promoted: false
 ---

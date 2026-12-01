@@ -1403,9 +1403,9 @@
     },
     "services/hub/cmd/brain/dispatchlease.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/examples/support/paired.rs"
       ],
       "review": {
@@ -1423,17 +1423,17 @@
       "sha256": "bdd7ad4dcf8be323f30c366a79683928b875a7b583c1cd8bb8ac43e65753d5e5",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
         "services/hub-rs/src/services/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ]
     },
     "services/hub/cmd/brain/dispatchlease_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/examples/support/paired.rs"
       ],
       "review": {
@@ -1454,8 +1454,8 @@
       "sha256": "7add409014e14b779e1b8b793f8c2826a5015b03a3e9f448eff1f9c2d22af0a9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
         "services/hub-rs/src/services/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ]
@@ -1512,7 +1512,7 @@
     },
     "services/hub/cmd/brain/dispatchreadiness.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
@@ -1532,13 +1532,13 @@
       "sha256": "009affefc023643a2fa6734a126ddc87237de2edfbbe5f290b5dac66827f0522",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/cmd/brain/dispatchreadiness_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "review": {
         "behaviors": [
@@ -1550,7 +1550,7 @@
       "sha256": "af1c8c64e66f87424bb0f4df9f21bcca3cc6c470bd3165dfb85483005195ad29",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ]
     },
     "services/hub/cmd/brain/enrich.go": {
@@ -2086,7 +2086,7 @@
         "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "review": {
         "behaviors": [
@@ -2109,7 +2109,7 @@
         "services/hub-rs/tests/library.rs",
         "services/hub-rs/tests/git.rs",
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ]
     },
     "services/hub/cmd/brain/fsguard_edges_test.go": {
@@ -2409,7 +2409,7 @@
       "replacement": [
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/cli/serve.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -2739,7 +2739,7 @@
     "services/hub/cmd/brain/live_workspace_test.go": {
       "replacement": [
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
       "review": {
@@ -2758,7 +2758,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ]
     },
     "services/hub/cmd/brain/livecontrol.go": {
@@ -2968,9 +2968,9 @@
     },
     "services/hub/cmd/brain/paired_dispatch_fixture_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/examples/support/paired.rs"
       ],
       "review": {
@@ -2988,8 +2988,8 @@
       "sha256": "da060e56461989d0d387dd13c8bfa3f85fe4951debcca64d83c1e6bbf8205db9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
         "services/hub-rs/src/services/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ]
@@ -3409,16 +3409,16 @@
     },
     "services/hub/cmd/brain/remotedispatch.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/model.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/paired.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/model.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
       "review": "Reviewed sealed prepare/claim leases, real-directory admission, opaque remote worker identity, credential-bound replay, terminal/progress returns and durable uncertain outcomes; fake execution and real owned backend tests exercise both halves.",
       "sha256": "256fd076bf30cd4adb59a3cfe9686a5a3eab1bd12126c65f2f5477782611c2df",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts",
         "services/hub-rs/examples/support/paired.rs"
       ]
@@ -4625,10 +4625,10 @@
     },
     "services/hub/cmd/hub/machinepower.go": {
       "replacement": [
-        "services/hub-rs/src/services/machine_power.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs",
-        "services/hub-rs/src/services/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/machine_power.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -4649,15 +4649,15 @@
       "tests": [
         "services/hub-rs/tests/machine_power.rs",
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs"
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs"
       ]
     },
     "services/hub/cmd/hub/machinepower_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/machine_power.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs"
+        "services/hub-rs/src/services/topology/machine_power.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs"
       ],
       "review": {
         "behaviors": [
@@ -4676,8 +4676,8 @@
       "tests": [
         "services/hub-rs/tests/machine_power.rs",
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs"
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs"
       ]
     },
     "services/hub/cmd/hub/main.go": {
@@ -4692,8 +4692,8 @@
         "services/hub-rs/src/server/web.rs",
         "services/hub-rs/src/plugins/http.rs",
         "services/hub-rs/src/services/mod.rs",
-        "services/hub-rs/src/services/nodes/mod.rs",
-        "services/hub-rs/src/services/push/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/mod.rs",
+        "services/hub-rs/src/services/topology/push/mod.rs"
       ],
       "review": {
         "behaviors": [
@@ -4768,52 +4768,52 @@
     },
     "services/hub/cmd/hub/networkadmin.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": "Reviewed fixed private Unix broker endpoints, bounded replies, server-owned credential lookup, owner gate, Tailscale operator checks and aggregate10s/120s deadlines. Pairing reads/mints/revokes only ordinary Remote Control records, preserves infrastructure grants and serializes writes. Four deterministic service tests include actual Unix transport and live caller revocation; no external network mutation.",
       "sha256": "c7f1308fff662da6ddccca87026a9a226bba87036b7b658c6d66fc235f8f0553",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/cmd/hub/networkadmin_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": "Reviewed fixed private Unix broker endpoints, bounded replies, server-owned credential lookup, owner gate, Tailscale operator checks and aggregate10s/120s deadlines. Pairing reads/mints/revokes only ordinary Remote Control records, preserves infrastructure grants and serializes writes. Four deterministic service tests include actual Unix transport and live caller revocation; no external network mutation.",
       "sha256": "70d2b6199a35e0b21fd132e3c146912d4fea1648682792df7ff38d60c998606b",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/cmd/hub/nodes.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/mod.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/mod.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed node handler registration and scope enforcement with a real broker plus named external provider liveness.",
       "sha256": "86e9b4c7a8273f6800889883650c7ce26733942c15bbb73a4ef94f0b68e71194",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/cmd/hub/nodes_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/mod.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/mod.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed node handler registration and scope enforcement with a real broker plus named external provider liveness.",
       "sha256": "ae5f4a9510f51f6dc4947a3fa78ef1a2671eb7cdefcbf7bcff41ef726ee09caa",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/cmd/hub/peersconfig.go": {
@@ -4894,22 +4894,22 @@
     },
     "services/hub/cmd/hub/push_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/push/mod.rs",
+        "services/hub-rs/src/services/topology/push/mod.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": "Reviewed push RPC auth scopes and server-stamped subscription identity on the owned broker.",
       "sha256": "f1a8fe578f95fcb6aec8255cd6d8436480cc95d4b2ff856f349131b0b91b9ae4",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/push/tests.rs",
+        "services/hub-rs/src/services/topology/push/tests.rs",
         "services/hub-rs/tests/http.rs"
       ]
     },
     "services/hub/cmd/hub/quiescence.go": {
       "replacement": [
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs",
-        "services/hub-rs/src/services/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs",
+        "services/hub-rs/src/services/topology/quiescence.rs",
         "services/hub-rs/src/runtime.rs"
       ],
       "review": {
@@ -4929,7 +4929,7 @@
       "sha256": "f4c57d769621b37cd961953409a61a560842b31c3e93c8edc0358ca2b40bc400",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/quiescence/sampler_tests.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler_tests.rs",
         "services/hub-rs/tests/quiescence.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/tests/federation.rs"
@@ -4937,8 +4937,8 @@
     },
     "services/hub/cmd/hub/quiescence_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs"
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs"
       ],
       "review": {
         "behaviors": [
@@ -4955,7 +4955,7 @@
       "sha256": "8821eace1c8d2ec59fcaccd5ff62580f31999e94eabe756f35ed651b8c278da7",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/quiescence/sampler_tests.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler_tests.rs",
         "services/hub-rs/tests/quiescence.rs",
         "services/hub-rs/src/runtime.rs"
       ]
@@ -4979,27 +4979,27 @@
     },
     "services/hub/cmd/hub/remotepairing.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": "Reviewed fixed private Unix broker endpoints, bounded replies, server-owned credential lookup, owner gate, Tailscale operator checks and aggregate10s/120s deadlines. Pairing reads/mints/revokes only ordinary Remote Control records, preserves infrastructure grants and serializes writes. Four deterministic service tests include actual Unix transport and live caller revocation; no external network mutation.",
       "sha256": "4966df63eaf98e8fffc15a2d695dbb096d0411350a8a86fb27468b21338062b0",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/cmd/hub/remotepairing_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": "Reviewed fixed private Unix broker endpoints, bounded replies, server-owned credential lookup, owner gate, Tailscale operator checks and aggregate10s/120s deadlines. Pairing reads/mints/revokes only ordinary Remote Control records, preserves infrastructure grants and serializes writes. Four deterministic service tests include actual Unix transport and live caller revocation; no external network mutation.",
       "sha256": "418996b4c02a4dfe4a8871cd97518ca18530821a96ac8c5129e25b0ee58e2123",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
@@ -5087,7 +5087,7 @@
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs"
       ],
       "review": {
         "behaviors": [
@@ -6942,7 +6942,7 @@
       "note": "Server-owned activity sequence and active/input clocks retained. Input-reporting peers ignore passive polls; legacy peers conservatively project the last call/publication clock, and trusted internal peers remain separately identified. Static background-read names and parameter-sensitive workflow/readiness/manager-list policy match the original cases. New request classifier preserves absent versus explicit-null values, validates all known field types, and supports encoding/json ASCII/Unicode SimpleFold aliases. Unknown/mutation operations count as input. Ambiguous duplicate case aliases conservatively count activity because serde Value has no original member order; malformed wire JSON is refused before the actor rather than becoming a passive request.",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "sha256": "312109ac7af1413452d18ef132c9b7738b4f4b4f0ff55783f673b8d77a4cc484",
       "status": "ported",
@@ -6956,7 +6956,7 @@
       "note": "Server-owned activity sequence and active/input clocks retained. Input-reporting peers ignore passive polls; legacy peers conservatively project the last call/publication clock, and trusted internal peers remain separately identified. Static background-read names and parameter-sensitive workflow/readiness/manager-list policy match the original cases. New request classifier preserves absent versus explicit-null values, validates all known field types, and supports encoding/json ASCII/Unicode SimpleFold aliases. Unknown/mutation operations count as input. Ambiguous duplicate case aliases conservatively count activity because serde Value has no original member order; malformed wire JSON is refused before the actor rather than becoming a passive request.",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "sha256": "a417a3b9d41390fdf1d193b3a8489aeee3dd1a5999d055315f3451e4259fe20d",
       "status": "ported",
@@ -7044,12 +7044,12 @@
         "services/hub-rs/src/admission.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/paired.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
       "review": {
         "intentionalDifferences": [
@@ -7149,7 +7149,7 @@
       "note": "Live sorted inventory retains verified connection IDs, nonsecret labels, monotonic activity sequence, conservative legacy call/publication clocks and reported-input clocks. Actual broker test distinguishes a registered provider, plugin, private service client and real user; caller params cannot forge its ID or infrastructure flag. Private connect_service replaces Go self-dial nonce/query serialization, so no wire URL can claim internal provenance. Subscription frames do not refresh activity. The old InternalDialURL string-builder responsibility is eliminated by this owned in-process connection seam; other inventory/activity behavior remains active.",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "sha256": "c2e2bbc5bf76a41a24d686048a41acb8a0d988b75eebc3cb1fac7d36ac7dd3e7",
       "status": "ported",
@@ -7163,7 +7163,7 @@
       "note": "Live sorted inventory retains verified connection IDs, nonsecret labels, monotonic activity sequence, conservative legacy call/publication clocks and reported-input clocks. Actual broker test distinguishes a registered provider, plugin, private service client and real user; caller params cannot forge its ID or infrastructure flag. Private connect_service replaces Go self-dial nonce/query serialization, so no wire URL can claim internal provenance. Subscription frames do not refresh activity. The old InternalDialURL string-builder responsibility is eliminated by this owned in-process connection seam; other inventory/activity behavior remains active.",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "sha256": "5f5b2ab11a610e75b38b95e72dc087907231ecf8331b076b3f023aded53388b4",
       "status": "ported",
@@ -7264,7 +7264,7 @@
       "note": "Server-owned activity sequence and active/input clocks retained. Input-reporting peers ignore passive polls; legacy peers conservatively project the last call/publication clock, and trusted internal peers remain separately identified. Static background-read names and parameter-sensitive workflow/readiness/manager-list policy match the original cases. New request classifier preserves absent versus explicit-null values, validates all known field types, and supports encoding/json ASCII/Unicode SimpleFold aliases. Unknown/mutation operations count as input. Ambiguous duplicate case aliases conservatively count activity because serde Value has no original member order; malformed wire JSON is refused before the actor rather than becoming a passive request.",
       "replacement": [
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/quiescence.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs"
       ],
       "sha256": "4eed43e84518b7a7565a570498affd29a645fa860e17d0d3a56ce1498735bccd",
       "status": "ported",
@@ -7789,28 +7789,28 @@
     },
     "services/hub/internal/bus/remotedispatch.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/runtime.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs"
       ],
       "review": "Reviewed origin-only provenance minting, dispatch-enabled peer routes, credential ceiling, exact callback source and durable replay/no-repeat semantics across real hubs.",
       "sha256": "d8752036ecd86d98476734c07f223d3b56915de950b55a6cd7dd8c813c90f08c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/bus/remotedispatch_events_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/runtime.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs"
       ],
       "review": "Reviewed origin-only provenance minting, dispatch-enabled peer routes, credential ceiling, exact callback source and durable replay/no-repeat semantics across real hubs.",
       "sha256": "4429c7b6a4871dc222d93060679d3928c7ee601397e387adf0b48bc1d424f3ef",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/bus/reportprogress_test.go": {
@@ -7917,12 +7917,12 @@
         "services/hub-rs/src/admission.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/plugins/http.rs",
         "services/hub-rs/src/services/agent_spawn.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/paired.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/paired.rs"
       ],
       "review": {
         "intentionalDifferences": [
@@ -8122,7 +8122,7 @@
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs"
       ],
       "review": {
         "behaviors": [
@@ -8162,7 +8162,7 @@
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/routing/audit.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs"
       ],
       "review": {
         "behaviors": [
@@ -8575,7 +8575,7 @@
       "note": "All init-added records retained: owner-only files.receiveUpload plus copied upload-name decision, both peer-config methods, three network-admin methods, and inert remote.sharingInfo. Actual source bearings connect receiver authorization to Core may_call, peer config to owner(), and network dispatch to Network.call/guard/trusted; scoped operator/provider flags cannot invent authenticated_host. Existing Rust unit suites supply runtime evidence. No live cloud/network action was performed.",
       "replacement": [
         "services/hub-rs/src/auth.rs",
-        "services/hub-rs/src/services/remote_admin.rs",
+        "services/hub-rs/src/services/topology/remote_admin.rs",
         "services/hub-rs/src/services/uploads.rs",
         "apps/desktop/tests/support/capabilityParameterDecisions.ts"
       ],
@@ -8592,7 +8592,7 @@
         "apps/desktop/src/main/services/compositionObjectBearings.test.ts",
         "apps/desktop/src/main/services/compositionBearings.test.ts",
         "services/hub-rs/src/services/uploads.rs",
-        "services/hub-rs/src/services/remote_admin.rs"
+        "services/hub-rs/src/services/topology/remote_admin.rs"
       ]
     },
     "services/hub/internal/capspec/testdata/param-vocabulary.json": {
@@ -8739,8 +8739,8 @@
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8767,7 +8767,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/federation/controller_test.go": {
@@ -8775,8 +8775,8 @@
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8806,7 +8806,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/federation/federation.go": {
@@ -8814,8 +8814,8 @@
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8844,7 +8844,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/federation/federation_test.go": {
@@ -8852,8 +8852,8 @@
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8883,7 +8883,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/federation/ownerselection_test.go": {
@@ -8891,8 +8891,8 @@
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8921,7 +8921,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/federation/spawnsanitizer_test.go": {
@@ -8929,8 +8929,8 @@
         "services/hub-rs/src/federation.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "review": {
@@ -8963,13 +8963,13 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ]
     },
     "services/hub/internal/flyapi/flyapi.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ],
       "review": {
         "behaviors": [
@@ -8989,15 +8989,15 @@
       "sha256": "5b4a806567fb877734006e3f70bd867dd9e638e0b2ff9257bca0e05460a6b9cb",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/cloud_tests.rs",
-        "services/hub-rs/src/services/nodes/tests.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud_tests.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ]
     },
     "services/hub/internal/flyapi/flyapi_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ],
       "review": {
         "behaviors": [
@@ -9017,9 +9017,9 @@
       "sha256": "f34aef777c45567deff26ad25ff4409a3909daf2e5c4619856698918d2c000d2",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/cloud_tests.rs",
-        "services/hub-rs/src/services/nodes/tests.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud_tests.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ]
     },
     "services/hub/internal/integration/editor_sandbox_test.go": {
@@ -9608,253 +9608,253 @@
     },
     "services/hub/internal/nodes/exposure.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/exposure.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs"
       ],
       "review": "Reviewed owner-only/loose/unknown distinction using actual mode bits; unexaminable files cannot be reported safe.",
       "sha256": "066aed811c28f75ec8131224bf7857f49fd4ce6190d41bbe6b93d5bd2890f4a8",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/exposure.rs",
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/exposure_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/exposure.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs"
       ],
       "review": "Reviewed owner-only/loose/unknown distinction using actual mode bits; unexaminable files cannot be reported safe.",
       "sha256": "691a07f727c66c0a70e3033d3f88e2f6b98b3e08dc3f5c5adb096be99ca652cd",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/exposure.rs",
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/exposure_unix.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/exposure.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs"
       ],
       "review": "Reviewed owner-only/loose/unknown distinction using actual mode bits; unexaminable files cannot be reported safe.",
       "sha256": "d1d63ba0a3184b66d289eb74c9e0b2ac854e0c85530a826605598abba4338ca7",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/exposure.rs",
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/exposure_unix_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/exposure.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs"
       ],
       "review": "Reviewed owner-only/loose/unknown distinction using actual mode bits; unexaminable files cannot be reported safe.",
       "sha256": "6b686e4825f3e978be5e75c6d95756142762fa2f8f5e5153974fb0f97705b8cf",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/exposure.rs",
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/exposure_windows.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/exposure_windows.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure_windows.rs"
       ],
       "review": "Reviewed Windows DACL owner exposure implementation and actual-source cross-typecheck including cfg tests; Windows test execution remains an explicit platform cutover gate.",
       "sha256": "badb62dca5b3a301cb7d905e724d3530dc423dcc38c8e7c1002fff4a7c7f8a2a",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/exposure_windows.rs",
+        "services/hub-rs/src/services/topology/nodes/exposure_windows.rs",
         "tools/windows-contract-check/src/lib.rs"
       ]
     },
     "services/hub/internal/nodes/exposure_windows_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/exposure_windows.rs"
+        "services/hub-rs/src/services/topology/nodes/exposure_windows.rs"
       ],
       "review": "Reviewed Windows DACL owner exposure implementation and actual-source cross-typecheck including cfg tests; Windows test execution remains an explicit platform cutover gate.",
       "sha256": "a9a363937208e5ace65d32498e50a614ceb95b5fee2678e27392432570099ac9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/exposure_windows.rs",
+        "services/hub-rs/src/services/topology/nodes/exposure_windows.rs",
         "tools/windows-contract-check/src/lib.rs"
       ]
     },
     "services/hub/internal/nodes/lastexit.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
         "services/hub-rs/src/provider_relay/mod.rs"
       ],
       "review": "Reviewed previous exit signal/code classification, omission before first availability, crash notices and removal on deliberate sleep; relay carries the sanitized exit observation.",
       "sha256": "61b70f6b749bde0ff0332f7c0d8e02de020fd20814e2b1388c39e25ca94760b9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs",
         "services/hub-rs/src/provider_relay/tests.rs"
       ]
     },
     "services/hub/internal/nodes/lastexit_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
         "services/hub-rs/src/provider_relay/mod.rs"
       ],
       "review": "Reviewed previous exit signal/code classification, omission before first availability, crash notices and removal on deliberate sleep; relay carries the sanitized exit observation.",
       "sha256": "ef78422334f6cac1774e05334d0e6f0b37b20ad0c522b5c9214c798b3a629612",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs",
         "services/hub-rs/src/provider_relay/tests.rs"
       ]
     },
     "services/hub/internal/nodes/loadfile_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed registry parsing and token precedence, explicit no-cloud entries, five-state vocabulary, allowlist public views and host-only cloud identifiers.",
       "sha256": "f96aa8a032a353b422a6e305a3cc771c425ee26bebd131a6d34e6de6cfbc2ae9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/nodes.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed registry parsing and token precedence, explicit no-cloud entries, five-state vocabulary, allowlist public views and host-only cloud identifiers.",
       "sha256": "e10eb73c16207737c434235333d0bc0b831d8659a1f09cc5be94cd5cb0440aae",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/reconcile.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/supervisor.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": "Reviewed named/ambiguous provider attribution, generation-bound eviction strikes, bounded wake retry, concurrent wake/sleep single ownership, failed-wake cleanup, explicit drain signal and uncertain billing status. Transport tests use a loopback fake cloud; no cloud mutation performed.",
       "sha256": "7d75c1e7fc9846759f9c931c05c455754c248087ddd271fc71dd96baa20629f6",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/secret_helper_test.go": {
       "reason": "Legacy test-only secret assertion helper is replaced by public projection and fake-cloud error-body non-disclosure assertions.",
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs"
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs"
       ],
       "review": "Legacy test-only secret assertion helper is replaced by public projection and fake-cloud error-body non-disclosure assertions.",
       "sha256": "c3c9fed51e3a9fbcedb021056db7a060dfa8463c3f3b62598ffff7db3901ea6c",
       "status": "retired",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/sleep.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/supervisor.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": "Reviewed named/ambiguous provider attribution, generation-bound eviction strikes, bounded wake retry, concurrent wake/sleep single ownership, failed-wake cleanup, explicit drain signal and uncertain billing status. Transport tests use a loopback fake cloud; no cloud mutation performed.",
       "sha256": "173b1ec366efec1d86b4f76ae627c1aa40dcb5784af9073c769bd4e1e308c6b9",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/sleep_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/supervisor.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": "Reviewed named/ambiguous provider attribution, generation-bound eviction strikes, bounded wake retry, concurrent wake/sleep single ownership, failed-wake cleanup, explicit drain signal and uncertain billing status. Transport tests use a loopback fake cloud; no cloud mutation performed.",
       "sha256": "63c94e3f334ec6eaab18b357948e1a4ad9699ac105c0f02446ad1f742e5bc4f7",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/supervisor.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/supervisor.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": "Reviewed named/ambiguous provider attribution, generation-bound eviction strikes, bounded wake retry, concurrent wake/sleep single ownership, failed-wake cleanup, explicit drain signal and uncertain billing status. Transport tests use a loopback fake cloud; no cloud mutation performed.",
       "sha256": "c2d37cc9c9f7c3fd2b4995179c2f33023281d7872a811ea6f1cef432b10a7fd6",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/supervisor_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/supervisor.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": "Reviewed named/ambiguous provider attribution, generation-bound eviction strikes, bounded wake retry, concurrent wake/sleep single ownership, failed-wake cleanup, explicit drain signal and uncertain billing status. Transport tests use a loopback fake cloud; no cloud mutation performed.",
       "sha256": "d355235bb5575bf981c824eb467093142e2886b8beb41a6b32a5ac6274beb616",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/tokenconfinement_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed registry parsing and token precedence, explicit no-cloud entries, five-state vocabulary, allowlist public views and host-only cloud identifiers.",
       "sha256": "e54d6f8f21f11de4251982b41806666f65fbe840edcdc05fa40e8028fad7d6b4",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/view.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed registry parsing and token precedence, explicit no-cloud entries, five-state vocabulary, allowlist public views and host-only cloud identifiers.",
       "sha256": "bff17b92fefbffbfdfd92957cb6b45bf16584aba4caa25e1c4c6a35cb8b5979b",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/view_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/model.rs",
-        "services/hub-rs/src/services/nodes/supervisor.rs"
+        "services/hub-rs/src/services/topology/nodes/model.rs",
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs"
       ],
       "review": "Reviewed registry parsing and token precedence, explicit no-cloud entries, five-state vocabulary, allowlist public views and host-only cloud identifiers.",
       "sha256": "de82001aed1a9045014f20bf3a7ed25f44899078e321acf0ef7e4c48c691eb6c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/nodes/wake.go": {
       "replacement": [
-        "services/hub-rs/src/services/nodes/supervisor.rs",
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/supervisor.rs",
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "review": "Reviewed named/ambiguous provider attribution, generation-bound eviction strikes, bounded wake retry, concurrent wake/sleep single ownership, failed-wake cleanup, explicit drain signal and uncertain billing status. Transport tests use a loopback fake cloud; no cloud mutation performed.",
       "sha256": "d6ed2b750976de88bdc4a79ae28f71caa6feaf83b7fb48f02c2569ae4005b9e3",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/nodes/tests.rs"
+        "services/hub-rs/src/services/topology/nodes/tests.rs"
       ]
     },
     "services/hub/internal/parentwatch/parentwatch.go": {
@@ -10133,115 +10133,115 @@
     },
     "services/hub/internal/push/endpoint.go": {
       "replacement": [
-        "services/hub-rs/src/services/push/crypto.rs"
+        "services/hub-rs/src/services/topology/push/crypto.rs"
       ],
       "review": "Reviewed HTTPS/public endpoint validation, IPv4/IPv6 non-routable rejection and mapped-address forms; encryption/VAPID request tested without live network sends.",
       "sha256": "4ff2b5c9e065a59d28f64621c7e4912d1e5687ecc05e4114b1ed61f21b0e346e",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/push/tests.rs"
+        "services/hub-rs/src/services/topology/push/tests.rs"
       ]
     },
     "services/hub/internal/push/endpoint_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/push/crypto.rs"
+        "services/hub-rs/src/services/topology/push/crypto.rs"
       ],
       "review": "Reviewed HTTPS/public endpoint validation, IPv4/IPv6 non-routable rejection and mapped-address forms; encryption/VAPID request tested without live network sends.",
       "sha256": "f5296fbee7704ffabc1f5d00bc7166a610711ad71621a98192adce9fb00a1e4d",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/push/tests.rs"
+        "services/hub-rs/src/services/topology/push/tests.rs"
       ]
     },
     "services/hub/internal/push/push.go": {
       "replacement": [
-        "services/hub-rs/src/services/push/mod.rs",
-        "services/hub-rs/src/services/push/watch.rs",
-        "services/hub-rs/src/services/push/crypto.rs"
+        "services/hub-rs/src/services/topology/push/mod.rs",
+        "services/hub-rs/src/services/topology/push/watch.rs",
+        "services/hub-rs/src/services/topology/push/crypto.rs"
       ],
       "review": "Reviewed VAPID/subscription persistence and key loss, proof-of-possession unsubscribe, credential revocation, device preferences, bounded delivery accounting and observed needs/finished/checkpoint/ended edges. No live push delivery is claimed.",
       "sha256": "7a857a4c8849707d8d4ede5944f614b54b7757aef2e950ab7e0eab0cd7db412f",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/push/tests.rs",
+        "services/hub-rs/src/services/topology/push/tests.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/internal/push/push_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/push/mod.rs",
-        "services/hub-rs/src/services/push/watch.rs",
-        "services/hub-rs/src/services/push/crypto.rs"
+        "services/hub-rs/src/services/topology/push/mod.rs",
+        "services/hub-rs/src/services/topology/push/watch.rs",
+        "services/hub-rs/src/services/topology/push/crypto.rs"
       ],
       "review": "Reviewed VAPID/subscription persistence and key loss, proof-of-possession unsubscribe, credential revocation, device preferences, bounded delivery accounting and observed needs/finished/checkpoint/ended edges. No live push delivery is claimed.",
       "sha256": "3170135cebff8534a1f9a1d9639c170600662940979442a1464d01053cc05a1b",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/push/tests.rs",
+        "services/hub-rs/src/services/topology/push/tests.rs",
         "services/hub-rs/tests/cli.rs"
       ]
     },
     "services/hub/internal/quiescence/parse.go": {
       "note": "Session parsing, blocker evaluation and continuous monitor use host-owned evidence; unavailable evidence and uncertain shells block. Shared corpus covers 33 evaluation + 6 monitor cases.",
       "replacement": [
-        "services/hub-rs/src/services/quiescence.rs",
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs"
       ],
       "review": "ported-source reviewed",
       "sha256": "98dc02f074e1db75b89fccbed7b15f4295d117e13f54a2b8e6d9e3a39a5ff9d0",
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence.rs",
         "contracts/fleet-quiescence-cases.json"
       ]
     },
     "services/hub/internal/quiescence/quiescence.go": {
       "note": "Session parsing, blocker evaluation and continuous monitor use host-owned evidence; unavailable evidence and uncertain shells block. Shared corpus covers 33 evaluation + 6 monitor cases.",
       "replacement": [
-        "services/hub-rs/src/services/quiescence.rs",
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs"
       ],
       "review": "ported-source reviewed",
       "sha256": "cf0d1961c16450b48a5592491ecfaa8e2b8c94ca2c33aaab0151794888399ad2",
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence.rs",
         "contracts/fleet-quiescence-cases.json"
       ]
     },
     "services/hub/internal/quiescence/quiescence_test.go": {
       "note": "Session parsing, blocker evaluation and continuous monitor use host-owned evidence; unavailable evidence and uncertain shells block. Shared corpus covers 33 evaluation + 6 monitor cases.",
       "replacement": [
-        "services/hub-rs/src/services/quiescence.rs",
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs"
       ],
       "review": "ported-source reviewed",
       "sha256": "1ea9fe30995d38e5816657f7812312727ed2f2614f404f984de451449e29700a",
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence.rs",
         "contracts/fleet-quiescence-cases.json"
       ]
     },
     "services/hub/internal/quiescence/rust_contract_test.go": {
       "note": "Session parsing, blocker evaluation and continuous monitor use host-owned evidence; unavailable evidence and uncertain shells block. Shared corpus covers 33 evaluation + 6 monitor cases.",
       "replacement": [
-        "services/hub-rs/src/services/quiescence.rs",
-        "services/hub-rs/src/services/quiescence/sampler.rs",
-        "services/hub-rs/src/services/quiescence/source.rs"
+        "services/hub-rs/src/services/topology/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/quiescence/source.rs"
       ],
       "review": "ported-source reviewed",
       "sha256": "fcd9a829ff589b5c7bc36e31e3dc83a27529b0e642813b54cadd0f8a1c73c695",
       "status": "ported",
       "tests": [
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/quiescence.rs",
+        "services/hub-rs/src/services/topology/quiescence.rs",
         "contracts/fleet-quiescence-cases.json"
       ]
     },
@@ -10788,7 +10788,7 @@
         "services/hub-rs/src/state_loss.rs",
         "services/hub-rs/src/cli/identity.rs",
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/push/mod.rs"
+        "services/hub-rs/src/services/topology/push/mod.rs"
       ],
       "sha256": "cccbc8dc34ea7c4eb1c8b165449efd2e4ba31c20a920bd3eeb537530cbfc37e9",
       "status": "ported",
@@ -10796,7 +10796,7 @@
         "services/hub-rs/src/state_loss.rs",
         "services/hub-rs/tests/cli.rs",
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/push/tests.rs"
+        "services/hub-rs/src/services/topology/push/tests.rs"
       ]
     },
     "services/hub/internal/statelost/statelost_test.go": {
@@ -10805,7 +10805,7 @@
         "services/hub-rs/src/state_loss.rs",
         "services/hub-rs/src/cli/identity.rs",
         "services/hub-rs/src/services/shell/config.rs",
-        "services/hub-rs/src/services/push/mod.rs"
+        "services/hub-rs/src/services/topology/push/mod.rs"
       ],
       "sha256": "f6c5bad605630c969aef467f12fa1e03f88e61fbf95545c51286fd0026cf3190",
       "status": "ported",
@@ -10813,7 +10813,7 @@
         "services/hub-rs/src/state_loss.rs",
         "services/hub-rs/tests/cli.rs",
         "services/hub-rs/tests/config.rs",
-        "services/hub-rs/src/services/push/tests.rs"
+        "services/hub-rs/src/services/topology/push/tests.rs"
       ]
     },
     "services/hub/internal/supervisor/inheritoutput_test.go": {

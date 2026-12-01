@@ -14,7 +14,7 @@ use super::{
 use crate::{
     Caller,
     federation::Routes,
-    services::remote_dispatch::{Directory, readiness},
+    services::topology::remote_dispatch::{Directory, readiness},
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -392,7 +392,7 @@ impl WorkQueue {
         routes: Option<&Routes>,
         peer: Option<&str>,
     ) -> Result<(Vec<ProviderReady>, Vec<Directory>)> {
-        let caps: crate::services::remote_dispatch::Capabilities = match (routes, peer) {
+        let caps: crate::services::topology::remote_dispatch::Capabilities = match (routes, peer) {
             (Some(routes), Some(peer)) => serde_json::from_value(
                 tokio::time::timeout(
                     CAPABILITIES_BUDGET,

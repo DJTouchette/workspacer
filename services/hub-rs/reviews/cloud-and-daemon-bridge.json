@@ -4,13 +4,13 @@
       "sha256": "5b4a806567fb877734006e3f70bd867dd9e638e0b2ff9257bca0e05460a6b9cb",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/nodes/cloud_tests.rs",
-        "services/hub-rs/src/services/nodes/tests.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud_tests.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ],
       "review": {
         "behaviors": [
@@ -32,13 +32,13 @@
       "sha256": "f34aef777c45567deff26ad25ff4409a3909daf2e5c4619856698918d2c000d2",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/nodes/cloud.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/nodes/cloud_tests.rs",
-        "services/hub-rs/src/services/nodes/tests.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs"
+        "services/hub-rs/src/services/topology/nodes/cloud_tests.rs",
+        "services/hub-rs/src/services/topology/nodes/tests.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs"
       ],
       "review": {
         "behaviors": [

@@ -612,7 +612,7 @@ impl Service {
     }
     /// Read the scheduler's owned timing state without triggering file writes or
     /// a bus authorization round trip. An unreadable first load is unknown.
-    pub fn schedule(&self) -> Result<Vec<crate::services::quiescence::JobInfo>> {
+    pub fn schedule(&self) -> Result<Vec<crate::services::topology::quiescence::JobInfo>> {
         let state = self.state.lock().unwrap();
         if state.hash.is_none() {
             match std::fs::metadata(&self.path) {
@@ -624,7 +624,7 @@ impl Service {
         let mut rows: Vec<_> = state
             .jobs
             .iter()
-            .map(|job| crate::services::quiescence::JobInfo {
+            .map(|job| crate::services::topology::quiescence::JobInfo {
                 id: job.id.clone(),
                 name: job.name.clone(),
                 action_kind: string(&job.action, "kind").into(),
@@ -634,7 +634,7 @@ impl Service {
             .collect();
         for id in &state.running {
             if !rows.iter().any(|row| &row.id == id) {
-                rows.push(crate::services::quiescence::JobInfo {
+                rows.push(crate::services::topology::quiescence::JobInfo {
                     id: id.clone(),
                     name: id.clone(),
                     action_kind: "unknown".into(),

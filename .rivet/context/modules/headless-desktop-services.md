@@ -9,7 +9,7 @@ related_paths:
   - "apps/desktop/src/renderer/src/backend/desktopServices.ts"
   - "services/hub-rs/src/backend.rs"
   - "services/hub-rs/src/services/mod.rs"
-  - "services/hub-rs/src/services/host_chores.rs"
+  - "services/hub-rs/src/services/topology/host_chores.rs"
   - "services/hub-rs/src/services/usage/keep_warm.rs"
   - "services/hub-rs/src/services/workspace/worktrees/artifact_cleanup_scheduler.rs"
   - "services/hub-rs/COMPANION_RETIREMENT.md"
@@ -42,7 +42,7 @@ private backend process. Node also remains desktop/build/test tooling.
 
 Keep-warm (`claude.keepWarm`) and worktree artifact cleanup
 (`agents.artifactCleanup`) were Electron main-process timers. They are now
-Rust: `services/hub-rs/src/services/host_chores.rs` starts both from
+Rust: `services/hub-rs/src/services/topology/host_chores.rs` starts both from
 `Backend::initialize` once the engine and hub are ready, and stops them first
 in `Backend::shutdown`. Only a backend that owns its engine runs them, so they
 run under the native app's `--local` mode and `workspacer serve`, and not in a

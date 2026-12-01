@@ -6,7 +6,7 @@
 //! A peer's cwd is the submitter's local cwd translated by
 //! [`project_links::resolve`]; local candidates never translate.
 use super::project_links::{self, Resolution};
-use crate::services::remote_dispatch::Directory;
+use crate::services::topology::remote_dispatch::Directory;
 use serde_json::{Value, json};
 
 /// What the item needs.

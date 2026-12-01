@@ -4,14 +4,14 @@
       "status": "ported",
       "sha256": "bdd7ad4dcf8be323f30c366a79683928b875a7b583c1cd8bb8ac43e65753d5e5",
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/examples/support/paired.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
         "services/hub-rs/src/services/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ],
@@ -32,14 +32,14 @@
       "status": "ported",
       "sha256": "7add409014e14b779e1b8b793f8c2826a5015b03a3e9f448eff1f9c2d22af0a9",
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/examples/support/paired.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
         "services/hub-rs/src/services/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ],
@@ -63,14 +63,14 @@
       "status": "ported",
       "sha256": "da060e56461989d0d387dd13c8bfa3f85fe4951debcca64d83c1e6bbf8205db9",
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
-        "services/hub-rs/src/services/remote_dispatch/mod.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/mod.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
         "services/hub-rs/examples/support/paired.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
         "services/hub-rs/src/services/wakes.rs",
         "apps/desktop/tests/integration/dispatchChain.integration.ts"
       ],
@@ -98,8 +98,8 @@
     "shared_checkpoint_limit": "Full390 checkpoint had388pass2fail: unrelated preview fixture assertion and library_watch timing failure; NOT claimed full-green. Root/cutover handle those separately."
   },
   "readyToStage": [
-    "services/hub-rs/src/services/remote_dispatch/tests.rs",
-    "services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs",
+    "services/hub-rs/src/services/topology/remote_dispatch/tests.rs",
+    "services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs",
     "services/hub-rs/src/services/wakes.rs",
     ".rivet/learnings/2026-09-29-dispatch-admission-and-receipt-tests-must-separa-5e7708.md",
     "services/hub-rs/reviews/brain-dispatch-leases.json"

@@ -76,7 +76,8 @@ struct State {
     finishes: BTreeMap<String, Value>,
 }
 pub struct Wakes {
-    remote: Option<Arc<dyn super::remote_dispatch::return_channel::ReturnChannel>>,
+    remote:
+        Option<Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>>,
     lookup: OwnerLookup,
     list: Inventory,
     capture: Capture,
@@ -125,7 +126,7 @@ impl Wakes {
     #[cfg(feature = "test-support")]
     pub(crate) fn fixture_remote(
         mut service: Arc<Self>,
-        receiver: Arc<super::remote_dispatch::Receiver>,
+        receiver: Arc<crate::services::topology::remote_dispatch::Receiver>,
     ) -> Arc<Self> {
         Arc::get_mut(&mut service)
             .expect("fresh fixture wake observer")
@@ -627,9 +628,11 @@ impl Wakes {
                 for (entry, signature, _) in items {
                     let id = text(&entry, "sessionId").to_owned();
                     let kind = match kind {
-                        "blocked" => super::remote_dispatch::Kind::Blocked,
-                        "worker-escalated" => super::remote_dispatch::Kind::WorkerEscalated,
-                        _ => super::remote_dispatch::Kind::WorkerFinished,
+                        "blocked" => crate::services::topology::remote_dispatch::Kind::Blocked,
+                        "worker-escalated" => {
+                            crate::services::topology::remote_dispatch::Kind::WorkerEscalated
+                        }
+                        _ => crate::services::topology::remote_dispatch::Kind::WorkerFinished,
                     };
                     if receiver.report(id.clone(), kind, entry).await? && kind.terminal() {
                         let mut state = self.state.lock().unwrap();
@@ -932,10 +935,10 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
             .map(|workflow| workflow.tasks.clone()),
         options.replacements.clone(),
     );
-    Arc::get_mut(&mut wakes).unwrap().remote = options
-        .remote_receiver
-        .clone()
-        .map(|receiver| receiver as Arc<dyn super::remote_dispatch::return_channel::ReturnChannel>);
+    Arc::get_mut(&mut wakes).unwrap().remote = options.remote_receiver.clone().map(|receiver| {
+        receiver
+            as Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>
+    });
     options.wakes = Some(wakes);
     options
 }
@@ -943,7 +946,7 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
 #[cfg(test)]
 mod remote_tests {
     use super::*;
-    use crate::services::remote_dispatch::{Kind, return_channel::TestReturns};
+    use crate::services::topology::remote_dispatch::{Kind, return_channel::TestReturns};
     fn fixture() -> (
         Arc<Wakes>,
         Arc<TestReturns>,

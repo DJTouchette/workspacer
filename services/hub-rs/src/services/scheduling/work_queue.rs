@@ -37,7 +37,7 @@ mod tests;
 use crate::services::scheduling::host_resources::{self, Monitor};
 use crate::{
     Caller, Handle, Options, client::Client, federation::Routes, protocol::Event,
-    services::remote_dispatch::Execution,
+    services::topology::remote_dispatch::Execution,
 };
 use anyhow::{Result, anyhow, bail};
 pub use model::{

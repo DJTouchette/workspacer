@@ -322,7 +322,7 @@ fn missing_provider_diagnostics_are_once_per_outage_and_never_log_parameters() {
 
 #[tokio::test]
 async fn passive_request_shapes_preserve_foreground_activity() {
-    use crate::services::quiescence::passive_request;
+    use crate::services::topology::quiescence::passive_request;
     let cases = [
         ("desktop.providerReadiness", None, false),
         ("desktop.providerReadiness", Some(Value::Null), true),

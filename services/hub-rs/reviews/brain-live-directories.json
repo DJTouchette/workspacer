@@ -31,13 +31,13 @@
       "sha256": "009affefc023643a2fa6734a126ddc87237de2edfbbe5f290b5dac66827f0522",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/platform/owned_process.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "behaviors": [
@@ -57,10 +57,10 @@
       "sha256": "af1c8c64e66f87424bb0f4df9f21bcca3cc6c470bd3165dfb85483005195ad29",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "tests": [
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "review": {
         "behaviors": [
@@ -78,14 +78,14 @@
         "services/hub-rs/src/services/workspace/files.rs",
         "services/hub-rs/src/services/snapshots.rs",
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "tests": [
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/tests/library.rs",
         "services/hub-rs/tests/git.rs",
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "review": {
         "behaviors": [

@@ -2,8 +2,8 @@
 title: Dispatch admission and receipt tests must separate persistence from successful transport
 date: 2026-09-29
 related_paths:
-  - services/hub-rs/src/services/remote_dispatch/receiver.rs
-  - services/hub-rs/src/services/remote_dispatch/lease_audit_tests.rs
+  - services/hub-rs/src/services/topology/remote_dispatch/receiver.rs
+  - services/hub-rs/src/services/topology/remote_dispatch/lease_audit_tests.rs
   - services/hub-rs/src/services/wakes.rs
 promoted: false
 ---

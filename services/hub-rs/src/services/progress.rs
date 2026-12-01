@@ -21,7 +21,8 @@ pub struct Progress {
     lookup: OwnerLookup,
     deliver: Deliver,
     replacements: Option<Arc<super::manager_replacements::ReplacementState>>,
-    remote: Option<Arc<dyn super::remote_dispatch::return_channel::ReturnChannel>>,
+    remote:
+        Option<Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>>,
 }
 pub(super) fn js_space(c: char) -> bool {
     matches!(c,'\u{0009}'..='\u{000d}'|'\u{0020}'|'\u{00a0}'|'\u{1680}'|'\u{2000}'..='\u{200a}'|'\u{2028}'|'\u{2029}'|'\u{202f}'|'\u{205f}'|'\u{3000}'|'\u{feff}')
@@ -56,7 +57,7 @@ impl Progress {
     #[cfg(feature = "test-support")]
     pub(crate) fn fixture_remote(
         mut self,
-        receiver: Arc<super::remote_dispatch::Receiver>,
+        receiver: Arc<crate::services::topology::remote_dispatch::Receiver>,
     ) -> Self {
         self.remote = Some(receiver);
         self
@@ -156,7 +157,11 @@ impl Progress {
         if let Some(receiver) = remote {
             let entry = json!({"label":label(&me),"sessionId":caller,"cwd":me["cwd"],"note":note,"needsDecision":params["needsDecision"]==true});
             if !receiver
-                .report(caller.into(), super::remote_dispatch::Kind::Progress, entry)
+                .report(
+                    caller.into(),
+                    crate::services::topology::remote_dispatch::Kind::Progress,
+                    entry,
+                )
                 .await?
             {
                 bail!(
@@ -190,10 +195,10 @@ pub(crate) fn install(mut options: crate::Options) -> crate::Options {
     let lookup = super::local_lookup(&options);
     let deliver = engine_delivery(&options, engine);
     let mut service = Progress::new(lookup, deliver);
-    service.remote = options
-        .remote_receiver
-        .clone()
-        .map(|receiver| receiver as Arc<dyn super::remote_dispatch::return_channel::ReturnChannel>);
+    service.remote = options.remote_receiver.clone().map(|receiver| {
+        receiver
+            as Arc<dyn crate::services::topology::remote_dispatch::return_channel::ReturnChannel>
+    });
     if let Some(state) = options.replacements.clone() {
         service = service.with_replacements(state);
     }
@@ -254,7 +259,7 @@ pub(super) fn engine_delivery(
 #[cfg(test)]
 mod remote_tests {
     use super::*;
-    use crate::services::remote_dispatch::{Kind, return_channel::TestReturns};
+    use crate::services::topology::remote_dispatch::{Kind, return_channel::TestReturns};
     #[tokio::test]
     async fn remote_progress_uses_verified_worker_mapping_and_retains_budget() {
         let mut service = Progress::new(

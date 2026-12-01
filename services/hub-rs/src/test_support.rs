@@ -2,7 +2,7 @@
 use crate::{
     Handle, Options,
     services::{
-        remote_dispatch::{Execution, Receiver},
+        topology::remote_dispatch::{Execution, Receiver},
         usage::routing::RoutingService,
     },
 };

@@ -4,7 +4,7 @@ date: 2026-09-29
 confidence: high
 suggested_doc: hub-federation
 related_paths:
-  - services/hub-rs/src/services/remote_dispatch/readiness.rs
+  - services/hub-rs/src/services/topology/remote_dispatch/readiness.rs
 promoted: false
 ---
 

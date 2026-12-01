@@ -11,8 +11,8 @@ use std::{
 use workspacer_hub::{
     Caller,
     services::{
-        machine_power::{Controller, PowerProvider, Timing, idle_inputs},
-        quiescence::{
+        topology::machine_power::{Controller, PowerProvider, Timing, idle_inputs},
+        topology::quiescence::{
             Evidence, JobInfo, Tunables, evaluate, power::PowerConfig, source::EvidenceSource,
         },
     },

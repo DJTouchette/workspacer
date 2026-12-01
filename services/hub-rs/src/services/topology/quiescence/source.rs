@@ -27,7 +27,7 @@ pub struct NativeSources {
     pub lifecycle: Option<Arc<Lifecycle>>,
     pub workflow: Option<Arc<WorkflowRuntime>>,
     pub replacements: Option<Arc<ReplacementState>>,
-    pub terminals: Option<Arc<super::super::terminals::Terminals>>,
+    pub terminals: Option<Arc<crate::services::terminals::Terminals>>,
 }
 impl EvidenceSource for NativeSources {
     fn read(&self) -> BoxFuture<'_, Result<Evidence>> {

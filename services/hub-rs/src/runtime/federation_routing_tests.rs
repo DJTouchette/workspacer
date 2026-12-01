@@ -2,7 +2,7 @@
 use super::*;
 use crate::services::{
     agent_lifecycle::Operation,
-    remote_dispatch::{Delivery, OriginRecord, Update},
+    topology::remote_dispatch::{Delivery, OriginRecord, Update},
 };
 struct UnownedDelivery;
 impl Delivery for UnownedDelivery {

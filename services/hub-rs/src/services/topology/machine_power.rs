@@ -1,7 +1,7 @@
 //! Power of this host only. The embedding host must explicitly supply authority;
 //! neither OS detection nor inherited cloud variables enable library actions.
 mod fly;
-use super::quiescence::{
+use crate::services::topology::quiescence::{
     Evidence, Monitor, Reading, Tunables, power::PowerConfig, source::EvidenceSource,
 };
 use anyhow::{Result, bail};

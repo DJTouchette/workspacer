@@ -4,17 +4,17 @@
       "sha256": "c4780a48bb4f3b705f37748c9dc5f9e3ad76140eaf73d8d2eaf4bbf320782799",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/machine_power.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs",
-        "services/hub-rs/src/services/quiescence/sampler.rs",
+        "services/hub-rs/src/services/topology/machine_power.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs",
+        "services/hub-rs/src/services/topology/quiescence/sampler.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
         "services/hub-rs/tests/machine_power.rs",
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs"
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs"
       ],
       "review": {
         "behaviors": [
@@ -34,15 +34,15 @@
       "sha256": "cbc99c8b89ea262bca4cee26c17cf3db21997fd27c7992869e527b4d898206f8",
       "status": "ported",
       "replacement": [
-        "services/hub-rs/src/services/machine_power.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs"
+        "services/hub-rs/src/services/topology/machine_power.rs",
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs"
       ],
       "tests": [
         "services/hub-rs/tests/machine_power.rs",
         "services/hub-rs/tests/quiescence.rs",
-        "services/hub-rs/src/services/machine_power/fly.rs",
-        "services/hub-rs/src/services/quiescence/power.rs"
+        "services/hub-rs/src/services/topology/machine_power/fly.rs",
+        "services/hub-rs/src/services/topology/quiescence/power.rs"
       ],
       "review": {
         "behaviors": [

@@ -61,7 +61,7 @@ token. Providers project claudemon state into client snapshots and add their
 own enrichment; daemon state and the client snapshot are not identical models.
 
 Periodic host chores (keep-warm, worktree artifact cleanup) start with every
-backend that owns its engine (`services/hub-rs/src/services/host_chores.rs`),
+backend that owns its engine (`services/hub-rs/src/services/topology/host_chores.rs`),
 so they run under both the native app and `workspacer serve`.
 
 Federation links named hubs and republishes selected peer events locally with

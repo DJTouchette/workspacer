@@ -22,10 +22,10 @@ use workspacer_hub::{
     services::{
         agent_lifecycle::Operation,
         progress::Progress,
-        remote_dispatch::{
+        spawn_plan,
+        topology::remote_dispatch::{
             Capabilities, Directory, Execution, Provider, Receiver, RemoteAdmission,
         },
-        spawn_plan,
         usage::routing,
         wakes::Wakes,
     },

@@ -520,11 +520,11 @@ struct RemoteExecution {
     coordinator: Arc<SpawnCoordinator>,
     cwd: String,
 }
-impl workspacer_hub::services::remote_dispatch::Execution for RemoteExecution {
+impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteExecution {
     fn capabilities(
         &self,
-    ) -> Operation<'_, workspacer_hub::services::remote_dispatch::Capabilities> {
-        use workspacer_hub::services::remote_dispatch::*;
+    ) -> Operation<'_, workspacer_hub::services::topology::remote_dispatch::Capabilities> {
+        use workspacer_hub::services::topology::remote_dispatch::*;
         Box::pin(async move {
             Ok(Capabilities {
                 protocol: PROTOCOL,
@@ -564,7 +564,7 @@ impl workspacer_hub::services::remote_dispatch::Execution for RemoteExecution {
     fn spawn<'a>(
         &'a self,
         caller: workspacer_hub::Caller,
-        admission: workspacer_hub::services::remote_dispatch::RemoteAdmission,
+        admission: workspacer_hub::services::topology::remote_dispatch::RemoteAdmission,
         params: Value,
     ) -> Operation<'a, Value> {
         Box::pin(async move {
@@ -576,7 +576,7 @@ impl workspacer_hub::services::remote_dispatch::Execution for RemoteExecution {
 }
 #[tokio::test]
 async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_authority() {
-    use workspacer_hub::{Caller, Hub, Options, services::remote_dispatch::Receiver};
+    use workspacer_hub::{Caller, Hub, Options, services::topology::remote_dispatch::Receiver};
     let mut fixture = Fixture::new(None);
     // Execution readiness advertises canonical choices, and prepare must echo
     // that exact choice. A raw Windows tempdir path violates the fake's contract.

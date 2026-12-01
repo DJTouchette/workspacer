@@ -1,4 +1,7 @@
 //! Host-owned services, shared by embedded and standalone runtimes.
+pub mod topology;
+/// Kept at the old path for the native app (`PowerProvider`).
+pub use topology::machine_power;
 pub mod accounts;
 pub mod agent_lifecycle;
 pub mod agent_ops;
@@ -10,23 +13,16 @@ pub mod dispatch_templates;
 pub mod external_claudemon;
 pub mod fleet_messages;
 pub mod harness_binaries;
-pub(crate) mod host_chores;
 pub mod image_preview;
 pub mod kept_sessions;
 pub mod launch_instructions;
 pub mod live_controls;
-pub mod machine_power;
 pub mod manager_replacements;
 pub mod manager_requests;
 pub mod message_queue;
 pub mod models;
-pub mod nodes;
 pub mod platform;
 pub mod progress;
-pub(crate) mod push;
-pub mod quiescence;
-pub mod remote_admin;
-pub mod remote_dispatch;
 pub mod roster;
 pub mod scheduling;
 pub mod session_archive;
@@ -278,18 +274,16 @@ pub(crate) fn install_config(
             && let Some(engine) = options.engine.clone()
         {
             let remote_coordinator = coordinator.clone();
-            let spawn: remote_dispatch::readiness::Spawn =
+            let spawn: topology::remote_dispatch::readiness::Spawn =
                 Arc::new(move |caller, admission, params| {
                     let coordinator = remote_coordinator.clone();
                     Box::pin(
                         async move { coordinator.spawn_remote(caller, admission, params).await },
                     )
                 });
-            options.remote_dispatch_execution = Some(remote_dispatch::readiness::Native::new(
-                config.clone(),
-                engine,
-                spawn,
-            ));
+            options.remote_dispatch_execution = Some(
+                topology::remote_dispatch::readiness::Native::new(config.clone(), engine, spawn),
+            );
         }
         let forks = coordinator.clone();
         options = options.handler("agents.spawn", move |caller, params| {

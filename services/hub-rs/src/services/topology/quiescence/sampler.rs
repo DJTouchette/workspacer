@@ -7,7 +7,7 @@ struct Activity {
 }
 pub struct Watcher {
     fleet: Monitor,
-    machine: Arc<super::super::machine_power::Controller>,
+    machine: Arc<crate::services::topology::machine_power::Controller>,
     source: Arc<dyn EvidenceSource>,
     activity: Arc<Mutex<Activity>>,
     cancelled: tokio::sync::watch::Sender<bool>,
@@ -26,8 +26,8 @@ impl Watcher {
         source: Arc<dyn EvidenceSource>,
         tun: Tunables,
         config: PowerConfig,
-        provider: Option<Arc<dyn super::super::machine_power::PowerProvider>>,
-        disconnect: super::super::machine_power::Disconnect,
+        provider: Option<Arc<dyn crate::services::topology::machine_power::PowerProvider>>,
+        disconnect: crate::services::topology::machine_power::Disconnect,
     ) -> Arc<Self> {
         let (cancelled, _) = tokio::sync::watch::channel(false);
         let activity = Arc::new(Mutex::new(Activity {
@@ -38,7 +38,7 @@ impl Watcher {
             inner: source.clone(),
             activity: activity.clone(),
         });
-        let machine = super::super::machine_power::Controller::new(
+        let machine = crate::services::topology::machine_power::Controller::new(
             config,
             provider,
             machine_source,
@@ -149,7 +149,7 @@ pub fn install(
         terminals: options.terminals.clone(),
     });
     let disconnect_hub = hub.clone();
-    let disconnect: super::super::machine_power::Disconnect = Arc::new(move || {
+    let disconnect: crate::services::topology::machine_power::Disconnect = Arc::new(move || {
         let hub = disconnect_hub.clone();
         Box::pin(async move { hub.disconnect_for_machine_stop().await })
     });

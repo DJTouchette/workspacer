@@ -86,7 +86,8 @@ pub struct Options {
     /// The shared config.yaml owner, when this hub installed one.
     pub(crate) shared_config: Option<Arc<crate::services::shell::config::Config>>,
     pub(crate) terminals: Option<Arc<crate::services::terminals::Terminals>>,
-    pub machine_power_provider: Option<Arc<dyn crate::services::machine_power::PowerProvider>>,
+    pub machine_power_provider:
+        Option<Arc<dyn crate::services::topology::machine_power::PowerProvider>>,
     pub(crate) analytics_watcher: Option<Arc<crate::services::usage::analytics::Watcher>>,
     pub(crate) library_watcher: Option<Arc<crate::services::workspace::library_watch::Watcher>>,
     pub federation_peers: Vec<crate::federation::Peer>,
@@ -113,15 +114,16 @@ pub struct Options {
     pub(crate) worktrees: Option<Arc<crate::services::workspace::worktrees::Worktrees>>,
     /// Pull request providers and session links (see `services::workspace::pull_requests`).
     pub(crate) pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
-    pub(crate) paired_target: Option<crate::services::remote_dispatch::paired::Target>,
-    pub(crate) paired_dispatch: Option<Arc<crate::services::remote_dispatch::paired::Paired>>,
+    pub(crate) paired_target: Option<crate::services::topology::remote_dispatch::paired::Target>,
+    pub(crate) paired_dispatch:
+        Option<Arc<crate::services::topology::remote_dispatch::paired::Paired>>,
     pub(crate) remote_proxy_snapshots: Arc<std::sync::RwLock<BTreeMap<String, Value>>>,
     pub(crate) remote_dispatch_delivery:
-        Option<Arc<dyn crate::services::remote_dispatch::Delivery>>,
-    pub(crate) remote_origin: Option<Arc<crate::services::remote_dispatch::Origin>>,
+        Option<Arc<dyn crate::services::topology::remote_dispatch::Delivery>>,
+    pub(crate) remote_origin: Option<Arc<crate::services::topology::remote_dispatch::Origin>>,
     pub(crate) remote_dispatch_execution:
-        Option<Arc<dyn crate::services::remote_dispatch::Execution>>,
-    pub(crate) remote_receiver: Option<Arc<crate::services::remote_dispatch::Receiver>>,
+        Option<Arc<dyn crate::services::topology::remote_dispatch::Execution>>,
+    pub(crate) remote_receiver: Option<Arc<crate::services::topology::remote_dispatch::Receiver>>,
     pub(crate) spawn_coordinator: Option<Arc<crate::services::agent_spawn::SpawnCoordinator>>,
     pub(crate) launch_preparation: Option<Arc<crate::plugins::launch::Preparation>>,
     pub(crate) message_tracker: Option<Arc<crate::services::manager_replacements::MessageTracker>>,
@@ -539,7 +541,7 @@ impl Handle {
     }
     pub(crate) async fn quiescence_clients(
         &self,
-    ) -> Result<Vec<crate::services::quiescence::ClientInfo>> {
+    ) -> Result<Vec<crate::services::topology::quiescence::ClientInfo>> {
         let (reply, result) = oneshot::channel();
         self.submit(Command::QuiescenceClients(reply))?;
         result
@@ -660,7 +662,7 @@ impl Handle {
     #[cfg(feature = "test-support")]
     pub(crate) async fn test_receiver(
         &self,
-    ) -> Result<Option<Arc<crate::services::remote_dispatch::Receiver>>> {
+    ) -> Result<Option<Arc<crate::services::topology::remote_dispatch::Receiver>>> {
         let (reply, result) = oneshot::channel();
         self.submit(Command::TestReceiver(reply))?;
         result
@@ -1294,12 +1296,14 @@ enum ConnectMode {
 }
 enum Command {
     #[cfg(feature = "test-support")]
-    TestReceiver(oneshot::Sender<Option<Arc<crate::services::remote_dispatch::Receiver>>>),
+    TestReceiver(
+        oneshot::Sender<Option<Arc<crate::services::topology::remote_dispatch::Receiver>>>,
+    ),
     LiveStream(crate::services::live_streams::Delivery),
     ProviderConnection(String, oneshot::Sender<Option<u64>>),
     EvictProvider(String, u64, oneshot::Sender<bool>),
     MachineStop(oneshot::Sender<Vec<watch::Receiver<bool>>>),
-    QuiescenceClients(oneshot::Sender<Vec<crate::services::quiescence::ClientInfo>>),
+    QuiescenceClients(oneshot::Sender<Vec<crate::services::topology::quiescence::ClientInfo>>),
     BeginLaunch(
         Caller,
         String,
@@ -1722,7 +1726,7 @@ impl Core {
                 peer.reports_interaction = true;
             }
             if frame.op != "call"
-                || !crate::services::quiescence::passive_request(
+                || !crate::services::topology::quiescence::passive_request(
                     &frame.method,
                     frame.params.as_ref(),
                 )
@@ -2299,7 +2303,7 @@ async fn run(
         options =
             crate::services::usage::routing::install(options, routing, engine, handle.clone());
     }
-    options = crate::services::remote_admin::install(
+    options = crate::services::topology::remote_admin::install(
         options,
         address.map(|address| address.port()),
         trusted_hosts.clone(),
@@ -2333,8 +2337,11 @@ async fn run(
             .config_dir
             .clone()
             .ok_or_else(|| anyhow!("remote execution requires a config directory"))?;
-        let receiver =
-            crate::services::remote_dispatch::Receiver::open(directory, handle.clone(), execution)?;
+        let receiver = crate::services::topology::remote_dispatch::Receiver::open(
+            directory,
+            handle.clone(),
+            execution,
+        )?;
         options = receiver.handlers(options);
         options.remote_receiver = Some(receiver);
     }
@@ -2422,9 +2429,10 @@ async fn run(
         crate::services::scheduling::jobs::install(options, handle.clone());
     options = configured;
     let (configured, mut nodes_owner) =
-        crate::services::nodes::install(options, handle.clone()).await?;
+        crate::services::topology::nodes::install(options, handle.clone()).await?;
     options = configured;
-    let (configured, mut push_observer) = crate::services::push::install(options, handle.clone());
+    let (configured, mut push_observer) =
+        crate::services::topology::push::install(options, handle.clone());
     options = configured;
     let (release, mut releases) = mpsc::unbounded_channel();
     let mut federation_peers = match &options.peers_file {
@@ -2433,7 +2441,8 @@ async fn run(
     };
     if options.paired_target.is_none() {
         if let Some(directory) = &options.config_dir {
-            options.paired_target = crate::services::remote_dispatch::paired::target(directory)?;
+            options.paired_target =
+                crate::services::topology::remote_dispatch::paired::target(directory)?;
         }
     }
     if let Some(target) = &options.paired_target {
@@ -2444,11 +2453,12 @@ async fn run(
     if let Some(queue) = &options.work_queue {
         queue.attach_federation(federation.routes());
     }
-    let (configured, mut remote_observer) = crate::services::remote_dispatch::runtime::install(
-        options,
-        handle.clone(),
-        federation.routes(),
-    )?;
+    let (configured, mut remote_observer) =
+        crate::services::topology::remote_dispatch::runtime::install(
+            options,
+            handle.clone(),
+            federation.routes(),
+        )?;
     options = configured;
     options = crate::federation::install_resume(options, federation.routes());
     let routes = federation.routes();
@@ -2456,8 +2466,11 @@ async fn run(
         let peers = routes.peers();
         async move { Ok(serde_json::to_value(peers)?) }
     });
-    let (configured, quiescence, sampler_task) =
-        crate::services::quiescence::install(options, handle.clone(), federation.routes());
+    let (configured, quiescence, sampler_task) = crate::services::topology::quiescence::install(
+        options,
+        handle.clone(),
+        federation.routes(),
+    );
     options = configured;
     let mut quiescence_task = Some(sampler_task);
     #[cfg(feature = "test-support")]
@@ -2785,7 +2798,7 @@ async fn run(
                     let _=reply.send(waiting);
                 }
                 Command::QuiescenceClients(reply) => {
-                    let mut clients:Vec<_>=core.peers.iter().map(|(id,peer)|crate::services::quiescence::ClientInfo {
+                    let mut clients:Vec<_>=core.peers.iter().map(|(id,peer)|crate::services::topology::quiescence::ClientInfo {
                         connection_id:*id,
                         label:if !peer.identity.plugin_id().is_empty(){format!("plugin {}",peer.identity.plugin_id())}else if peer.internal{"the hub's own loopback client".into()}else if peer.identity.authenticated_host(){"operator client".into()}else{format!("{}-tier client",peer.identity.scope())},
                         activity_seq:peer.activity_seq,

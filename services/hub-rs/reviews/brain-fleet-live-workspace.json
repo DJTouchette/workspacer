@@ -37,12 +37,12 @@
       "status": "ported",
       "replacement": [
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs",
         "services/hub-rs/src/services/snapshots.rs"
       ],
       "tests": [
         "services/hub-rs/src/services/workspace/library_watch.rs",
-        "services/hub-rs/src/services/remote_dispatch/readiness.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/readiness.rs"
       ],
       "review": {
         "behaviors": [

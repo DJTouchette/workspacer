@@ -8,7 +8,7 @@
 //! A peer's advertised choices only choose a path; the destination still
 //! re-checks that the folder exists before it accepts the item.
 use super::routing::peer_name_shaped;
-use crate::services::{platform::paths, remote_dispatch::Directory};
+use crate::services::{platform::paths, topology::remote_dispatch::Directory};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

@@ -8,8 +8,8 @@
         "services/hub-rs/src/federation/config.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
@@ -18,7 +18,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "scope": "Controller constructor/Replace/manager/Peers/PeersInfo/HasPeer/DispatchEnabled/Forward source mapped to federation::Manager and Routes. Validation occurs before current links are changed; equal full Peer values retain their Arc/link/client, changed or removed links stop and publish disconnection, and old in-flight calls stay on old connections.",
@@ -46,8 +46,8 @@
         "services/hub-rs/src/federation/config.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
@@ -56,7 +56,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "scope": "Both original tests mapped independently.",
@@ -87,8 +87,8 @@
         "services/hub-rs/src/federation/config.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
@@ -97,7 +97,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "scope": "Peer config/name validation/default path, Manager/Link/Controller lifecycle, curated forwarding, peer-qualified routing, peer marker, timeout budgets and PeerInfo source reviewed in full. CLI flag parser exception is explicit below.",
@@ -127,8 +127,8 @@
         "services/hub-rs/src/federation/config.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
@@ -137,7 +137,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "scope": "Original parser and real two-hub end-to-end assertions reviewed individually.",
@@ -168,8 +168,8 @@
         "services/hub-rs/src/federation/config.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
@@ -178,7 +178,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "scope": "TestFederatedSnapshotCarriesOwnerSelectionVerbatim retains the semantic owner-facts invariant through a real peer socket.",
@@ -208,8 +208,8 @@
         "services/hub-rs/src/federation/config.rs",
         "services/hub-rs/src/client.rs",
         "services/hub-rs/src/runtime.rs",
-        "services/hub-rs/src/services/remote_dispatch/origin.rs",
-        "services/hub-rs/src/services/remote_dispatch/receiver.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/origin.rs",
+        "services/hub-rs/src/services/topology/remote_dispatch/receiver.rs",
         "services/hub-rs/src/cli/serve.rs"
       ],
       "tests": [
@@ -218,7 +218,7 @@
         "services/hub-rs/tests/federation.rs",
         "services/hub-rs/src/runtime/federation_routing_tests.rs",
         "services/hub-rs/src/runtime/bus_audit_tests.rs",
-        "services/hub-rs/src/services/remote_dispatch/tests.rs"
+        "services/hub-rs/src/services/topology/remote_dispatch/tests.rs"
       ],
       "review": {
         "scope": "All four original real-hop spawn assertions mapped to actual two-hub tests.",

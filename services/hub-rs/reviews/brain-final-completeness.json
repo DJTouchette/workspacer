@@ -31,7 +31,7 @@
       "replacement": [
         "services/hub-rs/src/runtime.rs",
         "services/hub-rs/src/cli/serve.rs",
-        "services/hub-rs/src/services/nodes/mod.rs"
+        "services/hub-rs/src/services/topology/nodes/mod.rs"
       ],
       "tests": [
         "services/hub-rs/tests/headless_completeness.rs"

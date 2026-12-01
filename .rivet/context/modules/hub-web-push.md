@@ -2,10 +2,10 @@
 title: Hub Web Push (VAPID + agent-needs-you PWA alerts)
 tags: [hub, rust, web-push, vapid, mobile-pwa, notifications]
 related_paths:
-  - "services/hub-rs/src/services/push/mod.rs"
-  - "services/hub-rs/src/services/push/crypto.rs"
-  - "services/hub-rs/src/services/push/watch.rs"
-  - "services/hub-rs/src/services/push/tests.rs"
+  - "services/hub-rs/src/services/topology/push/mod.rs"
+  - "services/hub-rs/src/services/topology/push/crypto.rs"
+  - "services/hub-rs/src/services/topology/push/watch.rs"
+  - "services/hub-rs/src/services/topology/push/tests.rs"
   - "services/hub-rs/assets/web/sw.js"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
@@ -16,7 +16,7 @@ last_reviewed: 2026-09-30
 ## Current Rust ownership
 
 Current identity/subscription ownership and RPCs are in
-`services/hub-rs/src/services/push/mod.rs`; `crypto.rs` and `watch.rs` own
+`services/hub-rs/src/services/topology/push/mod.rs`; `crypto.rs` and `watch.rs` own
 validation/encryption and observed transition handling. The shipping service
 worker is `services/hub-rs/assets/web/sw.js`. Run Rust library tests filtered
 by `services::push` for local contract coverage; they do not establish delivery
