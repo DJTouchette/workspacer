@@ -205,10 +205,22 @@ impl ModelChoice {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogKey {
     pub provider: Provider,
     pub cwd: String,
+}
+
+/// No request: a catalog nobody asked for must not read as the answer for
+/// Claude (the provider's own default) with no project, the key the form
+/// asks for first, or it shows "No models were returned" before asking.
+impl Default for CatalogKey {
+    fn default() -> Self {
+        Self {
+            provider: Provider::Unknown(String::new()),
+            cwd: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -368,6 +380,18 @@ pub fn parse_models(provider: &Provider, value: Value) -> Result<Vec<ModelChoice
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A catalog nobody asked for is no answer to the first request the
+    /// form makes (Claude, no project).
+    #[test]
+    fn an_unrequested_catalog_answers_no_key() {
+        let first = CatalogKey {
+            provider: Provider::Claude,
+            cwd: String::new(),
+        };
+        assert_ne!(Catalog::default().key, first);
+        assert!(!Catalog::default().key.provider.launchable());
+    }
 
     #[test]
     fn uncertain_outcomes_are_told_apart_from_clean_refusals() {

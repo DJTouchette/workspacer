@@ -378,9 +378,15 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
         }
         let key=CatalogKey{provider:wks_native::kernel::Provider::Claude,cwd:String::new()};
         controller.command(BackendCommand::LoadModels{key:key.clone(),refresh:true})?;
+        // The controller's empty catalog already has this key (Claude, no
+        // folder), so only an answer counts: models or an error, or anything
+        // once this request has been seen loading.
+        let mut requested=false;
         loop {
-            {let view=views.borrow_and_update();if view.launch.catalog.key==key && !view.launch.catalog.loading {
-                anyhow::ensure!(view.launch.catalog.error.is_none() && !view.launch.catalog.models.is_empty(),"Rust catalog failed");
+            {let view=views.borrow_and_update();let catalog=&view.launch.catalog;
+            requested|=catalog.key==key&&catalog.loading;
+            if catalog.key==key && !catalog.loading && (requested || catalog.error.is_some() || !catalog.models.is_empty()) {
+                anyhow::ensure!(catalog.error.is_none() && !catalog.models.is_empty(),"Rust catalog failed: {:?} ({} models)",catalog.error,catalog.models.len());
                 return anyhow::Ok(json!({"backend":"rust","connected":true,"bus":"in-process","models":view.launch.catalog.models.len(),"sessions":view.sessions.roster.len(),"agents_launched":0}));
             }}
             views.changed().await.context("Controller closed during catalog query")?;
