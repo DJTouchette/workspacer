@@ -24,6 +24,8 @@ pub(crate) struct Captured {
     pub stderr: Vec<u8>,
 }
 struct Owner {
+    // Signalled by pid on Unix; Windows reaches the tree through the job.
+    #[cfg_attr(windows, allow(dead_code))]
     pid: u32,
     armed: bool,
     #[cfg(windows)]

@@ -266,11 +266,16 @@ async fn run(root: PathBuf) {
             .iter()
             .any(|row| row["message"] == "/compact keep the API notes")
     );
-    let row = client
-        .call("sessions.snapshot", json!({"sessionId":id}))
-        .await
-        .unwrap();
-    assert_ne!(row["compacting"], true, "{row}");
+    // The boundary lands in the transcript before the status that ends the
+    // compaction reaches the snapshot.
+    until("compaction ends", async || {
+        client
+            .call("sessions.snapshot", json!({"sessionId":id}))
+            .await
+            .unwrap()["compacting"]
+            != true
+    })
+    .await;
 
     // Rewind files: the CLI's own verdict comes back either way.
     let preview = client

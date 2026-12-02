@@ -67,6 +67,7 @@ async fn directory_ceiling_reaches_provider_as_safe_tuple_and_records_policy_rem
         client.call("launch.spawn", original.clone()).await.unwrap(),
         original
     );
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut paths = vec![
         Value::Null,
         json!(""),

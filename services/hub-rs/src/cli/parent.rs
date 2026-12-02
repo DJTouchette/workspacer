@@ -55,10 +55,10 @@ pub(super) async fn gone() -> Result<()> {
                 Foundation::{ERROR_BROKEN_PIPE, ERROR_INVALID_HANDLE, WAIT_TIMEOUT},
                 System::{Pipes::PeekNamedPipe, Threading::WaitForSingleObject},
             };
-            if let Some(parent) = &parent {
-                if unsafe { WaitForSingleObject(parent.0 as _, 0) } != WAIT_TIMEOUT {
-                    return Ok(());
-                }
+            if let Some(parent) = &parent
+                && unsafe { WaitForSingleObject(parent.0 as _, 0) } != WAIT_TIMEOUT
+            {
+                return Ok(());
             }
             let mut available = 0;
             let ok = unsafe {
