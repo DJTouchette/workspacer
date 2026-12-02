@@ -796,6 +796,11 @@ small PRs that keep tests green.
   split along their existing sections: translate, requests, client, spawn,
   turns. The Claude context-inventory scanner moves to
   `session/inventory.rs`.
+- Done (structural only, old paths re-exported): `session/conversation/`
+  (`replay`, `tail`, `rows`, `tasks`), `session/state/` (`hooks`, `pending`,
+  `plan`, `subagents`, `capabilities`, `status_line`), `providers/` (`models`,
+  `updates`, `usage_acc`, `spawn`) and `providers/codex/extras/` (was
+  `codex_extras.rs`; `terminals` split out). Inline tests live in `tests.rs`.
 
 ---
 
