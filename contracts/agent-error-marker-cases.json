@@ -5,7 +5,7 @@
     "conversation, and what a reader must extract from it.",
     "",
     "There is no structured error field on the wire. claudemon's managed-update",
-    "fold (services/claudemon/src/providers/mod.rs, AgentUpdate::Error) turns a",
+    "fold (services/claudemon/src/providers/updates.rs, AgentUpdate::Error) turns a",
     "provider error into an ORDINARY assistant text turn prefixed with the",
     "marker below, deliberately: the renderer only renders known item kinds and",
     "would have dropped a bespoke variant. That makes the prefix a real",
@@ -56,7 +56,7 @@
           "creditBalance"
         ],
         "loaders": [
-          "services/claudemon/src/providers/mod.rs::error_marker_matches_the_cross_language_contract",
+          "services/claudemon/src/providers/tests.rs::error_marker_matches_the_cross_language_contract",
           "services/hub-rs/tests/wakes.rs::failure_reader_replays_marker_reason_overage_and_remedy_contract"
         ]
       }
@@ -130,7 +130,7 @@
       "finalMessage": "\u26a0\ufe0f Error: workspacer MCP server(s) did not attach to this Copilot session: workspacer.\nOK, I created the file.",
       "failed": true,
       "reason": "workspacer MCP server(s) did not attach to this Copilot session: workspacer.",
-      "why": "claudemon's conversation store merges consecutive assistant_text items, so a mid-turn error and the turn's real reply arrive as ONE message. Observed live on a copilot session whose facade could not attach. The writer now ends the error with a newline (providers/mod.rs) and the reader must take only the first line \u2014 without both halves the reason read '...attach: workspacer.OK, I created the file.'"
+      "why": "claudemon's conversation store merges consecutive assistant_text items, so a mid-turn error and the turn's real reply arrive as ONE message. Observed live on a copilot session whose facade could not attach. The writer now ends the error with a newline (providers/updates.rs) and the reader must take only the first line \u2014 without both halves the reason read '...attach: workspacer.OK, I created the file.'"
     },
     {
       "name": "the usage-credits refusal IS enriched by the overage bit",
