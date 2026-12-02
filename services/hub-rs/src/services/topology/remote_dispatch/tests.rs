@@ -760,8 +760,9 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     if selection["eligible"] == true {
         assert_eq!(selection["provider"], "claude");
     }
-    let task=owner.call("workflows.request",json!({"op":"start","callerSessionId":"local-owner","cwd":project,"title":"Paired feature"})).await.unwrap()["task"].clone();
-    assert!(task["taskId"].is_string(), "{task}");
+    let started=owner.call("workflows.request",json!({"op":"start","callerSessionId":"local-owner","cwd":project,"title":"Paired feature"})).await.unwrap();
+    let task = started["task"].clone();
+    assert!(task["taskId"].is_string(), "{started}");
     let next=owner.call("workflows.request",json!({"op":"next","callerSessionId":"local-owner","taskId":task["taskId"],"cwd":project})).await.unwrap();
     let plan = &next["dispatch"];
     let params = json!({"executionTarget":"paired","remoteCwd":"Q:\\remote-only\\repo","cwd":project,"taskId":task["taskId"],"workflowStepId":plan["stepId"],"expectedTaskRevision":plan["expectedTaskRevision"],"parentSessionId":"local-owner","dispatchOwnerSessionId":"local-owner","stage":plan["stage"],"role":plan["role"],"template":plan["template"],"provider":"claude","model":"sonnet","templateParams":{"task":"Implement the scoped change"}});
