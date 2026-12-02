@@ -5,7 +5,7 @@
     "",
     "Two readers pick DIFFERENT fields off the same frame, so a CLI rename breaks",
     "exactly one of them unless both are pinned here. claudemon",
-    "(session/state.rs::apply) reads tool_name and summary|message and is the ONLY",
+    "(session/state/mod.rs::apply) reads tool_name and summary|message and is the ONLY",
     "thing that can put a PTY session into SessionMode::Approval; the desktop",
     "(sessionStore/hookEventRouter.ts) reads tool_name, tool_input and",
     "permission_suggestions to render the card the user actually clicks.",
@@ -48,7 +48,7 @@
           ]
         },
         "loaders": [
-          "services/claudemon/src/session/state.rs::permission_request_contract_cases"
+          "services/claudemon/src/session/state/tests.rs::permission_request_contract_cases"
         ]
       }
     }
