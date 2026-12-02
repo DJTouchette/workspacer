@@ -13,6 +13,7 @@ use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Mutex};
+use workspacer_kernel::ProjectPath;
 
 /// At most this many saved links.
 pub const MAX_LINKS: usize = 1000;
@@ -42,7 +43,7 @@ impl Via {
 /// A peer choice offered but not used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
-    pub path: String,
+    pub path: ProjectPath,
     /// `remote` (an ambiguous origin match) or `name` (same folder name).
     pub why: &'static str,
 }
@@ -51,7 +52,7 @@ pub struct Suggestion {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolution {
     /// The peer path to use; `None` when nothing may be used.
-    pub path: Option<String>,
+    pub path: Option<ProjectPath>,
     pub via: Option<Via>,
     /// Only when nothing was used: remote matches first, then name matches.
     pub suggestions: Vec<Suggestion>,
@@ -59,6 +60,10 @@ pub struct Resolution {
     pub notes: Vec<String>,
 }
 impl Resolution {
+    /// The resolved peer path as text.
+    pub fn path_str(&self) -> Option<&str> {
+        self.path.as_ref().map(ProjectPath::as_str)
+    }
     pub fn suggestions_wire(&self) -> Value {
         json!(
             self.suggestions
@@ -120,7 +125,7 @@ pub fn resolve(
     choices: &[Directory],
 ) -> Resolution {
     let mut out = Resolution::default();
-    let find = |path: &str| choices.iter().find(|c| same_path(&c.path, path));
+    let find = |path: &str| choices.iter().find(|c| same_path(c.path.as_str(), path));
     if let Some(link) = link {
         if let Some(choice) = find(link) {
             out.path = Some(choice.path.clone());
@@ -202,9 +207,9 @@ pub fn absolute_anywhere(path: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
-    pub local_path: String,
+    pub local_path: ProjectPath,
     pub peer: String,
-    pub peer_path: String,
+    pub peer_path: ProjectPath,
     #[serde(default)]
     pub created_at: i64,
 }
@@ -298,13 +303,13 @@ impl Links {
         json!({ "links": rows })
     }
     /// The saved peer path for a local cwd, looked up by its [`local_key`].
-    pub fn get(&self, local: &str, peer: &str) -> Option<String> {
+    pub fn get(&self, local: &str, peer: &str) -> Option<ProjectPath> {
         let key = local_key(local);
         self.rows
             .lock()
             .unwrap()
             .iter()
-            .find(|l| l.peer == peer && same_path(&l.local_path, &key))
+            .find(|l| l.peer == peer && same_path(l.local_path.as_str(), &key))
             .map(|l| l.peer_path.clone())
     }
     fn change(
@@ -331,12 +336,13 @@ impl Links {
             "projectLinks.set",
             &["localPath", "peer", "peerPath"],
         )?;
-        let local_path = local_path(params)?;
+        let local_path = ProjectPath::from(local_path(params)?);
         let peer = peer(params)?;
         let peer_path = field(params, "peerPath")?;
         if !absolute_anywhere(&peer_path) {
             bail!("peerPath must be an absolute path");
         }
+        let peer_path = ProjectPath::from(peer_path);
         self.change(|rows| {
             if let Some(row) = rows
                 .iter_mut()
@@ -369,7 +375,7 @@ impl Links {
         let peer = peer(params)?;
         self.change(|rows| {
             let before = rows.len();
-            rows.retain(|l| !(l.peer == peer && same_path(&l.local_path, &local_path)));
+            rows.retain(|l| !(l.peer == peer && same_path(l.local_path.as_str(), &local_path)));
             Ok(rows.len() != before)
         })
     }
@@ -398,7 +404,7 @@ mod tests {
             dir("/Users/dj/other", None),
         ];
         let r = resolve("/home/dj/code/app", GH, Some("/Users/dj/other/"), &choices);
-        assert_eq!(r.path.as_deref(), Some("/Users/dj/other"));
+        assert_eq!(r.path_str(), Some("/Users/dj/other"));
         assert_eq!(r.via, Some(Via::Link));
         assert!(r.suggestions.is_empty() && r.notes.is_empty());
         assert_eq!(
@@ -411,7 +417,7 @@ mod tests {
     fn a_stale_link_is_reported_and_resolution_falls_through() {
         let choices = [dir("/Users/dj/app", GH)];
         let r = resolve("/home/dj/app", GH, Some("/Users/dj/gone"), &choices);
-        assert_eq!(r.path.as_deref(), Some("/Users/dj/app"));
+        assert_eq!(r.path_str(), Some("/Users/dj/app"));
         assert_eq!(r.via, Some(Via::Remote));
         assert_eq!(
             r.notes,
@@ -428,7 +434,7 @@ mod tests {
         let choices = [dir("/work/repo", None), dir("/elsewhere/repo", GH)];
         let r = resolve("/work/repo", GH, None, &choices);
         assert_eq!(
-            (r.path.as_deref(), r.via),
+            (r.path_str(), r.via),
             (Some("/work/repo"), Some(Via::Exact))
         );
         // Trailing separators do not matter.
@@ -444,7 +450,7 @@ mod tests {
             dir("/Users/dj/scratch/app", None),
         ];
         let r = resolve("/home/dj/app", GH, None, &choices);
-        assert_eq!(r.path.as_deref(), Some("/Users/dj/code/app"));
+        assert_eq!(r.path_str(), Some("/Users/dj/code/app"));
         assert_eq!(r.via, Some(Via::Remote));
         assert!(r.suggestions.is_empty());
     }
@@ -577,11 +583,15 @@ mod tests {
                 11,
             )
             .unwrap();
-        assert_eq!(links.get(local_s, "mac").as_deref(), Some("C:\\dj\\app"));
+        assert_eq!(
+            links.get(local_s, "mac").as_ref().map(ProjectPath::as_str),
+            Some("C:\\dj\\app")
+        );
         assert_eq!(
             links
                 .get(&format!("{GONE}{}", std::path::MAIN_SEPARATOR), "box")
-                .as_deref(),
+                .as_ref()
+                .map(ProjectPath::as_str),
             Some("/srv/app")
         );
         assert_eq!(links.get(local_s, "box"), None);

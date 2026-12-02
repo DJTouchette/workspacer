@@ -303,7 +303,7 @@ impl Origin {
             peer: peer.into(),
             owner_session_id: owner,
             session_id: None,
-            cwd: cwd.clone(),
+            cwd: cwd.as_str().into(),
             provider: provider.clone(),
             model: params["model"].as_str().unwrap_or("").into(),
             label: params["label"].as_str().unwrap_or("").into(),

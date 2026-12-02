@@ -527,7 +527,7 @@ impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteEx
                     note: String::new(),
                 }],
                 cwds: vec![Directory {
-                    path: self.cwd.clone(),
+                    path: self.cwd.as_str().into(),
                     source: "fixture".into(),
                     git: true,
                     ..Default::default()

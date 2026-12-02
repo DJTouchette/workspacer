@@ -23,6 +23,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use workspacer_kernel::ProjectPath;
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -33,9 +34,9 @@ struct ForkSource {
     session: String,
     before: Option<String>,
     /// The source's recorded project (`metadata.projectCwd`).
-    project: Option<String>,
+    project: Option<ProjectPath>,
     /// The source's execution cwd, which the fork runs in.
-    cwd: String,
+    cwd: ProjectPath,
 }
 /// A session or message id as `launch.fork` accepts it: bounded and plain,
 /// never a path segment that could climb.
@@ -195,7 +196,7 @@ impl SpawnCoordinator {
         let project = source.metadata["projectCwd"]
             .as_str()
             .filter(|p| !p.is_empty())
-            .map(str::to_owned);
+            .map(ProjectPath::from);
         Ok((
             spawn,
             ForkSource {
@@ -676,7 +677,7 @@ impl SpawnCoordinator {
                         // A fork routes against its source's project, as a resume does.
                         fork.as_ref()
                             .filter(|f| f.cwd == project)
-                            .and_then(|f| f.project.as_deref())
+                            .and_then(|f| f.project.as_ref().map(ProjectPath::as_str))
                     })
                     .unwrap_or(&project)
                     .to_owned()

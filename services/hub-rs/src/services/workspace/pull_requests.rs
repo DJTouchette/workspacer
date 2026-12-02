@@ -37,7 +37,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{ProjectPath, methods};
 
 /// What every hosted git service offers for pull requests.
 pub(crate) trait GitProvider: Send + Sync {
@@ -85,7 +85,7 @@ macro_rules! with_provider {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectGit {
     /// The project's key in config.yaml, when the directory belongs to one.
-    pub project: Option<String>,
+    pub project: Option<ProjectPath>,
     pub provider: Option<Kind>,
     /// The remote to read (default: `origin`, else the first).
     pub remote: Option<String>,
@@ -433,7 +433,7 @@ struct NoParams {}
 #[serde(default)]
 struct Cwd {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
 }
 
 /// `{ url, provider?, … }`: a method on one pull request. `pr.reply` adds
@@ -467,9 +467,10 @@ impl PullRequestCall {
 }
 
 /// A required text parameter, trimmed.
-fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
+fn required<'a, T: AsRef<str>>(value: &'a Option<T>, key: &str) -> Result<&'a str> {
     value
-        .as_deref()
+        .as_ref()
+        .map(<T as AsRef<str>>::as_ref)
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .ok_or_else(|| anyhow!("{key} is required"))
@@ -485,7 +486,7 @@ fn body(body: &Option<String>) -> Result<&str> {
 
 /// An ambient host path: canonicalized once, and that spelling is what git
 /// runs in.
-fn cwd(cwd: &Option<String>) -> Result<PathBuf> {
+fn cwd(cwd: &Option<ProjectPath>) -> Result<PathBuf> {
     let path = PathBuf::from(required(cwd, "cwd")?);
     if !path.is_absolute() {
         bail!("cwd must be an absolute directory");
@@ -528,7 +529,7 @@ pub(crate) fn project_git(config: &Value, cwd: &Path) -> ProjectGit {
     };
     let git = &project["git"];
     ProjectGit {
-        project: Some(key.clone()),
+        project: Some(ProjectPath::new(key.as_str())),
         provider: git["provider"].as_str().and_then(Kind::from_id),
         remote: git["remote"]
             .as_str()

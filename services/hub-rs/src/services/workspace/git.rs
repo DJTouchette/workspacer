@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{ProjectPath, methods};
 
 /// Register one git method: the raw-parameter checks ([`admit`]), then the
 /// typed parameters.
@@ -359,14 +359,14 @@ pub async fn call(method: &str, params: Value) -> Result<Value> {
 #[serde(default)]
 struct Repo {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
 }
 /// `git.log { cwd, limit? }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Log {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     limit: Option<i64>,
 }
@@ -375,7 +375,7 @@ struct Log {
 #[serde(default)]
 struct Diff {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     path: Option<String>,
     #[serde(deserialize_with = "lenient")]
@@ -388,7 +388,7 @@ struct Diff {
 #[serde(default)]
 struct Numstat {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     staged: Option<bool>,
 }
@@ -397,7 +397,7 @@ struct Numstat {
 #[serde(default)]
 struct CommitDiff {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     hash: Option<String>,
     #[serde(deserialize_with = "lenient")]
@@ -408,7 +408,7 @@ struct CommitDiff {
 #[serde(default)]
 struct FileTarget {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     path: Option<String>,
 }
@@ -417,14 +417,14 @@ struct FileTarget {
 #[serde(default)]
 struct Commit {
     #[serde(deserialize_with = "lenient")]
-    cwd: Option<String>,
+    cwd: Option<ProjectPath>,
     #[serde(deserialize_with = "lenient")]
     message: Option<String>,
 }
 
 /// The requested directory, canonical, and the root of its repository.
-async fn repository(cwd: &Option<String>) -> Result<(PathBuf, PathBuf)> {
-    let cwd = paths::canonicalize(Path::new(cwd.as_deref().unwrap_or("")))?;
+async fn repository(cwd: &Option<ProjectPath>) -> Result<(PathBuf, PathBuf)> {
+    let cwd = paths::canonicalize(Path::new(cwd.as_ref().map_or("", ProjectPath::as_str)))?;
     let root = root(&cwd).await?;
     Ok((cwd, root))
 }

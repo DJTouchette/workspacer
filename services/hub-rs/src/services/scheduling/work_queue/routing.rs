@@ -22,7 +22,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{ProjectPath, methods};
 
 /// Budget for one peer `hosts.resources` read.
 pub const RESOURCES_BUDGET: Duration = Duration::from_secs(5);
@@ -378,15 +378,15 @@ impl WorkQueue {
                 let resolved = project_links::resolve(
                     request.key_or_cwd(),
                     request.cwd_remote.as_deref(),
-                    link.as_deref(),
+                    link.as_ref().map(ProjectPath::as_str),
                     &choices,
                 );
                 match resolved.path.clone() {
-                    Some(path) => Ok(path),
+                    Some(path) => Ok(path.into_string()),
                     None => bail!("{}", resolved.no_match(&request.cwd, peer)),
                 }
             }
-            Err(_) => Ok(link.unwrap_or(request.cwd)),
+            Err(_) => Ok(link.map_or(request.cwd, ProjectPath::into_string)),
         }
     }
 
@@ -473,7 +473,8 @@ impl WorkQueue {
                 dispatch: info.dispatch,
                 link: (!request.cwd.is_empty())
                     .then(|| self.links.get(request.key_or_cwd(), &info.name))
-                    .flatten(),
+                    .flatten()
+                    .map(ProjectPath::into_string),
                 ..Default::default()
             };
             let Some(routes) = routes.filter(|_| info.connected) else {
@@ -520,7 +521,7 @@ impl WorkQueue {
                 .await
                 .unwrap_or_default(),
         };
-        let linked: Vec<String> = self
+        let linked: Vec<ProjectPath> = self
             .links
             .list()
             .into_iter()
@@ -528,17 +529,17 @@ impl WorkQueue {
             .filter(|path| {
                 !projects
                     .iter()
-                    .any(|p| project_links::same_path(&p.path, path))
+                    .any(|p| project_links::same_path(p.path.as_str(), path.as_str()))
             })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
         let linked = futures_util::future::join_all(linked.into_iter().map(|path| async move {
-            let git = std::path::Path::new(&path).join(".git").exists();
+            let git = path.as_path().join(".git").exists();
             Directory {
-                name: Directory::name_of(&path),
+                name: Directory::name_of(path.as_str()),
                 remote: if git {
-                    readiness::origin_remote(&path).await
+                    readiness::origin_remote(path.as_str()).await
                 } else {
                     None
                 },
@@ -577,13 +578,13 @@ impl WorkQueue {
                 let peers: Vec<Value> = fetched
                     .iter()
                     .map(|(info, choices)| {
-                        let link = self.links.get(&project.path, &info.name);
+                        let link = self.links.get(project.path.as_str(), &info.name);
                         let empty = Vec::new();
                         let list = choices.as_ref().unwrap_or(&empty);
                         let resolved = project_links::resolve(
-                            &project.path,
+                            project.path.as_str(),
                             project.remote.as_deref(),
-                            link.as_deref(),
+                            link.as_ref().map(ProjectPath::as_str),
                             list,
                         );
                         let mut row = json!({

@@ -245,7 +245,10 @@ fn target(request: &Request, c: &Candidate) -> Target {
     }
     reasons.extend(c.notes.iter().cloned());
     let (resolved_cwd, resolved_via) = match &resolved {
-        Some(resolved) => (resolved.path.clone(), resolved.via.map(|v| v.as_str())),
+        Some(resolved) => (
+            resolved.path_str().map(str::to_owned),
+            resolved.via.map(|v| v.as_str()),
+        ),
         None if c.local && !request.cwd.is_empty() && c.cwd_exists => {
             (Some(request.cwd.clone()), Some("exact"))
         }
