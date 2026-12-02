@@ -155,11 +155,10 @@ pub(in crate::providers) async fn run_session(
 
     // The app server requires an `initialize` handshake before any other request.
     // Codex extras (background terminals, plan mode, review, goals, thread
-    // name, Windows sandbox) — see `codex_extras`. The experimental opt-in is
+    // name, Windows sandbox) — see `extras`. The experimental opt-in is
     // the only thing that adds `capabilities` to `initialize`.
-    let collaboration =
-        crate::providers::codex_extras::collaboration_seed(model.as_deref(), effort.as_deref());
-    let mut aux = crate::providers::codex_extras::Extras::new(
+    let collaboration = super::extras::collaboration_seed(model.as_deref(), effort.as_deref());
+    let mut aux = super::extras::Extras::new(
         session_id,
         cwd,
         extras.codex_experimental,

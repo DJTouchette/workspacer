@@ -111,7 +111,7 @@ pub(super) struct TurnPolicy {
     pub(super) yolo: Arc<AtomicBool>,
     pub(super) engaged: Arc<AtomicBool>,
     /// Plan-mode state (`collaborationMode`, experimental opt-in) — see
-    /// `codex_extras::stamp_turn`. Rides on hybrid turns too.
+    /// `extras::stamp_turn`. Rides on hybrid turns too.
     pub(super) collaboration: Option<Arc<crate::session::codex_controls::CollaborationShared>>,
 }
 
@@ -198,7 +198,7 @@ pub(super) fn turn_start_request_with(
         params["sandboxPolicy"] = sandbox;
         params["approvalPolicy"] = json!(approval);
     }
-    crate::providers::codex_extras::stamp_turn(&mut params, policy.collaboration.as_deref());
+    super::extras::stamp_turn(&mut params, policy.collaboration.as_deref());
     json!({ "jsonrpc": "2.0", "id": id, "method": "turn/start", "params": params })
 }
 

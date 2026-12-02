@@ -30,6 +30,7 @@
 
 mod adapter;
 mod client;
+mod extras;
 mod models;
 mod prompt;
 mod requests;

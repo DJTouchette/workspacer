@@ -31,7 +31,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
-use super::AgentUpdate;
+use crate::providers::AgentUpdate;
 use crate::session::background_tasks::{self as bg, BackgroundTask};
 use crate::session::codex_controls::{
     CodexControl, CodexGoal, CodexOp, CollaborationShared, WindowsSandboxStatus,
@@ -201,7 +201,7 @@ impl Drop for Extras {
     /// app-server, and their logs go with them.
     fn drop(&mut self) {
         if let Some(dir) = &self.log_root {
-            super::codex_terminal_logs::remove_session(dir);
+            crate::providers::codex_terminal_logs::remove_session(dir);
         }
     }
 }
@@ -273,7 +273,8 @@ impl Extras {
             collaboration,
             terminals: HashMap::new(),
             goal_requested: false,
-            log_root: super::codex_terminal_logs::root().map(|root| root.join(session_id)),
+            log_root: crate::providers::codex_terminal_logs::root()
+                .map(|root| root.join(session_id)),
             logged_total: 0,
             yolo: None,
             sandbox_noticed: false,
@@ -353,7 +354,7 @@ impl Extras {
     }
 
     fn notice(&self, conv: &ConversationStore, text: String) {
-        if let Some(item) = super::conversation_item(&AgentUpdate::Notice(text)) {
+        if let Some(item) = crate::providers::conversation_item(&AgentUpdate::Notice(text)) {
             conv.push(&self.session_id, vec![item]);
         }
     }
@@ -868,12 +869,16 @@ impl Extras {
             while !t.buffered.is_char_boundary(keep) {
                 keep -= 1;
             }
-            let opened = super::codex_terminal_logs::ensure_private_dir(root).and_then(|_| {
-                // A finished terminal whose process id was reused left its
-                // (our own) log behind; a new one starts fresh.
-                let _ = std::fs::remove_file(&log);
-                super::codex_terminal_logs::create(&log, &t.buffered.as_bytes()[..keep])
-            });
+            let opened =
+                crate::providers::codex_terminal_logs::ensure_private_dir(root).and_then(|_| {
+                    // A finished terminal whose process id was reused left its
+                    // (our own) log behind; a new one starts fresh.
+                    let _ = std::fs::remove_file(&log);
+                    crate::providers::codex_terminal_logs::create(
+                        &log,
+                        &t.buffered.as_bytes()[..keep],
+                    )
+                });
             match opened {
                 Ok(()) => {
                     t.logged = keep as u64;
@@ -1124,7 +1129,7 @@ fn append_log(t: &mut Terminal, delta: &str, session_total: &mut u64) {
     if t.logged >= MAX_LOG || *session_total >= MAX_SESSION_LOGS {
         return;
     }
-    if super::codex_terminal_logs::append(path, delta.as_bytes()).is_ok() {
+    if crate::providers::codex_terminal_logs::append(path, delta.as_bytes()).is_ok() {
         t.logged += delta.len() as u64;
         *session_total += delta.len() as u64;
     }
@@ -1235,7 +1240,7 @@ mod tests {
         )
         .is_empty());
         // codex::translate carries it too, and does not double it as a checklist.
-        let via_driver = super::super::codex::translate(
+        let via_driver = crate::providers::codex::translate(
             "item/completed",
             &json!({"item":{"type":"plan","id":"p","text":"do it"}}),
         );
@@ -1987,8 +1992,8 @@ mod tests {
 /// path untouched.
 #[cfg(all(test, unix))]
 mod driver_tests {
-    use super::super::codex::{run_session, DriverEvidence};
-    use super::super::{Facade, SpawnExtras};
+    use crate::providers::codex::{run_session, DriverEvidence};
+    use crate::providers::{Facade, SpawnExtras};
     use crate::session::codex_controls::{CodexControl, CodexOp};
     use crate::session::conversation::ConversationItem;
     use crate::session::state::SessionMode;

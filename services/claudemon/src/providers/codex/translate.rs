@@ -287,8 +287,8 @@ pub fn translate(method: &str, params: &Value) -> Vec<AgentUpdate> {
         }
         _ => {}
     }
-    // Review-mode and proposed-plan items (see `codex_extras`).
-    out.extend(crate::providers::codex_extras::translate(method, params));
+    // Review-mode and proposed-plan items (see `extras`).
+    out.extend(super::extras::translate(method, params));
     out
 }
 
