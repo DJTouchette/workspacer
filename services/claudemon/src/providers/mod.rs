@@ -21,7 +21,6 @@ pub mod claude_pty;
 pub(crate) mod claude_status;
 pub mod claude_stream;
 pub mod codex;
-mod codex_extras;
 pub mod codex_rollout;
 pub(crate) mod codex_status;
 pub(crate) mod codex_terminal_logs;

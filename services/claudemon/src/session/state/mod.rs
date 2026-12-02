@@ -2272,7 +2272,7 @@ mod tests {
         }
 
         const FIXTURE: &str =
-            include_str!("../../../../contracts/permission-request-hook-cases.json");
+            include_str!("../../../../../contracts/permission-request-hook-cases.json");
         let fixture: Fixture = serde_json::from_str(FIXTURE).expect("fixture parses");
 
         // The registration half: while this said `false` the hook was never

@@ -224,7 +224,7 @@ mod tests {
             "last_api_request",
             "provider_status", // flattened
         ];
-        let source = include_str!("state.rs");
+        let source = include_str!("state/mod.rs");
         let start = source.find("pub struct SessionState {").unwrap();
         let body = &source[start..];
         let body = &body[..body.find("\n}\n").unwrap()];

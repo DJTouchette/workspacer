@@ -1,7 +1,7 @@
 //! Codex app-server extras the daemon exposes beyond chat: review, thread
 //! goals, thread naming, Windows sandbox setup and plan (collaboration) mode.
 //!
-//! The codex ws driver (`providers::codex_extras`) owns the protocol; this
+//! The codex ws driver (`providers::codex::extras`) owns the protocol; this
 //! module is only the seam the HTTP API and the store talk to it through, plus
 //! the snapshot shapes it publishes. Every operation answers with what Codex
 //! actually said (a JSON-RPC result or its error text) — never
