@@ -169,11 +169,11 @@ fn spelling(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let text = path.as_os_str().to_string_lossy();
-        return if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
             PathBuf::from(format!(r"\\{unc}"))
         } else {
             PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
-        };
+        }
     }
     #[cfg(not(windows))]
     {

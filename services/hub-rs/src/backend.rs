@@ -218,11 +218,11 @@ impl Backend {
             _ => None,
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn engine_client(&self) -> claudemon::daemon::embedded::EmbeddedClient {
         self.engine.as_ref().expect("engine owner present").client()
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn chores_started(&self) -> bool {
         self.chores
             .as_ref()

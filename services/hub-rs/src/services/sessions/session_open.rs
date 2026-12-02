@@ -45,7 +45,7 @@ use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -63,6 +63,10 @@ const MAX_KEPT: usize = 200;
 const MAX_ID_BYTES: usize = 256;
 /// Bound on the in-memory "seen live this run" set.
 const MAX_SEEN: usize = 20_000;
+/// How long a forgotten session ignores "open" observations that show no
+/// activity since: the snapshot events already on their way when it was
+/// closed or hidden arrive within this, and nothing reopens it from them.
+const FORGET_QUIET_MS: i64 = 10_000;
 /// `sessions.cleanupThreshold` when hub config does not set it.
 pub const DEFAULT_CLEANUP_THRESHOLD: u64 = 20;
 /// A snoozed prompt returns after this many more sessions end.
@@ -196,6 +200,8 @@ pub struct SessionOpen {
     legacy_kept: BTreeSet<String>,
     /// Ids observed live right now; never counted as ended.
     live_now: Mutex<BTreeSet<String>>,
+    /// When each recently forgotten id was forgotten (see [`FORGET_QUIET_MS`]).
+    forgotten: Mutex<BTreeMap<String, i64>>,
     /// Hub config, for `sessions.cleanupThreshold` (absent before config).
     config: Mutex<Option<Arc<crate::services::shell::config::Config>>>,
     /// Finished-turn marks, fed every row this set observes.
@@ -262,6 +268,7 @@ impl SessionOpen {
             seed_pending: AtomicBool::new(missing),
             legacy_kept,
             live_now: Mutex::new(BTreeSet::new()),
+            forgotten: Mutex::new(BTreeMap::new()),
             config: Mutex::new(None),
             unseen: Mutex::new(None),
             stop,
@@ -470,7 +477,33 @@ impl SessionOpen {
                 doc["ended"].as_object_mut().unwrap().remove(id);
             });
             self.seen.lock().unwrap().remove(id);
+            self.quiet([id]);
         }
+    }
+
+    /// Start the quiet window for `ids` (and drop windows that have run out).
+    fn quiet<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
+        let now = now_ms();
+        let mut forgotten = self.forgotten.lock().unwrap();
+        forgotten.retain(|_, at| now - *at < FORGET_QUIET_MS);
+        for id in ids {
+            forgotten.insert(id.to_owned(), now);
+        }
+    }
+
+    /// An "open" observation of a session forgotten moments ago that shows
+    /// no activity since: an event already in flight when it was closed.
+    fn stale_after_forget(&self, id: &str, row: &Value) -> bool {
+        let mut forgotten = self.forgotten.lock().unwrap();
+        let Some(&at) = forgotten.get(id) else {
+            return false;
+        };
+        let active_since = row["lastActivity"].as_i64().is_some_and(|ms| ms > at);
+        if active_since || now_ms() - at >= FORGET_QUIET_MS {
+            forgotten.remove(id);
+            return false;
+        }
+        true
     }
 
     /// Hide many at once (one sidebar change).
@@ -483,14 +516,22 @@ impl SessionOpen {
             }
         });
         let mut seen = self.seen.lock().unwrap();
-        for id in ids {
-            seen.remove(id);
+        for id in &ids {
+            seen.remove(id.as_str());
         }
+        drop(seen);
+        self.quiet(ids.iter().map(|id| id.as_str()));
     }
 
     /// Unhide many at once (one sidebar change); `live` says which are known
     /// to be running (those come back unmarked).
     pub fn restore_many(&self, ids: &[String], live: impl Fn(&str) -> bool) {
+        {
+            let mut forgotten = self.forgotten.lock().unwrap();
+            for id in ids {
+                forgotten.remove(id);
+            }
+        }
         let at = now_ms();
         let _ = self.change(false, |doc| {
             for id in ids.iter().filter(|id| valid_id(id)) {
@@ -533,6 +574,7 @@ impl SessionOpen {
     /// Unhide: back on the sidebar, marked ended unless known to be live.
     pub fn restore(&self, id: &str, live: bool) {
         if valid_id(id) {
+            self.forgotten.lock().unwrap().remove(id);
             let _ = self.change(false, |doc| {
                 let at = now_ms();
                 if doc["open"].get(id).is_none() {
@@ -567,6 +609,9 @@ impl SessionOpen {
         };
         match classify(row, shells) {
             Observation::Open => {
+                if self.stale_after_forget(id, row) {
+                    return false;
+                }
                 self.live_now.lock().unwrap().insert(id.into());
                 {
                     let mut seen = self.seen.lock().unwrap();
@@ -903,6 +948,36 @@ mod tests {
             &none()
         ));
         assert_eq!(open.ids(), ["s".to_owned()].into());
+    }
+
+    /// A snapshot already in flight when a session was closed does not put
+    /// it back on the sidebar; activity after the close does, as does an
+    /// explicit restore.
+    #[test]
+    fn a_forgotten_session_ignores_stale_open_rows() {
+        let open = SessionOpen::open(None, None, None, None);
+        open.observe(&live("a"), &none());
+        open.forget("a");
+        let before =
+            json!({"sessionId":"a","session_id":"a","mode":"input","lastActivity":now_ms() - 5});
+        assert!(!open.observe(&before, &none()), "in flight at close");
+        assert!(!open.observe(&live("a"), &none()), "no activity shown");
+        assert!(!open.ids().contains("a"));
+        let after = json!({"sessionId":"a","session_id":"a","mode":"input","lastActivity":now_ms() + 1_000});
+        assert!(open.observe(&after, &none()), "active since the close");
+        assert!(open.ids().contains("a"));
+        open.forget_many(&["a".to_owned()]);
+        assert!(!open.observe(&live("a"), &none()));
+        open.restore("a", true);
+        open.forget_many(&[]);
+        assert!(open.ids().contains("a"));
+        assert!(!open.observe(&live("a"), &none()), "already open");
+        open.forget("b");
+        open.forgotten
+            .lock()
+            .unwrap()
+            .insert("b".into(), now_ms() - FORGET_QUIET_MS);
+        assert!(open.observe(&live("b"), &none()), "the quiet window ends");
     }
 
     #[test]

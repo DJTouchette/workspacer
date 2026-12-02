@@ -59,7 +59,7 @@ impl HostChores {
         };
         Self { keep_warm, cleanup }
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn started(&self) -> bool {
         self.keep_warm.is_some() && self.cleanup.is_some() == cfg!(unix)
     }

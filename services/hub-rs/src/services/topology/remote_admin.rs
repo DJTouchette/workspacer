@@ -280,6 +280,8 @@ fn serve_failure(stderr: &str) -> String {
 struct Network {
     proxy: Option<Proxy>,
     socket: Option<PathBuf>,
+    // Read beside the Unix control socket; Windows has no network control.
+    #[cfg_attr(not(unix), allow(dead_code))]
     token_file: Option<PathBuf>,
     port: Option<u16>,
     command: Arc<dyn Command>,

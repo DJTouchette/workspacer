@@ -295,16 +295,15 @@ fn lookup<'a>(map: &'a Value, dir: &Path) -> Option<&'a Value> {
         return Some(value);
     }
     #[cfg(any(windows, target_os = "macos"))]
-    if let Some(map) = map.as_object() {
-        if let Some(value) = map
+    if let Some(map) = map.as_object()
+        && let Some(value) = map
             .iter()
             .find(|(k, _)| {
                 k.replace('\\', "/").trim_end_matches('/').to_lowercase() == key.to_lowercase()
             })
             .map(|(_, v)| v)
-        {
-            return Some(value);
-        }
+    {
+        return Some(value);
     }
     // Existing configurations can use /var instead of /private/var on macOS,
     // DOS paths on Windows, or a user-selected symlink spelling. Do not lose
