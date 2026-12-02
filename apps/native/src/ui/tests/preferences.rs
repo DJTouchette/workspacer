@@ -1410,14 +1410,20 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     );
 
     // Claude: a path that doesn't exist is refused here, before any save.
+    // Absolute on every OS (a bare `/…` has no drive on Windows, which is
+    // a different refusal).
+    let missing = std::env::temp_dir()
+        .join("wks-definitely-not-here")
+        .join("claude")
+        .to_string_lossy()
+        .into_owned();
     click(&mut visual, "agents-tab-claude");
     visual.run_until_parked();
     let _ = effects(&mut commands);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.extras.binary_inputs[0].update(cx, |input, cx| {
-                input.set_value("/definitely/not/here/claude", window, cx)
-            });
+            this.extras.binary_inputs[0]
+                .update(cx, |input, cx| input.set_value(missing.clone(), window, cx));
         })
     });
     click(&mut visual, "binary-path-save-claude");
