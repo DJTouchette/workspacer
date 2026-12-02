@@ -15,6 +15,7 @@ use claudemon::daemon::{
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use workspacer_kernel::ProjectPath;
 pub type Spawn =
     Arc<dyn Fn(Caller, RemoteAdmission, Value) -> Operation<'static, Value> + Send + Sync>;
 pub struct Native {
@@ -141,7 +142,7 @@ pub async fn origin_remote(path: &str) -> Option<String> {
 pub async fn with_remotes(mut directories: Vec<Directory>) -> Vec<Directory> {
     let remotes = futures_util::future::join_all(directories.iter().map(|d| async move {
         if d.git {
-            origin_remote(&d.path).await
+            origin_remote(d.path.as_str()).await
         } else {
             None
         }
@@ -189,10 +190,10 @@ fn directory_choices(config: &Value, sessions: &Value) -> Result<Vec<Directory>>
     Ok(directories
         .into_iter()
         .map(|(path, source)| {
-            let path = path.to_string_lossy().into_owned();
+            let path = ProjectPath::from(path);
             Directory {
-                git: Path::new(&path).join(".git").exists(),
-                name: Directory::name_of(&path),
+                git: path.as_path().join(".git").exists(),
+                name: Directory::name_of(path.as_str()),
                 remote: None,
                 path,
                 source,

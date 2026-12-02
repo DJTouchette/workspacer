@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use workspacer_kernel::ProjectPath;
 pub const PROTOCOL: u32 = 2;
 pub const MAX_SEQ: u64 = 9_007_199_254_740_991;
 pub fn valid_id(id: &str) -> bool {
@@ -157,7 +158,7 @@ pub struct Provider {
 /// peers send neither, so both default.
 #[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct Directory {
-    pub path: String,
+    pub path: ProjectPath,
     /// The final path component. Empty from an older peer: use
     /// [`Directory::display_name`].
     #[serde(default)]
@@ -182,7 +183,7 @@ impl Directory {
     /// `name`, or the final path component when an older peer sent none.
     pub fn display_name(&self) -> String {
         if self.name.is_empty() {
-            Self::name_of(&self.path)
+            Self::name_of(self.path.as_str())
         } else {
             self.name.clone()
         }
@@ -249,7 +250,7 @@ pub struct Capabilities {
 pub(crate) struct Lease {
     pub owner: String,
     pub repo: String,
-    pub cwd: String,
+    pub cwd: ProjectPath,
     pub provider: String,
     pub worktree: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -290,7 +291,7 @@ pub struct OriginRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default)]
-    pub cwd: String,
+    pub cwd: ProjectPath,
     #[serde(default)]
     pub provider: String,
     #[serde(default)]

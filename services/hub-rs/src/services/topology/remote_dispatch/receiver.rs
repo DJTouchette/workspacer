@@ -14,7 +14,7 @@ use std::{
     },
     time::Duration,
 };
-use workspacer_kernel::methods;
+use workspacer_kernel::{ProjectPath, methods};
 /// Non-cloneable admission issued only after the receiver durably consumes a
 /// credential-bound lease. Dropping it never makes the lease reusable.
 /// No parameters (anything sent is ignored).
@@ -45,7 +45,7 @@ impl RemoteAdmission {
         &self.lease.provider
     }
     pub fn cwd(&self) -> &str {
-        &self.lease.cwd
+        self.lease.cwd.as_str()
     }
     pub fn repo_cwd(&self) -> &str {
         &self.lease.repo
@@ -106,7 +106,7 @@ impl Drop for Active {
 #[serde(rename_all = "camelCase")]
 struct Prepare {
     remote_origin: RemoteOrigin,
-    cwd: String,
+    cwd: ProjectPath,
     provider: String,
     #[serde(default)]
     worktree: bool,
@@ -132,7 +132,8 @@ impl Receiver {
                     bail!("invalid remote dispatch journal identity")
                 }
                 if row.lease.as_ref().is_some_and(|lease| {
-                    lease.worktree && lease.cwd != owned_worktree(&root, &row.id)
+                    lease.worktree
+                        && lease.cwd.as_path() != owned_worktree(&root, &row.id).as_path()
                 }) {
                     bail!("invalid remote dispatch journal destination")
                 }
@@ -214,8 +215,8 @@ impl Receiver {
             .ok_or_else(|| {
                 anyhow!("cwd must be an existing choice returned by this execution host")
             })?;
-        let canonical = self.execution.canonical_directory(&p.cwd).await?;
-        if canonical != p.cwd {
+        let canonical = self.execution.canonical_directory(p.cwd.as_str()).await?;
+        if p.cwd != canonical {
             bail!("remote cwd must be canonical")
         }
         if p.worktree && !directory.git {
@@ -244,11 +245,9 @@ impl Receiver {
             owner: caller.token_id,
             repo: canonical.clone(),
             cwd: if p.worktree {
-                owned_worktree(&self.root, id)
-                    .to_string_lossy()
-                    .into_owned()
+                ProjectPath::from(owned_worktree(&self.root, id))
             } else {
-                canonical
+                canonical.into()
             },
             provider: p.provider,
             worktree: p.worktree,
@@ -294,7 +293,7 @@ impl Receiver {
         if lease.worktree {
             // Persist the cleanup responsibility before filesystem allocation.
             self.execution
-                .allocate(&lease.repo, &lease.cwd, &lease.branch)
+                .allocate(&lease.repo, lease.cwd.as_str(), &lease.branch)
                 .await?;
             self.journal.change(|rows| {
                 rows.get_mut(id).unwrap().lease.as_mut().unwrap().prepared = true;
@@ -348,7 +347,7 @@ impl Receiver {
                 .as_mut()
                 .ok_or_else(|| anyhow!("remote dispatch has no admission lease"))?;
             if lease.owner != caller.token_id
-                || params["cwd"] != lease.cwd
+                || params["cwd"] != lease.cwd.as_str()
                 || params["provider"] != lease.provider
                 || lease.claimed
                 || !lease.prepared
@@ -358,7 +357,11 @@ impl Receiver {
                     "remote dispatch requires an unused matching lease; do not retry uncertain spawn"
                 )
             }
-            if self.execution.canonical_directory(&lease.cwd).await? != lease.cwd
+            if self
+                .execution
+                .canonical_directory(lease.cwd.as_str())
+                .await?
+                != lease.cwd
                 || self.execution.canonical_directory(&lease.repo).await? != lease.repo
             {
                 bail!("remote dispatch directory changed after preparation")
@@ -509,12 +512,12 @@ impl Receiver {
                 continue;
             }
             if lease.worktree {
-                if lease.cwd != owned_worktree(&self.root, &row.id) {
+                if lease.cwd.as_path() != owned_worktree(&self.root, &row.id).as_path() {
                     bail!("unsafe dispatch cleanup destination")
                 };
                 if self
                     .execution
-                    .cleanup(&lease.repo, &lease.cwd, &lease.branch)
+                    .cleanup(&lease.repo, lease.cwd.as_str(), &lease.branch)
                     .await
                     .is_err()
                 {

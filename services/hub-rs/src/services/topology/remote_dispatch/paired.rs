@@ -179,7 +179,9 @@ impl Paired {
     pub async fn select(&self, params: Value) -> Result<Value> {
         let caps = self.capabilities().await?;
         anyhow::ensure!(
-            caps.cwds.iter().any(|cwd| cwd.path == params["cwd"]),
+            caps.cwds
+                .iter()
+                .any(|cwd| params["cwd"] == cwd.path.as_str()),
             "select an advertised remote cwd"
         );
         anyhow::ensure!(
@@ -312,7 +314,9 @@ impl Paired {
         // revalidates its own credentials and directory when preparing the lease.
         let caps = self.capabilities().await?;
         anyhow::ensure!(
-            caps.cwds.iter().any(|cwd| cwd.path == params["remoteCwd"]),
+            caps.cwds
+                .iter()
+                .any(|cwd| params["remoteCwd"] == cwd.path.as_str()),
             "choose an advertised remote cwd"
         );
         anyhow::ensure!(

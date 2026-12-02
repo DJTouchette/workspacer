@@ -15,6 +15,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
 };
+use workspacer_kernel::ProjectPath;
 
 fn has_label(metadata: &Value) -> bool {
     metadata["label"]
@@ -108,7 +109,7 @@ pub enum Phase {
 pub struct LaunchRecord {
     pub generation: String,
     pub provider: String,
-    pub cwd: String,
+    pub cwd: ProjectPath,
     pub metadata: Value,
     pub phase: Phase,
     /// Credentials still require eventual teardown; true is normal while running.

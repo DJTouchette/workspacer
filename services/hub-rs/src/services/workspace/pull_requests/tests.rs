@@ -3,6 +3,7 @@
 use super::{Service, links::Links, model::State, project_git, remote::Kind};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use workspacer_kernel::ProjectPath;
 
 #[derive(Clone, Debug)]
 struct Seen {
@@ -282,7 +283,10 @@ fn the_deepest_project_owns_a_directory() {
     }});
     let tools = project_git(&config, std::path::Path::new("/work/mono/tools/cli"));
     assert_eq!(tools.provider, Some(Kind::Github));
-    assert_eq!(tools.project.as_deref(), Some("/work/mono/tools"));
+    assert_eq!(
+        tools.project.as_ref().map(ProjectPath::as_str),
+        Some("/work/mono/tools")
+    );
     let mono = project_git(&config, std::path::Path::new("/work/mono/web/"));
     assert_eq!(
         (mono.provider, mono.remote.as_deref()),
