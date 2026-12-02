@@ -275,6 +275,7 @@ fn validate_intents(value: &Value) -> Result<Vec<Value>> {
     if intents.is_empty() || intents.len() > 8 {
         bail!("Resolve1-8 stable intent keys together");
     }
+    let workflow_id = regex::Regex::new(r"^[a-z][a-z0-9-]{0,63}$").unwrap();
     let mut keys = BTreeSet::new();
     let mut tasks = BTreeSet::new();
     for i in intents {
@@ -329,11 +330,7 @@ fn validate_intents(value: &Value) -> Result<Vec<Value>> {
         }
         if let Some(w) = i.get("workflowId")
             && !w.is_null()
-            && !w.as_str().is_some_and(|s| {
-                regex::Regex::new(r"^[a-z][a-z0-9-]{0,63}$")
-                    .unwrap()
-                    .is_match(s)
-            })
+            && !w.as_str().is_some_and(|s| workflow_id.is_match(s))
         {
             bail!("workflowId must name enabled workflow, be null, or omitted");
         }
