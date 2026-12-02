@@ -4,6 +4,8 @@ tags: [hub, bus, rpc, authentication, provenance, plugins, federation]
 related_paths:
   - "services/hub-rs/src/runtime.rs"
   - "services/hub-rs/src/runtime/registrar.rs"
+  - "services/hub-rs/src/runtime/broker.rs"
+  - "services/hub-rs/src/runtime/serve.rs"
   - "services/hub-rs/src/services/mod.rs"
   - "services/hub-rs/src/auth.rs"
   - "services/hub-rs/src/protocol.rs"
@@ -16,8 +18,10 @@ last_reviewed: 2026-09-30
 
 ## Current Rust ownership
 
-`services/hub-rs/src/runtime.rs` owns the bus actor and provider routing;
-its handler table is a `Registrar` (`runtime/registrar.rs`: single owner per
+`services/hub-rs/src/runtime.rs` owns the host API (`Options`, `Hub`,
+`Handle`); the bus actor and provider routing are the `Core` in
+`runtime/broker.rs`, driven by the runtime thread in `runtime/serve.rs`, and
+each connection's handle is `runtime/connection.rs`. Its handler table is a `Registrar` (`runtime/registrar.rs`: single owner per
 method, `fallback_handler`/`replace_handler`, the registering context). At
 start it builds `services::Services` from the host `Options` and lets every
 context install against it (see `services/mod.rs`);

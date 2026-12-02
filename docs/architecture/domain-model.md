@@ -665,6 +665,14 @@ small PRs that keep tests green.
 - **`runtime::Options`** was a builder, a service locator (about 45
   `Option<Arc<Service>>`) and a handler map. Done (step 18): it is split
   into the `Registrar` and `Services` (see §4).
+- **`runtime.rs`** (about 3,200 lines) held the host API, the connection
+  handle, the broker and the runtime thread in one file. Split: `runtime.rs`
+  keeps `Options`, `Hub` and `Handle`; `runtime/connection.rs` the
+  `Connection` and its queued frames; `runtime/broker.rs` the `Core` (peers,
+  topic demand, pending calls, launch admission); `runtime/serve.rs` the
+  runtime thread's `run`; and each former inline test module is its own file
+  under `runtime/`. Code moved unchanged; items the other files reach are
+  `pub(super)`.
 - **`services/sessions/service.rs`** depended directly on Fleet (wakes,
   manager replacements, the task store, fleet messages, workflow
   artifacts). Done (step 18):
@@ -818,11 +826,18 @@ different phases can run in parallel unless they are marked *after*.
    `status_ended` and `ended` (status `ended` or mode `stopped`) replace
    every string compare against `"ended"` on a session row, `compat` stamps
    `SessionStatus::for_mode`, and tombstones and paired-dispatch stand-ins
-   write `Ended`, `Starting` and `Running`. Its paths are still mostly
-   `String`: only the `briefs.*` `project` parameter is a `ProjectPath`
-   (`SessionRow::cwd` stays a borrowed `&str`; `launch.spawn`'s `cwd`, the
-   library, remote dispatch readiness and the project registry still read
-   text). Native holds a session's `cwd`, the navigation and registry
+   write `Ended`, `Starting` and `Running`. Its paths are `ProjectPath`
+   where a type holds one: the `briefs.*` `project` parameter, the launch
+   journal's `LaunchRecord::cwd`, a fork's source project and cwd, remote
+   dispatch's `Directory::path` (the host's directory choices, read by
+   readiness and `queue.targets`), its lease and origin `cwd` and the
+   receiver's `prepare` `cwd`, saved project links (`localPath`,
+   `peerPath`) and their `Resolution`, the `cwd` of every `git.*` and
+   `pr.detect`/`pr.forBranch` call, and a project's `ProjectGit::project`
+   key. Still text: `SessionRow::cwd` (a borrowed `&str`), `launch.spawn`'s
+   raw `cwd` parameter, the library, the work queue's `Item`/`Request`
+   paths and the project registry, which is the untyped `config.projects`
+   document (typing it means typing config). Native holds a session's `cwd`, the navigation and registry
    projects and project links as `ProjectPath` (a project group's mark is a
    `ProjectMark` seeded by `Group::hue_key`, never a `group:<id>` path), and
    the hub's `status` as `Session::session_status: Option<SessionStatus>`

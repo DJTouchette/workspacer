@@ -1,0 +1,1016 @@
+//! The broker ([`Core`]): connected peers, topic demand, pending calls and
+//! launch admission, owned by the runtime thread.
+use super::*;
+
+#[derive(Clone)]
+pub(super) enum ConnectMode {
+    User,
+    UserIdentity,
+    Service,
+    Facade,
+    Delegated(Identity, crate::provider_relay::Scope),
+    EphemeralFacade(crate::mcp::access::Lease),
+}
+pub(super) enum Command {
+    LiveStream(crate::services::sessions::live_streams::Delivery),
+    ProviderConnection(String, oneshot::Sender<Option<u64>>),
+    EvictProvider(String, u64, oneshot::Sender<bool>),
+    MachineStop(oneshot::Sender<Vec<watch::Receiver<bool>>>),
+    QuiescenceClients(oneshot::Sender<Vec<crate::services::topology::quiescence::ClientInfo>>),
+    BeginLaunch(
+        Caller,
+        String,
+        String,
+        oneshot::Sender<Result<LaunchPermit>>,
+    ),
+    CheckLaunch(LaunchPermit, bool, oneshot::Sender<Result<()>>),
+    PluginTokenMatches(String, String, oneshot::Sender<bool>),
+    Plugin {
+        token: String,
+        identity: Option<(String, Vec<String>)>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    Publish(Event),
+    Connect(
+        Option<(String, bool)>,
+        ConnectMode,
+        oneshot::Sender<Result<Connection>>,
+    ),
+    Health(oneshot::Sender<Value>),
+    RegisteredHandlers(oneshot::Sender<BTreeMap<String, String>>),
+    RegisteredContexts(
+        oneshot::Sender<BTreeMap<String, Option<crate::services::namespaces::Context>>>,
+    ),
+    Frame(u64, Box<Frame>),
+}
+pub(super) const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
+pub(super) struct Peer {
+    pub(super) facade_access: Option<crate::mcp::access::Lease>,
+    /// The provider relay scope of a delegated (relayed) connection.
+    pub(super) delegated: Option<crate::provider_relay::Scope>,
+    pub(super) wants_caller_context: bool,
+    pub(super) close_code: Arc<AtomicU16>,
+    pub(super) network: Arc<AtomicBool>,
+    pub(super) close_done: watch::Receiver<bool>,
+    pub(super) local_facade: bool,
+    pub(super) internal: bool,
+    pub(super) activity_seq: u64,
+    pub(super) last_active_ms: i64,
+    pub(super) last_interaction_ms: i64,
+    pub(super) reports_interaction: bool,
+    pub(super) identity: Identity,
+    pub(super) credential: Option<String>,
+    pub(super) reliable: mpsc::Sender<Frame>,
+    pub(super) events: mpsc::Sender<Arc<SharedEvent>>,
+    pub(super) closed: watch::Sender<bool>,
+    pub(super) topics: Vec<String>,
+    pub(super) demand: Vec<String>,
+    pub(super) held_demand: BTreeSet<String>,
+    pub(super) desynced: Arc<Mutex<BTreeSet<String>>>,
+}
+pub(super) struct Pending {
+    pub(super) caller: u64,
+    pub(super) provider: Option<u64>,
+    pub(super) correlation: String,
+    pub(super) method: String,
+    pub(super) deadline: Instant,
+    pub(super) selected_integration: Option<String>,
+    pub(super) launch_permit: Option<LaunchPermit>,
+    pub(super) launch_prepared: bool,
+}
+pub(super) struct Core {
+    pub(super) federation: crate::federation::Routes,
+    pub(super) peers: HashMap<u64, Peer>,
+    pub(super) providers: BTreeMap<String, u64>,
+    pub(super) missing_reported: BTreeSet<String>,
+    pub(super) pending: HashMap<u64, Pending>,
+    pub(super) demand_counts: BTreeMap<String, usize>,
+    pub(super) seq: u64,
+    pub(super) event_seq: u64,
+    /// The host configuration the hub started with (read-only).
+    pub(super) options: Arc<Options>,
+    /// The shared service handles the contexts were installed with.
+    pub(super) services: crate::services::Services,
+    /// Every host-owned handler, by method.
+    pub(super) registrar: Registrar,
+    /// What Topology's remote dispatch started (paired workers, origin,
+    /// receiver), for routing `launch.spawn` and `fleet.dispatch*`.
+    pub(super) remote: crate::services::topology::Remote,
+    pub(super) plugins: BTreeMap<String, (String, Vec<String>)>,
+    pub(super) mcp_ready: Arc<AtomicBool>,
+    pub(super) jobs: tokio::task::JoinSet<(u64, Result<Value>)>,
+    pub(super) last_revalidation: Instant,
+}
+
+#[cfg(test)]
+impl Core {
+    /// A broker with no installed contexts over `options`, for tests that
+    /// drive `Core` directly. Its handle reaches no runtime.
+    pub(super) fn fixture(options: Options) -> Self {
+        let (tx, _) = mpsc::channel(1);
+        let (_, status) = watch::channel(Status::Starting);
+        let services = crate::services::Services::build(
+            options,
+            Handle { tx, status },
+            crate::services::Endpoints {
+                address: None,
+                mcp_address: None,
+                trusted_hosts: Default::default(),
+            },
+        )
+        .expect("an unconfigured hub builds no services");
+        Self {
+            federation: Default::default(),
+            peers: HashMap::new(),
+            providers: BTreeMap::new(),
+            missing_reported: BTreeSet::new(),
+            pending: HashMap::new(),
+            demand_counts: BTreeMap::new(),
+            seq: 0,
+            event_seq: 0,
+            options: services.host.clone(),
+            services,
+            registrar: Registrar::default(),
+            remote: Default::default(),
+            plugins: BTreeMap::new(),
+            mcp_ready: Arc::new(AtomicBool::new(false)),
+            jobs: tokio::task::JoinSet::new(),
+            last_revalidation: Instant::now(),
+        }
+    }
+}
+
+impl Core {
+    pub(super) fn launch_ready(&self) -> bool {
+        self.services.spawn_coordinator.is_some()
+            && self.services.wakes.is_some()
+            && (self.options.mcp_listen.is_none() || self.mcp_ready.load(Ordering::Acquire))
+            && self.options.engine.as_ref().is_some_and(|engine| {
+                matches!(
+                    *engine.status().borrow(),
+                    claudemon::daemon::embedded::Status::Ready(_)
+                )
+            })
+            && crate::mcp::supports_owned_launch()
+    }
+    pub(super) fn begin_launch(
+        &mut self,
+        caller: &Caller,
+        session_id: String,
+        plugin_id: String,
+    ) -> Result<LaunchPermit> {
+        let peer = self
+            .peers
+            .get(&caller.connection_id)
+            .ok_or_else(|| anyhow!("launch caller disconnected"))?;
+        anyhow::ensure!(!*peer.closed.borrow(), "launch caller disconnected");
+        anyhow::ensure!(
+            peer.identity.authenticated_host(),
+            "launch preparation requires authenticated host authority"
+        );
+        let pending = self
+            .pending
+            .get_mut(&caller.call_id)
+            .ok_or_else(|| anyhow!("launch call is no longer pending"))?;
+        anyhow::ensure!(
+            pending.caller == caller.connection_id
+                && pending.provider.is_none()
+                && pending.method == "launch.spawn"
+                && pending.deadline > Instant::now(),
+            "launch preparation does not belong to this pending local spawn"
+        );
+        anyhow::ensure!(
+            pending.selected_integration.as_deref() == Some(plugin_id.as_str()),
+            "launch integration was not selected by this caller"
+        );
+        anyhow::ensure!(
+            !session_id.is_empty() && session_id.len() <= 256,
+            "invalid launch session identity"
+        );
+        anyhow::ensure!(
+            pending.launch_permit.is_none() && !pending.launch_prepared,
+            "launch preparation already used for this call"
+        );
+        let permit = LaunchPermit {
+            call_id: caller.call_id,
+            connection_id: caller.connection_id,
+            session_id,
+            plugin_id,
+            nonce: uuid::Uuid::new_v4().to_string(),
+        };
+        pending.launch_permit = Some(permit.clone());
+        Ok(permit)
+    }
+    pub(super) fn check_launch(&mut self, permit: &LaunchPermit, finish: bool) -> Result<()> {
+        let peer = self
+            .peers
+            .get(&permit.connection_id)
+            .ok_or_else(|| anyhow!("launch caller disconnected"))?;
+        anyhow::ensure!(!*peer.closed.borrow(), "launch caller disconnected");
+        anyhow::ensure!(
+            peer.identity.authenticated_host(),
+            "launch caller no longer has host authority"
+        );
+        let pending = self
+            .pending
+            .get_mut(&permit.call_id)
+            .ok_or_else(|| anyhow!("launch call is no longer pending"))?;
+        anyhow::ensure!(
+            pending.caller == permit.connection_id
+                && pending.method == "launch.spawn"
+                && pending.deadline > Instant::now()
+                && pending.launch_permit.as_ref() == Some(permit),
+            "launch preparation proof is stale or mismatched"
+        );
+        if finish {
+            pending.launch_permit = None;
+            pending.launch_prepared = true;
+        }
+        Ok(())
+    }
+    pub(super) fn publish(&mut self, mut event: Event) {
+        if event.id.is_empty() {
+            self.event_seq += 1;
+            event.id = format!("ev-{}", self.event_seq);
+        }
+        if event.time.is_empty() || event.time == "0001-01-01T00:00:00Z" {
+            event.time = now();
+        }
+        let shared = SharedEvent::new(event);
+        let event = &shared.event;
+        for peer in self.peers.values() {
+            // Revocation/overflow marks a peer closed before the actor removes
+            // it. Do not enqueue protected data or desync metadata in that gap.
+            if *peer.closed.borrow()
+                || !peer.identity.may_consume(&event.topic)
+                || !peer.topics.iter().any(|t| matches(t, &event.topic))
+            {
+                continue;
+            }
+            if peer.events.try_send(shared.clone()).is_err()
+                && (event.topic.starts_with("pty.bytes.")
+                    || (event.hub.is_empty() && event.topic.starts_with("sessions.conversation.")))
+            {
+                let mut topics = peer.desynced.lock().unwrap();
+                if topics.len() < 64 {
+                    topics.insert(event.topic.clone());
+                }
+            }
+        }
+    }
+    pub(super) fn send(&mut self, id: u64, frame: Frame) {
+        if let Some(peer) = self.peers.get(&id)
+            && peer.reliable.try_send(frame).is_err()
+        {
+            peer.closed.send_replace(true);
+        }
+    }
+    pub(super) fn count_demand(&self, topic: &str) -> usize {
+        self.demand_counts.get(topic).copied().unwrap_or(0)
+    }
+    fn release_demand(&mut self, topic: &str) {
+        if let Some(count) = self.demand_counts.get_mut(topic) {
+            *count -= 1;
+            if *count == 0 {
+                self.demand_counts.remove(topic);
+                self.demand_change(topic, false);
+            }
+        }
+    }
+    fn demand_change(&mut self, topic: &str, wanted: bool) {
+        if let Some(streams) = &self.services.live_streams {
+            streams.set_demand(topic, wanted);
+        }
+        let ids: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| {
+                p.identity.may_publish(topic)
+                    && p.demand
+                        .iter()
+                        .any(|prefix| !prefix.is_empty() && topic.starts_with(prefix))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.send(
+                id,
+                Frame {
+                    topic: topic.into(),
+                    demand: wanted,
+                    ..Frame::op("demand")
+                },
+            );
+        }
+    }
+    pub(super) fn disconnect(&mut self, id: u64) {
+        let Some(peer) = self.peers.remove(&id) else {
+            return;
+        };
+        peer.closed.send_replace(true);
+        // Negotiated relays retain per-caller local connections for terminal
+        // leases. Release that identity even when no RPC is currently pending.
+        let relays: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(owner, peer)| {
+                peer.wants_caller_context
+                    && self.providers.values().any(|provider| provider == *owner)
+            })
+            .map(|(owner, _)| *owner)
+            .collect();
+        for relay in relays {
+            self.send(
+                relay,
+                Frame {
+                    id: id.to_string(),
+                    caller_context_version: 1,
+                    ..Frame::op("callerClosed")
+                },
+            );
+        }
+        self.providers.retain(|_, owner| *owner != id);
+        let lost: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.caller == id || p.provider == Some(id))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in lost {
+            if let Some(p) = self.pending.get(&key) {
+                if p.caller == id {
+                    self.cancel_pending(key, None);
+                } else {
+                    self.finish(key, Err(anyhow!("provider for {} disconnected", p.method)));
+                }
+            }
+        }
+        for topic in peer.held_demand {
+            self.release_demand(&topic);
+        }
+    }
+    /// When `sweep` next has work: a peer the actor closed, a call deadline,
+    /// or credential revalidation. An idle actor then sleeps instead of polling.
+    pub(super) fn next_sweep(&self) -> Instant {
+        if self.peers.values().any(|p| *p.closed.borrow()) {
+            return Instant::now();
+        }
+        self.pending
+            .values()
+            .map(|p| p.deadline)
+            .fold(self.last_revalidation + REVALIDATE_EVERY, Instant::min)
+    }
+    pub(super) fn sweep(&mut self) {
+        if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
+            self.last_revalidation = Instant::now();
+            if let Some(path) = &self.options.scoped_tokens {
+                // One read of the token file per pass, not one per scoped peer.
+                let records = self
+                    .peers
+                    .values()
+                    .any(|p| matches!(p.identity.kind, Kind::Scoped(_)))
+                    .then(|| crate::auth::load(path).ok())
+                    .flatten()
+                    .unwrap_or_default();
+                for peer in self.peers.values() {
+                    if let (Kind::Scoped(original), Some(token)) =
+                        (&peer.identity.kind, &peer.credential)
+                    {
+                        let valid = crate::auth::find(&records, token).is_some_and(|r| {
+                            r.scope == original.scope
+                                && r.facade_authority == original.facade_authority
+                                && r.provides() == original.provides()
+                        });
+                        if !valid {
+                            peer.closed.send_replace(true);
+                        }
+                    }
+                }
+            }
+            for peer in self.peers.values() {
+                if peer
+                    .facade_access
+                    .as_ref()
+                    .is_some_and(|lease| !lease.valid())
+                {
+                    peer.closed.send_replace(true);
+                }
+            }
+        }
+        let closed: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| *p.closed.borrow() || p.reliable.is_closed())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in closed {
+            self.disconnect(id);
+        }
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.deadline <= Instant::now())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.cancel_pending(
+                id,
+                Some("call timed out; outcome is unknown, do not automatically retry"),
+            );
+        }
+    }
+    // Cancellation revokes pending admission/proofs, not an already accepted
+    // engine effect. Local owned handlers finish their bookkeeping normally.
+    fn cancel_pending(&mut self, id: u64, error: Option<&str>) {
+        if let Some(p) = self.pending.remove(&id) {
+            if let Some(provider) = p.provider
+                && self
+                    .peers
+                    .get(&provider)
+                    .is_some_and(|peer| peer.wants_caller_context)
+            {
+                self.send(
+                    provider,
+                    Frame {
+                        id: id.to_string(),
+                        caller_context_version: 1,
+                        ..Frame::op("cancel")
+                    },
+                );
+            }
+            if let Some(error) = error {
+                self.send(p.caller, Frame::error(p.correlation, error));
+            }
+        }
+    }
+    pub(super) fn cancel_call(&mut self, caller: u64, correlation: &str) {
+        // The numeric broker ID and any supplied providerCaller are irrelevant
+        // on caller ingress: only this connection's own original ID can cancel.
+        let matching: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.caller == caller && p.correlation == correlation)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in matching {
+            self.cancel_pending(id, None);
+        }
+    }
+    pub(super) fn finish(&mut self, id: u64, result: Result<Value>) {
+        if let Some(p) = self.pending.remove(&id) {
+            let frame = match result {
+                Ok(value) => Frame {
+                    id: p.correlation,
+                    result: Some(value),
+                    ..Frame::op("result")
+                },
+                Err(error) => Frame::error(p.correlation, error.to_string()),
+            };
+            self.send(p.caller, frame);
+        }
+    }
+    pub(super) fn frame(&mut self, id: u64, frame: Frame) {
+        if !self.peers.contains_key(&id) || *self.peers[&id].closed.borrow() {
+            return;
+        }
+        if self.peers[&id]
+            .facade_access
+            .as_ref()
+            .is_some_and(|lease| !lease.valid())
+        {
+            self.disconnect(id);
+            return;
+        }
+        if matches!(frame.op.as_str(), "call" | "publish" | "activity") {
+            let peer = self.peers.get_mut(&id).unwrap();
+            let now = chrono::Utc::now().timestamp_millis();
+            peer.activity_seq = peer.activity_seq.saturating_add(1);
+            peer.last_active_ms = now;
+            if frame.op == "activity" {
+                peer.reports_interaction = true;
+            }
+            if frame.op != "call"
+                || !crate::services::topology::quiescence::passive_request(
+                    &frame.method,
+                    frame.params.as_ref(),
+                )
+            {
+                peer.last_interaction_ms = now;
+            }
+        }
+        match frame.op.as_str() {
+            "subscribe" | "unsubscribe" | "demand" => self.topics(id, frame),
+            "activity" => (),
+            "register" => {
+                // A Node's relay registers its `brain.info` health probe; one
+                // that speaks another hub protocol would answer and call the
+                // other build's method names, so it is refused, saying why.
+                if frame.methods.iter().any(|method| method == "brain.info")
+                    && let Some(mismatch) =
+                        crate::protocol::hub_protocol_mismatch("a Node relay", frame.hub_protocol)
+                {
+                    eprintln!("hub: refused a Node relay's registration: {mismatch}");
+                    self.send(id, Frame::error(frame.id, mismatch.to_string()));
+                    return;
+                }
+                let mut accepted = Vec::new();
+                for method in frame.methods {
+                    if method.is_empty()
+                        || !self.peers[&id].identity.may_provide(&method)
+                        || self.registrar.contains(&method)
+                    {
+                        continue;
+                    }
+                    if self
+                        .providers
+                        .get(&method)
+                        .is_some_and(|owner| *owner != id)
+                    {
+                        continue;
+                    }
+                    self.providers.insert(method.clone(), id);
+                    self.missing_reported.remove(&method);
+                    accepted.push(method);
+                }
+                if frame.wants_caller_context {
+                    self.peers.get_mut(&id).unwrap().wants_caller_context = true;
+                }
+                self.send(
+                    id,
+                    Frame {
+                        caller_context_version: if self.peers[&id].wants_caller_context {
+                            1
+                        } else {
+                            0
+                        },
+                        methods: accepted,
+                        ..Frame::op("registered")
+                    },
+                );
+            }
+            "call" => self.call(id, frame),
+            "cancel" => self.cancel_call(id, &frame.id),
+            "result" | "error" => {
+                if let Ok(key) = frame.id.parse::<u64>()
+                    && self
+                        .pending
+                        .get(&key)
+                        .is_some_and(|p| p.provider == Some(id))
+                {
+                    let result = if frame.op == "error" {
+                        Err(anyhow!(frame.error))
+                    } else {
+                        Ok(frame.result.unwrap_or(Value::Null))
+                    };
+                    self.finish(key, result);
+                }
+            }
+            "publish" => {
+                if let Some(mut event) = frame.event {
+                    // Only the trusted federation adapter can establish the
+                    // owning peer; a wire publisher cannot stamp its own hub.
+                    if event.topic.starts_with("agent.dispatch.") && !event.hub.is_empty() {
+                        self.send(
+                            id,
+                            Frame::error("", "dispatch events cannot assert a hub identity"),
+                        );
+                        return;
+                    }
+                    event.hub.clear();
+                    if !self.peers[&id].identity.may_publish(&event.topic) {
+                        self.send(id, Frame::error("", format!("not authorized: publishing events is outside this token's {:?} scope", self.peers[&id].identity.scope())));
+                        return;
+                    }
+                    // Receipt observations require the opted-in current execution
+                    // provider, in addition to the credential's publish grant.
+                    if event.topic.starts_with("agent.dispatch.")
+                        && !(event.topic == "agent.dispatch.update"
+                            && self.peers[&id].wants_caller_context
+                            && self.providers.get("launch.spawn") == Some(&id))
+                    {
+                        self.send(
+                            id,
+                            Frame::error(
+                                "",
+                                "dispatch updates require the current negotiated spawn provider",
+                            ),
+                        );
+                        return;
+                    }
+                    self.publish(event);
+                } else {
+                    self.send(id, Frame::error("", "publish missing event"));
+                }
+            }
+            _ => self.send(id, Frame::error("", format!("unknown op: {}", frame.op))),
+        }
+    }
+    fn topics(&mut self, id: u64, frame: Frame) {
+        if frame.topics.len() > MAX_FRAME_TOPICS {
+            self.send(
+                id,
+                Frame::error(
+                    "",
+                    format!(
+                        "{} carries {} topics, over the {} limit for one frame",
+                        frame.op,
+                        frame.topics.len(),
+                        MAX_FRAME_TOPICS
+                    ),
+                ),
+            );
+            return;
+        }
+        if frame.op == "demand" {
+            self.peers.get_mut(&id).unwrap().demand = frame.topics;
+            let demanded: Vec<_> = self.demand_counts.keys().cloned().collect();
+            for topic in demanded {
+                if self.count_demand(&topic) > 0
+                    && self.peers[&id].identity.may_publish(&topic)
+                    && self.peers[&id]
+                        .demand
+                        .iter()
+                        .any(|p| !p.is_empty() && topic.starts_with(p))
+                {
+                    self.send(
+                        id,
+                        Frame {
+                            topic,
+                            demand: true,
+                            ..Frame::op("demand")
+                        },
+                    );
+                }
+            }
+            return;
+        }
+        let peer = self.peers.get_mut(&id).unwrap();
+        if frame.op == "subscribe" {
+            for t in &frame.topics {
+                if peer.topics.len() == MAX_TOPICS {
+                    break;
+                }
+                if !peer.topics.contains(t) {
+                    peer.topics.push(t.clone());
+                }
+            }
+        } else {
+            peer.topics.retain(|t| !frame.topics.contains(t));
+        }
+        let topics = peer.topics.clone();
+        for topic in frame.topics {
+            if frame.op == "subscribe" {
+                let peer = self.peers.get_mut(&id).unwrap();
+                if topic.is_empty()
+                    || topic.contains('*')
+                    || !peer.topics.contains(&topic)
+                    || !peer.identity.may_consume(&topic)
+                    || peer.held_demand.contains(&topic)
+                {
+                    continue;
+                }
+                if !self.demand_counts.contains_key(&topic)
+                    && self.demand_counts.len() >= MAX_DEMAND_TOPICS
+                {
+                    continue;
+                }
+                peer.held_demand.insert(topic.clone());
+                let count = self.demand_counts.entry(topic.clone()).or_default();
+                *count += 1;
+                if *count == 1 {
+                    self.demand_change(&topic, true);
+                }
+            } else if self.peers.get_mut(&id).unwrap().held_demand.remove(&topic) {
+                self.release_demand(&topic);
+            }
+        }
+        self.send(
+            id,
+            Frame {
+                topics,
+                ..Frame::op(if frame.op == "subscribe" {
+                    "subscribed"
+                } else {
+                    "unsubscribed"
+                })
+            },
+        );
+    }
+    fn call(&mut self, caller: u64, mut frame: Frame) {
+        if frame.method.is_empty() {
+            self.send(caller, Frame::error(frame.id, "call missing method"));
+            return;
+        }
+        let qualified = if let Some(rest) = frame.method.strip_prefix("hub:") {
+            match rest.split_once('/') {
+                Some((peer, bare))
+                    if !peer.is_empty() && !bare.is_empty() && !bare.starts_with("hub:") =>
+                {
+                    Some((peer.to_owned(), bare.to_owned()))
+                }
+                _ => {
+                    self.send(caller, Frame::error(frame.id, "invalid qualified method"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let bare = qualified
+            .as_ref()
+            .map(|(_, bare)| bare.as_str())
+            .unwrap_or(&frame.method);
+        if qualified.is_some() && !self.peers[&caller].identity.plugin_id().is_empty() {
+            self.send(
+                caller,
+                Frame::error(frame.id, "plugins may not call federated capabilities"),
+            );
+            return;
+        }
+        if !self.peers[&caller].identity.may_call(bare)
+            && !(qualified.is_none()
+                && self.peers[&caller]
+                    .facade_access
+                    .as_ref()
+                    .is_some_and(|lease| lease.allows_plugin(bare)))
+        {
+            // The captured bus corpus (contracts/hub-bus-cases.json) pins the
+            // `desktop.*` refusal text.
+            let error = if frame.method.starts_with("desktop.") {
+                "desktop services require the authenticated server owner's connection".into()
+            } else if crate::auth::owner_service(bare) {
+                "owner-only methods require the authenticated server owner's connection".into()
+            } else {
+                format!(
+                    "not authorized: method {:?} is outside this token's {:?} scope (mint a broader token with `workspacer token create`)",
+                    frame.method,
+                    self.peers[&caller].identity.scope()
+                )
+            };
+            self.send(caller, Frame::error(frame.id, error));
+            return;
+        }
+        let external_provider = qualified.is_none()
+            && self.options.control_plane_only
+            && self.providers.contains_key(bare)
+            && !self.registrar.contains(bare);
+        let upstream_scrubbed = if self.peers[&caller].delegated.is_some() && bare == "launch.spawn"
+        {
+            frame
+                .params
+                .as_ref()
+                .and_then(|params| params.get("escalationScrubbed"))
+                .filter(|value| {
+                    value.as_array().is_some_and(|fields| {
+                        fields.len() <= 64
+                            && fields
+                                .iter()
+                                .all(|field| field.as_str().is_some_and(|field| field.len() <= 256))
+                    })
+                })
+                .cloned()
+        } else {
+            None
+        };
+        let had_params = frame.params.is_some();
+        let mut admission_identity = self.peers[&caller].identity.clone();
+        if self.peers[&caller].local_facade
+            && let Kind::Scoped(record) = &mut admission_identity.kind
+        {
+            record.facade_authority = true;
+        }
+        match crate::admission::sanitize(
+            &admission_identity,
+            bare,
+            frame.params.take().unwrap_or(Value::Null),
+        ) {
+            Ok(mut params) => {
+                if let Some(scrubbed) = upstream_scrubbed
+                    && params.is_object()
+                {
+                    params["escalationScrubbed"] = scrubbed;
+                }
+                frame.params = (had_params || !params.is_null()).then_some(params);
+            }
+            Err(error) => {
+                self.send(caller, Frame::error(frame.id, error.to_string()));
+                return;
+            }
+        }
+        if external_provider
+            && bare == "launch.spawn"
+            && let Some(routing) = self.services.routing.clone()
+        {
+            let params = frame.params.get_or_insert(Value::Null);
+            let identity = &self.peers[&caller].identity;
+            let audit_caller = Caller {
+                call_id: 0,
+                activity_seq: self.peers[&caller].activity_seq,
+                connection_id: caller,
+                authenticated_host: identity.authenticated_host(),
+                trusted: identity.trusted(),
+                scope: identity.scope().into(),
+                plugin_id: identity.plugin_id().into(),
+                token_id: identity.token_id.clone(),
+                federated: identity.federated,
+                relay_scope: self.peers[&caller].delegated,
+            };
+            let mut audit = routing.begin_spawn_audit(Some(&audit_caller));
+            match audit.check(params) {
+                Ok(mut scrubbed) => {
+                    if scrubbed
+                        .iter()
+                        .any(|key| matches!(key.as_str(), "model" | "provider"))
+                        && let Some(params) = params.as_object_mut()
+                    {
+                        for key in ["modelIdentity", "contextWindow"] {
+                            if params.remove(key).is_some() {
+                                scrubbed.push(key.into());
+                            }
+                        }
+                    }
+                    audit.extend_scrubbed(&scrubbed);
+                    if !scrubbed.is_empty() {
+                        params["escalationScrubbed"] = json!(scrubbed);
+                    }
+                }
+                Err(error) => {
+                    self.send(caller, Frame::error(frame.id, error.to_string()));
+                    return;
+                }
+            }
+        }
+        // These operations require the remaining admission and routing stages. Do
+        // not expose an unsafe transparent substitute during the migration.
+        let paired_spawn = qualified.is_none()
+            && bare == "launch.spawn"
+            && self.remote.paired.is_some()
+            && frame
+                .params
+                .as_ref()
+                .is_some_and(|params| params["executionTarget"] == "paired");
+        let remote_forward =
+            qualified.is_some() && bare == "launch.spawn" && self.remote.origin.is_some();
+        let remote_spawn = qualified.is_none()
+            && bare == "launch.spawn"
+            && admission_identity.federated
+            && self.remote.receiver.is_some()
+            && frame
+                .params
+                .as_ref()
+                .is_some_and(|params| params.get("remoteOrigin").is_some());
+        if ((remote_spawn
+            || paired_spawn
+            || (qualified.is_none() && bare == "agents.dispatchPrepare"))
+            && self.services.spawn_coordinator.is_some()
+            && !self.launch_ready())
+            || (matches!(bare, "agents.dispatchPrepare" | "agents.dispatchReplay")
+                && if qualified.is_some() {
+                    bare != "agents.dispatchReplay"
+                } else {
+                    self.remote.receiver.is_none() && !external_provider
+                })
+            || (bare == "workflows.request"
+                && (qualified.is_some()
+                    || (self.services.workflow_runtime.is_none() && !external_provider)))
+            || (bare == "launch.spawn"
+                && !remote_spawn
+                && !remote_forward
+                && !paired_spawn
+                && !external_provider
+                && (qualified.is_some() || !self.launch_ready()))
+            // A fork is a local launch only: never forwarded to another hub,
+            // and held to the same readiness as a spawn.
+            || (bare == "launch.fork"
+                && !external_provider
+                && (qualified.is_some() || !self.launch_ready()))
+        {
+            self.send(
+                caller,
+                Frame::error(
+                    frame.id,
+                    if bare == "workflows.request" {
+                        "fleet workflows require this hub's own workflow runtime"
+                    } else {
+                        "operation requires a configured execution service"
+                    },
+                ),
+            );
+            return;
+        }
+        let handler: Option<Handler> = if paired_spawn {
+            let paired = self.remote.paired.clone().unwrap();
+            Some(Arc::new(move |caller, params| {
+                let paired = paired.clone();
+                Box::pin(async move { paired.spawn(caller, params).await })
+            }))
+        } else if remote_spawn {
+            let receiver = self.remote.receiver.clone().unwrap();
+            Some(Arc::new(move |caller, params| {
+                let receiver = receiver.clone();
+                Box::pin(async move { receiver.spawn(caller, params).await })
+            }))
+        } else if remote_forward {
+            let origin = self.remote.origin.clone().unwrap();
+            let peer = qualified.as_ref().unwrap().0.clone();
+            Some(Arc::new(move |caller, params| {
+                let (origin, peer) = (origin.clone(), peer.clone());
+                Box::pin(async move { origin.forward_sanitized(&caller, &peer, params).await })
+            }))
+        } else if let Some((peer, method)) = qualified {
+            let routes = self.federation.clone();
+            Some(Arc::new(move |_, params| {
+                let (routes, peer, method) = (routes.clone(), peer.clone(), method.clone());
+                Box::pin(async move { routes.forward(&peer, &method, params).await })
+            }))
+        } else {
+            self.registrar.get(&frame.method).cloned()
+        };
+        let provider = if handler.is_some() {
+            None
+        } else {
+            self.providers.get(&frame.method).copied()
+        };
+        if handler.is_none() && provider.is_none() {
+            // One diagnostic per ordinary method per outage, reset by an
+            // accepted registration. Never log request params or credentials.
+            // Bound retained diagnostic keys independently of RPC admission.
+            if frame.method.len() <= 512
+                && self.missing_reported.len() < 4096
+                && self.missing_reported.insert(frame.method.clone())
+            {
+                eprintln!("hub: NO PROVIDER for {:?}", frame.method);
+            }
+            self.send(
+                caller,
+                Frame::error(frame.id, format!("no provider for {}", frame.method)),
+            );
+            return;
+        }
+        if self.pending.len() >= MAX_PENDING {
+            self.send(
+                caller,
+                Frame::error(frame.id, "too many pending calls; call was not submitted"),
+            );
+            return;
+        }
+        self.seq += 1;
+        let key = self.seq;
+        let budget = crate::protocol::provider_timeout(&frame.method, self.options.call_timeout);
+        self.pending.insert(
+            key,
+            Pending {
+                caller,
+                provider,
+                correlation: frame.id,
+                method: frame.method.clone(),
+                deadline: Instant::now() + budget,
+                selected_integration: frame
+                    .params
+                    .as_ref()
+                    .and_then(|params| params["launchIntegrationId"].as_str())
+                    .map(str::to_owned),
+                launch_permit: None,
+                launch_prepared: false,
+            },
+        );
+        if let Some(handler) = handler {
+            let timeout = budget;
+            let identity = &self.peers[&caller].identity;
+            let caller = Caller {
+                call_id: key,
+                activity_seq: self.peers[&caller].activity_seq,
+                federated: identity.federated,
+                connection_id: caller,
+                authenticated_host: identity.authenticated_host(),
+                trusted: identity.trusted(),
+                scope: identity.scope().into(),
+                plugin_id: identity.plugin_id().into(),
+                token_id: identity.token_id.clone(),
+                relay_scope: self.peers[&caller].delegated,
+            };
+            self.jobs.spawn(async move {
+                let result = tokio::time::timeout(
+                    timeout,
+                    handler(caller, frame.params.unwrap_or(Value::Null)),
+                )
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("call timed out")));
+                (key, result)
+            });
+        } else {
+            self.send(
+                provider.unwrap(),
+                Frame {
+                    id: key.to_string(),
+                    method: frame.method,
+                    params: frame.params,
+                    provider_caller: self.peers[&provider.unwrap()]
+                        .wants_caller_context
+                        .then(|| admission_identity.provider_caller(caller)),
+                    ..Frame::op("call")
+                },
+            );
+        }
+    }
+}
