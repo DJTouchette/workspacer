@@ -1,0 +1,160 @@
+//! One bus connection's handle ([`Connection`]) and the frames queued to it.
+use super::*;
+
+pub struct Connection {
+    pub(super) close_code: Arc<AtomicU16>,
+    pub(super) network: Arc<AtomicBool>,
+    pub(super) close_done: watch::Sender<bool>,
+    pub(super) id: u64,
+    pub(super) handle: Handle,
+    pub(super) reliable: mpsc::Receiver<Frame>,
+    pub(super) events: mpsc::Receiver<Arc<SharedEvent>>,
+    pub(super) desynced: Arc<Mutex<BTreeSet<String>>>,
+    pub(super) desync_frames: VecDeque<Outgoing>,
+    pub(super) closed: watch::Receiver<bool>,
+    pub(super) release: mpsc::UnboundedSender<u64>,
+}
+
+impl Connection {
+    pub(crate) fn mark_network_transport(&self) {
+        self.network.store(true, Ordering::Release);
+    }
+    pub fn close_code(&self) -> Option<u16> {
+        let code = self.close_code.load(Ordering::Acquire);
+        (code != 0).then_some(code)
+    }
+
+    pub fn send(&self, frame: Frame) -> Result<()> {
+        if *self.closed.borrow() {
+            bail!("connection closed; command was not submitted");
+        }
+        self.handle.submit(Command::Frame(self.id, Box::new(frame)))
+    }
+    pub async fn recv(&mut self) -> Option<Frame> {
+        self.recv_outgoing().await.map(Outgoing::into_frame)
+    }
+    /// Like `recv`, but bus events stay shared with every other subscriber so
+    /// network transports can reuse one serialization of large payloads.
+    pub(crate) async fn recv_outgoing(&mut self) -> Option<Outgoing> {
+        if *self.closed.borrow() {
+            return None;
+        }
+        if let Some(frame) = self.desync_frames.pop_front() {
+            return Some(frame);
+        }
+        tokio::select! {
+            biased;
+            _ = self.closed.changed() => None,
+            frame = self.reliable.recv() => frame.map(|frame| Outgoing::Frame(Box::new(frame))),
+            frame = self.events.recv() => {
+                let frame = frame.map(Outgoing::Event);
+                let desynced = std::mem::take(&mut *self.desynced.lock().unwrap());
+                if frame.is_none() {None} else if desynced.is_empty() {frame} else if !desynced.iter().any(|t|t.starts_with("sessions.conversation.")) {
+                    // Preserve the established PTY byte-then-desync contract.
+                    for topic in desynced {
+                        if let Some(id)=topic.strip_prefix("pty.bytes.") {
+                            let mut ev=Event::new("pty.desync","hub",json!({"sessionId":id}));ev.time=now();
+                            self.desync_frames.push_back(Outgoing::event(ev));
+                        }
+                    }
+                    frame
+                } else {
+                    // Drain exactly the backlog present at this boundary. New
+                    // arrivals remain behind ready; none of the older fragments
+                    // for a desynced topic may follow the repair instruction.
+                    let mut retained=VecDeque::new();
+                    let mut pending=Vec::new();if let Some(frame)=frame{pending.push(frame);}
+                    let backlog=self.events.len();
+                    for _ in 0..backlog {if let Ok(shared)=self.events.try_recv(){pending.push(Outgoing::Event(shared));}else{break;}}
+                    for frame in pending {
+                        if !frame.event_ref().is_some_and(|event|event.topic.starts_with("sessions.conversation.")&&desynced.contains(&event.topic)){retained.push_back(frame);}
+                    }
+                    self.desync_frames.extend(retained);
+                    for topic in desynced {
+                        let mut ev=if let Some(id)=topic.strip_prefix("sessions.conversation."){
+                            Event::new(topic.clone(),"hub",json!({"session_id":id,"ready":true}))
+                        }else if let Some(id)=topic.strip_prefix("pty.bytes."){
+                            Event::new("pty.desync","hub",json!({"sessionId":id}))
+                        }else{continue;};
+                        ev.time=now();self.desync_frames.push_back(Outgoing::event(ev));
+                    }
+                    self.desync_frames.pop_front()
+                }
+            }
+        }
+    }
+}
+
+/// One published event shared by every subscriber queue. Its JSON is built at
+/// most once, however many network peers forward it.
+#[derive(Debug)]
+pub(crate) struct SharedEvent {
+    pub(super) event: Event,
+    json: std::sync::OnceLock<Option<String>>,
+}
+impl PartialEq for SharedEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.event == other.event
+    }
+}
+impl SharedEvent {
+    pub(super) fn new(event: Event) -> Arc<Self> {
+        Arc::new(Self {
+            event,
+            json: std::sync::OnceLock::new(),
+        })
+    }
+    pub(super) fn json(&self) -> Option<&str> {
+        self.json
+            .get_or_init(|| serde_json::to_string(&self.event).ok())
+            .as_deref()
+    }
+}
+
+pub(crate) enum Outgoing {
+    Frame(Box<Frame>),
+    Event(Arc<SharedEvent>),
+}
+impl Outgoing {
+    fn event(event: Event) -> Self {
+        Self::Event(SharedEvent::new(event))
+    }
+    fn event_ref(&self) -> Option<&Event> {
+        match self {
+            Self::Frame(frame) => frame.event.as_ref(),
+            Self::Event(shared) => Some(&shared.event),
+        }
+    }
+    pub(super) fn into_frame(self) -> Frame {
+        match self {
+            Self::Frame(frame) => *frame,
+            Self::Event(shared) => Frame {
+                event: Some(Arc::try_unwrap(shared).map_or_else(|s| s.event.clone(), |s| s.event)),
+                ..Frame::op("event")
+            },
+        }
+    }
+    /// Wire JSON, identical to serializing `into_frame()`; event payloads are
+    /// spliced from the shared cache instead of re-encoded per connection.
+    pub(crate) fn to_json(&self) -> serde_json::Result<String> {
+        match self {
+            Self::Frame(frame) => serde_json::to_string(frame),
+            Self::Event(shared) => match shared.json() {
+                Some(json) => {
+                    let mut out = String::with_capacity(json.len() + 24);
+                    out.push_str(r#"{"op":"event","event":"#);
+                    out.push_str(json);
+                    out.push('}');
+                    Ok(out)
+                }
+                None => Err(serde::ser::Error::custom("event is not serializable")),
+            },
+        }
+    }
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.close_done.send_replace(true);
+        let _ = self.release.send(self.id);
+    }
+}

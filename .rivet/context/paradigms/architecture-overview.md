@@ -70,7 +70,7 @@ connected hub's own sessions; a federated peer's sessions are not shown there.
 - `apps/native/src/main.rs` — argument parsing, mode selection (`--local`, `--bus`, `--demo`), single-instance claim, data-folder selection, window creation.
 - `apps/native/src/embedded/rust_local.rs` — owns the embedded backend: listen ports, config directory, Electron import, readiness and joined shutdown.
 - `services/hub-rs/src/backend.rs` — `Backend`: starts the embedded engine, the hub and the MCP facade; starts host chores after readiness; ordered shutdown.
-- `services/hub-rs/src/runtime.rs` — the hub core: connections, authentication, capability routing and events.
+- `services/hub-rs/src/runtime.rs` — the hub core's host API (`Options`, `Hub`, `Handle`); `runtime/broker.rs` is the `Core` (connections, authentication, capability routing and events), `runtime/serve.rs` the runtime thread that drives it, `runtime/connection.rs` a connection's handle.
 - `services/hub-rs/src/services/` — host-owned services in one folder per bounded context (`sessions`, `launch`, `fleet`, `scheduling`, `usage`, `accounts`, `workspace`, `topology`, `shell`; shared helpers in `platform`); `services/mod.rs` builds the shared `Services` once and then runs each context's `install(&mut Registrar, &Services)`, and `services/namespaces.rs` says which context owns each bus namespace. Sessions reaches Fleet only through its `FleetHooks` port (`services/layering.rs` checks).
 - `services/hub-rs/src/server.rs`, `server/policy.rs`, `server/web.rs` — the bus WebSocket, Host/Origin policy, and the web clients.
 - `services/hub-rs/src/mcp.rs` — the MCP facade; catalog in `services/hub-rs/assets/mcp-tools.json`.
