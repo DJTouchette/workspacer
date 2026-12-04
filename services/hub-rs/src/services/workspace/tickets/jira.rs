@@ -33,7 +33,10 @@ const SUMMARY_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated
 /// And what the details page adds.
 const DETAIL_FIELDS: &str = "summary,status,issuetype,priority,assignee,updated,reporter,created,labels,description,attachment,comment,parent,subtasks";
 /// The largest attachment the hub fetches for the app.
-pub(crate) const ATTACHMENT_LIMIT: u64 = 16 * 1024 * 1024;
+/// The largest attachment downloaded: it goes back base64-encoded (4/3
+/// larger) in one JSON reply, which must stay under a remote client's 16 MiB
+/// bus message limit.
+pub(crate) const ATTACHMENT_LIMIT: u64 = 11 * 1024 * 1024;
 const ACLI_TIMEOUT: Duration = Duration::from_secs(30);
 /// An API call (not an attachment download), and how much of its answer is read.
 const API_TIMEOUT: Duration = Duration::from_secs(20);

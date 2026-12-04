@@ -42,6 +42,44 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Markdown written outside this app (a ticket's description and
+    /// comments): nothing in it is linkified (no paths, commits or `#123`
+    /// of the session's repository), and only web links open.
+    pub(in crate::ui) fn render_untrusted_markdown(
+        &self,
+        key: &str,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let open: Arc<gpui_component::text::LinkClickFn> = Arc::new(|url, _, cx| {
+            if wks_native::sessions::elicitation::web_url(url) {
+                cx.open_url(url);
+            }
+        });
+        let mut style = self.markdown_style(open, false, cx);
+        style.linkify = None;
+        let debug_key = key.to_owned();
+        div()
+            .id(SharedString::from(key.to_owned()))
+            .debug_selector(move || format!("markdown-inline-{debug_key}"))
+            .min_w_0()
+            .w_full()
+            .text_color(rgb(p.prose))
+            .line_height(gpui::relative(1.6))
+            .child(
+                TextView::markdown(
+                    SharedString::from(format!("markdown-{key}")),
+                    self.markdown_source(key, source),
+                    window,
+                    cx,
+                )
+                .style(style)
+                .selectable(true),
+            )
+    }
+
     /// `source` as shared text, reusing the copy this key last drew when it
     /// is unchanged: a frame then compares each message instead of copying it.
     fn markdown_source(&self, key: &str, source: &str) -> SharedString {

@@ -464,7 +464,7 @@
     },
     "tickets.attachment": {
       "authority": "git.status",
-      "reason": "Rust ticket attachment read: id must be digits. Only the API-token transport downloads: from the configured site's own content endpoint (Server links must stay on that origin), capped at 16 MiB, returned inline as a data URL and never written to disk; acli never downloads. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); nothing is held after the call, persisted or returned."
+      "reason": "Rust ticket attachment read: id must be digits. Only the API-token transport downloads: from the configured site's own content endpoint (Server links must stay on that origin), capped at 11 MiB (one bus message once base64-encoded), returned inline as a data URL and never written to disk; acli never downloads. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); nothing is held after the call, persisted or returned."
     },
     "pr.reply": {
       "authority": "git.push",

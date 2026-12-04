@@ -301,6 +301,9 @@ pub struct AttachmentContent {
 
 /// Most text shown from a text attachment.
 pub const MAX_TEXT: usize = 256 * 1024;
+/// The largest attachment this client fetches: base64 in a JSON reply must
+/// stay under the bus's 16 MiB message limit (the hub enforces the same).
+pub const MAX_DOWNLOAD: u64 = 11 * 1024 * 1024;
 
 /// Turns a `tickets.attachment` reply into what the page shows: images are
 /// decoded under bounded limits and re-encoded as a viewer-sized PNG, text
@@ -356,7 +359,14 @@ pub fn prepare(reply: &Value) -> anyhow::Result<Value> {
             return Ok(answer);
         }
     }
-    if named.text() || std::str::from_utf8(&bytes[..bytes.len().min(4096)]).is_ok() {
+    // Text by its type, or by its first bytes decoding (a character the
+    // sample cut in two still counts).
+    let sample = &bytes[..bytes.len().min(4096)];
+    let decodes = match std::str::from_utf8(sample) {
+        Ok(_) => true,
+        Err(error) => sample.len() < bytes.len() && error.error_len().is_none(),
+    };
+    if named.text() || decodes {
         let cut = bytes.len() > MAX_TEXT;
         let shown = &bytes[..bytes.len().min(MAX_TEXT)];
         // A cut can land inside a character: keep what decodes.
@@ -365,6 +375,8 @@ pub fn prepare(reply: &Value) -> anyhow::Result<Value> {
             Err(error) if cut && error.error_len().is_none() => {
                 Some(String::from_utf8_lossy(&shown[..error.valid_up_to()]).into_owned())
             }
+            // A log or text file in another encoding still reads.
+            Err(_) if named.text() => Some(String::from_utf8_lossy(shown).into_owned()),
             Err(_) => None,
         };
         if let Some(text) = text {
@@ -403,10 +415,13 @@ impl AttachmentContent {
 }
 
 /// A file name safe to create in the downloads folder: no separators, no
-/// leading dots, nothing Windows refuses.
+/// leading dots, nothing Windows refuses, and no invisible characters that
+/// could make `invoice<U+202E>gnp.exe` read as `invoiceexe.png`. A long name is
+/// shortened before its extension, which it keeps.
 pub fn safe_file_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
+        .filter(|c| !invisible(*c))
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_control() => '_',
@@ -417,16 +432,38 @@ pub fn safe_file_name(name: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .trim_end_matches(['.', ' ']);
-    let cleaned = crate::conversation::presentation::head(cleaned, 120);
+    let cleaned = match cleaned.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && (1..=16).contains(&ext.len())
+                && ext.chars().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            let stem = crate::conversation::presentation::head(stem, 100);
+            format!("{}.{ext}", stem.trim_end_matches(['.', ' ']))
+        }
+        _ => crate::conversation::presentation::head(cleaned, 120)
+            .trim_end_matches(['.', ' '])
+            .to_owned(),
+    };
     let stem = cleaned
         .split('.')
         .next()
         .unwrap_or_default()
-        .to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
+        .trim_end()
+        .to_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            matches!(
+                n,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    };
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT");
     if cleaned.is_empty() || reserved {
         format!("attachment-{cleaned}")
     } else {
@@ -434,10 +471,18 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
-/// `dir/name`, or `dir/name (2).ext` and so on when it is taken.
+/// Zero-width, bidirectional and byte-order marks: they change how a name
+/// reads without showing.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}')
+}
+
+/// `dir/name`, or `dir/name (2).ext` and so on when it is taken (by
+/// anything, a dangling link included).
 pub fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let taken = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok();
     let first = dir.join(name);
-    if !first.exists() {
+    if !taken(&first) {
         return first;
     }
     let (stem, ext) = match name.rsplit_once('.') {
@@ -446,8 +491,21 @@ pub fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     };
     (2..1000)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !taken(p))
         .unwrap_or(first)
+}
+
+/// Marks a downloaded file as from the internet, as browsers do, so
+/// Windows asks before running it.
+fn mark_downloaded(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// Writes a `tickets.attachment` reply's bytes into `dir` under a fresh
@@ -474,6 +532,8 @@ pub fn save(reply: &Value, dir: &std::path::Path) -> anyhow::Result<Value> {
         {
             Ok(mut file) => {
                 std::io::Write::write_all(&mut file, &bytes)?;
+                drop(file);
+                mark_downloaded(&path);
                 return Ok(serde_json::json!({"path": path.to_string_lossy()}));
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -608,6 +668,13 @@ mod tests {
         assert_eq!(safe_file_name("CON.txt"), "attachment-CON.txt");
         assert_eq!(safe_file_name("..."), "attachment-");
         assert_eq!(safe_file_name("shot 1.png"), "shot 1.png");
+        assert_eq!(safe_file_name("invoice\u{202E}gnp.exe"), "invoicegnp.exe");
+        assert_eq!(safe_file_name("NUL .txt"), "attachment-NUL.txt");
+        assert_eq!(safe_file_name("com1.log"), "attachment-com1.log");
+        assert_eq!(safe_file_name("COM10.log"), "COM10.log");
+        let long = format!("{}.pdf", "a".repeat(300));
+        let short = safe_file_name(&long);
+        assert!(short.ends_with(".pdf") && short.len() <= 110, "{short}");
 
         let dir = std::env::temp_dir().join(format!(
             "wks-ticket-save-{}-{}",

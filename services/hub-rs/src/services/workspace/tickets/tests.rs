@@ -283,7 +283,7 @@ async fn attachments_download_from_the_site_within_the_limit() {
     assert_eq!(content.auth, "Basic dGVzdA==");
 
     let error = service.attachment("9").await.unwrap_err().to_string();
-    assert!(error.contains("only files up to 16 MiB"), "{error}");
+    assert!(error.contains("only files up to 11 MiB"), "{error}");
     assert!(service.attachment("5/../../x").await.is_err());
 }
 

@@ -10,7 +10,7 @@
 //! - `tickets.get {key}` — one ticket with description, comments and
 //!   attachments
 //! - `tickets.attachment {id}` — an attachment's bytes as a data URL (at most
-//!   16 MiB; only with an API token)
+//!   11 MiB, to fit one bus message; only with an API token)
 pub(crate) mod adf;
 pub(crate) mod jira;
 pub(crate) mod model;

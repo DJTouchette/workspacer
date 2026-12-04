@@ -51,7 +51,7 @@ fn open_page(
 fn tracker(signed_in: bool) -> serde_json::Value {
     json!([{"id": "jira", "label": "Jira", "site": "https://acme.atlassian.net",
         "projects": ["PROJ"], "problems": [], "available": signed_in, "signedIn": signed_in,
-        "transport": "rest", "attachments": true, "user": "Dana",
+        "transport": "token", "attachments": true, "user": "Dana",
         "error": if signed_in { "" } else { "Set tickets.jira.site and an API token" }}])
 }
 
@@ -159,4 +159,21 @@ fn my_tickets_open_into_details_and_go_to_the_agent(cx: &mut TestAppContext) {
     assert!(draft.contains("1. Open login"), "{draft}");
     let screen = workspace.read_with(&visual, |this, _| this.screen);
     assert_eq!(screen, Screen::Conversation);
+}
+
+#[gpui::test]
+fn a_connection_without_tickets_says_so(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    view.shell.methods = Some(Arc::new(vec!["sessions.list".into()]));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view), window, cx);
+            this.open_feature(Screen::Tickets, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("tickets-unavailable").is_some());
+    assert!(visual.debug_bounds("tickets-setup").is_none());
 }

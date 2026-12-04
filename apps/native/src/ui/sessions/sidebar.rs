@@ -1848,24 +1848,32 @@ impl Workspace {
                 cx.notify();
             });
         };
-        let menu =
-            div()
-                .id("nav-menu-list")
-                .debug_selector(|| "nav-menu-list".into())
-                .min_w(px(208.))
-                .p_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .rounded(px(p.control_radius))
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.surface))
-                .shadow(chrome::floating_shadow(p))
-                .occlude()
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(nav_destinations().into_iter().map(
-                    |(screen, id, label, icon, chord)| {
+        let menu = div()
+            .id("nav-menu-list")
+            .debug_selector(|| "nav-menu-list".into())
+            .min_w(px(208.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .rounded(px(p.control_radius))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.surface))
+            .shadow(chrome::floating_shadow(p))
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(
+                nav_destinations()
+                    .into_iter()
+                    // Tickets only where this connection may read them.
+                    .filter(|(screen, ..)| {
+                        *screen != Screen::Tickets
+                            || self
+                                .view
+                                .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS)
+                    })
+                    .map(|(screen, id, label, icon, chord)| {
                         let current = !self.new_session && self.screen == screen;
                         chrome::interactive_control(div().id(id), p, true)
                             .debug_selector(move || id.into())
@@ -1902,8 +1910,8 @@ impl Workspace {
                                     this.open_feature(screen, window, cx)
                                 }
                             }))
-                    },
-                ));
+                    }),
+            );
         let layer = div()
             .id("nav-menu-backdrop")
             .absolute()
