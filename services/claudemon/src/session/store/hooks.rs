@@ -262,6 +262,8 @@ impl SessionStore {
             if entry.provider.is_claude() {
                 let root = entry.claude_config_root();
                 self.patch_rate_limits(&mut status, &root);
+            } else if entry.provider == Provider::Antigravity {
+                self.patch_antigravity_rate_limits(&mut status);
             }
             reconcile_model_telemetry(&mut entry, &mut status);
             reconcile_context_health(&mut entry, &mut status);

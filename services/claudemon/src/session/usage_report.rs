@@ -278,7 +278,7 @@ pub fn build(store: &SessionStore) -> UsageReport {
             claude_report(store, now),
             codex_report(store),
             copilot_report(store),
-            antigravity_report(store),
+            antigravity_report(store, now),
         ],
     }
 }
@@ -860,22 +860,87 @@ fn copilot_report(store: &SessionStore) -> ProviderReport {
 
 // ── Antigravity ──────────────────────────────────────────────────────
 
-fn antigravity_report(store: &SessionStore) -> ProviderReport {
+fn antigravity_report(store: &SessionStore, now: time::OffsetDateTime) -> ProviderReport {
     const NO_COST: &str = "Antigravity CLI records no per-request dollar cost on disk";
+    const NO_MONTHLY: &str = "Antigravity does not meter a monthly overage window";
     let live = live_sessions_for(store, Provider::Antigravity);
-    let u = match antigravity_usage::read_from_disk() {
-        Ok(u) => u,
-        Err(err) => {
-            return ProviderReport {
-                provider: Provider::Antigravity,
-                accounts: vec![],
-                note: Some(format!("{err}")),
+    let reading = store.antigravity_usage();
+    let failure = store.antigravity_usage_error().map(|f| FailureReport {
+        kind: f.kind,
+        detail: f.detail,
+        at: f.at.unix_timestamp(),
+    });
+    let disk = antigravity_usage::read_from_disk();
+    let disk_ok = disk.as_ref().ok();
+
+    if reading.is_none() && failure.is_none() && disk_ok.is_none() {
+        let note = disk.err().map(|e| format!("{e}"));
+        return ProviderReport {
+            provider: Provider::Antigravity,
+            accounts: vec![],
+            note,
+        };
+    }
+
+    let why: String = match (&failure, &reading) {
+        (Some(f), _) => format!("{:?}: {}", f.kind, f.detail),
+        (None, None) => "the account-usage poller has not queried agy /usage yet".to_string(),
+        (None, Some(_)) => "agy /usage did not report this window".to_string(),
+    };
+    let window = |pct: Option<f64>, resets: Option<i64>, minutes: Option<u64>| WindowReport {
+        used_percent: Measured::from_option(pct, why.clone()),
+        resets_at: resets,
+        window_minutes: minutes,
+        is_current: resets.map(|r| r > now.unix_timestamp()),
+    };
+    let windows = match &reading {
+        Some(u) => WindowsReport {
+            five_hour: window(
+                u.five_hour_pct,
+                u.five_hour_resets_at,
+                Some(antigravity_usage::FIVE_HOUR_MINUTES),
+            ),
+            seven_day: window(
+                u.seven_day_pct,
+                u.seven_day_resets_at,
+                Some(antigravity_usage::SEVEN_DAY_MINUTES),
+            ),
+            monthly: WindowReport::missing(Measured::unavailable(NO_MONTHLY)),
+        },
+        None => {
+            let cli_present = antigravity_usage::cli_available(
+                &crate::daemon::spawn::resolve_provider_bin("antigravity"),
+            );
+            let missing = || {
+                if failure.is_none() && !cli_present {
+                    WindowReport::missing(Measured::unavailable(
+                        "Antigravity CLI (`agy`) is not installed on this machine",
+                    ))
+                } else {
+                    WindowReport::missing(Measured::unknown(why.clone()))
+                }
+            };
+            WindowsReport {
+                five_hour: missing(),
+                seven_day: missing(),
+                monthly: WindowReport::missing(Measured::unavailable(NO_MONTHLY)),
             }
         }
     };
-    let unavailable =
-        || WindowReport::missing(Measured::unavailable(antigravity_usage::QUOTA_UNAVAILABLE));
-    let tokens = |m: &antigravity_usage::AntigravityModelUsage| TokensReport {
+    let model_windows = reading
+        .iter()
+        .flat_map(|u| &u.model_windows)
+        .map(|m| ModelWindowReport {
+            name: m.name.clone(),
+            window: window(
+                Some(m.pct),
+                m.resets_at,
+                Some(antigravity_usage::SEVEN_DAY_MINUTES),
+            ),
+        })
+        .collect();
+
+    let tokens_of = |m: &antigravity_usage::AntigravityModelUsage| TokensReport {
         input: Measured::Ok {
             value: m.input_tokens,
         },
@@ -895,46 +960,77 @@ fn antigravity_report(store: &SessionStore) -> ProviderReport {
             value: m.total_tokens(),
         },
     };
+    let unknown_tokens = || {
+        let why = "no local Antigravity transcripts found on disk";
+        TokensReport {
+            input: Measured::unknown(why),
+            cache_read: Measured::unknown(why),
+            cache_write: Measured::unavailable(
+                "Antigravity transcripts do not separate cache-write tokens",
+            ),
+            output: Measured::unknown(why),
+            reasoning: Measured::unavailable(
+                "Antigravity transcripts do not separate reasoning tokens",
+            ),
+            total: Measured::unknown(why),
+        }
+    };
     let spend = || SpendReport {
         cost_usd: Measured::unavailable(NO_COST),
         nano_aiu: Measured::unavailable("Antigravity does not bill in AIU"),
         basis: CostBasis::None,
     };
+
+    let (account_id, tokens, models, disk_observed, note) = match disk_ok {
+        Some(u) => (
+            Some(u.source.to_string_lossy().into_owned()),
+            tokens_of(&u.totals),
+            u.by_model
+                .iter()
+                .map(|m| ModelReport {
+                    model: m.model.clone(),
+                    requests: Measured::Ok { value: m.requests },
+                    tokens: tokens_of(m),
+                    spend: spend(),
+                })
+                .collect(),
+            u.last_event_at.as_deref().and_then(parse_iso),
+            Some(format!(
+                "{} requests over {} sessions, recorded by Antigravity CLI",
+                u.totals.requests, u.sessions
+            )),
+        ),
+        None => (None, unknown_tokens(), Vec::new(), None, None),
+    };
+    let source = if reading.is_some() || failure.is_some() {
+        ReportSource::OauthPoll
+    } else {
+        ReportSource::Disk
+    };
+    let observed_at = reading
+        .as_ref()
+        .map(|u| u.fetched_at.unix_timestamp())
+        .or(disk_observed);
+
     let account = AccountReport {
-        account: Some(u.source.to_string_lossy().into_owned()),
-        label: "antigravity".to_string(),
+        account: account_id,
+        label: "default".to_string(),
         is_default: true,
-        source: ReportSource::Disk,
-        observed_at: u.last_event_at.as_deref().and_then(parse_iso),
-        fresh: None,
-        failure: None,
-        windows: WindowsReport {
-            five_hour: unavailable(),
-            seven_day: unavailable(),
-            monthly: unavailable(),
-        },
-        model_windows: Vec::new(),
+        source,
+        observed_at,
+        fresh: reading.as_ref().map(|u| u.is_fresh(now)),
+        failure,
+        windows,
+        model_windows,
         spend: spend(),
-        tokens: tokens(&u.totals),
-        models: u
-            .by_model
-            .iter()
-            .map(|m| ModelReport {
-                model: m.model.clone(),
-                requests: Measured::Ok { value: m.requests },
-                tokens: tokens(m),
-                spend: spend(),
-            })
-            .collect(),
+        tokens,
+        models,
         live_sessions: live,
     };
     ProviderReport {
         provider: Provider::Antigravity,
         accounts: vec![account],
-        note: Some(format!(
-            "{} requests over {} sessions, recorded by Antigravity CLI",
-            u.totals.requests, u.sessions
-        )),
+        note,
     }
 }
 
@@ -1309,31 +1405,88 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_quota_is_unavailable_and_reports_disk_tokens_when_present() {
+    fn antigravity_reports_cli_quota_windows_when_polled_and_unknown_when_cold() {
         let store = SessionStore::new();
-        let r = build(&store);
-        let agy = r
+        let cold = build(&store);
+        let agy = cold
             .providers
             .iter()
             .find(|p| p.provider == "antigravity")
             .unwrap();
-        let Some(account) = agy.accounts.first() else {
-            assert!(agy.note.is_some(), "an empty provider must say why");
-            return;
-        };
-        for w in [
-            &account.windows.five_hour,
-            &account.windows.seven_day,
-            &account.windows.monthly,
-        ] {
+        if let Some(account) = agy.accounts.first() {
             assert!(
-                matches!(w.used_percent, Measured::Unavailable { .. }),
-                "antigravity quota must be unavailable, not {:?}",
-                w.used_percent
+                matches!(
+                    account.windows.five_hour.used_percent,
+                    Measured::Unknown { .. } | Measured::Unavailable { .. }
+                ),
+                "cold 5h must not be Ok: {:?}",
+                account.windows.five_hour.used_percent
             );
+            assert!(
+                matches!(
+                    account.windows.seven_day.used_percent,
+                    Measured::Unknown { .. } | Measured::Unavailable { .. }
+                ),
+                "cold 7d must not be Ok: {:?}",
+                account.windows.seven_day.used_percent
+            );
+            assert!(matches!(
+                account.windows.monthly.used_percent,
+                Measured::Unavailable { .. }
+            ));
+            assert_eq!(account.spend.basis, CostBasis::None);
+            assert!(matches!(account.tokens.total, Measured::Ok { .. }));
+        } else {
+            assert!(agy.note.is_some(), "an empty provider must say why");
         }
-        assert_eq!(account.spend.basis, CostBasis::None);
-        assert!(matches!(account.tokens.total, Measured::Ok { .. }));
+
+        // Once the CLI poller populates a reading, 5h, weekly and active
+        // secondary model windows appear as Measured::Ok.
+        let now = time::OffsetDateTime::now_utc();
+        let five_h_reset = now.unix_timestamp() + 3600;
+        let week_reset = now.unix_timestamp() + 5 * 86_400;
+        store.set_antigravity_usage(account_usage::AccountUsage {
+            five_hour_pct: Some(27.1),
+            five_hour_resets_at: Some(five_h_reset),
+            seven_day_pct: Some(6.8),
+            seven_day_resets_at: Some(week_reset),
+            monthly_pct: None,
+            monthly_resets_at: None,
+            out_of_credits: None,
+            model_windows: vec![account_usage::ModelWindow {
+                name: "Claude & GPT".into(),
+                pct: 15.0,
+                resets_at: Some(week_reset),
+            }],
+            fetched_at: now,
+        });
+        let warm = build(&store);
+        let agy = warm
+            .providers
+            .iter()
+            .find(|p| p.provider == "antigravity")
+            .unwrap();
+        let account = agy.accounts.first().expect("polled account present");
+        assert_eq!(account.source, ReportSource::OauthPoll);
+        assert_eq!(account.fresh, Some(true));
+        assert_eq!(
+            account.windows.five_hour.used_percent,
+            Measured::Ok { value: 27.1 }
+        );
+        assert_eq!(account.windows.five_hour.resets_at, Some(five_h_reset));
+        assert_eq!(account.windows.five_hour.is_current, Some(true));
+        assert_eq!(account.windows.five_hour.window_minutes, Some(300));
+        assert_eq!(
+            account.windows.seven_day.used_percent,
+            Measured::Ok { value: 6.8 }
+        );
+        assert_eq!(account.windows.seven_day.window_minutes, Some(10_080));
+        assert_eq!(account.model_windows.len(), 1);
+        assert_eq!(account.model_windows[0].name, "Claude & GPT");
+        assert_eq!(
+            account.model_windows[0].window.used_percent,
+            Measured::Ok { value: 15.0 }
+        );
     }
 
     /// The whole document round-trips to JSON. Cheap, and it is the only thing

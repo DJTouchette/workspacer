@@ -28,6 +28,12 @@ pub(super) struct AccountUsageCache {
     /// about. Cleared on the next success.
     pub(super) errors:
         Arc<std::sync::RwLock<std::collections::HashMap<String, AccountUsageFailure>>>,
+    /// Latest Antigravity CLI (`/usage`) quota reading, shared across all
+    /// Antigravity sessions on this host.
+    pub(super) antigravity_reading: Arc<std::sync::RwLock<Option<AccountUsage>>>,
+    /// Why the last Antigravity `/usage` poll failed, if it did. Cleared on
+    /// the next success.
+    pub(super) antigravity_error: Arc<std::sync::RwLock<Option<AccountUsageFailure>>>,
 }
 
 /// A classified account-usage poll failure, with when it happened. `kind` is
@@ -215,5 +221,97 @@ impl SessionStore {
         roots.sort();
         roots.dedup();
         roots
+    }
+
+    /// Overlay the fresh Antigravity `/usage` reading onto an Antigravity
+    /// session's status line (5h and weekly quota windows).
+    pub(super) fn patch_antigravity_rate_limits(&self, status: &mut StatusLine) {
+        let guard = self.account_usage.antigravity_reading.read().unwrap();
+        let Some(u) = guard.as_ref() else { return };
+        if !u.is_fresh(OffsetDateTime::now_utc()) {
+            return;
+        }
+        let mut injected = false;
+        if let Some(pct) = u.five_hour_pct {
+            status.five_hour_pct = Some(pct);
+            injected = true;
+        }
+        if let Some(pct) = u.seven_day_pct {
+            status.seven_day_pct = Some(pct);
+            injected = true;
+        }
+        if u.five_hour_resets_at.is_some() {
+            status.five_hour_resets_at = u.five_hour_resets_at;
+        }
+        if u.seven_day_resets_at.is_some() {
+            status.seven_day_resets_at = u.seven_day_resets_at;
+        }
+        if status.five_hour_pct.is_some() || status.five_hour_resets_at.is_some() {
+            status.five_hour_window_minutes =
+                Some(crate::providers::antigravity_usage::FIVE_HOUR_MINUTES);
+        }
+        if status.seven_day_pct.is_some() || status.seven_day_resets_at.is_some() {
+            status.seven_day_window_minutes =
+                Some(crate::providers::antigravity_usage::SEVEN_DAY_MINUTES);
+        }
+        if injected && status.received_at.is_none() {
+            status.received_at = Some(OffsetDateTime::now_utc());
+        }
+    }
+
+    /// Store a new Antigravity `/usage` reading and patch live Antigravity
+    /// sessions' status lines without bumping `updated_at`.
+    pub fn set_antigravity_usage(&self, usage: AccountUsage) {
+        *self.account_usage.antigravity_reading.write().unwrap() = Some(usage);
+        *self.account_usage.antigravity_error.write().unwrap() = None;
+        let targets: Vec<(String, Option<String>, StatusLine)> = self
+            .states
+            .iter()
+            .filter(|e| e.provider == Provider::Antigravity && e.mode != SessionMode::Stopped)
+            .map(|e| {
+                (
+                    e.key().clone(),
+                    e.cwd.clone(),
+                    e.status_line.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        for (session_id, cwd, mut status_line) in targets {
+            self.patch_antigravity_rate_limits(&mut status_line);
+            if let Some(mut entry) = self.states.get_mut(&session_id) {
+                entry.status_line = Some(status_line.clone());
+            }
+            let _ = self.status_tx.send(StatusLineUpdate {
+                session_id,
+                cwd,
+                status_line,
+            });
+        }
+    }
+
+    pub fn antigravity_usage(&self) -> Option<AccountUsage> {
+        self.account_usage
+            .antigravity_reading
+            .read()
+            .unwrap()
+            .clone()
+    }
+
+    pub fn set_antigravity_usage_error(&self, err: UsageError) {
+        *self.account_usage.antigravity_error.write().unwrap() = Some(AccountUsageFailure {
+            kind: err.kind,
+            detail: err.detail,
+            at: OffsetDateTime::now_utc(),
+        });
+    }
+
+    pub fn antigravity_usage_error(&self) -> Option<AccountUsageFailure> {
+        self.account_usage.antigravity_error.read().unwrap().clone()
+    }
+
+    pub fn has_live_antigravity_session(&self) -> bool {
+        self.states
+            .iter()
+            .any(|e| e.provider == Provider::Antigravity && e.mode != SessionMode::Stopped)
     }
 }

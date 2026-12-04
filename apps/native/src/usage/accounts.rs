@@ -424,4 +424,35 @@ mod tests {
         assert_eq!(resets_in(100 + 8_040, 100), "2h 14m");
         assert_eq!(resets_in(100 + 3 * 86_400 + 4 * 3_600, 100), "3d 4h");
     }
+
+    #[test]
+    fn antigravity_windows_and_secondary_model_group_render_under_antigravity() {
+        let now = 1_000_000;
+        let report = json!({"providers":[
+            {"provider":"antigravity","accounts":[{
+                "label":"default","is_default":true,"source":"oauth_poll","fresh":true,"failure":null,
+                "windows":{
+                    "five_hour":{"used_percent":{"state":"ok","value":27.1},"resets_at":now + 3600,"is_current":true},
+                    "seven_day":{"used_percent":{"state":"ok","value":6.8},"resets_at":now + 86_400,"is_current":true},
+                    "monthly":{"used_percent":{"state":"unavailable","reason":"Antigravity does not meter a monthly overage window"}}
+                },
+                "model_windows":[
+                    {"name":"Claude & GPT","used_percent":{"state":"ok","value":12.0},"resets_at":now + 86_400,"is_current":true}
+                ]
+            }]}
+        ]});
+        let accounts = usage_report(&report).accounts(now);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].title, "Antigravity");
+        assert_eq!(accounts[0].provider, "antigravity");
+        let labels: Vec<_> = accounts[0]
+            .windows
+            .iter()
+            .map(|w| (w.label.as_str(), w.pct))
+            .collect();
+        assert_eq!(
+            labels,
+            [("5h", 27.1), ("Week", 6.8), ("Claude & GPT", 12.0)]
+        );
+    }
 }

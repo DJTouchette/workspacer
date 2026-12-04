@@ -920,8 +920,45 @@ pub async fn refresh_all(store: &super::store::SessionStore) {
     }
     let roots = roots_to_poll(&store.live_claude_config_roots(), true);
     let bin = crate::daemon::spawn::resolve_provider_bin("claude");
-    refresh_roots(store, &bin, &roots).await;
+    tokio::join!(
+        refresh_roots(store, &bin, &roots),
+        refresh_antigravity(store),
+    );
     *last = Some(std::time::Instant::now());
+}
+
+/// Re-read Antigravity quota windows via the user's unmodified `agy` CLI
+/// (`agy --print "/usage" --output-format json`). Skipped cleanly when `agy`
+/// is not installed and no Antigravity session is live.
+pub async fn refresh_antigravity(store: &super::store::SessionStore) {
+    let bin = crate::daemon::spawn::resolve_provider_bin("antigravity");
+    if !crate::providers::antigravity_usage::cli_available(&bin)
+        && !store.has_live_antigravity_session()
+    {
+        return;
+    }
+    match crate::providers::antigravity_usage::fetch_cli_usage(&bin).await {
+        Ok(usage) => {
+            tracing::info!(
+                provider = "antigravity",
+                outcome = "ok",
+                five_hour_pct = ?usage.five_hour_pct,
+                seven_day_pct = ?usage.seven_day_pct,
+                "account usage refresh",
+            );
+            store.set_antigravity_usage(usage);
+        }
+        Err(err) => {
+            tracing::info!(
+                provider = "antigravity",
+                outcome = "failed",
+                kind = ?err.kind,
+                detail = %err.detail,
+                "account usage refresh",
+            );
+            store.set_antigravity_usage_error(err);
+        }
+    }
 }
 
 /// Probe `roots` side by side with `bin` and record every outcome.
@@ -984,6 +1021,7 @@ pub fn spawn_poller(store: super::store::SessionStore, include_idle_roots: bool)
         // and is due immediately (see [`due_now`]).
         let mut schedule: std::collections::HashMap<String, Booking> =
             std::collections::HashMap::new();
+        let mut antigravity_booking: Option<Booking> = None;
         loop {
             tick.tick().await;
             let now = std::time::Instant::now();
@@ -1041,6 +1079,67 @@ pub fn spawn_poller(store: super::store::SessionStore, include_idle_roots: bool)
                         live: is_live,
                     },
                 );
+            }
+
+            // Antigravity: poll via `agy --print "/usage" --output-format json`
+            // on the same live/idle cadence when `agy` is installed (or a
+            // session is live). Zero tokens, zero credential reads.
+            let agy_live = store.has_live_antigravity_session();
+            let agy_bin = crate::daemon::spawn::resolve_provider_bin("antigravity");
+            let agy_should_poll = agy_live
+                || (include_idle_roots
+                    && crate::providers::antigravity_usage::cli_available(&agy_bin));
+            if !agy_should_poll {
+                antigravity_booking = None;
+            } else {
+                let due = match &antigravity_booking {
+                    None => true,
+                    Some(b) => (agy_live && !b.live) || now >= b.next,
+                };
+                if due {
+                    let failures = match crate::providers::antigravity_usage::fetch_cli_usage(
+                        &agy_bin,
+                    )
+                    .await
+                    {
+                        Ok(usage) => {
+                            tracing::info!(
+                                provider = "antigravity",
+                                outcome = "ok",
+                                live = agy_live,
+                                observed_at = usage.fetched_at.unix_timestamp(),
+                                five_hour_pct = ?usage.five_hour_pct,
+                                seven_day_pct = ?usage.seven_day_pct,
+                                "account usage poll",
+                            );
+                            store.set_antigravity_usage(usage);
+                            0
+                        }
+                        Err(err) => {
+                            tracing::info!(
+                                provider = "antigravity",
+                                outcome = "failed",
+                                live = agy_live,
+                                kind = ?err.kind,
+                                detail = %err.detail,
+                                observed_at = OffsetDateTime::now_utc().unix_timestamp(),
+                                "account usage poll",
+                            );
+                            let prev = antigravity_booking
+                                .as_ref()
+                                .map(|b| b.failures)
+                                .unwrap_or(0);
+                            store.set_antigravity_usage_error(err);
+                            prev.saturating_add(1)
+                        }
+                    };
+                    let delay = next_poll_delay(agy_live, failures);
+                    antigravity_booking = Some(Booking {
+                        next: std::time::Instant::now() + delay,
+                        failures,
+                        live: agy_live,
+                    });
+                }
             }
         }
     });
