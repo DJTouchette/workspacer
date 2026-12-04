@@ -31,7 +31,67 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
     let base = format!("http://{address}");
     let mobile = client.get(format!("{base}/m")).send().await.unwrap();
     assert_eq!(mobile.status(), 200);
-    assert!(mobile.text().await.unwrap().contains("push.subscribe"));
+    let etag = mobile.headers()["etag"].to_str().unwrap().to_owned();
+    assert!(mobile.headers().get("content-encoding").is_none());
+    let plain = mobile.text().await.unwrap();
+    assert!(plain.contains("push.subscribe"));
+    // Over a tailnet the shell goes out gzipped, and an unchanged one
+    // revalidates as a bodyless 304.
+    let packed = client
+        .get(format!("{base}/m"))
+        .header("accept-encoding", "br;q=1, gzip;q=0.8")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(packed.headers()["content-encoding"], "gzip");
+    assert_eq!(packed.headers()["vary"], "accept-encoding");
+    assert_eq!(packed.headers()["etag"], etag.as_str());
+    let bytes = packed.bytes().await.unwrap();
+    assert!(bytes.len() * 3 < plain.len());
+    let mut unpacked = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut unpacked)
+        .unwrap();
+    assert_eq!(unpacked, plain);
+    let refused = client
+        .get(format!("{base}/m"))
+        .header("accept-encoding", "gzip;q=0")
+        .send()
+        .await
+        .unwrap();
+    assert!(refused.headers().get("content-encoding").is_none());
+    let unchanged = client
+        .get(format!("{base}/m"))
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unchanged.status(), 304);
+    assert_eq!(unchanged.headers()["etag"], etag.as_str());
+    assert!(unchanged.bytes().await.unwrap().is_empty());
+    let module = client
+        .get(format!("{base}/m-next/js/store.js"))
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(module.headers()["content-encoding"], "gzip");
+    assert_eq!(module.headers()["cache-control"], "no-cache");
+    let font = client
+        .get(format!("{base}/m-next/fonts/Inter-Variable.woff2"))
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert!(font.headers().get("content-encoding").is_none());
+    let shell = client.get(format!("{base}/m-next/")).send().await.unwrap();
+    assert!(shell.headers().contains_key("content-security-policy"));
+    assert!(
+        shell
+            .text()
+            .await
+            .unwrap()
+            .contains("rel=\"modulepreload\"")
+    );
     let worker = client.get(format!("{base}/sw.js")).send().await.unwrap();
     assert_eq!(worker.headers()["service-worker-allowed"], "/");
     assert_eq!(worker.headers()["cache-control"], "no-cache");

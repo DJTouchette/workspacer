@@ -25,22 +25,30 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
-// Network-first for the /m navigation (so a fresh shell wins when online),
-// falling back to the cached shell offline. Everything else passes through.
+// Network-first for the /m navigation, so a fresh shell wins when the hub
+// answers. But a phone that just woke often has a tailnet path that takes
+// seconds to come back (a relayed route, a NAT rebinding), and waiting on it
+// is a blank screen. With a cached shell in hand, give the network
+// NETWORK_GRACE_MS and then show the cache; the fetch still finishes in the
+// background and refreshes the cache for the next open. The hub sends an
+// ETag, so an unchanged shell revalidates as a bodyless 304.
+const NETWORK_GRACE_MS = 1200;
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin === self.location.origin && url.pathname === '/m') {
     event.respondWith((async () => {
-      try {
-        const fresh = await fetch(req);
-        const c = await caches.open(CACHE);
-        c.put('/m', fresh.clone());
+      const c = await caches.open(CACHE);
+      const network = fetch(req).then((fresh) => {
+        if (fresh.ok) event.waitUntil(c.put('/m', fresh.clone()).catch(() => {}));
         return fresh;
-      } catch {
-        return (await caches.match('/m')) || Response.error();
-      }
+      });
+      const cached = await c.match('/m');
+      if (!cached) return network.catch(() => Response.error());
+      event.waitUntil(network.catch(() => {}));
+      const grace = new Promise((resolve) => setTimeout(() => resolve(cached), NETWORK_GRACE_MS));
+      return Promise.race([network.catch(() => cached), grace]);
     })());
   }
 });

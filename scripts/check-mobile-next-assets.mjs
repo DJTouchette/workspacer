@@ -9,6 +9,11 @@
 //                                                list and versioned cache name
 //                                                (a content hash, so any asset
 //                                                change ships a new shell)
+//   assets/web/m-next/index.html                 a modulepreload link per
+//                                                module, so a cold load fetches
+//                                                the whole graph at once instead
+//                                                of one import depth per round
+//                                                trip over a slow tailnet
 //
 // It also parses every module as ESM and checks each relative import names a
 // file that exists, which is the whole of what a bundler would have caught.
@@ -59,11 +64,33 @@ const table =
     .join('') +
   '];\n';
 
+// ── index.html's modulepreload links ─────────────────────────────────────
+// Every ES module (boot.js is a classic script; sw.js is the worker). Without
+// these the browser only learns of a module once its importer has arrived and
+// parsed, so a cold load pays one round trip per level of the import graph.
+const INDEX = path.join(DIR, 'index.html');
+const indexText = fs.readFileSync(INDEX, 'utf8');
+const preBegin = '<!-- <generated-modulepreload> -->';
+const preEnd = '<!-- </generated-modulepreload> -->';
+const pa = indexText.indexOf(preBegin), pb = indexText.indexOf(preEnd);
+if (pa < 0 || pb < pa) problems.push('index.html lost its generated-modulepreload markers');
+const preRegion =
+  `${preBegin}\n` +
+  files
+    .filter((f) => f.endsWith('.js') && f !== 'sw.js' && f !== 'js/boot.js')
+    .map((f) => `<link rel="modulepreload" href="./${f}" />\n`)
+    .join('');
+const nextIndex = pa >= 0 && pb > pa ? indexText.slice(0, pa) + preRegion + indexText.slice(pb) : indexText;
+
 // ── the service worker's precache list ───────────────────────────────────
 // Everything but the worker itself; the navigation entry is the scope root.
+// The hash reads index.html as it is about to be written.
 const shell = ['./', ...files.filter((f) => f !== 'sw.js' && f !== 'index.html')];
 const hash = crypto.createHash('sha256');
-for (const f of files) if (f !== 'sw.js') hash.update(f).update(fs.readFileSync(path.join(DIR, f)));
+for (const f of files) {
+  if (f === 'sw.js') continue;
+  hash.update(f).update(f === 'index.html' ? Buffer.from(nextIndex) : fs.readFileSync(path.join(DIR, f)));
+}
 const version = hash.digest('hex').slice(0, 12);
 const swText = fs.readFileSync(SW, 'utf8');
 const begin = '// <generated-shell>';
@@ -81,10 +108,12 @@ const nextSw = a >= 0 && b > a ? swText.slice(0, a) + region + swText.slice(b) :
 if (write) {
   fs.writeFileSync(TABLE, table);
   fs.writeFileSync(SW, nextSw);
+  fs.writeFileSync(INDEX, nextIndex);
 } else {
   const current = fs.existsSync(TABLE) ? fs.readFileSync(TABLE, 'utf8') : '';
   if (current !== table) problems.push('services/hub-rs/src/server/m_next_assets.rs is stale');
   if (nextSw !== swText) problems.push('assets/web/m-next/sw.js precache list is stale');
+  if (nextIndex !== indexText) problems.push('assets/web/m-next/index.html modulepreload list is stale');
 }
 
 // ── modules parse, and their relative imports exist ──────────────────────
@@ -106,7 +135,7 @@ try {
 }
 
 // ── index.html references exist ──────────────────────────────────────────
-const index = fs.readFileSync(path.join(DIR, 'index.html'), 'utf8');
+const index = nextIndex;
 for (const m of index.matchAll(/(?:href|src)="(\.\/[^"#?]+)"/g)) {
   if (!files.includes(m[1].slice(2))) problems.push(`index.html references missing ${m[1]}`);
 }

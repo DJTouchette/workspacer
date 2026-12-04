@@ -14,17 +14,110 @@ mod m_next_assets;
 struct Web {
     auth: super::Credentials,
 }
-fn asset(body: &'static [u8], mime: &str, cache: &str) -> Response {
-    let mut response = (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)],
-        body,
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    response
+/// What a compiled-in file is served with, worked out once per file: its
+/// ETag and, for text, a gzip copy. Every asset is a fixed `include_bytes!`
+/// table entry, so the leaked set is bounded by the binary.
+struct Prepared {
+    etag: String,
+    gzip: Option<&'static [u8]>,
+}
+
+fn prepared(body: &'static [u8], mime: &str) -> &'static Prepared {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static TABLE: OnceLock<Mutex<HashMap<(usize, usize), &'static Prepared>>> = OnceLock::new();
+    let key = (body.as_ptr() as usize, body.len());
+    let mut table = TABLE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    table.entry(key).or_insert_with(|| {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(body);
+        let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        Box::leak(Box::new(Prepared {
+            etag: format!("\"{hex}\""),
+            gzip: compressible(mime)
+                .then(|| gzip(body))
+                .flatten()
+                .map(|bytes| &*Box::leak(bytes.into_boxed_slice())),
+        }))
+    })
+}
+
+/// Text formats worth compressing; images and woff2 already are.
+fn compressible(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || mime.starts_with("application/javascript")
+        || mime.starts_with("application/json")
+        || mime.starts_with("application/manifest+json")
+        || mime.starts_with("image/svg+xml")
+}
+
+fn gzip(body: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    if body.len() < 1024 {
+        return None;
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(body).ok()?;
+    let packed = encoder.finish().ok()?;
+    (packed.len() + 256 < body.len()).then_some(packed)
+}
+
+/// `Accept-Encoding` names gzip (or `*`) without `q=0`.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|item| {
+            let mut parts = item.split(';');
+            let name = parts.next().unwrap_or("").trim();
+            let refused = parts.any(|p| {
+                p.trim()
+                    .strip_prefix("q=")
+                    .and_then(|q| q.trim().parse::<f32>().ok())
+                    .is_some_and(|q| q <= 0.0)
+            });
+            (name.eq_ignore_ascii_case("gzip") || name == "*") && !refused
+        })
+}
+
+/// Serve a compiled-in file. The hub is usually reached over a tailnet,
+/// where bytes and round trips are what a page load costs: text goes out
+/// gzipped when the client takes it, and a matching `If-None-Match` gets a
+/// bodyless 304 instead of the file again.
+fn asset(headers: &HeaderMap, body: &'static [u8], mime: &str, cache: &str) -> Response {
+    let prepared = prepared(body, mime);
+    let etag = prepared.etag.as_str();
+    let mut reply = if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|tag| tag.trim().trim_start_matches("W/") == etag)
+        }) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else if let Some(packed) = prepared.gzip.filter(|_| accepts_gzip(headers)) {
+        let mut reply = (StatusCode::OK, packed).into_response();
+        reply
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
+        reply
+    } else {
+        (StatusCode::OK, body).into_response()
+    };
+    let out = reply.headers_mut();
+    out.insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    out.insert(header::CACHE_CONTROL, cache.parse().unwrap());
+    out.insert(header::ETAG, etag.parse().unwrap());
+    if prepared.gzip.is_some() {
+        out.insert(header::VARY, "accept-encoding".parse().unwrap());
+    }
+    out.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    reply
 }
 async fn remote(
     State(state): State<Web>,
@@ -38,6 +131,7 @@ async fn remote(
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     }
     asset(
+        &headers,
         include_bytes!("../../assets/web/remote.html"),
         "text/html; charset=utf-8",
         "no-cache",
@@ -95,50 +189,21 @@ fn m_next(path: &str, headers: &HeaderMap) -> Response {
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    static ETAGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let etags = ETAGS.get_or_init(|| {
-        use sha2::Digest;
-        m_next_assets::ASSETS
-            .iter()
-            .map(|(_, body)| {
-                let digest = sha2::Sha256::digest(body);
-                let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-                format!("\"{hex}\"")
-            })
-            .collect()
-    });
-    let etag = &etags[index];
     let cache = if path.starts_with("fonts/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
     };
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|tag| tag.trim() == etag))
-    {
-        return (
-            StatusCode::NOT_MODIFIED,
-            [
-                (header::ETAG, etag.as_str()),
-                (header::CACHE_CONTROL, cache),
-            ],
-        )
-            .into_response();
-    }
     let body = m_next_assets::ASSETS[index].1;
     let mime = match path.rsplit('.').next().unwrap_or("") {
         "webmanifest" => "application/manifest+json; charset=utf-8",
         _ => mime(path),
     };
-    let mut reply = asset(body, mime, cache);
-    let headers = reply.headers_mut();
-    headers.insert(header::ETAG, etag.parse().unwrap());
-    if path == "index.html" {
+    let mut reply = asset(headers, body, mime, cache);
+    if path == "index.html" && reply.status() == StatusCode::OK {
         // Agent-authored HTML (response cards) is sanitized before it is
         // inserted; this is the second wall. Wake URLs are any https origin.
-        headers.insert(
+        reply.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
              img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss: https:; \
@@ -158,8 +223,9 @@ pub(crate) fn router(auth: super::Credentials) -> anyhow::Result<Router> {
             .route("/remote", get(remote))
             .route(
                 "/m",
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     asset(
+                        &headers,
                         include_bytes!("../../assets/web/mobile.html"),
                         "text/html; charset=utf-8",
                         "no-cache",
@@ -179,8 +245,9 @@ pub(crate) fn router(auth: super::Credentials) -> anyhow::Result<Router> {
             )
             .route(
                 "/manifest.webmanifest",
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     asset(
+                        &headers,
                         include_bytes!("../../assets/web/manifest.webmanifest"),
                         "application/manifest+json; charset=utf-8",
                         "no-cache",
@@ -189,8 +256,9 @@ pub(crate) fn router(auth: super::Credentials) -> anyhow::Result<Router> {
             )
             .route(
                 "/sw.js",
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     let mut response = asset(
+                        &headers,
                         include_bytes!("../../assets/web/sw.js"),
                         "text/javascript; charset=utf-8",
                         "no-cache",
@@ -205,8 +273,9 @@ pub(crate) fn router(auth: super::Credentials) -> anyhow::Result<Router> {
         ($route:literal,$file:literal,$mime:literal) => {
             router = router.route(
                 $route,
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     asset(
+                        &headers,
                         include_bytes!(concat!("../../assets/web/", $file)),
                         $mime,
                         "public, max-age=86400",

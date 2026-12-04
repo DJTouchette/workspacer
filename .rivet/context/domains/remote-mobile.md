@@ -93,9 +93,18 @@ parity. See [federation](../modules/hub-federation.md).
 ## Service worker and push
 
 `sw.js` caches `/m` and an icon on install, activates the new cache and deletes
-older cache names. `/m` GET navigation is network-first, caching the returned
-response and falling back on fetch failure; there is no general 24-hour expiry
-and no cache of authenticated session RPC data. Other fetches pass through.
+older cache names. `/m` GET navigation is network-first with a 1.2 s grace: if
+a cached shell exists and the network has not answered by then (a phone whose
+tailnet path is still waking), the cache is shown and the fetch refreshes it in
+the background; with no cached shell it waits on the network. There is no
+general 24-hour expiry and no cache of authenticated session RPC data. Other
+fetches pass through.
+
+Every compiled-in web asset (`web::asset`) carries a content ETag and answers a
+matching `If-None-Match` with a bodyless 304, and text types (HTML, JS, CSS,
+SVG, JSON, manifests) over 1 KiB go out gzipped when `Accept-Encoding` allows,
+with `Vary: accept-encoding`. Both are computed once per file and kept for the
+process. woff2 and PNG are already compressed and are sent as-is.
 External font CSS loads nonblocking, with system font fallback.
 
 Push wakes the worker to show a notification without a running page/socket,
@@ -143,8 +152,10 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   and `apps/native/src/ui/kit/syntax.rs` (code colours) by
   `scripts/gen-mobile-tokens.py`; `scripts/test-gen-mobile-tokens.py` proves the
   check fails when a native colour changes.
-- the asset table and the service worker's precache list/cache name (a content
-  hash) by `scripts/check-mobile-next-assets.mjs`, which also parses every module
+- the asset table, the service worker's precache list/cache name (a content
+  hash) and `index.html`'s `modulepreload` links (every ES module, so a cold
+  load without the worker fetches the import graph in parallel rather than one
+  round trip per import depth) by `scripts/check-mobile-next-assets.mjs`, which also parses every module
   and checks relative imports. Run it with `--write` after adding a file.
 - `scripts/test-mobile-next-fleet.mjs` runs `js/fleet.js` against
   `contracts/fleet-message-cases.json`.
