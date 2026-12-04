@@ -99,6 +99,7 @@ impl Drop for DaemonLease {
         *API_BASE.0.write().unwrap() = None;
         *HOOK_LAUNCH.write().unwrap() = None;
         *PROVIDER_BINARIES.write().unwrap() = None;
+        crate::agent_shim::reset();
         RUNNING.store(false, std::sync::atomic::Ordering::Release);
     }
 }
@@ -195,6 +196,19 @@ async fn run_controlled(
         Err(err) => tracing::warn!(?err, "hydrating sessions from db failed"),
     }
 
+    // Agents a previous engine left running under shims (see
+    // `crate::agent_shim`). Picked up here, before anything subscribes to
+    // session updates (a replay re-runs every frame of an agent's journal, and
+    // none of that is news) and before readiness: the hub's first inventory
+    // revokes the credentials of every session it does not see live.
+    let conv = ConversationStore::new();
+    if let Some(control) = &control {
+        *control.conversations.lock().unwrap() = Some(conv.clone());
+    }
+    if let Some(settings) = crate::agent_shim::configure(&cfg.db_path) {
+        reattach_shims(&settings, &store, &conv).await;
+    }
+
     // Persistence runs out-of-band: subscribe to the raw-hook broadcast and
     // write each event to SQLite without blocking the hook handler's response.
     spawn_persistence_task(db.clone(), store.clone(), store.subscribe_hooks());
@@ -212,10 +226,6 @@ async fn run_controlled(
 
     // Transcript tailer: daemon-owned conversation parsing. Streams structured
     // deltas to clients so they never re-read the JSONL themselves.
-    let conv = ConversationStore::new();
-    if let Some(control) = &control {
-        *control.conversations.lock().unwrap() = Some(conv.clone());
-    }
     conversation::spawn_tailer(store.clone(), conv.clone());
 
     // Account-usage poller: fills the 5h/7d/monthly gauges for stream-transport
@@ -362,6 +372,79 @@ async fn run_controlled(
     result?;
 
     Ok(())
+}
+
+/// How long boot waits for reattached agents' journals to be replayed.
+const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Reconnect to every agent shim a previous engine left running, newest per
+/// session (an older duplicate is stopped), and wait (bounded) for their
+/// journals to be replayed.
+async fn reattach_shims(
+    settings: &crate::agent_shim::Settings,
+    store: &SessionStore,
+    conv: &ConversationStore,
+) {
+    let found = crate::agent_shim::discover(settings);
+    if found.is_empty() {
+        return;
+    }
+    // `discover` sorts oldest first, so the newest per session wins.
+    let mut newest: std::collections::HashMap<String, crate::agent_shim::Found> =
+        std::collections::HashMap::new();
+    let mut superseded = Vec::new();
+    for shim in found {
+        if let Some(older) = newest.insert(shim.record.session_id.clone(), shim) {
+            superseded.push(older);
+        }
+    }
+    #[cfg(unix)]
+    for older in superseded {
+        tokio::spawn(async move {
+            if let Ok((mut agent, _)) = crate::agent_shim::attach(&older).await {
+                let _ = agent.shutdown(std::time::Duration::from_secs(3)).await;
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    drop(superseded);
+    let mut replays = Vec::new();
+    for (session_id, shim) in newest {
+        match (
+            shim.record.provider.as_str(),
+            shim.record.transport.as_str(),
+        ) {
+            ("claude", "stream") => {
+                tracing::info!(session = %session_id, "reattaching to a running agent");
+                replays.push(crate::providers::claude_stream::reattach_session(
+                    store.clone(),
+                    conv.clone(),
+                    shim,
+                ));
+            }
+            (provider, transport) => tracing::warn!(
+                session = %session_id,
+                provider,
+                transport,
+                "an agent shim this engine cannot drive; leaving it to its orphan timeout"
+            ),
+        }
+    }
+    let count = replays.len();
+    let started = std::time::Instant::now();
+    if tokio::time::timeout(REATTACH_LIMIT, futures::future::join_all(replays))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "reattached agents still replaying after {REATTACH_LIMIT:?}; continuing boot"
+        );
+    }
+    tracing::info!(
+        count,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "reattached running agents"
+    );
 }
 
 /// Resolves when our parent process exits, so a daemon launched by the desktop

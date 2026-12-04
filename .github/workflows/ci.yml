@@ -104,10 +104,51 @@ jobs:
       - name: Format check
         run: cargo fmt --check
 
+      # tests/agent_shim_reattach.rs drives a real wks-shim.
+      - name: Build the agent shim
+        run: cargo build --locked --manifest-path ../../crates/workspacer-shim/Cargo.toml
+
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+        env:
+          WKS_SHIM_TEST_BIN: ${{ github.workspace }}/crates/workspacer-shim/target/debug/wks-shim
+
+      # The tree is clippy-clean, so warnings are hard errors.
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  # ---------------------------------------------------------------------------
+  # workspacer-shim (Rust): the per-agent shim binary and its protocol crate.
+  # Its tests run the real binary against shell agents (Linux and macOS).
+  # ---------------------------------------------------------------------------
+  shim:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: crates/workspacer-shim
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust build (shim)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/workspacer-shim
+
+      - name: Format check
+        run: cargo fmt --check
+
       - name: Test
         run: cargo test --locked --no-fail-fast
 
-      # The tree is clippy-clean, so warnings are hard errors.
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 

@@ -51,6 +51,9 @@ vt100 = "0.15"
 rusqlite = { version = "0.32", features = ["bundled"] }
 # Shared kernel: Provider / Transport / SessionMode wire enums (domain-model §4).
 workspacer-kernel = { path = "../../crates/workspacer-kernel" }
+# Agent shims: the protocol and journal format `wks-shim` speaks (see
+# src/agent_shim.rs). Only the library; the binary ships separately.
+workspacer-shim = { path = "../../crates/workspacer-shim" }
 
 # Real POSIX signal delivery (SIGTERM) to PTY children. Unix only; on Windows
 # the portable-pty kill() path (TerminateProcess) is used instead.

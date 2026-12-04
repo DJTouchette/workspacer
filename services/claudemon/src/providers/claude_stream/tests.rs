@@ -2265,3 +2265,157 @@ async fn live_switches_wait_for_the_clis_verdict() {
     );
     store.terminate_managed(sid);
 }
+
+// ── Reattach: replaying a shim journal ──────────────────────────────────────
+
+mod replay {
+    use super::*;
+    use crate::agent_shim::{Record, Stream};
+    use std::sync::Arc;
+
+    fn out(value: Value) -> Record {
+        Record {
+            stream: Stream::Stdout,
+            data: format!("{value}\n").into_bytes(),
+        }
+    }
+
+    fn sent(value: Value) -> Record {
+        Record {
+            stream: Stream::Stdin,
+            data: format!("{value}\n").into_bytes(),
+        }
+    }
+
+    fn answer(id: &str) -> Value {
+        json!({ "type": "control_response", "response": {
+            "subtype": "success", "request_id": id,
+            "response": { "behavior": "allow", "updatedInput": {} } } })
+    }
+
+    /// Replays into a fresh driver state, as a reattaching engine does.
+    struct Replayed {
+        line: Line,
+        next_ctl: u64,
+        sent_now: Vec<Value>,
+    }
+
+    fn replay(yolo: bool, records: Vec<Record>) -> Replayed {
+        let mut line = Line::new(yolo);
+        line.cur_mode = SessionMode::Input;
+        let mut status = crate::providers::claude_status::ClaudeStatus::default();
+        let yolo_live = Arc::new(AtomicBool::new(yolo));
+        let (mut next_ctl, mut bg, mut idle) = (0, false, false);
+        replay_journal(
+            records,
+            &line.store,
+            "sid-e",
+            &line.out_tx,
+            &mut status,
+            &mut line.cur_mode,
+            &mut line.acc,
+            &mut line.totals,
+            &yolo_live,
+            &mut line.parked,
+            &mut line.controls,
+            &mut next_ctl,
+            &mut bg,
+            &mut idle,
+        );
+        let sent_now = line.sent();
+        Replayed {
+            line,
+            next_ctl,
+            sent_now,
+        }
+    }
+
+    #[test]
+    fn an_answered_request_stays_answered_and_the_open_one_is_the_card() {
+        let r = replay(
+            false,
+            vec![
+                out(approval_request("cli-1")),
+                sent(answer("cli-1")),
+                out(approval_request("cli-2")),
+            ],
+        );
+        assert_eq!(
+            r.line.parked.len(),
+            1,
+            "only the unanswered request is parked"
+        );
+        assert_eq!(r.line.shown_id().as_deref(), Some("cli-2"));
+        assert_eq!(r.line.cur_mode, SessionMode::Approval);
+        assert!(r.sent_now.is_empty(), "nothing is re-sent to the CLI");
+    }
+
+    #[test]
+    fn answering_the_head_surfaces_the_next_card() {
+        let r = replay(
+            false,
+            vec![
+                out(approval_request("cli-1")),
+                out(approval_request("cli-2")),
+                sent(answer("cli-1")),
+            ],
+        );
+        assert_eq!(r.line.shown_id().as_deref(), Some("cli-2"));
+        assert_eq!(r.line.parked.len(), 1);
+    }
+
+    #[test]
+    fn an_answer_the_previous_engine_never_sent_is_sent_now() {
+        // Under yolo the driver answers at once; the engine died before the
+        // answer reached the CLI, which is still waiting on it.
+        let r = replay(true, vec![out(approval_request("cli-3"))]);
+        assert_eq!(r.sent_now.len(), 1);
+        assert_eq!(r.sent_now[0]["response"]["request_id"], "cli-3");
+        assert!(r.line.parked.is_empty());
+
+        // Once the journal shows it was sent, it is not sent twice.
+        let r = replay(
+            true,
+            vec![out(approval_request("cli-3")), sent(answer("cli-3"))],
+        );
+        assert!(r.sent_now.is_empty());
+    }
+
+    #[test]
+    fn our_own_requests_keep_their_numbering_and_are_still_understood() {
+        let r = replay(
+            false,
+            vec![
+                sent(json!({ "type": "control_request", "request_id": "wks-1",
+                    "request": { "subtype": "initialize", "hooks": null } })),
+                sent(json!({ "type": "control_request", "request_id": "wks-7",
+                    "request": { "subtype": "interrupt" } })),
+                sent(
+                    json!({ "type": "control_request", "request_id": "wks-status-9",
+                    "request": { "subtype": "mcp_status" } }),
+                ),
+                out(json!({ "type": "control_response",
+                    "response": { "subtype": "success", "request_id": "wks-1", "response": {} } })),
+            ],
+        );
+        assert_eq!(r.next_ctl, 7, "new requests continue past the old engine's");
+        assert!(
+            !r.line.controls.contains_key("wks-1"),
+            "its response was matched"
+        );
+        assert!(
+            r.line.controls.contains_key("wks-7"),
+            "still owed a response"
+        );
+    }
+
+    #[test]
+    fn a_user_message_in_flight_reads_as_working() {
+        let r = replay(
+            false,
+            vec![sent(json!({ "type": "user", "uuid": "u-1",
+                "message": { "role": "user", "content": "hi" } }))],
+        );
+        assert_eq!(r.line.cur_mode, SessionMode::Responding);
+    }
+}

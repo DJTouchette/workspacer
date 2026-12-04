@@ -1,0 +1,911 @@
+//! Agent shims, engine side: run an agent under `wks-shim` so it survives the
+//! engine restarting (an update, a crash) and can be picked up again.
+//!
+//! The shim binary and its protocol live in `crates/workspacer-shim`; read
+//! that crate's docs first. This module:
+//!
+//! - decides whether shims are used ([`configure`], from
+//!   `WORKSPACER_AGENT_SHIM`) and where their state, sockets and binary live;
+//! - starts an agent under a shim ([`AgentProcess::spawn`]), falling back to a
+//!   direct [`ProviderGroup`] when shims are off or the shim cannot start;
+//! - presents either kind through one interface ([`AgentProcess`]), so a
+//!   driver reads stdout, writes stdin, waits for exit and tears down the
+//!   same way for both;
+//! - finds shims a previous engine left running ([`discover`]) and reconnects
+//!   to them ([`attach`]), returning their journal for the driver to replay.
+//!
+//! What a shimmed agent does when its engine stops depends on
+//! [`detaching`]: by default an orderly engine shutdown still stops its
+//! agents, as it always has; only a crash leaves them running. With detach
+//! on (`WORKSPACER_AGENT_SHIM=detach`, or
+//! [`crate::daemon::embedded::EmbeddedClient::set_detach_on_shutdown`] before
+//! an update restart), an orderly shutdown leaves them running too.
+//!
+//! Unix only for now. Elsewhere [`configure`] reports shims as unavailable
+//! and every agent is spawned directly.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::provider_group::{ProviderGroup, Teardown};
+
+pub use workspacer_shim::Stream;
+
+/// `1`/`on`: agents run under shims, an orderly shutdown still stops them.
+/// `detach`: an orderly shutdown leaves them running too. Unset/`0`: off.
+pub const MODE_ENV: &str = "WORKSPACER_AGENT_SHIM";
+/// The `wks-shim` binary to use. Default: next to the running executable.
+pub const BIN_ENV: &str = "WORKSPACER_SHIM_BIN";
+/// How long a shim waits for an engine before stopping its agent.
+pub const ORPHAN_ENV: &str = "WORKSPACER_SHIM_ORPHAN_SECS";
+const DEFAULT_ORPHAN: Duration = Duration::from_secs(30 * 60);
+const BIN_NAME: &str = if cfg!(windows) {
+    "wks-shim.exe"
+} else {
+    "wks-shim"
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    On,
+    Detach,
+}
+
+impl Mode {
+    pub fn parse(value: Option<&str>) -> Mode {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("1" | "on" | "true" | "yes") => Mode::On,
+            Some("detach") => Mode::Detach,
+            _ => Mode::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The installed copy of the shim binary (see [`install_binary`]).
+    pub bin: PathBuf,
+    /// One directory per shim: journal, shim and engine records.
+    pub state_root: PathBuf,
+    /// Sockets, kept short for the platform's socket path limit.
+    pub socket_root: PathBuf,
+    pub orphan: Duration,
+}
+
+static SETTINGS: RwLock<Option<Arc<Settings>>> = RwLock::new(None);
+static DETACH: AtomicBool = AtomicBool::new(false);
+/// Sessions currently driven through a shim in this engine.
+static LIVE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The active settings, or `None` when shims are off.
+pub fn settings() -> Option<Arc<Settings>> {
+    SETTINGS.read().unwrap().clone()
+}
+
+/// Whether an orderly engine shutdown should leave shimmed agents running.
+pub fn detaching() -> bool {
+    DETACH.load(Ordering::Acquire)
+}
+
+/// Leave shimmed agents running on the next orderly shutdown (an update
+/// restart), or stop them as usual.
+pub fn set_detach_on_shutdown(detach: bool) {
+    DETACH.store(detach, Ordering::Release);
+}
+
+/// Whether this session's agent is running under a shim in this engine.
+pub fn is_shimmed(session_id: &str) -> bool {
+    LIVE.lock().unwrap().iter().any(|id| id == session_id)
+}
+
+fn note_live(session_id: &str, live: bool) {
+    let mut ids = LIVE.lock().unwrap();
+    if live {
+        ids.push(session_id.to_string());
+    } else if let Some(index) = ids.iter().position(|id| id == session_id) {
+        ids.swap_remove(index);
+    }
+}
+
+/// Forget the settings when the daemon that configured them stops.
+pub fn reset() {
+    *SETTINGS.write().unwrap() = None;
+    DETACH.store(false, Ordering::Release);
+}
+
+/// Use these settings directly instead of the environment (a host that
+/// manages its own shim binary, or a test).
+pub fn install(settings: Settings, detach: bool) -> Arc<Settings> {
+    let settings = Arc::new(settings);
+    DETACH.store(detach, Ordering::Release);
+    *SETTINGS.write().unwrap() = Some(settings.clone());
+    settings
+}
+
+/// Read `WORKSPACER_AGENT_SHIM` and set up shims for a daemon whose database
+/// is `db_path`. Returns `None` (and logs why) when they are off or unusable.
+pub fn configure(db_path: &Path) -> Option<Arc<Settings>> {
+    let mode = Mode::parse(std::env::var(MODE_ENV).ok().as_deref());
+    if mode == Mode::Off {
+        return None;
+    }
+    let settings = match build_settings(db_path) {
+        Ok(settings) => Arc::new(settings),
+        Err(error) => {
+            tracing::warn!(%error, "agent shims requested but unavailable; spawning agents directly");
+            return None;
+        }
+    };
+    tracing::info!(
+        bin = %settings.bin.display(),
+        state = %settings.state_root.display(),
+        detach = mode == Mode::Detach,
+        "agent shims on"
+    );
+    DETACH.store(mode == Mode::Detach, Ordering::Release);
+    *SETTINGS.write().unwrap() = Some(settings.clone());
+    Some(settings)
+}
+
+fn build_settings(db_path: &Path) -> anyhow::Result<Settings> {
+    anyhow::ensure!(
+        cfg!(unix),
+        "agent shims are not supported on this platform yet"
+    );
+    let state_root = db_path
+        .parent()
+        .map(|dir| dir.join("agent-shims"))
+        .ok_or_else(|| anyhow::anyhow!("database path has no parent directory"))?;
+    private_dir(&state_root)?;
+    let source = match std::env::var_os(BIN_ENV) {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_exe()?
+            .parent()
+            .map(|dir| dir.join(BIN_NAME))
+            .ok_or_else(|| anyhow::anyhow!("executable has no directory"))?,
+    };
+    anyhow::ensure!(source.is_file(), "no shim binary at {}", source.display());
+    let bin = install_binary(&source, &state_root.join("bin"))?;
+    let orphan = std::env::var(ORPHAN_ENV)
+        .ok()
+        .and_then(|secs| secs.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_ORPHAN);
+    Ok(Settings {
+        bin,
+        socket_root: socket_root(&state_root),
+        state_root,
+        orphan,
+    })
+}
+
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// FNV-1a: a stable name for a binary's content, not a security check.
+fn content_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Copy the shim binary to `<bin_root>/<content hash>/wks-shim` and run it
+/// from there. Running shims then never pin a file in the install folder,
+/// so an update can replace the install while agents keep running (Windows
+/// refuses to overwrite a running executable; macOS replaces the whole app
+/// bundle), and shims of different versions can run side by side.
+pub fn install_binary(source: &Path, bin_root: &Path) -> anyhow::Result<PathBuf> {
+    let bytes = std::fs::read(source)?;
+    let dir = bin_root.join(format!("{:016x}", content_hash(&bytes)));
+    let target = dir.join(BIN_NAME);
+    if target.is_file() {
+        return Ok(target);
+    }
+    private_dir(&dir)?;
+    let tmp = dir.join(format!("{BIN_NAME}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, &bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700))?;
+    }
+    std::fs::rename(&tmp, &target)?;
+    Ok(target)
+}
+
+/// A short socket directory, unique per state root. Unix socket paths are
+/// limited to ~104 bytes, which app data paths can exceed on their own.
+fn socket_root(state_root: &Path) -> PathBuf {
+    let tag = format!(
+        "{:08x}",
+        content_hash(state_root.as_os_str().as_encoded_bytes()) as u32
+    );
+    #[cfg(unix)]
+    let uid = nix::unistd::getuid().as_raw();
+    #[cfg(not(unix))]
+    let uid = 0;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("wks-shims"))
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("wks-shims-{uid}")));
+    let root = base.join(&tag);
+    // `<root>/<32 hex>.sock` must fit.
+    if root.as_os_str().len() + 38 < 100 {
+        root
+    } else {
+        PathBuf::from(format!("/tmp/wks-shims-{uid}")).join(tag)
+    }
+}
+
+/// What the engine records about an agent before starting its shim:
+/// everything a later engine needs to drive it again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EngineRecord {
+    pub session_id: String,
+    /// e.g. `claude`.
+    pub provider: String,
+    /// e.g. `stream`.
+    pub transport: String,
+    /// The provider driver's own launch configuration.
+    pub config: serde_json::Value,
+}
+
+/// One record of a reconnected shim's journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub stream: Stream,
+    pub data: Vec<u8>,
+}
+
+/// How a shimmed agent ended, as far as the engine knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShimExit {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    /// The connection to the shim was lost without an exit report.
+    pub lost: bool,
+}
+
+/// The agent's pipes, whichever kind of process owns them.
+pub struct AgentIo {
+    pub stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    pub stdout: Box<dyn AsyncRead + Send + Unpin>,
+    pub stderr: Option<Box<dyn AsyncRead + Send + Unpin>>,
+}
+
+/// An agent process: owned directly by this engine, or by a shim.
+pub enum AgentProcess {
+    Group(ProviderGroup),
+    #[cfg(unix)]
+    Shim(unix::ShimProcess),
+}
+
+impl AgentProcess {
+    /// Spawn `command` under a shim when shims are on and `record` is given,
+    /// else (or if the shim cannot start) directly as a [`ProviderGroup`].
+    /// The command's pipes must be configured as piped.
+    pub async fn spawn(
+        command: &mut tokio::process::Command,
+        record: Option<&EngineRecord>,
+    ) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        if let (Some(settings), Some(record)) = (settings(), record) {
+            match unix::spawn(&settings, command, record).await {
+                Ok(shim) => return Ok(AgentProcess::Shim(shim)),
+                Err(error) => tracing::warn!(
+                    session = %record.session_id,
+                    %error,
+                    "agent shim failed to start; spawning the agent directly"
+                ),
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = record;
+        ProviderGroup::spawn(command).map(AgentProcess::Group)
+    }
+
+    /// The agent's own pid (not the shim's).
+    pub fn id(&self) -> u32 {
+        match self {
+            AgentProcess::Group(group) => group.id(),
+            #[cfg(unix)]
+            AgentProcess::Shim(shim) => shim.id(),
+        }
+    }
+
+    pub fn is_shim(&self) -> bool {
+        !matches!(self, AgentProcess::Group(_))
+    }
+
+    /// Take the pipes. Call once.
+    pub fn take_io(&mut self) -> std::io::Result<AgentIo> {
+        let missing = |what| std::io::Error::other(format!("agent has no {what}"));
+        match self {
+            AgentProcess::Group(group) => {
+                let child = group.child_mut();
+                Ok(AgentIo {
+                    stdin: Box::new(child.stdin.take().ok_or_else(|| missing("stdin"))?),
+                    stdout: Box::new(child.stdout.take().ok_or_else(|| missing("stdout"))?),
+                    stderr: child
+                        .stderr
+                        .take()
+                        .map(|e| Box::new(e) as Box<dyn AsyncRead + Send + Unpin>),
+                })
+            }
+            #[cfg(unix)]
+            AgentProcess::Shim(shim) => shim.take_io().ok_or_else(|| missing("pipes")),
+        }
+    }
+
+    /// Resolves once the agent has exited.
+    pub async fn exited(&mut self) {
+        match self {
+            AgentProcess::Group(group) => group.exited().await,
+            #[cfg(unix)]
+            AgentProcess::Shim(shim) => shim.exited().await,
+        }
+    }
+
+    /// Stop the agent and everything it started; see
+    /// [`ProviderGroup::shutdown`]. A shim does the same steps itself.
+    pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
+        match self {
+            AgentProcess::Group(group) => group.shutdown(grace).await,
+            #[cfg(unix)]
+            AgentProcess::Shim(shim) => shim.shutdown(grace).await,
+        }
+    }
+}
+
+/// A shim a previous engine left behind.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub dir: PathBuf,
+    pub info: workspacer_shim::ShimInfo,
+    pub record: EngineRecord,
+}
+
+/// Shims a previous engine left running under `settings.state_root`. State
+/// whose shim is gone is removed on the way.
+pub fn discover(settings: &Settings) -> Vec<Found> {
+    #[cfg(unix)]
+    {
+        unix::discover(settings)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = settings;
+        Vec::new()
+    }
+}
+
+/// Reconnect to `found` and read its whole journal. Returns the agent and the
+/// replay (stdout trimmed to whole lines: a partial last line is delivered
+/// through the agent's stdout instead, ahead of live output).
+#[cfg(unix)]
+pub async fn attach(found: &Found) -> anyhow::Result<(AgentProcess, Vec<Record>)> {
+    let (shim, replay) = unix::attach(found).await?;
+    Ok((AgentProcess::Shim(shim), replay))
+}
+
+#[cfg(unix)]
+pub mod unix {
+    use super::*;
+    use anyhow::{bail, Context};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::sync::{mpsc, watch};
+    use workspacer_shim::{
+        decode_bytes, encode_bytes, to_line, FromShim, ShimInfo, ToShim, ENGINE_FILE, PROTOCOL,
+        SHIM_FILE,
+    };
+
+    const PIPE_BUFFER: usize = 1 << 20;
+    const START_LIMIT: Duration = Duration::from_secs(15);
+    const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+    /// Shim-side teardown after the grace: SIGTERM wait plus output drain.
+    const TEARDOWN_SLACK: Duration = Duration::from_secs(7);
+    /// The grace a dropped (never shut down) agent gets: the same three
+    /// seconds the stream driver gives a CLI to flush its transcript.
+    const DROP_GRACE: Duration = Duration::from_secs(3);
+
+    pub struct ShimProcess {
+        session_id: String,
+        child_pid: u32,
+        commands: mpsc::UnboundedSender<ToShim>,
+        exit: watch::Receiver<Option<ShimExit>>,
+        io: Option<AgentIo>,
+        /// A blocking handle on the same connection, for [`Drop`].
+        sync: Option<std::os::unix::net::UnixStream>,
+        finished: bool,
+    }
+
+    impl ShimProcess {
+        pub fn id(&self) -> u32 {
+            self.child_pid
+        }
+
+        pub fn take_io(&mut self) -> Option<AgentIo> {
+            self.io.take()
+        }
+
+        pub fn exit_status(&self) -> Option<ShimExit> {
+            *self.exit.borrow()
+        }
+
+        pub async fn exited(&mut self) {
+            let _ = self.exit.wait_for(Option::is_some).await;
+        }
+
+        pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
+            let began = tokio::time::Instant::now();
+            let already = self.exit.borrow().is_some();
+            let _ = self.commands.send(ToShim::Stop {
+                grace_ms: grace.as_millis() as u64,
+            });
+            self.finished = true;
+            if already {
+                return Teardown::Graceful;
+            }
+            let waited =
+                tokio::time::timeout(grace + TEARDOWN_SLACK, self.exit.wait_for(Option::is_some))
+                    .await;
+            match waited {
+                Ok(Ok(exit)) if exit.is_some_and(|e| e.lost) => Teardown::Failed,
+                Ok(Ok(_)) if began.elapsed() <= grace => Teardown::Graceful,
+                Ok(Ok(_)) => Teardown::Terminated,
+                _ => Teardown::Failed,
+            }
+        }
+    }
+
+    impl Drop for ShimProcess {
+        /// A driver dropped without [`Self::shutdown`]: the runtime is going
+        /// away. Detaching leaves the agent to the shim (a later engine
+        /// reattaches); otherwise the shim is told to stop it, as a direct
+        /// provider group would be killed.
+        fn drop(&mut self) {
+            if !self.finished && !detaching() {
+                if let Some(sync) = self.sync.as_mut() {
+                    use std::io::Write;
+                    let mut line = b"\n".to_vec();
+                    line.extend(to_line(&ToShim::Stop {
+                        grace_ms: DROP_GRACE.as_millis() as u64,
+                    }));
+                    let _ = sync.write_all(&line);
+                }
+            }
+            note_live(&self.session_id, false);
+        }
+    }
+
+    pub(super) async fn spawn(
+        settings: &Settings,
+        command: &tokio::process::Command,
+        record: &EngineRecord,
+    ) -> anyhow::Result<ShimProcess> {
+        let entry = format!(
+            "{}.{}",
+            sanitize(&record.session_id),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        let dir = settings.state_root.join(entry);
+        private_dir(&dir)?;
+        let result = start(settings, command, record, &dir).await;
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        result
+    }
+
+    async fn start(
+        settings: &Settings,
+        command: &tokio::process::Command,
+        record: &EngineRecord,
+        dir: &Path,
+    ) -> anyhow::Result<ShimProcess> {
+        write_private(&dir.join(ENGINE_FILE), &serde_json::to_vec_pretty(record)?)?;
+        private_dir(&settings.socket_root)?;
+        let socket = settings
+            .socket_root
+            .join(format!("{}.sock", uuid::Uuid::new_v4().simple()));
+
+        let agent = command.as_std();
+        let mut shim = tokio::process::Command::new(&settings.bin);
+        shim.arg("run")
+            .arg("--dir")
+            .arg(dir)
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--orphan-secs")
+            .arg(settings.orphan.as_secs().to_string())
+            .arg("--")
+            .arg(agent.get_program())
+            .args(agent.get_args());
+        for (key, value) in agent.get_envs() {
+            match value {
+                Some(value) => shim.env(key, value),
+                None => shim.env_remove(key),
+            };
+        }
+        if let Some(cwd) = agent.get_current_dir() {
+            shim.current_dir(cwd);
+        }
+        shim.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(START_LIMIT, shim.output())
+            .await
+            .context("the shim did not report ready in time")??;
+        let ready = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() || !ready.starts_with("ready ") {
+            bail!(
+                "the shim failed to start: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let info: ShimInfo = serde_json::from_slice(&std::fs::read(dir.join(SHIM_FILE))?)?;
+        let found = Found {
+            dir: dir.to_path_buf(),
+            info,
+            record: record.clone(),
+        };
+        // A fresh agent may already have written something; it is ordinary
+        // output, not history.
+        let (shim, _) = connect(&found, true).await?;
+        Ok(shim)
+    }
+
+    fn sanitize(id: &str) -> String {
+        let clean: String = id
+            .chars()
+            .take(80)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if clean.is_empty() {
+            "agent".into()
+        } else {
+            clean
+        }
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    }
+
+    pub(super) fn discover(settings: &Settings) -> Vec<Found> {
+        let Ok(entries) = std::fs::read_dir(&settings.state_root) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() || entry.file_name() == "bin" {
+                continue;
+            }
+            let info = std::fs::read(dir.join(SHIM_FILE))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<ShimInfo>(&bytes).ok());
+            let record = std::fs::read(dir.join(ENGINE_FILE))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<EngineRecord>(&bytes).ok());
+            match (info, record) {
+                (Some(info), Some(record)) if process_alive(info.shim_pid) => {
+                    found.push(Found { dir, info, record })
+                }
+                (Some(info), _) => {
+                    // The shim is gone (or its records are unreadable and it
+                    // cannot be driven): its agent died with it.
+                    if !process_alive(info.shim_pid) {
+                        tracing::info!(dir = %dir.display(), "removing a dead agent shim's state");
+                        let _ = std::fs::remove_file(&info.socket);
+                        let _ = std::fs::remove_dir_all(&dir);
+                    }
+                }
+                (None, _) => {
+                    // Never became ready. At boot nothing of ours is starting,
+                    // so it is debris once it is not brand new.
+                    let stale = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > Duration::from_secs(60));
+                    if stale {
+                        let _ = std::fs::remove_dir_all(&dir);
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|f| f.info.started_at_ms);
+        found
+    }
+
+    fn process_alive(pid: u32) -> bool {
+        use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+        matches!(
+            kill(Pid::from_raw(pid as i32), None),
+            Ok(()) | Err(Errno::EPERM)
+        )
+    }
+
+    pub(super) async fn attach(found: &Found) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
+        connect(found, false).await
+    }
+
+    /// `fresh`: the agent was just started, so whatever its journal already
+    /// holds is live output rather than history to replay.
+    async fn connect(found: &Found, fresh: bool) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
+        let std_stream = tokio::time::timeout(CONNECT_LIMIT, {
+            let socket = found.info.socket.clone();
+            async move {
+                tokio::task::spawn_blocking(move || std::os::unix::net::UnixStream::connect(socket))
+                    .await?
+            }
+        })
+        .await
+        .context("connecting to the agent shim timed out")?
+        .with_context(|| format!("connecting to {}", found.info.socket.display()))?;
+        let sync = std_stream.try_clone()?;
+        std_stream.set_nonblocking(true)?;
+        let stream = tokio::net::UnixStream::from_std(std_stream)?;
+        let (read, mut write) = stream.into_split();
+        write
+            .write_all(&to_line(&ToShim::Hello {
+                proto: PROTOCOL,
+                from: 0,
+            }))
+            .await?;
+        let mut lines = BufReader::new(read);
+
+        let child_pid = match next(&mut lines).await? {
+            Some(FromShim::Welcome {
+                proto, child_pid, ..
+            }) if proto == PROTOCOL => child_pid,
+            Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
+            other => bail!("unexpected first message from the agent shim: {other:?}"),
+        };
+        let mut replay = Vec::new();
+        loop {
+            match next(&mut lines).await? {
+                Some(FromShim::Out { s, d, .. }) => replay.push(Record {
+                    stream: s,
+                    data: decode_bytes(&d).map_err(anyhow::Error::msg)?,
+                }),
+                Some(FromShim::Live { .. }) => break,
+                Some(FromShim::Error { message }) => bail!("the agent shim failed: {message}"),
+                other => bail!("unexpected message during replay: {other:?}"),
+            }
+        }
+        let carry = if fresh {
+            let early = replay
+                .drain(..)
+                .filter(|r| r.stream == Stream::Stdout)
+                .flat_map(|r| r.data)
+                .collect();
+            early
+        } else {
+            split_partial_stdout(&mut replay)
+        };
+
+        let (stdin_engine, stdin_pump) = tokio::io::duplex(PIPE_BUFFER);
+        let (stdout_pump, stdout_engine) = tokio::io::duplex(PIPE_BUFFER);
+        let (stderr_pump, stderr_engine) = tokio::io::duplex(PIPE_BUFFER);
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit) = watch::channel(None);
+        tokio::spawn(write_loop(write, command_rx, stdin_pump));
+        tokio::spawn(read_loop(lines, carry, stdout_pump, stderr_pump, exit_tx));
+        note_live(&found.record.session_id, true);
+        Ok((
+            ShimProcess {
+                session_id: found.record.session_id.clone(),
+                child_pid,
+                commands,
+                exit,
+                io: Some(AgentIo {
+                    stdin: Box::new(stdin_engine),
+                    stdout: Box::new(stdout_engine),
+                    stderr: Some(Box::new(stderr_engine)),
+                }),
+                sync: Some(sync),
+                finished: false,
+            },
+            replay,
+        ))
+    }
+
+    /// Cut the stdout bytes after the replay's last newline out of `replay`:
+    /// that partial line continues in live output.
+    pub(crate) fn split_partial_stdout(replay: &mut Vec<Record>) -> Vec<u8> {
+        let Some(last) = replay.iter().rposition(|r| r.stream == Stream::Stdout) else {
+            return Vec::new();
+        };
+        let mut tail: Vec<Vec<u8>> = Vec::new();
+        let mut index = last + 1;
+        while index > 0 {
+            index -= 1;
+            if replay[index].stream != Stream::Stdout {
+                continue;
+            }
+            match replay[index].data.iter().rposition(|b| *b == b'\n') {
+                Some(newline) => {
+                    tail.push(replay[index].data.split_off(newline + 1));
+                    break;
+                }
+                None => tail.push(std::mem::take(&mut replay[index].data)),
+            }
+        }
+        replay.retain(|r| r.stream != Stream::Stdout || !r.data.is_empty());
+        tail.into_iter().rev().flatten().collect()
+    }
+
+    async fn next(lines: &mut BufReader<OwnedReadHalf>) -> anyhow::Result<Option<FromShim>> {
+        let mut line = String::new();
+        if lines.read_line(&mut line).await? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_str(line.trim())?))
+    }
+
+    /// A write half that never shuts the connection down when dropped.
+    /// Tokio's does, which would reach the shim as this engine leaving before
+    /// [`ShimProcess`]'s drop could send its stop on the same connection; the
+    /// connection now closes only once every handle on it is gone.
+    struct Writer(Option<OwnedWriteHalf>);
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            if let Some(half) = self.0.take() {
+                half.forget();
+            }
+        }
+    }
+
+    async fn write_loop(
+        socket: OwnedWriteHalf,
+        mut commands: mpsc::UnboundedReceiver<ToShim>,
+        stdin: DuplexStream,
+    ) {
+        let mut writer = Writer(Some(socket));
+        let socket = writer.0.as_mut().expect("writer present");
+        let mut stdin = BufReader::new(stdin);
+        let mut stdin_open = true;
+        let mut line = Vec::new();
+        loop {
+            let message = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => command,
+                    None => break,
+                },
+                read = stdin.read_until(b'\n', &mut line), if stdin_open => match read {
+                    Ok(0) | Err(_) => {
+                        stdin_open = false;
+                        if !line.is_empty() {
+                            let _ = socket.write_all(&to_line(&ToShim::In { d: encode_bytes(&line) })).await;
+                            line.clear();
+                        }
+                        ToShim::CloseStdin
+                    }
+                    Ok(_) => {
+                        let message = ToShim::In { d: encode_bytes(&line) };
+                        line.clear();
+                        message
+                    }
+                },
+            };
+            if socket.write_all(&to_line(&message)).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn read_loop(
+        mut lines: BufReader<OwnedReadHalf>,
+        carry: Vec<u8>,
+        mut stdout: DuplexStream,
+        mut stderr: DuplexStream,
+        exit: watch::Sender<Option<ShimExit>>,
+    ) {
+        if !carry.is_empty() && stdout.write_all(&carry).await.is_err() {
+            return;
+        }
+        let outcome = loop {
+            match next(&mut lines).await {
+                Ok(Some(FromShim::Out { s, d, .. })) => {
+                    let Ok(data) = decode_bytes(&d) else { continue };
+                    let target = match s {
+                        Stream::Stdout => &mut stdout,
+                        Stream::Stderr => &mut stderr,
+                        Stream::Stdin => continue,
+                    };
+                    // A driver that stopped reading has dropped its end.
+                    let _ = target.write_all(&data).await;
+                }
+                Ok(Some(FromShim::Exited { code, signal })) => {
+                    break ShimExit {
+                        code,
+                        signal,
+                        lost: false,
+                    }
+                }
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(_) => {
+                    break ShimExit {
+                        code: None,
+                        signal: None,
+                        lost: true,
+                    }
+                }
+            }
+        };
+        // EOF on the agent's output before the exit is visible, like a pipe.
+        drop(stdout);
+        drop(stderr);
+        let _ = exit.send(Some(outcome));
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn rec(stream: Stream, data: &str) -> Record {
+            Record {
+                stream,
+                data: data.as_bytes().to_vec(),
+            }
+        }
+
+        #[test]
+        fn a_partial_last_stdout_line_is_carried_to_live_output() {
+            let mut replay = vec![
+                rec(Stream::Stdout, "{\"a\":1}\n{\"b\""),
+                rec(Stream::Stdin, "{\"c\":3}\n"),
+                rec(Stream::Stdout, ":2"),
+            ];
+            let carry = split_partial_stdout(&mut replay);
+            assert_eq!(carry, b"{\"b\":2");
+            assert_eq!(
+                replay,
+                vec![
+                    rec(Stream::Stdout, "{\"a\":1}\n"),
+                    rec(Stream::Stdin, "{\"c\":3}\n")
+                ]
+            );
+        }
+
+        #[test]
+        fn whole_lines_carry_nothing() {
+            let mut replay = vec![rec(Stream::Stdout, "x\n"), rec(Stream::Stderr, "oops")];
+            assert!(split_partial_stdout(&mut replay).is_empty());
+            assert_eq!(replay.len(), 2);
+        }
+    }
+}

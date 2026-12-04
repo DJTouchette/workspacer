@@ -1,0 +1,37 @@
+[package]
+name = "workspacer-shim"
+version = "0.1.0"
+edition = "2021"
+description = "Agent shim: owns one agent process's stdio so the Workspacer engine can restart without killing it"
+license = "MIT"
+publish = false
+
+# The library is the wire protocol and journal format, shared with the engine
+# (claudemon). The binary is `wks-shim`, one small process per agent. Keep both
+# tiny: every running agent pays for this binary's memory, and an engine of a
+# newer version must still be able to talk to a shim started by an older one.
+[lib]
+name = "workspacer_shim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wks-shim"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

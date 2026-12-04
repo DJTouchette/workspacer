@@ -30,9 +30,16 @@ esac
 
 if [ "$build" = 1 ]; then
     (cd "$native" && cargo build --locked --release --bin wks-native)
+    # The agent shim (opt-in: WORKSPACER_AGENT_SHIM), found beside wks-native.
+    cargo build --locked --release --manifest-path "$root/crates/workspacer-shim/Cargo.toml"
 fi
 binary=$native/target/release/wks-native
 [ -x "$binary" ] || { echo "missing $binary (build it, or drop --no-build)" >&2; exit 1; }
+shim=$root/crates/workspacer-shim/target/release/wks-shim
+if [ "$build" = 1 ] && [ ! -x "$shim" ]; then
+    echo "missing $shim" >&2
+    exit 1
+fi
 
 name=workspacer-$version-linux-$arch
 out=$native/target/package
@@ -42,6 +49,9 @@ mkdir -p "$stage/lib/workspacer-native" "$stage/share/applications" \
     "$stage/share/icons/hicolor/scalable/apps" "$stage/share/licenses/workspacer-native"
 
 install -m 755 "$binary" "$stage/lib/workspacer-native/wks-native"
+if [ -x "$shim" ]; then
+    install -m 755 "$shim" "$stage/lib/workspacer-native/wks-shim"
+fi
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
 if [ -n "$commit" ]; then commit="\"$commit\""; else commit=null; fi
 cat >"$stage/lib/workspacer-native/build-stamp.json" <<STAMP

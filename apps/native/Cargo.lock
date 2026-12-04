@@ -1299,6 +1299,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winresource",
  "workspacer-kernel",
+ "workspacer-shim",
 ]
 
 [[package]]
@@ -10127,6 +10128,16 @@ name = "workspacer-kernel"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "workspacer-shim"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

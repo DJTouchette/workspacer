@@ -14,12 +14,18 @@ pub const STATUS_PUBLISH_DEBOUNCE: std::time::Duration = std::time::Duration::fr
 impl SessionStore {
     /// Stop daemon-owned children and reap PTYs before an embedded host drops
     /// its runtime. Work happens on the blocking pool, never on the UI thread.
+    ///
+    /// When detaching (see [`crate::agent_shim::detaching`]), agents running
+    /// under a shim are left alone: their drivers are dropped with the runtime
+    /// and a later engine reattaches to them.
     pub(crate) async fn shutdown_children(&self) {
+        let detaching = crate::agent_shim::detaching();
         let managed: Vec<String> = self
             .channels
             .inputs
             .iter()
             .map(|entry| entry.key().clone())
+            .filter(|id| !(detaching && crate::agent_shim::is_shimmed(id)))
             .collect();
         for id in managed {
             self.terminate_managed(&id);

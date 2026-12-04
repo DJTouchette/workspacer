@@ -1,6 +1,7 @@
 //! The live driver: argv and settings, the `run_session` loop, live
 //! controls and switches, elicitation parking and `handle_line`.
 
+use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
 use std::collections::{HashMap, VecDeque};
@@ -376,7 +377,6 @@ pub(super) async fn run_session(
     cfg: SpawnConfig,
     seeded_tasks: TaskFold,
 ) -> anyhow::Result<()> {
-    let session_id = cfg.session_id.clone();
     let startup_started = std::time::Instant::now();
     let mut argv = build_argv(&cfg);
     // ONE `--version` probe per spawn (`cli_version`: cached per resolved
@@ -409,26 +409,68 @@ pub(super) async fn run_session(
     {
         command.env(key, value);
     }
-    let mut group = crate::provider_group::ProviderGroup::spawn(
-        command
-            .current_dir(&cfg.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .scrub_host_authority()
-            .no_console_window(),
+    command
+        .current_dir(&cfg.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .scrub_host_authority()
+        .no_console_window();
+    // Under an agent shim when shims are on, so the CLI survives this engine
+    // restarting (see `crate::agent_shim`); otherwise directly.
+    let record = shim_record(&cfg);
+    let group = AgentProcess::spawn(&mut command, Some(&record))
+        .await
+        .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))?;
+    drive(
+        store,
+        conv,
+        &cfg,
+        group,
+        seeded_tasks,
+        None,
+        startup_started,
     )
-    .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))?;
-    let child = group.child_mut();
+    .await
+}
 
-    let mut stdin = child.stdin.take().context("claude stream: no stdin")?;
-    let stdout = child.stdout.take().context("claude stream: no stdout")?;
-    let mut lines = BufReader::new(stdout).lines();
+/// What a later engine needs to drive this session's CLI again: its launch
+/// configuration, recorded beside the shim (see [`reattach_session`]).
+pub(super) fn shim_record(cfg: &SpawnConfig) -> EngineRecord {
+    EngineRecord {
+        session_id: cfg.session_id.clone(),
+        provider: "claude".into(),
+        transport: "stream".into(),
+        config: serde_json::to_value(cfg).unwrap_or(Value::Null),
+    }
+}
+
+/// A reattached shim's journal, and who waits for it to be replayed.
+pub(super) struct Reattach {
+    pub(super) records: Vec<Record>,
+    pub(super) replayed: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// The driver loop, for a CLI this engine just spawned or one it reattached
+/// to (`reattach`: rebuild the loop's state from the journal first).
+pub(super) async fn drive(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    cfg: &SpawnConfig,
+    mut group: AgentProcess,
+    seeded_tasks: TaskFold,
+    reattach: Option<Reattach>,
+    startup_started: std::time::Instant,
+) -> anyhow::Result<()> {
+    let session_id = cfg.session_id.clone();
+    let io = group.take_io().context("claude stream: no pipes")?;
+    let mut stdin = io.stdin;
+    let mut lines = BufReader::new(io.stdout).lines();
 
     // Surface the CLI's stderr in the daemon log — it's the only place launch
     // failures (bad flag, auth) explain themselves.
-    if let Some(stderr) = child.stderr.take() {
+    if let Some(stderr) = io.stderr {
         let sid = session_id.clone();
         tokio::spawn(async move {
             let mut err_lines = BufReader::new(stderr).lines();
@@ -503,13 +545,16 @@ pub(super) async fn run_session(
     // lands, so nothing blocks on it.
     let mut next_ctl: u64 = 0;
     let mut pending_controls: HashMap<String, PendingControl> = HashMap::new();
-    send_control(
-        &out_tx,
-        &mut next_ctl,
-        &mut pending_controls,
-        json!({ "subtype": "initialize", "hooks": null }),
-        PendingControl::Initialize(startup_started),
-    );
+    // A reattached CLI was initialized by the engine that spawned it.
+    if reattach.is_none() {
+        send_control(
+            &out_tx,
+            &mut next_ctl,
+            &mut pending_controls,
+            json!({ "subtype": "initialize", "hooks": null }),
+            PendingControl::Initialize(startup_started),
+        );
+    }
 
     let mut cur_mode = SessionMode::Input;
     let mut acc = UsageAcc::new();
@@ -536,6 +581,38 @@ pub(super) async fn run_session(
     store.update_background_task_list(&session_id, |tasks| {
         background_tasks::end_all(tasks, unix_ms())
     });
+
+    if let Some(Reattach { records, replayed }) = reattach {
+        let started = std::time::Instant::now();
+        let count = records.len();
+        replay_journal(
+            records,
+            store,
+            &session_id,
+            &out_tx,
+            &mut live_status,
+            &mut cur_mode,
+            &mut acc,
+            &mut totals,
+            &yolo_live,
+            &mut parked,
+            &mut pending_controls,
+            &mut next_ctl,
+            &mut bg_tasks_active,
+            &mut idle_suppressed,
+        );
+        tracing::info!(
+            session = %session_id,
+            records = count,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            mode = ?cur_mode,
+            parked = parked.len(),
+            "claude stream: reattached and replayed the shim journal"
+        );
+        if let Some(replayed) = replayed {
+            let _ = replayed.send(());
+        }
+    }
 
     loop {
         tokio::select! {
@@ -749,6 +826,221 @@ pub(super) async fn run_session(
     let teardown = group.shutdown(STREAM_EXIT_GRACE).await;
     tracing::info!(session = %session_id, ?teardown, "claude stream provider torn down");
     Ok(())
+}
+
+/// Pick up a CLI a previous engine left running under an agent shim.
+///
+/// Revives the session row as a live stream session, seeds the pane from the
+/// CLI's transcript (everything it has flushed), reconnects to the shim and
+/// replays its journal into a fresh driver before going live. The receiver
+/// resolves once the replay is done, or is dropped if reattaching failed (the
+/// shim then stops its CLI once its orphan timeout passes).
+pub fn reattach_session(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: crate::agent_shim::Found,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (replayed, done) = tokio::sync::oneshot::channel();
+    let cfg: SpawnConfig = match serde_json::from_value(found.record.config.clone()) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "agent shim record unreadable; leaving it");
+            return done;
+        }
+    };
+    tokio::spawn(async move {
+        let session_id = cfg.session_id.clone();
+        store.register_managed(
+            &session_id,
+            &cfg.cwd,
+            crate::session::state::Provider::Claude,
+        );
+        store.set_transport(&session_id, crate::session::state::Transport::Stream);
+        store.set_config_root(
+            &session_id,
+            &crate::session::account_usage::root_from_spawn_env(&cfg.env),
+        );
+        let generation = store.claim_generation(&session_id);
+        // Seeded before reconnecting: a line the CLI writes after the replay
+        // ends would otherwise show twice (in the transcript and live).
+        let _ = seed_resumed_history(&store, &conv, &session_id).await;
+        let result = match crate::agent_shim::attach(&found).await {
+            Ok((group, records)) => {
+                let reattach = Reattach {
+                    records,
+                    replayed: Some(replayed),
+                };
+                // The fold starts empty: the replay rebuilds this life's tasks.
+                drive(
+                    &store,
+                    &conv,
+                    &cfg,
+                    group,
+                    TaskFold::default(),
+                    Some(reattach),
+                    std::time::Instant::now(),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(err) = result {
+            tracing::warn!(?err, session = %session_id, "claude stream reattach ended with error");
+        }
+        if store.deregister_managed(&session_id, generation) {
+            conv.forget(&session_id);
+        }
+    });
+    done
+}
+
+/// Rebuild the driver's in-memory state from a reattached shim's journal:
+/// the session's mode and card, parked requests, usage, background tasks,
+/// and the control requests still owed an answer.
+///
+/// Stdout lines go through the same [`handle_line`] the live loop uses, but
+/// against a scratch conversation (the pane was seeded from the transcript)
+/// and a scratch outbox (the CLI already got every answer the previous engine
+/// sent). Stdin lines are what that engine sent: a user message marks the
+/// session busy; a `control_response` unparks the request it answered; a
+/// `control_request` of ours is remembered so its response is understood.
+/// Finally, any answer the replay produced that never reached the CLI (the
+/// engine stopped between deciding and writing) is sent now.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn replay_journal(
+    records: Vec<Record>,
+    store: &SessionStore,
+    session_id: &str,
+    out_tx: &mpsc::UnboundedSender<Value>,
+    live_status: &mut crate::providers::claude_status::ClaudeStatus,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    totals: &mut StreamTotals,
+    yolo_live: &Arc<AtomicBool>,
+    parked: &mut VecDeque<ParkedCanUse>,
+    pending_controls: &mut HashMap<String, PendingControl>,
+    next_ctl: &mut u64,
+    bg_tasks_active: &mut bool,
+    idle_suppressed: &mut bool,
+) {
+    let scratch_conv = ConversationStore::new();
+    let (scratch_tx, mut scratch_rx) = mpsc::unbounded_channel::<Value>();
+    let mut answered = std::collections::HashSet::new();
+    let (mut stdout, mut stdin) = (Vec::new(), Vec::new());
+    for record in records {
+        let buffer = match record.stream {
+            Stream::Stdout => &mut stdout,
+            Stream::Stdin => &mut stdin,
+            Stream::Stderr => continue,
+        };
+        buffer.extend_from_slice(&record.data);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if record.stream == Stream::Stdin {
+                replay_sent(
+                    &value,
+                    store,
+                    session_id,
+                    cur_mode,
+                    totals,
+                    parked,
+                    pending_controls,
+                    next_ctl,
+                    &mut answered,
+                );
+                continue;
+            }
+            if live_status.observe(
+                &value,
+                store,
+                &scratch_conv,
+                session_id,
+                &totals.protocol,
+                &scratch_tx,
+            ) {
+                continue;
+            }
+            handle_line(
+                &value,
+                store,
+                &scratch_conv,
+                session_id,
+                &scratch_tx,
+                cur_mode,
+                acc,
+                totals,
+                yolo_live,
+                parked,
+                pending_controls,
+                bg_tasks_active,
+                idle_suppressed,
+            );
+        }
+    }
+    while let Ok(owed) = scratch_rx.try_recv() {
+        if owed["type"] == "control_response" {
+            let id = pending_id(&owed["response"]["request_id"]);
+            if !answered.contains(&id) {
+                tracing::info!(session = %session_id, request = %id, "claude stream: sending an answer the previous engine never sent");
+                let _ = out_tx.send(owed);
+            }
+        }
+    }
+}
+
+/// One line the previous engine wrote to the CLI (see [`replay_journal`]).
+#[allow(clippy::too_many_arguments)]
+fn replay_sent(
+    value: &Value,
+    store: &SessionStore,
+    session_id: &str,
+    cur_mode: &mut SessionMode,
+    totals: &mut StreamTotals,
+    parked: &mut VecDeque<ParkedCanUse>,
+    pending_controls: &mut HashMap<String, PendingControl>,
+    next_ctl: &mut u64,
+    answered: &mut std::collections::HashSet<String>,
+) {
+    match value["type"].as_str() {
+        Some("user") => {
+            if let Some(uuid) = value["uuid"].as_str() {
+                totals.protocol.remember_sent(uuid.to_string());
+            }
+            note_user_send(store, session_id, cur_mode);
+        }
+        Some("control_response") => {
+            let id = pending_id(&value["response"]["request_id"]);
+            let was_head = parked
+                .front()
+                .is_some_and(|head| pending_id(&head.request_id) == id);
+            parked.retain(|request| pending_id(&request.request_id) != id);
+            if was_head {
+                surface_head(store, session_id, cur_mode, parked);
+            }
+            answered.insert(id);
+        }
+        Some("control_request") => {
+            let Some(id) = value["request_id"].as_str() else {
+                return;
+            };
+            // Ours are `wks-<n>`: continue the numbering past them.
+            if let Some(n) = id.strip_prefix("wks-").and_then(|n| n.parse::<u64>().ok()) {
+                *next_ctl = (*next_ctl).max(n);
+            }
+            // Requests whose callers are gone with the previous engine are
+            // still understood when their response arrives.
+            let pending = match value["request"]["subtype"].as_str() {
+                Some("initialize") => PendingControl::Initialize(std::time::Instant::now()),
+                Some("interrupt") => PendingControl::Interrupt,
+                _ => return,
+            };
+            pending_controls.insert(id.to_string(), pending);
+        }
+        _ => {}
+    }
 }
 
 /// How long a Claude CLI gets to exit on its own after stdin closes before

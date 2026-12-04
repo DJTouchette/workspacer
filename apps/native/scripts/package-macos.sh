@@ -36,9 +36,16 @@ short_version=${version%%-*}
 
 if [ "$build" = 1 ]; then
     (cd "$native" && cargo build --locked --release --bin wks-native)
+    # The agent shim (opt-in: WORKSPACER_AGENT_SHIM), found beside wks-native.
+    cargo build --locked --release --manifest-path "$root/crates/workspacer-shim/Cargo.toml"
 fi
 binary=$native/target/release/wks-native
 [ -x "$binary" ] || { echo "missing $binary (build it, or drop --no-build)" >&2; exit 1; }
+shim=$root/crates/workspacer-shim/target/release/wks-shim
+if [ "$build" = 1 ] && [ ! -x "$shim" ]; then
+    echo "missing $shim" >&2
+    exit 1
+fi
 
 out=$native/target/package
 name=Workspacer-$version-macos-$arch
@@ -48,6 +55,11 @@ rm -rf "$work" "$out/$name.dmg" "$out/$name.dmg.sha256"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 install -m 755 "$binary" "$app/Contents/MacOS/wks-native"
+if [ -x "$shim" ]; then
+    # Signed on its own too: the engine runs a copy from the data folder.
+    install -m 755 "$shim" "$app/Contents/MacOS/wks-shim"
+    codesign --force --sign - --timestamp=none "$app/Contents/MacOS/wks-shim"
+fi
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
 if [ -n "$commit" ]; then commit="\"$commit\""; else commit=null; fi
 cat >"$app/Contents/Resources/build-stamp.json" <<STAMP

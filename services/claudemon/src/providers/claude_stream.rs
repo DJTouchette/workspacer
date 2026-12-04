@@ -47,6 +47,7 @@ pub use config::CliProtocol;
 pub use config::SpawnConfig;
 pub(crate) use config::TODO_TOOLS_ENV;
 pub(crate) use driver::prove_task_processes;
+pub use driver::reattach_session;
 pub use driver::spawn_session;
 pub use translate::translate;
 pub use translate::StreamTotals;

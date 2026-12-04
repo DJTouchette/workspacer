@@ -190,6 +190,15 @@ impl EmbeddedClient {
     /// process stopped and read Paused, resumable on their next message. See
     /// [`crate::session::SessionStore::stop_idle_sessions`]. Live: the next
     /// sweep (at most a minute away) applies it.
+    /// Leave agents running under shims when this engine next shuts down in
+    /// an orderly way (an update restart); a later engine reattaches to them.
+    /// Without shims (see [`crate::agent_shim`]) agents stop as always.
+    /// Returns whether shims are on, i.e. whether anything will survive.
+    pub fn set_detach_on_shutdown(&self, detach: bool) -> bool {
+        crate::agent_shim::set_detach_on_shutdown(detach);
+        crate::agent_shim::settings().is_some()
+    }
+
     pub fn set_idle_shutdown(&self, after: Option<std::time::Duration>) -> Result<()> {
         self.store
             .lock()

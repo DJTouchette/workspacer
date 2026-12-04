@@ -42,7 +42,7 @@ mod usage_acc;
 /// system prompt where the provider has one, else prepended to the agent's
 /// first turn: see `adapter::ProviderAdapter::prepends_instructions`). Both
 /// `None` for a normal (non-supervisor) agent.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Facade {
     pub mcp_url: Option<String>,
     pub instructions: Option<String>,

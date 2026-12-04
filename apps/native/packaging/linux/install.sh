@@ -22,6 +22,9 @@ put() { # put <mode> <source> <destination>
 mkdir -p "$lib"
 : >"$manifest.new"
 put 755 "$here/lib/workspacer-native/wks-native" "$lib/wks-native"
+if [ -x "$here/lib/workspacer-native/wks-shim" ]; then
+    put 755 "$here/lib/workspacer-native/wks-shim" "$lib/wks-shim"
+fi
 put 644 "$here/lib/workspacer-native/build-stamp.json" "$lib/build-stamp.json"
 put 755 "$here/uninstall.sh" "$lib/uninstall.sh"
 put 644 "$here/README.txt" "$prefix/share/doc/workspacer-native/README.txt"

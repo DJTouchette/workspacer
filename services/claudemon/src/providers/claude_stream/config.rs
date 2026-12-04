@@ -15,8 +15,9 @@ use crate::providers::Facade;
 use crate::session::store::{Delivery, MessageSender};
 
 /// Spawn-time settings for a stream session (the `/sessions/spawn-managed`
-/// payload slice this driver consumes).
-#[derive(Clone)]
+/// payload slice this driver consumes). Serializable because an agent shim
+/// records it, so a later engine can drive the same CLI again.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpawnConfig {
     pub session_id: String,
     pub cwd: String,
