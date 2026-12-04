@@ -539,16 +539,7 @@ impl Dormant {
 
     /// Replace the engine record (the session's settings changed).
     pub fn update(&self, record: &EngineRecord) {
-        let tmp = self
-            .dir
-            .join(format!("{}.tmp", workspacer_shim::ENGINE_FILE));
-        let written = serde_json::to_vec_pretty(record)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| write_private(&tmp, &bytes))
-            .and_then(|()| std::fs::rename(&tmp, self.dir.join(workspacer_shim::ENGINE_FILE)));
-        if let Err(error) = written {
-            tracing::warn!(dir = %self.dir.display(), %error, "could not update a dormant session's record");
-        }
+        rewrite_record(&self.dir, record);
     }
 
     /// The session ended: its record goes.
@@ -620,6 +611,18 @@ fn sanitize(id: &str) -> String {
     }
 }
 
+/// Replace the engine record in a state directory, atomically.
+fn rewrite_record(dir: &Path, record: &EngineRecord) {
+    let tmp = dir.join(format!("{}.tmp", workspacer_shim::ENGINE_FILE));
+    let written = serde_json::to_vec_pretty(record)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| write_private(&tmp, &bytes))
+        .and_then(|()| std::fs::rename(&tmp, dir.join(workspacer_shim::ENGINE_FILE)));
+    if let Err(error) = written {
+        tracing::warn!(dir = %dir.display(), %error, "could not update an agent's engine record");
+    }
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
@@ -684,6 +687,8 @@ pub mod unix {
 
     pub struct ShimProcess {
         session_id: String,
+        /// The shim's state directory (its engine record lives there).
+        dir: PathBuf,
         child_pid: u32,
         /// A terminal agent's window size when connected.
         size: Option<(u16, u16)>,
@@ -707,6 +712,12 @@ pub mod unix {
         /// A terminal agent's window size as of connecting.
         pub fn size(&self) -> Option<(u16, u16)> {
             self.size
+        }
+
+        /// Replace what a later engine reads to drive this agent (something
+        /// it needs was learned after the start).
+        pub fn update_record(&self, record: &EngineRecord) {
+            super::rewrite_record(&self.dir, record);
         }
 
         /// Send a message to the shim. False once the connection is gone.
@@ -1081,6 +1092,7 @@ pub mod unix {
         Ok((
             ShimProcess {
                 session_id: found.record.session_id.clone(),
+                dir: found.dir.clone(),
                 child_pid,
                 size,
                 commands,

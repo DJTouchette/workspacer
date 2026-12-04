@@ -858,3 +858,191 @@ fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
     });
     agent_shim::reset();
 }
+
+/// `opencode serve`: one session, an SSE event stream, a numbered reply to
+/// each message and the history behind them. Run as `attach`, it is a TUI
+/// that says so and echoes.
+fn write_opencode_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-opencode");
+    std::fs::write(
+        &path,
+        r#"#!/usr/bin/env python3
+import http.server, json, queue, sys, threading
+if sys.argv[1] == 'attach':
+    print('ATTACHED ' + sys.argv[sys.argv.index('--session') + 1], flush=True)
+    for line in sys.stdin: print('tui:' + line.strip(), flush=True)
+    sys.exit(0)
+port = int(sys.argv[sys.argv.index('--port') + 1])
+subscribers, history, lock = [], [], threading.Lock()
+def publish(event):
+    with lock:
+        for q in subscribers: q.put(event)
+class Server(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def reply(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/event':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            q = queue.Queue()
+            with lock: subscribers.append(q)
+            try:
+                while True:
+                    self.wfile.write(('data: ' + json.dumps(q.get()) + '\n\n').encode())
+                    self.wfile.flush()
+            except OSError:
+                with lock: subscribers.remove(q)
+            return
+        if self.path == '/session/oc-1/message':
+            with lock: return self.reply(list(history))
+        self.reply({})
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        if self.path == '/session':
+            return self.reply({'id': 'oc-1'})
+        if self.path == '/session/oc-1/message':
+            text = json.loads(body)['parts'][0]['text']
+            with lock:
+                n = len(history) // 2 + 1
+                history.append({'info': {'role': 'user'}, 'parts': [{'type': 'text', 'text': text}]})
+                history.append({'info': {'role': 'assistant'}, 'parts': [{'type': 'text', 'text': 'pong %d' % n}]})
+            self.reply({})
+            publish({'type': 'message.part.updated', 'properties': {'part': {'type': 'text', 'text': 'pong %d' % n, 'sessionID': 'oc-1'}}})
+            publish({'type': 'session.idle', 'properties': {'sessionID': 'oc-1'}})
+            return
+        self.reply({})
+http.server.ThreadingHTTPServer(('127.0.0.1', port), Server).serve_forever()
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn an_opencode_server_and_its_attach_tui_are_reattached() {
+    use claudemon::providers::{opencode, Facade};
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    if std::process::Command::new("python3")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: no python3 for the OpenCode stand-in");
+        return;
+    }
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_opencode_stub(&fx.dir);
+    let sid = "reattach-opencode";
+    let pane = |conv: &ConversationStore| format!("{:?}", conv.snapshot(sid));
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "opencode");
+        opencode::spawn_session(
+            store.clone(),
+            conv.clone(),
+            sid.into(),
+            fx.dir.to_string_lossy().into(),
+            None,
+            stub.to_string_lossy().into(),
+            false,
+            Facade::default(),
+        );
+        assert!(
+            settles(|| agent_shim::discover(&settings).len() == 2).await,
+            "the server and its TUI run under shims"
+        );
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "ping".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| pane(&conv).contains("pong 1")).await,
+            "got {}",
+            pane(&conv)
+        );
+    });
+    drop(runtime);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        let serve = found
+            .iter()
+            .find(|f| f.record.transport == "serve")
+            .expect("the server survived");
+        let attach = found
+            .iter()
+            .find(|f| f.record.transport == "attach")
+            .expect("the TUI survived");
+        assert!(
+            serve.record.config["oc_id"] == "oc-1",
+            "the record names the server's session"
+        );
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed = claudemon::providers::reattach_session(
+            store.clone(),
+            conv.clone(),
+            serve.clone(),
+            Some(attach.clone()),
+        )
+        .expect("an OpenCode server can be reattached");
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .expect("reattach finished in time")
+            .expect("reattach succeeded");
+        assert!(
+            pane(&conv).contains("ping") && pane(&conv).contains("pong 1"),
+            "history is back: {}",
+            pane(&conv)
+        );
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("ATTACHED oc-1") })
+            })
+            .await,
+            "the TUI's screen is replayed"
+        );
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "again".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| pane(&conv).contains("pong 2")).await,
+            "got {}",
+            pane(&conv)
+        );
+
+        store.terminate_managed(sid);
+        assert!(
+            settles(|| agent_shim::discover(&settings).is_empty()).await,
+            "an ordinary stop still stops the server and its TUI: {:?}",
+            agent_shim::discover(&settings)
+                .iter()
+                .map(|f| f.record.transport.clone())
+                .collect::<Vec<_>>()
+        );
+    });
+    agent_shim::reset();
+}

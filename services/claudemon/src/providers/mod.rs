@@ -144,6 +144,8 @@ pub fn reattach_session(
         ("codex", "appserver" | "fallback") => {
             Some(codex::reattach_session(store, conv, found, companion))
         }
+        #[cfg(unix)]
+        ("opencode", "serve") => Some(opencode::reattach_session(store, conv, found, companion)),
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
         ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
@@ -157,7 +159,10 @@ pub fn reattach_session(
 /// Whether a shim runs a companion of a session's main agent process (the
 /// TUI attached to Codex's app-server), reattached with that process.
 pub fn is_companion_shim(provider: &str, transport: &str) -> bool {
-    matches!((provider, transport), ("codex", "tui"))
+    matches!(
+        (provider, transport),
+        ("codex", "tui") | ("opencode", "attach")
+    )
 }
 
 /// Revive a session that had no agent process between turns (see

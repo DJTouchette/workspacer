@@ -537,8 +537,18 @@ pub fn spawn_session(
     // outlive its own lifetime, and must not tear down a successor.
     let generation = store.claim_generation(&session_id);
     tokio::spawn(async move {
-        if let Err(err) =
-            run_session(&store, &conv, &session_id, &cwd, model, &bin, yolo, &facade).await
+        if let Err(err) = run_session(
+            &store,
+            &conv,
+            &session_id,
+            &cwd,
+            model,
+            &bin,
+            yolo,
+            &facade,
+            None,
+        )
+        .await
         {
             tracing::warn!(?err, session = %session_id, "opencode managed session ended with error");
         }
@@ -741,70 +751,57 @@ async fn run_session(
     bin: &str,
     yolo: bool,
     facade: &Facade,
+    // A server (and attach TUI) an earlier engine left under shims.
+    reattached: Option<Reattached>,
 ) -> anyhow::Result<()> {
-    // Register workspacer's remote MCP servers before `opencode serve` boots
-    // (it only reads opencode.json at startup): the supervisor facade when this
-    // session has one, and the AskUserQuestion endpoint for every session —
-    // structured questions are baseline parity, not a supervisor feature. Note
-    // the seam persists a per-session URL into the project's opencode.json;
-    // the next session in this cwd overwrites it, but a stale entry outlives
-    // the session (harmless: the daemon 404s an unknown session id).
-    let mut mcp_servers: Vec<(&str, Value)> = Vec::new();
-    if let Some(mcp_url) = &facade.mcp_url {
-        mcp_servers.push((
-            "workspacer",
-            serde_json::json!({ "type": "remote", "url": mcp_url, "enabled": true }),
-        ));
-    }
-    if let Some(entry) = ask_mcp_entry(session_id) {
-        mcp_servers.push(("workspacer_ask", entry));
-    }
-    if !mcp_servers.is_empty() {
-        write_opencode_mcp(cwd, &mcp_servers);
-    }
-
-    // Pick a free loopback port for this server instance (each managed session
-    // gets its own `opencode serve`).
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .context("reserving a port for opencode serve")?;
-        listener.local_addr()?.port()
+    let mut record = ServeRecord {
+        cwd: cwd.to_string(),
+        model: model.clone(),
+        bin: bin.to_string(),
+        yolo,
+        facade: facade.clone(),
+        port: 0,
+        oc_id: None,
     };
-
-    let (mut child, _tie) = crate::tied_child::spawn(
-        Command::new(bin)
-            .arg("serve")
-            .arg("--hostname")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .current_dir(cwd)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .scrub_host_authority()
-            .no_console_window(),
-    )
-    .with_context(|| format!("spawning `{bin} serve`"))?;
-
+    let (mut child, port, oc_id, attach, instructions_sent) = match reattached {
+        Some(r) => (
+            r.server,
+            r.port,
+            Some(r.oc_id),
+            Some(r.attach),
+            r.instructions_sent,
+        ),
+        None => {
+            let (child, port) = start_serve(session_id, &mut record).await?;
+            (child, port, None, None, false)
+        }
+    };
     let base = format!("http://127.0.0.1:{port}");
     let client = reqwest::Client::new();
 
     wait_healthy(&client, &base).await?;
 
     // Create the OpenCode session (its own id, distinct from our canonical one).
-    let oc_id: String = {
-        let resp = client
-            .post(format!("{base}/session"))
-            .json(&serde_json::json!({}))
-            .send()
-            .await?
-            .error_for_status()?;
-        let v: Value = resp.json().await?;
-        v.get("id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .context("opencode POST /session response missing `id`")?
+    let oc_id: String = match oc_id {
+        Some(oc_id) => oc_id,
+        None => {
+            let resp = client
+                .post(format!("{base}/session"))
+                .json(&serde_json::json!({}))
+                .send()
+                .await?
+                .error_for_status()?;
+            let v: Value = resp.json().await?;
+            let oc_id = v
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .context("opencode POST /session response missing `id`")?;
+            // What a later engine needs to talk to this server again.
+            record.oc_id = Some(oc_id.clone());
+            child.update_record(session_id, &record);
+            oc_id
+        }
     };
 
     // Route user prompts + approval decisions from the HTTP API to us.
@@ -847,15 +844,30 @@ async fn run_session(
         "--session".to_string(),
         oc_id.clone(),
     ];
-    let attach_pty = AttachGuard(
+    let attach_record = child.is_shim().then(|| crate::agent_shim::EngineRecord {
+        session_id: session_id.to_string(),
+        provider: SHIM_PROVIDER.into(),
+        transport: SHIM_ATTACH.into(),
+        config: Value::Null,
+    });
+    let attach_pty = AttachGuard(match attach {
+        // Reattached: the surviving TUI (if any) goes back into the pane.
+        Some(attach) => attach.and_then(|(handle, replay)| {
+            super::wire_attach_pty(store, session_id, handle.clone(), None, replay)
+                .map_err(|err| tracing::warn!(?err, session = %session_id, "opencode attach TUI not rewired"))
+                .ok()
+                .map(|()| handle)
+        }),
         // No env: opencode is not a profile harness (PROFILE_CAPS lists
         // claude/codex/copilot only), so there is no config root to point.
-        match super::spawn_attach_pty(
+        None => match super::spawn_attach_pty_with(
             store,
             session_id,
             &attach_argv,
             cwd,
             &std::collections::HashMap::new(),
+            None,
+            attach_record.as_ref(),
         ) {
             Ok(h) => Some(h),
             Err(err) => {
@@ -863,7 +875,7 @@ async fn run_session(
                 None
             }
         },
-    );
+    });
 
     // Subscribe to the event stream.
     let resp = client
@@ -885,7 +897,8 @@ async fn run_session(
     let mut pending_perms: std::collections::VecDeque<ParkedPermission> =
         std::collections::VecDeque::new();
     // Role instructions to prepend to the first turn only (supervisors).
-    let mut pending_instructions: Option<String> = facade.instructions.clone();
+    let mut pending_instructions: Option<String> =
+        facade.instructions.clone().filter(|_| !instructions_sent);
 
     loop {
         tokio::select! {
@@ -1013,17 +1026,319 @@ async fn run_session(
                 }
                 None => break,
             },
-            status = child.wait() => {
-                tracing::info!(?status, session = %session_id, "opencode serve exited");
+            () = child.exited() => {
+                tracing::info!(session = %session_id, "opencode serve exited");
                 break;
             }
         }
     }
 
-    let _ = child.start_kill();
-    // attach_pty's Drop kills the TUI — on this path and on every `?` above it.
-    drop(attach_pty);
+    child.stop();
+    // On every `?` above, attach_pty's Drop kills the TUI instead.
+    attach_pty.kill();
     Ok(())
+}
+
+/// `EngineRecord::provider` of a shimmed OpenCode process, and the
+/// transports of its server and the attach TUI.
+const SHIM_PROVIDER: &str = "opencode";
+const SHIM_SERVE: &str = "serve";
+const SHIM_ATTACH: &str = "attach";
+
+/// What a later engine needs to talk to a shimmed `opencode serve` again.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ServeRecord {
+    cwd: String,
+    model: Option<String>,
+    bin: String,
+    yolo: bool,
+    facade: Facade,
+    port: u16,
+    /// OpenCode's own session id, once created.
+    oc_id: Option<String>,
+}
+
+impl ServeRecord {
+    fn engine(&self, session_id: &str, transport: &str) -> crate::agent_shim::EngineRecord {
+        crate::agent_shim::EngineRecord {
+            session_id: session_id.to_string(),
+            provider: SHIM_PROVIDER.into(),
+            transport: transport.into(),
+            config: serde_json::to_value(self).unwrap_or_default(),
+        }
+    }
+}
+
+/// `opencode serve`: started here, or kept by an agent shim.
+enum Serve {
+    Local(tokio::process::Child, crate::tied_child::Tie),
+    #[cfg(unix)]
+    Shim {
+        process: crate::agent_shim::unix::ShimProcess,
+        // Held open; the server's output is drained.
+        _stdin: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
+    },
+}
+
+impl Serve {
+    #[cfg(unix)]
+    fn shim(mut process: crate::agent_shim::unix::ShimProcess) -> Option<Self> {
+        let io = process.take_io()?;
+        let mut stdout = io.stdout;
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
+        });
+        if let Some(mut stderr) = io.stderr {
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            });
+        }
+        Some(Serve::Shim {
+            process,
+            _stdin: io.stdin,
+        })
+    }
+
+    fn is_shim(&self) -> bool {
+        !matches!(self, Serve::Local(..))
+    }
+
+    fn update_record(&self, session_id: &str, record: &ServeRecord) {
+        #[cfg(unix)]
+        if let Serve::Shim { process, .. } = self {
+            process.update_record(&record.engine(session_id, SHIM_SERVE));
+        }
+        #[cfg(not(unix))]
+        let _ = (session_id, record);
+    }
+
+    async fn exited(&mut self) {
+        match self {
+            Serve::Local(child, _) => {
+                let _ = child.wait().await;
+            }
+            #[cfg(unix)]
+            Serve::Shim { process, .. } => process.exited().await,
+        }
+    }
+
+    fn stop(&mut self) {
+        match self {
+            Serve::Local(child, _) => {
+                let _ = child.start_kill();
+            }
+            #[cfg(unix)]
+            Serve::Shim { process, .. } => process.release(),
+        }
+    }
+}
+
+/// An `opencode serve` an earlier engine left under a shim, reconnected.
+struct Reattached {
+    server: Serve,
+    port: u16,
+    oc_id: String,
+    /// The attach TUI and the end of its earlier output, if it survived.
+    attach: Option<(Arc<pty::PtyHandle>, Vec<u8>)>,
+    instructions_sent: bool,
+}
+
+/// Write the MCP registrations and start `opencode serve` on a free port:
+/// under an agent shim when shims are on (its record carries the port).
+async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Result<(Serve, u16)> {
+    let (cwd, bin, facade) = (
+        record.cwd.clone(),
+        record.bin.clone(),
+        record.facade.clone(),
+    );
+    let (cwd, bin, facade) = (cwd.as_str(), bin.as_str(), &facade);
+    // Register workspacer's remote MCP servers before `opencode serve` boots
+    // (it only reads opencode.json at startup): the supervisor facade when this
+    // session has one, and the AskUserQuestion endpoint for every session —
+    // structured questions are baseline parity, not a supervisor feature. Note
+    // the seam persists a per-session URL into the project's opencode.json;
+    // the next session in this cwd overwrites it, but a stale entry outlives
+    // the session (harmless: the daemon 404s an unknown session id).
+    let mut mcp_servers: Vec<(&str, Value)> = Vec::new();
+    if let Some(mcp_url) = &facade.mcp_url {
+        mcp_servers.push((
+            "workspacer",
+            serde_json::json!({ "type": "remote", "url": mcp_url, "enabled": true }),
+        ));
+    }
+    if let Some(entry) = ask_mcp_entry(session_id) {
+        mcp_servers.push(("workspacer_ask", entry));
+    }
+    if !mcp_servers.is_empty() {
+        write_opencode_mcp(cwd, &mcp_servers);
+    }
+
+    // Pick a free loopback port for this server instance (each managed session
+    // gets its own `opencode serve`).
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .context("reserving a port for opencode serve")?;
+        listener.local_addr()?.port()
+    };
+
+    let mut command = Command::new(bin);
+    command
+        .arg("serve")
+        .arg("--hostname")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(port.to_string())
+        .current_dir(cwd)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .scrub_host_authority()
+        .no_console_window();
+    record.port = port;
+    #[cfg(unix)]
+    if let Some(process) =
+        crate::agent_shim::spawn_shimmed(&command, &record.engine(session_id, SHIM_SERVE)).await
+    {
+        if let Some(server) = Serve::shim(process) {
+            return Ok((server, port));
+        }
+    }
+    let (child, tie) = crate::tied_child::spawn(&mut command)
+        .with_context(|| format!("spawning `{bin} serve`"))?;
+    Ok((Serve::Local(child, tie), port))
+}
+
+/// Reattach a shimmed `opencode serve` (and the attach TUI beside it, if it
+/// survived). The receiver resolves once the session is live again.
+#[cfg(unix)]
+pub fn reattach_session(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: crate::agent_shim::Found,
+    attach: Option<crate::agent_shim::Found>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (replayed, done) = tokio::sync::oneshot::channel();
+    let record: ServeRecord = match serde_json::from_value(found.record.config.clone()) {
+        Ok(record) => record,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "agent shim record unreadable; leaving it");
+            return done;
+        }
+    };
+    let session_id = found.record.session_id.clone();
+    tokio::spawn(async move {
+        let generation = store.claim_generation(&session_id);
+        store.register_managed(
+            &session_id,
+            &record.cwd,
+            crate::session::state::Provider::OpenCode,
+        );
+        let result = async {
+            let oc_id = record
+                .oc_id
+                .clone()
+                .context("the server never had a session")?;
+            let (agent, _) = crate::agent_shim::attach(&found).await?;
+            let server = agent
+                .into_shim()
+                .and_then(Serve::shim)
+                .context("not a usable shim")?;
+            let base = format!("http://127.0.0.1:{}", record.port);
+            let history = history(&reqwest::Client::new(), &base, &oc_id).await;
+            let instructions_sent = history
+                .iter()
+                .any(|item| matches!(item, ConversationItem::UserMessage { .. }));
+            if !history.is_empty() && !conv.has_conversation(&session_id) {
+                conv.push(&session_id, history);
+            }
+            let attach = match &attach {
+                Some(found) => match super::reattach_pty(found).await {
+                    Ok(attach) => Some(attach),
+                    Err(error) => {
+                        tracing::warn!(session = %session_id, %error, "opencode attach TUI not reattached");
+                        None
+                    }
+                },
+                None => None,
+            };
+            Ok::<_, anyhow::Error>(Reattached {
+                server,
+                port: record.port,
+                oc_id,
+                attach,
+                instructions_sent,
+            })
+        }
+        .await;
+        let result = match result {
+            Ok(reattached) => {
+                let _ = replayed.send(());
+                run_session(
+                    &store,
+                    &conv,
+                    &session_id,
+                    &record.cwd,
+                    record.model.clone(),
+                    &record.bin,
+                    record.yolo,
+                    &record.facade,
+                    Some(reattached),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(err) = result {
+            tracing::warn!(?err, session = %session_id, "opencode reattach ended with error");
+        }
+        if store.deregister_managed(&session_id, generation) {
+            conv.forget(&session_id);
+        }
+    });
+    done
+}
+
+/// A session's conversation so far, as the server keeps it: each message's
+/// text parts. Best-effort; empty if the server will not say.
+async fn history(client: &reqwest::Client, base: &str, oc_id: &str) -> Vec<ConversationItem> {
+    let Ok(response) = client
+        .get(format!("{base}/session/{oc_id}/message"))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(messages) = response.json::<Vec<Value>>().await else {
+        return Vec::new();
+    };
+    messages.iter().filter_map(history_item).collect()
+}
+
+fn history_item(message: &Value) -> Option<ConversationItem> {
+    let role = message.pointer("/info/role").and_then(Value::as_str)?;
+    let text: Vec<&str> = message
+        .get("parts")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect();
+    if text.is_empty() {
+        return None;
+    }
+    let text = text.join("\n");
+    match role {
+        "user" => Some(ConversationItem::UserMessage {
+            text,
+            uuid: None,
+            timestamp: None,
+        }),
+        "assistant" => Some(ConversationItem::AssistantText {
+            text,
+            timestamp: None,
+        }),
+        _ => None,
+    }
 }
 
 /// Kills an attached TUI when it goes out of scope.
@@ -1035,9 +1350,24 @@ async fn run_session(
 /// cannot be walked past by a `?` that someone adds later.
 struct AttachGuard(Option<Arc<pty::PtyHandle>>);
 
+impl AttachGuard {
+    /// The session ended: the TUI goes, shimmed or not.
+    fn kill(mut self) {
+        if let Some(handle) = self.0.take() {
+            let _ = pty::signal_child(&handle, Signal::Sigkill);
+        }
+    }
+}
+
 impl Drop for AttachGuard {
     fn drop(&mut self) {
-        if let Some(handle) = &self.0 {
+        // Dropped with the runtime while detaching: a shimmed TUI stays for
+        // the next engine.
+        if let Some(handle) = self
+            .0
+            .as_ref()
+            .filter(|handle| !(handle.is_shim() && crate::agent_shim::detaching()))
+        {
             let _ = pty::signal_child(handle, Signal::Sigkill);
         }
     }
