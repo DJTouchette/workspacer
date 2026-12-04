@@ -1151,6 +1151,9 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         }
                         // Read on connect for the aliases' versions.
                         "launch.models" => json!({"aliases":[]}),
+                        // The Tickets page's trackers, read on connect:
+                        // none configured.
+                        "tickets.providers" => json!([]),
                         other => panic!("unexpected live harness method {other}"),
                     };
                     if ws
