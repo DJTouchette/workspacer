@@ -671,3 +671,190 @@ fn a_terminal_agent_is_reattached_with_its_screen_and_state() {
     });
     agent_shim::reset();
 }
+
+/// A Codex app-server: hands out a thread, rejoins it on `thread/resume`,
+/// and answers each turn with a numbered reply. Logs every request.
+fn write_codex_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-codex");
+    std::fs::write(
+        &path,
+        r#"#!/usr/bin/env python3
+import base64, hashlib, http.server, json, os, struct, sys
+port = int(sys.argv[sys.argv.index('--listen') + 1].rsplit(':', 1)[1])
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'codex-requests')
+turns = [0]
+class Server(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path == '/readyz':
+            self.send_response(200); self.send_header('Content-Length', '0'); self.end_headers(); return
+        key = self.headers['Sec-WebSocket-Key']
+        digest = hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket'); self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', base64.b64encode(digest).decode())
+        self.end_headers()
+        def send(value):
+            body = json.dumps(value).encode()
+            length = bytes([len(body)]) if len(body) < 126 else b'\x7e' + struct.pack('!H', len(body))
+            self.connection.sendall(b'\x81' + length + body)
+        def recv():
+            head = self.rfile.read(2)
+            if len(head) < 2: return None
+            size = head[1] & 0x7f
+            if size == 126: size = struct.unpack('!H', self.rfile.read(2))[0]
+            elif size == 127: size = struct.unpack('!Q', self.rfile.read(8))[0]
+            mask = self.rfile.read(4) if head[1] & 0x80 else b'\0\0\0\0'
+            data = bytearray(self.rfile.read(size))
+            for i in range(size): data[i] ^= mask[i % 4]
+            if head[0] & 0x0f == 8: return None
+            return data.decode() if head[0] & 0x0f == 1 else ''
+        log = open(log_path, 'a')
+        while True:
+            text = recv()
+            if text is None: return
+            for line in text.split('\n'):
+                if not line.strip(): continue
+                msg = json.loads(line)
+                log.write(line + '\n'); log.flush()
+                method = msg.get('method')
+                if 'id' not in msg or method is None: continue
+                if method == 'thread/start':
+                    send({'id': msg['id'], 'result': {'thread': {'id': 'th-1'}}})
+                elif method == 'thread/resume':
+                    send({'id': msg['id'], 'result': {'thread': {'id': msg['params']['threadId']}}})
+                elif method == 'turn/start':
+                    turns[0] += 1
+                    turn = {'id': 'turn-%d' % turns[0], 'items': [], 'status': 'inProgress'}
+                    send({'id': msg['id'], 'result': {'turn': turn}})
+                    send({'method': 'turn/started', 'params': {'threadId': 'th-1', 'turn': turn}})
+                    send({'method': 'item/agentMessage/delta', 'params': {'threadId': 'th-1', 'turnId': turn['id'], 'itemId': 'm%d' % turns[0], 'delta': 'pong %d' % turns[0]}})
+                    send({'method': 'turn/completed', 'params': {'threadId': 'th-1', 'turn': dict(turn, status='completed')}})
+                else:
+                    send({'id': msg['id'], 'result': {}})
+http.server.ThreadingHTTPServer(('127.0.0.1', port), Server).serve_forever()
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn a_codex_app_server_is_reattached_and_its_thread_rejoined() {
+    use claudemon::providers::{codex, codex_rollout, Facade, SpawnExtras};
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    if std::process::Command::new("python3")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipped: no python3 for the Codex stand-in");
+        return;
+    }
+    // The thread sidecar lives under the home directory.
+    std::env::set_var("HOME", &fx.dir);
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_codex_stub(&fx.dir);
+    let sid = "reattach-codex";
+    let pane = |conv: &ConversationStore| format!("{:?}", conv.snapshot(sid));
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "codex");
+        store.set_transport(sid, Transport::Stream);
+        let generation = store.claim_generation(sid);
+        codex::spawn_session(
+            store.clone(),
+            conv.clone(),
+            sid.into(),
+            generation,
+            fx.dir.to_string_lossy().into(),
+            None,
+            None,
+            None,
+            stub.to_string_lossy().into(),
+            false,
+            true,
+            None,
+            None,
+            Facade::default(),
+            SpawnExtras::default(),
+        );
+        assert!(
+            settles(|| codex_rollout::thread_for(sid).as_deref() == Some("th-1")).await,
+            "the session started its thread"
+        );
+        assert!(
+            agent_shim::is_shimmed(sid),
+            "the app-server should run under a shim"
+        );
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "ping".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| pane(&conv).contains("pong 1")).await,
+            "got {}",
+            pane(&conv)
+        );
+    });
+    drop(runtime);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1, "the app-server outlived the engine");
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed = claudemon::providers::reattach_session(
+            store.clone(),
+            conv.clone(),
+            found[0].clone(),
+            None,
+        )
+        .expect("a Codex app-server can be reattached");
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .expect("reattach finished in time")
+            .expect("reattach succeeded");
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "again".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| pane(&conv).contains("pong 2")).await,
+            "got {}",
+            pane(&conv)
+        );
+        let requests = std::fs::read_to_string(fx.dir.join("codex-requests")).unwrap();
+        assert!(
+            requests.contains(r#""method":"thread/resume""#)
+                && requests.contains(r#""threadId":"th-1""#),
+            "the new engine rejoined the same thread"
+        );
+        assert_eq!(
+            requests.matches(r#""method":"thread/start""#).count(),
+            1,
+            "and did not start another"
+        );
+
+        store.terminate_managed(sid);
+        assert!(
+            settles(|| agent_shim::discover(&settings).is_empty()).await,
+            "an ordinary stop still stops the app-server"
+        );
+    });
+    agent_shim::reset();
+}

@@ -415,6 +415,7 @@ async fn fake_appserver_startup_reasons_and_cleanup() {
             &Facade::default(),
             None,
             &fake.extras,
+            None,
             &mut evidence,
         )
         .await;
@@ -482,6 +483,7 @@ async fn codex_turn_steers_answers_questions_and_delivers_now() {
             &Facade::default(),
             &extras,
             &mut evidence,
+            None,
         )
         .await;
     });
@@ -595,6 +597,7 @@ async fn interrupt_stops_the_running_codex_turn() {
                 &Facade::default(),
                 &extras,
                 &mut evidence,
+                None,
             )
             .await;
         });
@@ -689,6 +692,7 @@ async fn fake_driver_case(mode: &str, expected: DriverExit) {
             &Facade::default(),
             &fake.extras,
             &mut evidence,
+            None,
         )
         .await;
         finish_driver(&task_store, &task_conv, &mut evidence);
@@ -861,6 +865,7 @@ async fn superseded_startup_cleans_its_child_before_registering_channels() {
         &Facade::default(),
         &fake.extras,
         &mut evidence,
+        None,
     )
     .await
     .unwrap();
@@ -957,6 +962,7 @@ async fn generation_registration_race_preserves_successor() {
             &Facade::default(),
             &fake.extras,
             &mut evidence,
+            None,
         )
         .await
         .unwrap();
@@ -1047,6 +1053,7 @@ async fn generation_owned_fallback_still_registers_and_ends_once() {
         Vec::new(),
         true,
         &mut evidence,
+        None,
     )
     .await
     .unwrap();

@@ -620,7 +620,7 @@ pub fn reattach_native_pty(
             &payload.cwd,
             &payload.env,
             handle.clone(),
-            replay_tail(&output),
+            pty::replay_tail(&output),
         )
         .is_err()
         {
@@ -652,27 +652,6 @@ pub fn reattach_native_pty(
         let _ = replayed.send(());
     });
     done
-}
-
-/// How much of a reattached terminal agent's earlier output is replayed: the
-/// screen buffer keeps less than this, and the agent redraws anyway.
-const REPLAY_TAIL: usize = 512 * 1024;
-
-/// The end of a terminal's output, prefixed with the bracketed-paste switch
-/// it last set (that state gates message delivery and is set once, early).
-fn replay_tail(output: &[u8]) -> Vec<u8> {
-    const ON: &[u8] = b"\x1b[?2004h";
-    const OFF: &[u8] = b"\x1b[?2004l";
-    let last = |needle: &[u8]| output.windows(needle.len()).rposition(|w| w == needle);
-    let paste = match (last(ON), last(OFF)) {
-        (Some(on), Some(off)) if on > off => Some(ON),
-        (Some(_), None) => Some(ON),
-        _ => None,
-    };
-    let start = output.len().saturating_sub(REPLAY_TAIL);
-    let mut replay = paste.map(<[u8]>::to_vec).unwrap_or_default();
-    replay.extend_from_slice(&output[start..]);
-    replay
 }
 
 /// `POST /sessions/spawn-managed` — spawn a *managed* (adapter-driven) session.

@@ -31,6 +31,8 @@ pub(super) fn spawn_codex_tui(
     context_window: Option<u64>,
     yolo: bool,
     extras: &SpawnExtras,
+    // Under an agent shim, beside the app-server's own.
+    shimmed: bool,
 ) -> Option<Arc<pty::PtyHandle>> {
     let mut argv = vec![bin.to_string(), "--remote".to_string(), ws_url.to_string()];
     // Model / reasoning effort are config overrides on the thread's creator;
@@ -41,13 +43,20 @@ pub(super) fn spawn_codex_tui(
         argv.push("--dangerously-bypass-approvals-and-sandbox".to_string());
     }
     argv.extend(extras.extra_args.iter().cloned());
-    match crate::providers::spawn_attach_pty_owned(
+    let record = shimmed.then(|| crate::agent_shim::EngineRecord {
+        session_id: session_id.to_string(),
+        provider: SHIM_PROVIDER.into(),
+        transport: SHIM_TUI.into(),
+        config: Value::Null,
+    });
+    match crate::providers::spawn_attach_pty_with(
         store,
         session_id,
         &argv,
         cwd,
         &extras.env,
         Some(generation),
+        record.as_ref(),
     ) {
         Ok(h) => Some(h),
         Err(err) => {

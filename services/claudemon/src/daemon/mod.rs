@@ -394,22 +394,47 @@ async fn reattach_shims(
     if found.is_empty() && dormant.is_empty() {
         return;
     }
-    // `discover` sorts oldest first, so the newest per session wins.
-    let mut newest: std::collections::HashMap<String, crate::agent_shim::Found> =
+    // `discover` sorts oldest first, so the newest per session wins (per
+    // role: a Codex session has its app-server and the TUI attached to it).
+    let mut newest: std::collections::HashMap<(String, String, String), crate::agent_shim::Found> =
         std::collections::HashMap::new();
     let mut superseded = Vec::new();
     for shim in found {
-        if let Some(older) = newest.insert(shim.record.session_id.clone(), shim) {
+        let key = (
+            shim.record.session_id.clone(),
+            shim.record.provider.clone(),
+            shim.record.transport.clone(),
+        );
+        if let Some(older) = newest.insert(key, shim) {
             superseded.push(older);
         }
     }
+    // A provider's companion processes go with its main one.
+    let mut companions: std::collections::HashMap<String, crate::agent_shim::Found> =
+        std::collections::HashMap::new();
+    newest.retain(|(session_id, provider, transport), shim| {
+        if crate::providers::is_companion_shim(provider, transport) {
+            companions.insert(session_id.clone(), shim.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let mut newest: std::collections::HashMap<String, crate::agent_shim::Found> = newest
+        .into_iter()
+        .map(|((session_id, _, _), shim)| (session_id, shim))
+        .collect();
     #[cfg(unix)]
-    for older in superseded {
+    let stop_later = |older: crate::agent_shim::Found| {
         tokio::spawn(async move {
             if let Ok((mut agent, _)) = crate::agent_shim::attach(&older).await {
                 let _ = agent.shutdown(std::time::Duration::from_secs(3)).await;
             }
         });
+    };
+    #[cfg(unix)]
+    for older in superseded {
+        stop_later(older);
     }
     #[cfg(not(unix))]
     drop(superseded);
@@ -440,6 +465,9 @@ async fn reattach_shims(
     }
     for (session_id, shim) in newest {
         let (provider, transport) = (shim.record.provider.clone(), shim.record.transport.clone());
+        // Instructions sent at launch, so a replayed transcript drops them.
+        conv.set_launch_preambles(&session_id, db.launch_preambles(&session_id));
+        let companion = companions.remove(&session_id);
         let reattached = if provider == crate::daemon::spawn::NATIVE_PTY_PROVIDER {
             // A terminal agent's state comes from its hooks, and the last of
             // those may have fired long ago (an agent idle at its prompt).
@@ -456,7 +484,7 @@ async fn reattach_shims(
                 hooks,
             ))
         } else {
-            crate::providers::reattach_session(store.clone(), conv.clone(), shim)
+            crate::providers::reattach_session(store.clone(), conv.clone(), shim, companion)
         };
         match reattached {
             Some(replayed) => {
@@ -471,6 +499,13 @@ async fn reattach_shims(
             ),
         }
     }
+    // A companion whose main process is gone has nothing left to serve.
+    #[cfg(unix)]
+    for (_, orphan) in companions {
+        stop_later(orphan);
+    }
+    #[cfg(not(unix))]
+    drop(companions);
     let count = replays.len();
     let started = std::time::Instant::now();
     if tokio::time::timeout(REATTACH_LIMIT, futures::future::join_all(replays))

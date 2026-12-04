@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::connect_async;
 
 use super::*;
+use crate::child_env::SanitizeChildEnvironment;
 use crate::protocol::Signal;
 use crate::providers::Facade;
 use crate::providers::SpawnExtras;
@@ -59,6 +60,7 @@ pub fn spawn_session(
             &facade,
             &extras,
             &mut evidence,
+            None,
         )
         .await;
         if result.is_err() {
@@ -146,6 +148,7 @@ pub(super) type CodexWs =
 /// port and connect the ws client. Returns the child, the ws stream, and the ws
 /// URL (the TUI attaches to it via `--remote`). An error means the ws path is
 /// unavailable for this Codex build — the caller falls back to the rollout hybrid.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn start_appserver(
     session_id: &str,
     cwd: &str,
@@ -156,8 +159,10 @@ pub(super) async fn start_appserver(
     // on the server instead. `None` in hybrid mode — the TUI owns the config.
     overrides: Option<(Option<String>, Option<String>, Option<u64>)>,
     extras: &SpawnExtras,
+    // Run the server under an agent shim (when shims are on), recorded so.
+    shim: Option<&ServerRecord>,
     evidence: &mut DriverEvidence,
-) -> anyhow::Result<(OwnedAppServer, CodexWs, String)> {
+) -> anyhow::Result<(AppServer, CodexWs, String)> {
     let startup_started = std::time::Instant::now();
     // Each managed session gets its own app-server, so threads/approvals are
     // isolated per pane.
@@ -193,9 +198,13 @@ pub(super) async fn start_appserver(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child =
-        OwnedAppServer::spawn(&mut cmd, evidence).context("spawning codex app-server")?;
-    evidence.pid = Some(child.pid);
+    let mut child = match shim_server(session_id, shim, &ws_url, &mut cmd).await {
+        Some(server) => server,
+        None => OwnedAppServer::spawn(&mut cmd, evidence)
+            .context("spawning codex app-server")?
+            .into(),
+    };
+    evidence.pid = Some(child.pid());
     evidence.cleanup = CleanupOutcome::Pending;
     evidence.record("appserver_started");
     tracing::info!(session = %session_id, provider = "codex", stage = "appserver_spawned",
@@ -229,9 +238,84 @@ pub(super) async fn start_appserver(
             tracing::info!(session = %session_id, provider = "codex", stage = "appserver_startup",
                 elapsed_ms = startup_started.elapsed().as_millis() as u64, outcome = "error", "spawn-timing");
             evidence.cleanup = child.cleanup().await;
-            evidence.exit_status = child.exit_status;
+            evidence.exit_status = child.exit_status();
             Err(err)
         }
+    }
+}
+
+/// The `EngineRecord::provider` of a shimmed Codex process.
+pub(super) const SHIM_PROVIDER: &str = "codex";
+/// `EngineRecord::transport` of the app-server, the hybrid TUI attached to
+/// it, and the rollout fallback's TUI.
+pub(super) const SHIM_APPSERVER: &str = "appserver";
+pub(super) const SHIM_TUI: &str = "tui";
+pub(super) const SHIM_FALLBACK: &str = "fallback";
+
+/// What a later engine needs to drive a shimmed Codex session again.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct ServerRecord {
+    pub(super) cwd: String,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) context_window: Option<u64>,
+    pub(super) bin: String,
+    pub(super) yolo: bool,
+    pub(super) headless: bool,
+    pub(super) facade: Facade,
+    pub(super) extras: SpawnExtras,
+    /// Where the app-server listens; empty for the fallback TUI.
+    #[serde(default)]
+    pub(super) ws_url: String,
+}
+
+impl ServerRecord {
+    pub(super) fn engine(
+        &self,
+        session_id: &str,
+        transport: &str,
+    ) -> crate::agent_shim::EngineRecord {
+        crate::agent_shim::EngineRecord {
+            session_id: session_id.to_string(),
+            provider: SHIM_PROVIDER.into(),
+            transport: transport.into(),
+            config: if transport == SHIM_TUI {
+                // The app-server's record carries the session.
+                Value::Null
+            } else {
+                serde_json::to_value(self).unwrap_or_default()
+            },
+        }
+    }
+}
+
+/// The app-server under an agent shim, when shims are on and it starts.
+async fn shim_server(
+    session_id: &str,
+    record: Option<&ServerRecord>,
+    ws_url: &str,
+    cmd: &mut Command,
+) -> Option<AppServer> {
+    #[cfg(unix)]
+    {
+        let mut record = record?.clone();
+        record.ws_url = ws_url.to_string();
+        cmd.scrub_host_authority();
+        let process =
+            crate::agent_shim::spawn_shimmed(cmd, &record.engine(session_id, SHIM_APPSERVER))
+                .await?;
+        match ShimServer::new(process) {
+            Ok(server) => Some(AppServer::Shim(server)),
+            Err(error) => {
+                tracing::warn!(session = %session_id, %error, "codex app-server shim unusable");
+                None
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (session_id, record, ws_url, cmd);
+        None
     }
 }
 
@@ -280,7 +364,24 @@ pub(super) async fn run_rollout_fallback(
     // terminal, and one has just appeared, which is the part they need told.
     from_headless: bool,
     evidence: &mut DriverEvidence,
+    // The fallback TUI an earlier engine left under a shim, and the end of
+    // its earlier output.
+    reattached: Option<(std::sync::Arc<pty::PtyHandle>, Vec<u8>)>,
 ) -> anyhow::Result<()> {
+    let record = ServerRecord {
+        cwd: cwd.to_string(),
+        model: model.clone(),
+        effort: effort.clone(),
+        context_window,
+        bin: bin.to_string(),
+        yolo,
+        headless: from_headless,
+        facade: facade.clone(),
+        extras: extras.clone(),
+        ws_url: String::new(),
+    }
+    .engine(session_id, SHIM_FALLBACK);
+    let is_reattach = reattached.is_some();
     // Plain codex TUI (no `--remote`): it owns its own session and writes a rollout.
     let argv = fallback_tui_argv(
         bin,
@@ -299,15 +400,29 @@ pub(super) async fn run_rollout_fallback(
     let registration = store.with_generation(session_id, evidence.generation, || {
         store.set_transport(session_id, crate::session::state::Transport::Pty);
         evidence.reason = DriverExit::FallbackSpawnFailed;
-        let tui = crate::providers::spawn_attach_pty_owned(
-            store,
-            session_id,
-            &argv,
-            cwd,
-            &extras.env,
-            Some(evidence.generation),
-        )
-        .context("spawning fallback codex TUI")?;
+        let tui = match reattached {
+            Some((tui, replay)) => {
+                crate::providers::wire_attach_pty(
+                    store,
+                    session_id,
+                    tui.clone(),
+                    Some(evidence.generation),
+                    replay,
+                )
+                .context("rewiring the fallback codex TUI")?;
+                tui
+            }
+            None => crate::providers::spawn_attach_pty_with(
+                store,
+                session_id,
+                &argv,
+                cwd,
+                &extras.env,
+                Some(evidence.generation),
+                Some(&record),
+            )
+            .context("spawning fallback codex TUI")?,
+        };
         // Make the degradation visible. It is not a failure — the pane works — but
         // it is a different, thinner session than the one that was asked for, and
         // whoever dispatched it has to be able to see that.
@@ -319,17 +434,19 @@ pub(super) async fn run_rollout_fallback(
             "codex degraded to the rollout fallback (Term + transcript-tailed GUI): \
              structural approvals and token-level streaming are unavailable"
         );
-        conv.push(
-            session_id,
-            vec![ConversationItem::AssistantText {
-                text: if from_headless {
-                    DEGRADED_FROM_HEADLESS_NOTICE.to_string()
-                } else {
-                    DEGRADED_NOTICE.to_string()
-                },
-                timestamp: None,
-            }],
-        );
+        if !is_reattach {
+            conv.push(
+                session_id,
+                vec![ConversationItem::AssistantText {
+                    text: if from_headless {
+                        DEGRADED_FROM_HEADLESS_NOTICE.to_string()
+                    } else {
+                        DEGRADED_NOTICE.to_string()
+                    },
+                    timestamp: None,
+                }],
+            );
+        }
         // Drive the GUI conversation from the rollout transcript.
         crate::providers::codex_rollout::spawn_tailer_owned(
             store.clone(),

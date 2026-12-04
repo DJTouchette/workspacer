@@ -61,8 +61,20 @@ pub(super) async fn write_prompt(tui: &Arc<pty::PtyHandle>, text: &str) {
     let _ = pty::write_bytes(tui, &bytes).await;
 }
 
+/// A Codex app-server an earlier engine left under a shim, reconnected.
+pub(super) struct Reattached {
+    pub(super) server: AppServer,
+    pub(super) ws: CodexWs,
+    pub(super) ws_url: String,
+    /// The hybrid's TUI and the end of its earlier output; `None` when it is
+    /// gone (or the session is headless).
+    pub(super) tui: Option<(Arc<pty::PtyHandle>, Vec<u8>)>,
+    /// Whether the role instructions already rode a prompt.
+    pub(super) instructions_sent: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(in crate::providers) async fn run_session(
+pub(super) async fn run_session(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
@@ -82,7 +94,22 @@ pub(in crate::providers) async fn run_session(
     facade: &Facade,
     extras: &SpawnExtras,
     evidence: &mut DriverEvidence,
+    // An app-server (and the hybrid's TUI) an earlier engine left running
+    // under shims, already reconnected.
+    reattached: Option<Reattached>,
 ) -> anyhow::Result<()> {
+    let record = ServerRecord {
+        cwd: cwd.to_string(),
+        model: model.clone(),
+        effort: effort.clone(),
+        context_window,
+        bin: bin.to_string(),
+        yolo,
+        headless,
+        facade: facade.clone(),
+        extras: extras.clone(),
+        ws_url: String::new(),
+    };
     // Start the app-server + ws client. If that fails, the ws path is unavailable
     // for this Codex build (e.g. a version that dropped/renamed `app-server
     // --listen`, or won't bind/handshake) — degrade to the rollout hybrid rather
@@ -109,11 +136,31 @@ pub(in crate::providers) async fn run_session(
     // For headless the app-server is the thread's creator, so the model/effort
     // overrides that hybrid mode sets on the TUI go on the server instead.
     let overrides = headless.then(|| (model.clone(), effort.clone(), context_window));
-    let (mut child, ws_stream, ws_url) = match start_appserver(
-        session_id, cwd, bin, facade, overrides, extras, evidence,
-    )
-    .await
-    {
+    let mut reattached_tui = None;
+    let mut instructions_sent = false;
+    let started = match reattached {
+        Some(reattached) => {
+            evidence.pid = Some(reattached.server.pid());
+            evidence.cleanup = CleanupOutcome::Pending;
+            reattached_tui = Some(reattached.tui);
+            instructions_sent = reattached.instructions_sent;
+            Ok((reattached.server, reattached.ws, reattached.ws_url))
+        }
+        None => {
+            start_appserver(
+                session_id,
+                cwd,
+                bin,
+                facade,
+                overrides,
+                extras,
+                Some(&record),
+                evidence,
+            )
+            .await
+        }
+    };
+    let (mut child, ws_stream, ws_url) = match started {
         Ok(t) => t,
         Err(err) => {
             evidence.record("appserver_start_failed");
@@ -139,6 +186,7 @@ pub(in crate::providers) async fn run_session(
                 Vec::new(),
                 headless,
                 evidence,
+                None,
             )
             .await;
         }
@@ -263,6 +311,19 @@ pub(in crate::providers) async fn run_session(
         // thread itself via `thread/start` below, the GUI is the only surface.
         let tui_pty = if headless {
             None
+        } else if let Some(tui) = reattached_tui {
+            tui.and_then(|(handle, replay)| {
+                crate::providers::wire_attach_pty(
+                    store,
+                    session_id,
+                    handle.clone(),
+                    Some(evidence.generation),
+                    replay,
+                )
+                .map_err(|error| tracing::warn!(session = %session_id, %error, "codex TUI could not be rewired"))
+                .ok()
+                .map(|()| handle)
+            })
         } else {
             spawn_codex_tui(
                 store,
@@ -276,6 +337,7 @@ pub(in crate::providers) async fn run_session(
                 context_window,
                 yolo,
                 extras,
+                child.is_shim(),
             )
         };
 
@@ -295,7 +357,7 @@ pub(in crate::providers) async fn run_session(
     else {
         evidence.reason = DriverExit::Superseded;
         evidence.cleanup = child.cleanup().await;
-        evidence.exit_status = child.exit_status;
+        evidence.exit_status = child.exit_status();
         evidence.record("appserver_terminal");
         anyhow::ensure!(
             !evidence.cleanup.failed(),
@@ -364,7 +426,8 @@ pub(in crate::providers) async fn run_session(
     // approvals inline and never parks one here.
     let mut requests = ServerRequests::default();
     // Role instructions to prepend to the first turn only (supervisors).
-    let mut pending_instructions: Option<String> = facade.instructions.clone();
+    let mut pending_instructions: Option<String> =
+        facade.instructions.clone().filter(|_| !instructions_sent);
     // A model/effort switch requested before the thread is joined can't be sent
     // yet (there's no thread to update), but the HTTP call already returned 200 —
     // stash it here and apply it the instant we subscribe rather than dropping it.
@@ -671,7 +734,7 @@ pub(in crate::providers) async fn run_session(
     writer.abort_all();
     // abort is idempotent even if the writer itself triggered teardown.
     evidence.cleanup = child.cleanup().await;
-    evidence.exit_status = child.exit_status;
+    evidence.exit_status = child.exit_status();
     evidence.record("appserver_terminal");
     if let Some(handle) = &tui_pty {
         let _ = pty::signal_child(handle, Signal::Sigkill);
@@ -722,6 +785,7 @@ pub(in crate::providers) async fn run_session(
             // TUI-thread discovery arm, which is gated on `!headless`.
             false,
             evidence,
+            None,
         )
         .await;
     }

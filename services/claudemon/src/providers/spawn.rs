@@ -62,20 +62,22 @@ pub(crate) fn spawn_attach_pty(
     cwd: &str,
     env: &HashMap<String, String>,
 ) -> anyhow::Result<Arc<pty::PtyHandle>> {
-    spawn_attach_pty_owned(store, session_id, argv, cwd, env, None)
+    spawn_attach_pty_with(store, session_id, argv, cwd, env, None, None)
 }
 
-/// Codex calls this inside its registration transaction. The token also guards
-/// the delayed output pump; other adapters keep the original unowned path.
-pub(crate) fn spawn_attach_pty_owned(
+/// [`spawn_attach_pty`] owned by a driver generation (the token also guards
+/// the delayed output pump), and under an agent shim when shims are on and
+/// `record` is given, so the TUI can outlive this engine.
+pub(crate) fn spawn_attach_pty_with(
     store: &SessionStore,
     session_id: &str,
     argv: &[String],
     cwd: &str,
     env: &HashMap<String, String>,
     generation: Option<u64>,
+    record: Option<&crate::agent_shim::EngineRecord>,
 ) -> anyhow::Result<Arc<pty::PtyHandle>> {
-    let handle = Arc::new(pty::spawn(
+    let handle = Arc::new(pty::spawn_agent(
         argv,
         cwd,
         PtySize {
@@ -85,8 +87,40 @@ pub(crate) fn spawn_attach_pty_owned(
             pixel_height: 0,
         },
         env,
+        record,
     )?);
+    wire_attach_pty(store, session_id, handle.clone(), generation, Vec::new())?;
+    Ok(handle)
+}
 
+/// A TUI a previous engine left running under a shim, and the end of what
+/// it has drawn so far.
+#[cfg(unix)]
+pub(crate) async fn reattach_pty(
+    found: &crate::agent_shim::Found,
+) -> anyhow::Result<(Arc<pty::PtyHandle>, Vec<u8>)> {
+    let (agent, records) = crate::agent_shim::attach(found).await?;
+    let shim = agent
+        .into_shim()
+        .ok_or_else(|| anyhow::anyhow!("not a shim"))?;
+    let output: Vec<u8> = records
+        .into_iter()
+        .filter(|record| record.stream == crate::agent_shim::Stream::Stdout)
+        .flat_map(|record| record.data)
+        .collect();
+    let handle = Arc::new(pty::PtyHandle::from_shim(shim)?);
+    Ok((handle, pty::replay_tail(&output)))
+}
+
+/// Wire a TUI into an already-registered session's byte stream and input
+/// channel. `replay` (a reattached TUI's earlier output) is recorded first.
+pub(crate) fn wire_attach_pty(
+    store: &SessionStore,
+    session_id: &str,
+    handle: Arc<pty::PtyHandle>,
+    generation: Option<u64>,
+    replay: Vec<u8>,
+) -> anyhow::Result<()> {
     // input pump: WrapperMessage (from POST /sessions/:id/input) -> PTY
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();
     let pty_in = handle.clone();
@@ -116,6 +150,9 @@ pub(crate) fn spawn_attach_pty_owned(
 
     // output pump: PTY -> record_output -> byte broadcast (the Term view)
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    if !replay.is_empty() {
+        let _ = out_tx.send(replay);
+    }
     pty::start_reader(&handle, out_tx)?;
     let store_out = store.clone();
     let sid = session_id.to_string();
@@ -141,5 +178,5 @@ pub(crate) fn spawn_attach_pty_owned(
     // child with no kill-on-drop, like the in-daemon PTY path).
     store.register_pty(session_id, handle.clone());
     store.attach_pty(session_id, WrapperHandle { tx: input_tx });
-    Ok(handle)
+    Ok(())
 }

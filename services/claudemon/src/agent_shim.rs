@@ -392,6 +392,27 @@ impl AgentProcess {
     }
 }
 
+/// Start `command` under a shim, when shims are on. `None` when they are
+/// off or the shim could not start: the caller starts the agent its own way.
+#[cfg(unix)]
+pub async fn spawn_shimmed(
+    command: &tokio::process::Command,
+    record: &EngineRecord,
+) -> Option<unix::ShimProcess> {
+    let settings = settings()?;
+    match unix::spawn(&settings, command, record, None).await {
+        Ok(shim) => Some(shim),
+        Err(error) => {
+            tracing::warn!(
+                session = %record.session_id,
+                %error,
+                "agent shim failed to start; spawning the agent directly"
+            );
+            None
+        }
+    }
+}
+
 /// A journal cut into whole lines, in the order the shim saw them. Each
 /// stream is reassembled on its own (a line can span records); a stream's
 /// unterminated tail is dropped. Stderr is left out.

@@ -50,8 +50,10 @@ pub struct Facade {
 
 pub(crate) use models::cached_or_refresh;
 pub use models::{persist_models_at, ModelInfo};
+#[cfg(unix)]
+pub(crate) use spawn::reattach_pty;
 pub use spawn::SpawnExtras;
-pub(crate) use spawn::{spawn_attach_pty, spawn_attach_pty_owned};
+pub(crate) use spawn::{spawn_attach_pty, spawn_attach_pty_with, wire_attach_pty};
 pub use updates::{apply_updates, conversation_item, AgentUpdate};
 pub(crate) use updates::{note_user_send, plan_from_value, set_mode};
 pub use usage_acc::UsageAcc;
@@ -132,11 +134,16 @@ pub fn reattach_session(
     store: crate::session::SessionStore,
     conv: crate::session::ConversationStore,
     found: crate::agent_shim::Found,
+    companion: Option<crate::agent_shim::Found>,
 ) -> Option<tokio::sync::oneshot::Receiver<()>> {
     match (
         found.record.provider.as_str(),
         found.record.transport.as_str(),
     ) {
+        #[cfg(unix)]
+        ("codex", "appserver" | "fallback") => {
+            Some(codex::reattach_session(store, conv, found, companion))
+        }
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
         ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
@@ -145,6 +152,12 @@ pub fn reattach_session(
         ),
         _ => None,
     }
+}
+
+/// Whether a shim runs a companion of a session's main agent process (the
+/// TUI attached to Codex's app-server), reattached with that process.
+pub fn is_companion_shim(provider: &str, transport: &str) -> bool {
+    matches!((provider, transport), ("codex", "tui"))
 }
 
 /// Revive a session that had no agent process between turns (see
