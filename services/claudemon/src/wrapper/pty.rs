@@ -22,7 +22,6 @@ pub struct PtyHandle {
 
 enum Backend {
     Local(LocalPty),
-    #[cfg(unix)]
     Shim(ShimPty),
 }
 
@@ -35,9 +34,8 @@ pub struct LocalPty {
 }
 
 /// A terminal an agent shim owns; input, resizes and signals go to the shim.
-#[cfg(unix)]
 pub struct ShimPty {
-    process: Mutex<crate::agent_shim::unix::ShimProcess>,
+    process: Mutex<crate::agent_shim::shim::ShimProcess>,
     /// Held, never written: dropping it would close the agent's input.
     _stdin: Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>,
     stdout: Mutex<Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>>,
@@ -48,7 +46,6 @@ impl PtyHandle {
     pub fn local(&self) -> Option<&LocalPty> {
         match &self.backend {
             Backend::Local(local) => Some(local),
-            #[cfg(unix)]
             Backend::Shim(_) => None,
         }
     }
@@ -60,8 +57,7 @@ impl PtyHandle {
     }
 
     /// A reattached shim's terminal.
-    #[cfg(unix)]
-    pub fn from_shim(mut process: crate::agent_shim::unix::ShimProcess) -> Result<Self> {
+    pub fn from_shim(mut process: crate::agent_shim::shim::ShimProcess) -> Result<Self> {
         let io = process
             .take_io()
             .context("the shim connection has no streams")?;
@@ -78,7 +74,6 @@ impl PtyHandle {
     pub fn shim_size(&self) -> Option<(u16, u16)> {
         match &self.backend {
             Backend::Local(_) => None,
-            #[cfg(unix)]
             Backend::Shim(shim) => shim.lock().size(),
         }
     }
@@ -95,7 +90,6 @@ impl PtyHandle {
                     let _ = child.wait();
                 }
             }
-            #[cfg(unix)]
             Backend::Shim(shim) => {
                 shim.lock().release();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -107,9 +101,8 @@ impl PtyHandle {
     }
 }
 
-#[cfg(unix)]
 impl ShimPty {
-    fn lock(&self) -> std::sync::MutexGuard<'_, crate::agent_shim::unix::ShimProcess> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, crate::agent_shim::shim::ShimProcess> {
         self.process.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -145,7 +138,6 @@ pub fn spawn_agent(
     extra_env: &std::collections::HashMap<String, String>,
     record: Option<&crate::agent_shim::EngineRecord>,
 ) -> Result<PtyHandle> {
-    #[cfg(unix)]
     if let (Some(settings), Some(record)) = (crate::agent_shim::settings(), record) {
         match spawn_shim(&settings, argv, cwd, size, extra_env, record) {
             Ok(handle) => return Ok(handle),
@@ -156,12 +148,9 @@ pub fn spawn_agent(
             ),
         }
     }
-    #[cfg(not(unix))]
-    let _ = record;
     spawn(argv, cwd, size, extra_env)
 }
 
-#[cfg(unix)]
 fn spawn_shim(
     settings: &crate::agent_shim::Settings,
     argv: &[String],
@@ -190,7 +179,7 @@ fn spawn_shim(
     for key in crate::child_env::HOST_AUTHORITY_KEYS {
         command.env_remove(key);
     }
-    let process = crate::agent_shim::unix::spawn_now(
+    let process = crate::agent_shim::shim::spawn_now(
         settings,
         &command,
         record,
@@ -276,7 +265,6 @@ pub fn spawn(
 pub fn start_reader(handle: &PtyHandle, tx: mpsc::UnboundedSender<Vec<u8>>) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => {
             let stdout = shim
                 .stdout
@@ -332,7 +320,6 @@ pub fn start_reader(handle: &PtyHandle, tx: mpsc::UnboundedSender<Vec<u8>>) -> R
 pub async fn write_bytes(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => return shim.write(bytes),
     };
     let writer = local.writer.clone();
@@ -358,7 +345,6 @@ pub async fn write_bytes(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
 pub fn write_bytes_blocking(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => return shim.write(bytes),
     };
     let mut w = local.writer.lock().expect("PTY writer mutex poisoned");
@@ -372,12 +358,12 @@ pub fn write_bytes_blocking(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
 pub fn signal_child(handle: &PtyHandle, sig: crate::protocol::Signal) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => {
             let signal = match sig {
-                crate::protocol::Signal::Sigint => nix::libc::SIGINT,
-                crate::protocol::Signal::Sigterm => nix::libc::SIGTERM,
-                crate::protocol::Signal::Sigkill => nix::libc::SIGKILL,
+                // The shim protocol speaks POSIX numbers on every platform.
+                crate::protocol::Signal::Sigint => 2,
+                crate::protocol::Signal::Sigterm => 15,
+                crate::protocol::Signal::Sigkill => 9,
             };
             let sent = shim.lock().send(workspacer_shim::ToShim::Signal { signal });
             anyhow::ensure!(sent, "the agent shim connection is gone");
@@ -396,7 +382,6 @@ pub fn signal_child(handle: &PtyHandle, sig: crate::protocol::Signal) -> Result<
 pub fn wait_child(handle: &PtyHandle) -> Result<portable_pty::ExitStatus> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => loop {
             if let Some(status) = shim.exit_status() {
                 return Ok(status);
@@ -424,7 +409,6 @@ pub fn wait_child(handle: &PtyHandle) -> Result<portable_pty::ExitStatus> {
 pub fn has_exited(handle: &PtyHandle) -> bool {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => return shim.exit_status().is_some(),
     };
     let mut child = local.child.lock().expect("PTY child mutex poisoned");
@@ -434,7 +418,6 @@ pub fn has_exited(handle: &PtyHandle) -> bool {
 pub async fn resize(handle: &PtyHandle, cols: u16, rows: u16) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
-        #[cfg(unix)]
         Backend::Shim(shim) => {
             let sent = shim
                 .lock()

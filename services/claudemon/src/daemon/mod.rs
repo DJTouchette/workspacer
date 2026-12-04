@@ -424,7 +424,6 @@ async fn reattach_shims(
         .into_iter()
         .map(|((session_id, _, _), shim)| (session_id, shim))
         .collect();
-    #[cfg(unix)]
     let stop_later = |older: crate::agent_shim::Found| {
         tokio::spawn(async move {
             if let Ok((mut agent, _)) = crate::agent_shim::attach(&older).await {
@@ -432,12 +431,9 @@ async fn reattach_shims(
             }
         });
     };
-    #[cfg(unix)]
     for older in superseded {
         stop_later(older);
     }
-    #[cfg(not(unix))]
-    drop(superseded);
     let mut replays = Vec::new();
     // Sessions with no process between turns; a turn in flight is a shim of
     // the same session, handed over with it. Oldest first: a newer record
@@ -500,12 +496,9 @@ async fn reattach_shims(
         }
     }
     // A companion whose main process is gone has nothing left to serve.
-    #[cfg(unix)]
     for (_, orphan) in companions {
         stop_later(orphan);
     }
-    #[cfg(not(unix))]
-    drop(companions);
     let count = replays.len();
     let started = std::time::Instant::now();
     if tokio::time::timeout(REATTACH_LIMIT, futures::future::join_all(replays))

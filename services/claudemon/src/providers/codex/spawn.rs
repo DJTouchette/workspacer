@@ -296,7 +296,6 @@ async fn shim_server(
     ws_url: &str,
     cmd: &mut Command,
 ) -> Option<AppServer> {
-    #[cfg(unix)]
     {
         let mut record = record?.clone();
         record.ws_url = ws_url.to_string();
@@ -311,11 +310,6 @@ async fn shim_server(
                 None
             }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (session_id, record, ws_url, cmd);
-        None
     }
 }
 

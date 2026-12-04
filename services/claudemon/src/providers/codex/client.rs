@@ -242,23 +242,20 @@ impl Drop for OwnedAppServer {
 /// under an agent shim (started by this engine or an earlier one).
 pub(super) enum AppServer {
     Owned(OwnedAppServer),
-    #[cfg(unix)]
     Shim(ShimServer),
 }
 
 /// An app-server under an agent shim. It serves a websocket, so its pipes
 /// carry nothing the driver needs: stdin is held open and the output drained.
-#[cfg(unix)]
 pub(super) struct ShimServer {
-    process: crate::agent_shim::unix::ShimProcess,
+    process: crate::agent_shim::shim::ShimProcess,
     _stdin: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
     cleanup: Option<CleanupOutcome>,
     exit_status: Option<std::process::ExitStatus>,
 }
 
-#[cfg(unix)]
 impl ShimServer {
-    pub(super) fn new(mut process: crate::agent_shim::unix::ShimProcess) -> anyhow::Result<Self> {
+    pub(super) fn new(mut process: crate::agent_shim::shim::ShimProcess) -> anyhow::Result<Self> {
         let io = process
             .take_io()
             .ok_or_else(|| anyhow::anyhow!("the shim connection has no streams"))?;
@@ -294,7 +291,6 @@ impl AppServer {
     pub(super) fn pid(&self) -> u32 {
         match self {
             AppServer::Owned(server) => server.pid,
-            #[cfg(unix)]
             AppServer::Shim(server) => server.process.id(),
         }
     }
@@ -302,7 +298,6 @@ impl AppServer {
     pub(super) fn exit_status(&self) -> Option<std::process::ExitStatus> {
         match self {
             AppServer::Owned(server) => server.exit_status,
-            #[cfg(unix)]
             AppServer::Shim(server) => server.exit_status,
         }
     }
@@ -310,7 +305,6 @@ impl AppServer {
     pub(super) async fn exited(&mut self) -> std::io::Result<()> {
         match self {
             AppServer::Owned(server) => server.exited().await,
-            #[cfg(unix)]
             AppServer::Shim(server) => {
                 server.process.exited().await;
                 Ok(())
@@ -321,7 +315,6 @@ impl AppServer {
     pub(super) async fn cleanup(&mut self) -> CleanupOutcome {
         match self {
             AppServer::Owned(server) => server.cleanup().await,
-            #[cfg(unix)]
             AppServer::Shim(server) => {
                 if let Some(outcome) = server.cleanup {
                     return outcome;
@@ -332,12 +325,7 @@ impl AppServer {
                     .shutdown(std::time::Duration::from_secs(2))
                     .await;
                 if let Some(exit) = server.process.exit_status() {
-                    use std::os::unix::process::ExitStatusExt;
-                    server.exit_status = match (exit.code, exit.signal) {
-                        (Some(code), _) => Some(std::process::ExitStatus::from_raw(code << 8)),
-                        (None, Some(signal)) => Some(std::process::ExitStatus::from_raw(signal)),
-                        _ => None,
-                    };
+                    server.exit_status = exit_status(exit);
                 }
                 let outcome = match teardown {
                     crate::provider_group::Teardown::Failed => CleanupOutcome::ReapTimedOut,
@@ -415,4 +403,22 @@ where
         }
     }
     DriverExit::OutboundClosed
+}
+
+/// A shim's exit report as the platform's [`std::process::ExitStatus`].
+#[cfg(unix)]
+fn exit_status(exit: crate::agent_shim::ShimExit) -> Option<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
+    match (exit.code, exit.signal) {
+        (Some(code), _) => Some(std::process::ExitStatus::from_raw(code << 8)),
+        (None, Some(signal)) => Some(std::process::ExitStatus::from_raw(signal)),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn exit_status(exit: crate::agent_shim::ShimExit) -> Option<std::process::ExitStatus> {
+    use std::os::windows::process::ExitStatusExt;
+    exit.code
+        .map(|code| std::process::ExitStatus::from_raw(code as u32))
 }

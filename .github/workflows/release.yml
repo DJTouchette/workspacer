@@ -378,6 +378,11 @@ jobs:
       - name: Build native Windows application and probe
         working-directory: apps/native
         run: cargo build --locked --release --bin wks-native --bin native-harness
+      # The agent shim links the C runtime statically (its .cargo config):
+      # it runs from a copy in the app data folder, away from the shipped DLLs.
+      - name: Build the agent shim
+        working-directory: crates/workspacer-shim
+        run: cargo build --locked --release
       - name: Capture native binaries and compiler-runner CRT provenance
         shell: pwsh
         run: |
@@ -386,6 +391,7 @@ jobs:
           New-Item -ItemType Directory -Force "$inputDir/bin", "$inputDir/crt" | Out-Null
           Copy-Item apps/native/target/release/wks-native.exe "$inputDir/bin/"
           Copy-Item apps/native/target/release/native-harness.exe "$inputDir/bin/"
+          Copy-Item crates/workspacer-shim/target/release/wks-shim.exe "$inputDir/bin/"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools not found on native compiler runner' }
@@ -482,7 +488,7 @@ jobs:
           $backendDir = Join-Path $env:RUNNER_TEMP 'rust-windows-backend-input'
           $native = Verify-Inputs $nativeDir 'native-windows-build'
           $backend = Verify-Inputs $backendDir 'rust-windows-backend'
-          foreach ($path in @('bin/wks-native.exe', 'bin/native-harness.exe', 'crt/vcruntime140.dll', 'crt/msvcp140.dll')) {
+          foreach ($path in @('bin/wks-native.exe', 'bin/native-harness.exe', 'bin/wks-shim.exe', 'crt/vcruntime140.dll', 'crt/msvcp140.dll')) {
             if ($path -notin $native.files.path) { throw "Missing native build input: $path" }
           }
           if ($backend.files.Count -ne 1 -or $backend.files[0].path -ne 'workspacer-rust.exe') { throw 'Unexpected backend input set' }
@@ -516,6 +522,7 @@ jobs:
         run: |
           ./apps/native/scripts/sign-windows.ps1 -Files @(
             'apps/native/target/release/wks-native.exe',
+            'apps/native/target/release/wks-shim.exe',
             'services/hub-rs/target/release/workspacer-rust.exe')
       # GitHub's Windows image ships NSIS; the pinned Chocolatey install only
       # covers an image without it. No node_modules are involved.

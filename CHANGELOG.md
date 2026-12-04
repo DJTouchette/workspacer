@@ -10,15 +10,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
-- Agents can keep running while Workspacer restarts (opt-in, Linux and macOS,
-  Claude stream sessions). With `WORKSPACER_AGENT_SHIM=1` each agent runs under
-  a small `wks-shim` process instead of directly under the app, so a crash of
-  the app or its engine no longer kills running agents: the next start
-  reconnects to them and restores each session's state, including an approval
-  it was waiting on. `WORKSPACER_AGENT_SHIM=detach` also keeps them running
-  across an ordinary quit or restart, which makes updating while agents work
-  possible. A shim that no engine reconnects to stops its agent after 30
-  minutes (`WORKSPACER_SHIM_ORPHAN_SECS`).
+- Agents keep running while Workspacer updates or restarts, on Linux, macOS
+  and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
+  Copilot, and terminal agents). Each agent runs under a small `wks-shim`
+  process instead of directly under the app. Installing an update leaves
+  running agents alone, and a crash of the app no longer kills them: the next
+  start reconnects and restores each session, including an approval a Claude
+  session was waiting on. Quitting still stops agents, as before;
+  `WORKSPACER_AGENT_SHIM=detach` keeps them running across any quit, and
+  `WORKSPACER_AGENT_SHIM=0` turns shims off. A shim that no app reconnects to
+  stops its agent after 30 minutes (`WORKSPACER_SHIM_ORPHAN_SECS`).
 - Downloads for Intel Macs (`Workspacer-<version>-macos-x64.dmg`) and Linux
   arm64 (`workspacer-<version>-linux-arm64.tar.gz`), and a `.sha256` beside
   the Windows installer as the other downloads already had.

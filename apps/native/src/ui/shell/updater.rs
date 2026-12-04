@@ -157,6 +157,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // The helper installs as soon as this process exits, however it
+        // closes from here on: running agents stay up for the new version.
+        let keeping = wks_native::embedded::keep_agents_through_restart();
+        tracing::info!(keeping_agents = keeping, "closing for an update");
         if self.confirm_update_close(window, cx) {
             self.extras.update_notice = format!("Closing to install {version}…");
             cx.quit();

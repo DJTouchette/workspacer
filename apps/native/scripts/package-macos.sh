@@ -36,7 +36,7 @@ short_version=${version%%-*}
 
 if [ "$build" = 1 ]; then
     (cd "$native" && cargo build --locked --release --bin wks-native)
-    # The agent shim (opt-in: WORKSPACER_AGENT_SHIM), found beside wks-native.
+    # The agent shim (on by default; WORKSPACER_AGENT_SHIM=0 turns it off), found beside wks-native.
     cargo build --locked --release --manifest-path "$root/crates/workspacer-shim/Cargo.toml"
 fi
 binary=$native/target/release/wks-native

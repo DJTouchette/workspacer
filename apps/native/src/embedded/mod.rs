@@ -18,6 +18,19 @@ mod rust_local;
 #[cfg(feature = "rust-hub")]
 pub use rust_local::{DEFAULT_HUB_PORT, DEFAULT_MCP_PORT, RustOptions};
 
+/// Leave the agents of a local engine running when this app next quits, for
+/// a newer one to pick up: called once an update is about to restart the
+/// app. Returns whether agent shims are on, i.e. whether anything survives.
+pub fn keep_agents_through_restart() -> bool {
+    #[cfg(feature = "rust-hub")]
+    {
+        claudemon::agent_shim::set_detach_on_shutdown(true);
+        claudemon::agent_shim::settings().is_some()
+    }
+    #[cfg(not(feature = "rust-hub"))]
+    false
+}
+
 pub enum Mode {
     Remote(Config),
     Demo,

@@ -185,11 +185,6 @@ impl EmbeddedClient {
             .map(|store| store.subscribe())
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
-    /// Set the idle shutdown threshold (`None` turns it off): managed Claude
-    /// stream and Codex sessions quiet for this long have their provider
-    /// process stopped and read Paused, resumable on their next message. See
-    /// [`crate::session::SessionStore::stop_idle_sessions`]. Live: the next
-    /// sweep (at most a minute away) applies it.
     /// Leave agents running under shims when this engine next shuts down in
     /// an orderly way (an update restart); a later engine reattaches to them.
     /// Without shims (see [`crate::agent_shim`]) agents stop as always.
@@ -199,6 +194,11 @@ impl EmbeddedClient {
         crate::agent_shim::settings().is_some()
     }
 
+    /// Set the idle shutdown threshold (`None` turns it off): managed Claude
+    /// stream and Codex sessions quiet for this long have their provider
+    /// process stopped and read Paused, resumable on their next message. See
+    /// [`crate::session::SessionStore::stop_idle_sessions`]. Live: the next
+    /// sweep (at most a minute away) applies it.
     pub fn set_idle_shutdown(&self, after: Option<std::time::Duration>) -> Result<()> {
         self.store
             .lock()

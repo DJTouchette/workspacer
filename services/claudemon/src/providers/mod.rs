@@ -50,7 +50,6 @@ pub struct Facade {
 
 pub(crate) use models::cached_or_refresh;
 pub use models::{persist_models_at, ModelInfo};
-#[cfg(unix)]
 pub(crate) use spawn::reattach_pty;
 #[cfg(test)]
 pub(crate) use spawn::spawn_attach_pty;
@@ -142,16 +141,13 @@ pub fn reattach_session(
         found.record.provider.as_str(),
         found.record.transport.as_str(),
     ) {
-        #[cfg(unix)]
         ("codex", "appserver" | "fallback") => {
             Some(codex::reattach_session(store, conv, found, companion))
         }
-        #[cfg(unix)]
         ("opencode", "serve") => Some(opencode::reattach_session(store, conv, found, companion)),
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
         ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
-        #[cfg(unix)]
         ("pi", "tui") => Some(pi::reattach_tui_session(store, conv, found)),
         (crate::daemon::spawn::NATIVE_PTY_PROVIDER, "pty") => Some(
             crate::daemon::spawn::reattach_native_pty(store, conv, found, Vec::new()),

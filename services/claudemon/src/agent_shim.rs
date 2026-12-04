@@ -14,15 +14,18 @@
 //! - finds shims a previous engine left running ([`discover`]) and reconnects
 //!   to them ([`attach`]), returning their journal for the driver to replay.
 //!
-//! What a shimmed agent does when its engine stops depends on
-//! [`detaching`]: by default an orderly engine shutdown still stops its
-//! agents, as it always has; only a crash leaves them running. With detach
-//! on (`WORKSPACER_AGENT_SHIM=detach`, or
-//! [`crate::daemon::embedded::EmbeddedClient::set_detach_on_shutdown`] before
-//! an update restart), an orderly shutdown leaves them running too.
+//! Shims are on by default wherever the `wks-shim` binary sits beside the
+//! running executable (`WORKSPACER_AGENT_SHIM=0` turns them off). What a
+//! shimmed agent does when its engine stops depends on [`detaching`]: an
+//! orderly shutdown (the user quits) still stops its agents, as it always
+//! has; a crash leaves them running. An update restart sets detach first
+//! ([`set_detach_on_shutdown`], from the app's updater), so its orderly
+//! shutdown leaves them running too; `WORKSPACER_AGENT_SHIM=detach` makes
+//! every shutdown do that.
 //!
-//! Unix only for now. Elsewhere [`configure`] reports shims as unavailable
-//! and every agent is spawned directly.
+//! Unix shims listen on a socket only the user can open; Windows shims on
+//! loopback TCP, and a client must present the token from the shim's
+//! user-private info file.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,8 +39,9 @@ use crate::provider_group::{ProviderGroup, Teardown};
 
 pub use workspacer_shim::Stream;
 
-/// `1`/`on`: agents run under shims, an orderly shutdown still stops them.
-/// `detach`: an orderly shutdown leaves them running too. Unset/`0`: off.
+/// Unset or `1`/`on`: agents run under shims (when the binary is there) and
+/// an orderly shutdown still stops them; an update restart detaches first.
+/// `detach`: every orderly shutdown leaves them running. `0`/`off`: no shims.
 pub const MODE_ENV: &str = "WORKSPACER_AGENT_SHIM";
 /// The `wks-shim` binary to use. Default: next to the running executable.
 pub const BIN_ENV: &str = "WORKSPACER_SHIM_BIN";
@@ -60,9 +64,9 @@ pub enum Mode {
 impl Mode {
     pub fn parse(value: Option<&str>) -> Mode {
         match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            Some("1" | "on" | "true" | "yes") => Mode::On,
+            Some("0" | "off" | "false" | "no") => Mode::Off,
             Some("detach") => Mode::Detach,
-            _ => Mode::Off,
+            _ => Mode::On,
         }
     }
 }
@@ -154,10 +158,6 @@ pub fn configure(db_path: &Path) -> Option<Arc<Settings>> {
 }
 
 fn build_settings(db_path: &Path) -> anyhow::Result<Settings> {
-    anyhow::ensure!(
-        cfg!(unix),
-        "agent shims are not supported on this platform yet"
-    );
     let state_root = db_path
         .parent()
         .map(|dir| dir.join("agent-shims"))
@@ -241,8 +241,9 @@ fn socket_root(state_root: &Path) -> PathBuf {
         .map(|dir| dir.join("wks-shims"))
         .unwrap_or_else(|| std::env::temp_dir().join(format!("wks-shims-{uid}")));
     let root = base.join(&tag);
-    // `<root>/<32 hex>.sock` must fit.
-    if root.as_os_str().len() + 38 < 100 {
+    // `<root>/<32 hex>.sock` must fit. (Windows shims listen on loopback
+    // TCP, so the path there is only a name.)
+    if cfg!(windows) || root.as_os_str().len() + 38 < 100 {
         root
     } else {
         PathBuf::from(format!("/tmp/wks-shims-{uid}")).join(tag)
@@ -288,8 +289,7 @@ pub struct AgentIo {
 /// An agent process: owned directly by this engine, or by a shim.
 pub enum AgentProcess {
     Group(ProviderGroup),
-    #[cfg(unix)]
-    Shim(unix::ShimProcess),
+    Shim(shim::ShimProcess),
 }
 
 impl AgentProcess {
@@ -300,9 +300,8 @@ impl AgentProcess {
         command: &mut tokio::process::Command,
         record: Option<&EngineRecord>,
     ) -> std::io::Result<Self> {
-        #[cfg(unix)]
         if let (Some(settings), Some(record)) = (settings(), record) {
-            match unix::spawn(&settings, command, record, None).await {
+            match shim::spawn(&settings, command, record, None).await {
                 Ok(shim) => return Ok(AgentProcess::Shim(shim)),
                 Err(error) => tracing::warn!(
                     session = %record.session_id,
@@ -311,8 +310,6 @@ impl AgentProcess {
                 ),
             }
         }
-        #[cfg(not(unix))]
-        let _ = record;
         ProviderGroup::spawn(command).map(AgentProcess::Group)
     }
 
@@ -320,7 +317,6 @@ impl AgentProcess {
     pub fn id(&self) -> u32 {
         match self {
             AgentProcess::Group(group) => group.id(),
-            #[cfg(unix)]
             AgentProcess::Shim(shim) => shim.id(),
         }
     }
@@ -330,8 +326,7 @@ impl AgentProcess {
     }
 
     /// The shim connection, when this agent runs under one.
-    #[cfg(unix)]
-    pub fn into_shim(self) -> Option<unix::ShimProcess> {
+    pub fn into_shim(self) -> Option<shim::ShimProcess> {
         match self {
             AgentProcess::Shim(shim) => Some(shim),
             AgentProcess::Group(_) => None,
@@ -357,7 +352,6 @@ impl AgentProcess {
                         .map(|e| Box::new(e) as Box<dyn AsyncRead + Send + Unpin>),
                 })
             }
-            #[cfg(unix)]
             AgentProcess::Shim(shim) => shim.take_io().ok_or_else(|| missing("pipes")),
         }
     }
@@ -366,7 +360,6 @@ impl AgentProcess {
     pub async fn exited(&mut self) {
         match self {
             AgentProcess::Group(group) => group.exited().await,
-            #[cfg(unix)]
             AgentProcess::Shim(shim) => shim.exited().await,
         }
     }
@@ -376,7 +369,6 @@ impl AgentProcess {
     pub fn exit_code(&self) -> Option<i32> {
         match self {
             AgentProcess::Group(group) => group.exit_code(),
-            #[cfg(unix)]
             AgentProcess::Shim(shim) => shim.exit_status().and_then(|exit| exit.code),
         }
     }
@@ -386,7 +378,6 @@ impl AgentProcess {
     pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
         match self {
             AgentProcess::Group(group) => group.shutdown(grace).await,
-            #[cfg(unix)]
             AgentProcess::Shim(shim) => shim.shutdown(grace).await,
         }
     }
@@ -394,13 +385,12 @@ impl AgentProcess {
 
 /// Start `command` under a shim, when shims are on. `None` when they are
 /// off or the shim could not start: the caller starts the agent its own way.
-#[cfg(unix)]
 pub async fn spawn_shimmed(
     command: &tokio::process::Command,
     record: &EngineRecord,
-) -> Option<unix::ShimProcess> {
+) -> Option<shim::ShimProcess> {
     let settings = settings()?;
-    match unix::spawn(&settings, command, record, None).await {
+    match shim::spawn(&settings, command, record, None).await {
         Ok(shim) => Some(shim),
         Err(error) => {
             tracing::warn!(
@@ -645,32 +635,34 @@ pub struct Found {
 /// Shims a previous engine left running under `settings.state_root`. State
 /// whose shim is gone is removed on the way.
 pub fn discover(settings: &Settings) -> Vec<Found> {
-    #[cfg(unix)]
-    {
-        unix::discover(settings)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = settings;
-        Vec::new()
-    }
+    shim::discover(settings)
 }
 
 /// Reconnect to `found` and read its whole journal. Returns the agent and the
 /// replay (stdout trimmed to whole lines: a partial last line is delivered
 /// through the agent's stdout instead, ahead of live output).
-#[cfg(unix)]
 pub async fn attach(found: &Found) -> anyhow::Result<(AgentProcess, Vec<Record>)> {
-    let (shim, replay) = unix::attach(found).await?;
+    let (shim, replay) = shim::attach(found).await?;
     Ok((AgentProcess::Shim(shim), replay))
 }
 
-#[cfg(unix)]
-pub mod unix {
+pub mod shim {
     use super::*;
     use anyhow::{bail, Context};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    #[cfg(windows)]
+    use tokio::net::tcp::OwnedWriteHalf;
+    #[cfg(unix)]
     use tokio::net::unix::OwnedWriteHalf;
+    /// A blocking connection to a shim: a Unix socket, or loopback TCP.
+    #[cfg(unix)]
+    type SyncStream = std::os::unix::net::UnixStream;
+    #[cfg(windows)]
+    type SyncStream = std::net::TcpStream;
+    #[cfg(unix)]
+    type AsyncStream = tokio::net::UnixStream;
+    #[cfg(windows)]
+    type AsyncStream = tokio::net::TcpStream;
     use tokio::sync::{mpsc, watch};
     use workspacer_shim::{
         decode_bytes, encode_bytes, to_line, FromShim, ShimInfo, ToShim, ENGINE_FILE, PROTOCOL,
@@ -696,7 +688,7 @@ pub mod unix {
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
         /// A blocking handle on the same connection, for [`Drop`].
-        sync: Option<std::os::unix::net::UnixStream>,
+        sync: Option<SyncStream>,
         finished: bool,
     }
 
@@ -834,7 +826,7 @@ pub mod unix {
         pty: Option<(u16, u16)>,
     ) -> anyhow::Result<ShimProcess> {
         let found = launch(settings, AgentSpec::of(command), record, pty)?;
-        let handshake = handshake(&found.info.socket)?;
+        let handshake = handshake(&found.info)?;
         let (shim, _) = wire(&found, handshake, true)?;
         Ok(shim)
     }
@@ -896,6 +888,12 @@ pub mod unix {
         shim.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW: the launcher is a console program.
+            shim.creation_flags(0x0800_0000);
+        }
         // The launcher exits as soon as the daemonized shim reports ready.
         let output = shim.output().context("starting the agent shim")?;
         let ready = String::from_utf8_lossy(&output.stdout);
@@ -963,6 +961,27 @@ pub mod unix {
         found
     }
 
+    #[cfg(windows)]
+    fn process_alive(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: a handle opened here and closed before returning.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                // Access denied still means something is there.
+                return std::io::Error::last_os_error().raw_os_error() == Some(5);
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code == STILL_ACTIVE as u32
+        }
+    }
+
+    #[cfg(unix)]
     fn process_alive(pid: u32) -> bool {
         use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
         matches!(
@@ -981,7 +1000,7 @@ pub mod unix {
         child_pid: u32,
         size: Option<(u16, u16)>,
         replay: Vec<Record>,
-        stream: std::os::unix::net::UnixStream,
+        stream: SyncStream,
         /// Bytes read past the end of the replay: the first live frames.
         leftover: Vec<u8>,
     }
@@ -990,14 +1009,38 @@ pub mod unix {
     /// journal is replayed through it.
     const HANDSHAKE_READ_LIMIT: Duration = Duration::from_secs(30);
 
-    fn handshake(socket: &Path) -> anyhow::Result<Handshake> {
+    #[cfg(unix)]
+    fn open(info: &ShimInfo) -> std::io::Result<SyncStream> {
+        SyncStream::connect(&info.socket)
+    }
+
+    /// On Windows `socket` is the shim's loopback `host:port`.
+    #[cfg(windows)]
+    fn open(info: &ShimInfo) -> std::io::Result<SyncStream> {
+        let address: std::net::SocketAddr = info
+            .socket
+            .to_string_lossy()
+            .parse()
+            .map_err(std::io::Error::other)?;
+        if !address.ip().is_loopback() {
+            return Err(std::io::Error::other(
+                "an agent shim must listen on loopback",
+            ));
+        }
+        let stream = SyncStream::connect_timeout(&address, CONNECT_LIMIT)?;
+        stream.set_nodelay(true)?;
+        Ok(stream)
+    }
+
+    fn handshake(info: &ShimInfo) -> anyhow::Result<Handshake> {
         use std::io::{BufRead, Write};
-        let mut stream = std::os::unix::net::UnixStream::connect(socket)
-            .with_context(|| format!("connecting to {}", socket.display()))?;
+        let mut stream =
+            open(info).with_context(|| format!("connecting to {}", info.socket.display()))?;
         stream.set_read_timeout(Some(HANDSHAKE_READ_LIMIT))?;
         stream.write_all(&to_line(&ToShim::Hello {
             proto: PROTOCOL,
             from: 0,
+            token: info.token.clone(),
         }))?;
         let mut reader = std::io::BufReader::new(stream.try_clone()?);
         let mut next = || -> anyhow::Result<Option<FromShim>> {
@@ -1043,10 +1086,10 @@ pub mod unix {
     /// `fresh`: the agent was just started, so whatever its journal already
     /// holds is live output rather than history to replay.
     async fn connect(found: &Found, fresh: bool) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
-        let socket = found.info.socket.clone();
+        let info = found.info.clone();
         let handshake = tokio::time::timeout(
             CONNECT_LIMIT + HANDSHAKE_READ_LIMIT,
-            tokio::task::spawn_blocking(move || handshake(&socket)),
+            tokio::task::spawn_blocking(move || handshake(&info)),
         )
         .await
         .context("connecting to the agent shim timed out")???;
@@ -1068,7 +1111,7 @@ pub mod unix {
         } = handshake;
         let sync = stream.try_clone()?;
         stream.set_nonblocking(true)?;
-        let stream = tokio::net::UnixStream::from_std(stream)?;
+        let stream = AsyncStream::from_std(stream)?;
         let (read, write) = stream.into_split();
         let lines: Lines = BufReader::new(Box::new(std::io::Cursor::new(leftover).chain(read)));
         let carry = if fresh {
@@ -1182,6 +1225,12 @@ pub mod unix {
                             let _ = socket.write_all(&to_line(&ToShim::In { d: encode_bytes(&line) })).await;
                             line.clear();
                         }
+                        // An engine detaching for an update drops its end of
+                        // the agent's stdin on the way out; the agent must
+                        // not read that as its end of input.
+                        if super::detaching() {
+                            continue;
+                        }
                         ToShim::CloseStdin
                     }
                     Ok(_) => {
@@ -1245,6 +1294,17 @@ pub mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn shims_are_on_unless_turned_off() {
+            assert_eq!(Mode::parse(None), Mode::On);
+            assert_eq!(Mode::parse(Some("")), Mode::On);
+            assert_eq!(Mode::parse(Some("1")), Mode::On);
+            assert_eq!(Mode::parse(Some(" Detach ")), Mode::Detach);
+            for off in ["0", "off", "FALSE", "no"] {
+                assert_eq!(Mode::parse(Some(off)), Mode::Off, "{off}");
+            }
+        }
 
         fn rec(stream: Stream, data: &str) -> Record {
             Record {

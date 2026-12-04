@@ -126,7 +126,14 @@ fn externally_reaped_anchor_refuses_any_later_numeric_group_signal() {
         &Default::default(),
     )
     .unwrap();
-    let pid = handle.child.lock().unwrap().process_id().unwrap() as i32;
+    let pid = handle
+        .local()
+        .expect("an engine-owned PTY")
+        .child
+        .lock()
+        .unwrap()
+        .process_id()
+        .unwrap() as i32;
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut status = 0;
     loop {

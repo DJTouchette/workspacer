@@ -75,7 +75,14 @@ pub enum ToShim {
     /// First message on every connection. `from` is a journal offset the shim
     /// previously reported (0 replays everything). A newer connection takes
     /// over from an older one; the older one is closed.
-    Hello { proto: u32, from: u64 },
+    Hello {
+        proto: u32,
+        from: u64,
+        /// The shim's token from its info file, where the transport is not
+        /// private to the user by itself (loopback TCP on Windows).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
     /// Bytes for the agent's stdin (base64). Sent as whole lines by the
     /// engine, so a crash never leaves half a line in the journal.
     In { d: String },
@@ -131,8 +138,13 @@ pub struct ShimInfo {
     pub proto: u32,
     pub shim_pid: u32,
     pub child_pid: u32,
+    /// Where to connect: a Unix socket path, or on Windows a loopback
+    /// `host:port`.
     pub socket: PathBuf,
     pub started_at_ms: u64,
+    /// What a hello must carry, when the transport needs one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 pub fn encode_bytes(data: &[u8]) -> String {
@@ -236,7 +248,11 @@ mod tests {
 
     #[test]
     fn messages_round_trip_as_tagged_lines() {
-        let line = to_line(&ToShim::Hello { proto: 1, from: 42 });
+        let line = to_line(&ToShim::Hello {
+            proto: 1,
+            from: 42,
+            token: None,
+        });
         assert_eq!(line, b"{\"t\":\"hello\",\"proto\":1,\"from\":42}\n");
         let out = FromShim::Out {
             s: Stream::Stdin,

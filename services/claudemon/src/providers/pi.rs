@@ -1042,7 +1042,6 @@ pub fn reattach_session(
 /// Pick up a hybrid Pi whose TUI a previous engine left running under an
 /// agent shim: its screen comes back into the pane and the session file is
 /// tailed again from the start, which rebuilds the conversation.
-#[cfg(unix)]
 pub fn reattach_tui_session(
     store: SessionStore,
     conv: ConversationStore,

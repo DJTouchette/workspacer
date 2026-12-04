@@ -11,6 +11,9 @@ export function stagePayload({ root, stage, crt, version, commit = null, backend
     fs.copyFileSync(source, path.join(stage, name));
   };
   copy(path.join(root, 'apps/native/target/release/wks-native.exe'));
+  // The agent shim, found beside wks-native. It runs from a copy in the app
+  // data folder, so an update can replace this one while agents run.
+  copy(path.join(root, 'apps/native/target/release/wks-shim.exe'));
   copy(path.join(root, 'services/hub-rs/target/release/workspacer-rust.exe'));
   copy(path.join(root, 'LICENSE'), 'LICENSE.txt');
   copy(path.join(root, 'apps/native/packaging/icons/icon.ico'));

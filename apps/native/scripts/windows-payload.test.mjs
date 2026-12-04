@@ -13,6 +13,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const files = [
     'apps/native/target/release/wks-native.exe',
+    'apps/native/target/release/wks-shim.exe',
     'services/hub-rs/target/release/workspacer-rust.exe',
     ...['workspacer', 'hub', 'brain', 'mcp'].map(name => `services/hub/${name}.exe`),
     // Legacy companions a payload must never pick up: the Go hub binaries
@@ -39,13 +40,14 @@ function fixture(t) {
 test('default payload includes Rust backend with a conservative uninstall manifest', t => {
   const options = fixture(t);
   const { stage, uninstall } = stagePayload(options);
-  for (const file of ['wks-native.exe', 'workspacer-rust.exe', 'README.txt', 'icon.ico', 'vcruntime140.dll', 'vcruntime140_1.dll',
+  for (const file of ['wks-native.exe', 'wks-shim.exe', 'workspacer-rust.exe', 'README.txt', 'icon.ico', 'vcruntime140.dll', 'vcruntime140_1.dll',
     'msvcp140.dll', 'examples/sample/manifest.json']) assert.ok(fs.statSync(path.join(stage, file)).isFile(), file);
   const stamp = JSON.parse(fs.readFileSync(path.join(stage, 'build-stamp.json')));
   assert.equal(stamp.version, options.version);
   assert.equal(stamp.commit, 'fixture-sha');
   const removal = fs.readFileSync(uninstall, 'utf8');
   assert.match(removal, /Delete "\$INSTDIR\\workspacer-rust\.exe"/);
+  assert.match(removal, /Delete "\$INSTDIR\\wks-shim\.exe"/);
   assert.match(removal, /Delete "\$INSTDIR\\examples\\sample\\manifest\.json"/);
   assert.doesNotMatch(removal, /RMDir \/r|Delete .*\*|APPDATA/i);
   // Rebuilding must not sweep stale files into the next installer.
@@ -55,7 +57,8 @@ test('default payload includes Rust backend with a conservative uninstall manife
 });
 
 test('missing runtime or service makes staging fail', t => {
-  for (const file of ['services/hub-rs/target/release/workspacer-rust.exe', 'apps/native/target/release/wks-native.exe', 'crt/vcruntime140.dll']) {
+  for (const file of ['services/hub-rs/target/release/workspacer-rust.exe', 'apps/native/target/release/wks-native.exe',
+    'apps/native/target/release/wks-shim.exe', 'crt/vcruntime140.dll']) {
     const options = fixture(t);
     fs.unlinkSync(path.join(options.root, file));
     assert.throws(() => stagePayload(options), /ENOENT/);
@@ -80,7 +83,7 @@ test('payload needs no Go or Node input and excludes every legacy companion', t 
   for (const name of ['workspacer', 'hub', 'brain', 'mcp']) fs.unlinkSync(path.join(options.root, `services/hub/${name}.exe`));
   fs.rmSync(path.join(options.root, 'node'), { recursive: true });
   const { stage, uninstall } = stagePayload(options);
-  assert.deepEqual(fs.readdirSync(stage).filter(f => f.endsWith('.exe')).sort(), ['wks-native.exe', 'workspacer-rust.exe']);
+  assert.deepEqual(fs.readdirSync(stage).filter(f => f.endsWith('.exe')).sort(), ['wks-native.exe', 'wks-shim.exe', 'workspacer-rust.exe']);
   assert.ok(!fs.existsSync(path.join(stage, 'desktop-host.cjs')));
   assert.ok(!fs.existsSync(path.join(stage, 'NODE-LICENSE.txt')));
   const stamp = JSON.parse(fs.readFileSync(path.join(stage, 'build-stamp.json')));

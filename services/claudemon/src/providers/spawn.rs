@@ -96,7 +96,6 @@ pub(crate) fn spawn_attach_pty_with(
 
 /// A TUI a previous engine left running under a shim, and the end of what
 /// it has drawn so far.
-#[cfg(unix)]
 pub(crate) async fn reattach_pty(
     found: &crate::agent_shim::Found,
 ) -> anyhow::Result<(Arc<pty::PtyHandle>, Vec<u8>)> {

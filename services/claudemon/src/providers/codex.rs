@@ -33,7 +33,6 @@ mod client;
 mod extras;
 mod models;
 mod prompt;
-#[cfg(unix)]
 mod reattach;
 mod requests;
 mod rpc;
@@ -56,7 +55,6 @@ use turns::*;
 pub use adapter::{CodexAdapter, ADAPTER};
 pub(super) use client::DriverEvidence;
 pub use models::list_models;
-#[cfg(unix)]
 pub use reattach::reattach_session;
 pub use rpc::CodexFork;
 pub use spawn::spawn_session;

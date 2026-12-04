@@ -78,6 +78,7 @@ impl Client {
         client.send(&ToShim::Hello {
             proto: workspacer_shim::PROTOCOL,
             from,
+            token: None,
         });
         client
     }
@@ -292,6 +293,7 @@ fn a_mismatched_protocol_is_refused() {
         .write_all(&to_line(&ToShim::Hello {
             proto: 999,
             from: 0,
+            token: None,
         }))
         .unwrap();
     let mut line = String::new();

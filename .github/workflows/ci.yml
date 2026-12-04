@@ -106,7 +106,7 @@ jobs:
 
       # tests/agent_shim_reattach.rs drives a real wks-shim.
       - name: Build the agent shim
-        run: cargo build --locked --manifest-path ../../crates/workspacer-shim/Cargo.toml
+        run: cargo build --locked --bins --examples --manifest-path ../../crates/workspacer-shim/Cargo.toml
 
       - name: Test
         run: cargo test --locked --no-fail-fast
@@ -119,13 +119,14 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # workspacer-shim (Rust): the per-agent shim binary and its protocol crate.
-  # Its tests run the real binary against shell agents (Linux and macOS).
+  # Its tests run the real binary against a test agent on every platform
+  # (Windows: loopback TCP, job object, ConPTY), plus shell agents on Unix.
   # ---------------------------------------------------------------------------
   shim:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -284,6 +285,28 @@ jobs:
         run: make check-hub-capability-parameters
       - name: Verify portable MCP catalog and wire contracts
         run: make check-hub-mcp-catalog
+
+  # The engine driving a real wks-shim on Windows: loopback TCP with the
+  # shim's token, an agent that outlives its engine and is picked up again.
+  agent-shim-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/workspacer-shim
+            services/claudemon
+
+      - name: Build the agent shim and its test agent
+        working-directory: crates/workspacer-shim
+        run: cargo build --locked --bins --examples
+
+      - name: Engine reattach on Windows
+        working-directory: services/claudemon
+        run: cargo test --locked --no-fail-fast --test agent_shim_portable
 
   # Exercise actual Windows filesystem/process branches.
   containment-windows:

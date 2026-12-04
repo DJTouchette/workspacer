@@ -1,0 +1,7 @@
+# The shim runs from a copy in the app data folder, away from the C runtime
+# DLLs shipped beside the app, so on Windows it carries its own.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

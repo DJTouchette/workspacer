@@ -1072,17 +1072,15 @@ impl ServeRecord {
 /// `opencode serve`: started here, or kept by an agent shim.
 enum Serve {
     Local(tokio::process::Child, crate::tied_child::Tie),
-    #[cfg(unix)]
     Shim {
-        process: crate::agent_shim::unix::ShimProcess,
+        process: crate::agent_shim::shim::ShimProcess,
         // Held open; the server's output is drained.
         _stdin: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
     },
 }
 
 impl Serve {
-    #[cfg(unix)]
-    fn shim(mut process: crate::agent_shim::unix::ShimProcess) -> Option<Self> {
+    fn shim(mut process: crate::agent_shim::shim::ShimProcess) -> Option<Self> {
         let io = process.take_io()?;
         let mut stdout = io.stdout;
         tokio::spawn(async move {
@@ -1104,12 +1102,9 @@ impl Serve {
     }
 
     fn update_record(&self, session_id: &str, record: &ServeRecord) {
-        #[cfg(unix)]
         if let Serve::Shim { process, .. } = self {
             process.update_record(&record.engine(session_id, SHIM_SERVE));
         }
-        #[cfg(not(unix))]
-        let _ = (session_id, record);
     }
 
     async fn exited(&mut self) {
@@ -1117,7 +1112,6 @@ impl Serve {
             Serve::Local(child, _) => {
                 let _ = child.wait().await;
             }
-            #[cfg(unix)]
             Serve::Shim { process, .. } => process.exited().await,
         }
     }
@@ -1127,7 +1121,6 @@ impl Serve {
             Serve::Local(child, _) => {
                 let _ = child.start_kill();
             }
-            #[cfg(unix)]
             Serve::Shim { process, .. } => process.release(),
         }
     }
@@ -1195,7 +1188,6 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
         .scrub_host_authority()
         .no_console_window();
     record.port = port;
-    #[cfg(unix)]
     if let Some(process) =
         crate::agent_shim::spawn_shimmed(&command, &record.engine(session_id, SHIM_SERVE)).await
     {
@@ -1210,7 +1202,6 @@ async fn start_serve(session_id: &str, record: &mut ServeRecord) -> anyhow::Resu
 
 /// Reattach a shimmed `opencode serve` (and the attach TUI beside it, if it
 /// survived). The receiver resolves once the session is live again.
-#[cfg(unix)]
 pub fn reattach_session(
     store: SessionStore,
     conv: ConversationStore,

@@ -1,15 +1,20 @@
 ---
 title: Agent shims (agents that survive engine restarts and crashes)
-tags: [agent-shim, claudemon, process-lifecycle, update, crash-recovery, replay, unix]
+tags: [agent-shim, claudemon, process-lifecycle, update, crash-recovery, replay, unix, windows, conpty]
 related_paths:
   - "crates/workspacer-shim/src/lib.rs"
   - "crates/workspacer-shim/src/main.rs"
   - "crates/workspacer-shim/tests/shim.rs"
+  - "crates/workspacer-shim/tests/portable.rs"
   - "services/claudemon/src/agent_shim.rs"
   - "services/claudemon/src/providers/claude_stream/driver.rs"
   - "services/claudemon/src/daemon/mod.rs"
   - "services/claudemon/src/session/store/lifecycle.rs"
+  - "services/claudemon/src/providers/mod.rs"
+  - "services/claudemon/src/wrapper/pty.rs"
   - "services/claudemon/tests/agent_shim_reattach.rs"
+  - "services/claudemon/tests/agent_shim_portable.rs"
+  - "apps/native/src/ui/shell/updater.rs"
 owner: Damien Touchette
 last_reviewed: 2026-12-04
 ---
@@ -24,32 +29,50 @@ resume from the transcript, losing the turn in flight.
 
 With shims each agent runs under its own `wks-shim` process
 (`crates/workspacer-shim`), which owns the agent's stdin, stdout and stderr.
-The engine is a client of the shim over a Unix socket. The engine can exit and a
-new engine reconnects.
+The engine is a client of the shim over a Unix socket (Windows: loopback TCP
+with a token). The engine can exit and a new engine reconnects.
 
 ## Turning it on
 
-`WORKSPACER_AGENT_SHIM` in the engine's environment (`agent_shim::configure`,
-called from `daemon::run_controlled`):
+Shims are on by default wherever `wks-shim` sits beside the running executable
+(all three packages ship it). `WORKSPACER_AGENT_SHIM` in the engine's
+environment (`agent_shim::configure`, called from `daemon::run_controlled`):
 
-| Value | Agents under shims | Orderly shutdown | Crash |
-|---|---|---|---|
-| unset, `0` | no | stops agents | kills agents |
-| `1`, `on` | yes | stops agents (as before) | agents keep running |
-| `detach` | yes | agents keep running | agents keep running |
+| Value | Agents under shims | Orderly shutdown | Update restart | Crash |
+|---|---|---|---|---|
+| unset, `1`, `on` | yes | stops agents | agents keep running | agents keep running |
+| `detach` | yes | agents keep running | agents keep running | agents keep running |
+| `0`, `off` | no | stops agents | stops agents | kills agents |
 
-A host can switch detach on just before an update restart with
-`EmbeddedClient::set_detach_on_shutdown(true)` (returns whether shims are on).
-`WORKSPACER_SHIM_BIN` overrides the binary (default: `wks-shim` beside the
-running executable; Linux and macOS packages ship it there).
-`WORKSPACER_SHIM_ORPHAN_SECS` (default 1800) is how long a shim waits for an
-engine before stopping its agent. If the shim cannot start, the agent is spawned
-directly, as before.
+The native updater calls `embedded::keep_agents_through_restart()` (which sets
+`agent_shim::set_detach_on_shutdown(true)`) in `quit_for_update`, once the
+install helper confirms it is waiting. From then on, however the app closes,
+the helper installs, so detaching there is right even if the unsaved-edits
+guard delays the close.
+`WORKSPACER_SHIM_BIN` overrides the binary. `WORKSPACER_SHIM_ORPHAN_SECS`
+(default 1800) is how long a shim waits for an engine before stopping its
+agent. If the shim cannot start (no binary in a dev build, for one), the agent
+is spawned directly, as before.
 
-Scope today: Unix only, Claude stream sessions only (`claude_stream::driver`).
-Codex app-server, Claude PTY and the other managed providers still spawn
-directly. Windows needs named pipes, ConPTY ownership in the shim and breakaway
-from the engine's kill-on-close job.
+## What runs under a shim, and how it is picked up
+
+`providers::reattach_session` dispatches on the engine record's
+`(provider, transport)`:
+
+| Record | Process | Reattach |
+|---|---|---|
+| `claude`/`stream` | Claude CLI, stream-json | journal replay (below) |
+| `antigravity`/`acp` | `agy acp` | journal replay |
+| `pi`/`rpc`, Copilot turns | the turn process | journal replay |
+| `codex`/`appserver` | `codex app-server` | reconnect its websocket, rejoin the thread, seed history from the rollout |
+| `codex`/`fallback` | Codex TUI (rollout tailing) | the PTY plus the rollout |
+| `opencode`/`serve` | `opencode serve` | reconnect over HTTP, seed history from `GET /session/{id}/message` |
+| `codex`/`tui`, `opencode`/`attach` | companion TUIs | wired to their server's session (`is_companion_shim`) |
+| `pi`/`tui` | hybrid Pi TUI | the PTY, still takes prompts |
+| native `pty` | any terminal agent | PTY replay tail (512 KiB) and hook state from `Db::hooks_since_start` |
+
+Terminal agents run on a terminal the shim allocates (`--pty CxR`: `openpty`
+on Unix, ConPTY on Windows); `PtyHandle` has a `Shim` backend beside `Local`.
 
 ## Files
 
@@ -63,9 +86,15 @@ from the engine's kill-on-close job.
   runs from the install folder, and macOS replaces the whole bundle.
 - Sockets: `$XDG_RUNTIME_DIR/wks-shims/<hash of state root>/` or
   `$TMPDIR/wks-shims-<uid>/...`, falling back to `/tmp` when the path would be
-  too long for a Unix socket.
+  too long for a Unix socket. On Windows the shim listens on `127.0.0.1:0`;
+  `shim.json` holds that address as `socket` and a 128-bit `token` (from std's
+  random hash keys) that every `Hello` must carry. The state folder is in the
+  user's profile, whose ACL keeps other users from reading the token.
 
 ## Shim lifetime
+
+The platform code is `mod sys` in `crates/workspacer-shim/src/main.rs`; the
+rest of the shim is shared.
 
 - `wks-shim run` forks. The launcher prints `ready <shim pid> <agent pid>` and
   exits, so the engine has no long-lived child. The daemon calls `setsid`. The
@@ -82,9 +111,30 @@ from the engine's kill-on-close job.
   and cleans up.
 - A newer connection takes over from an older one, which is closed.
 
+On Windows:
+- `run` re-executes itself as `daemon` with `DETACHED_PROCESS |
+  CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, trying
+  `CREATE_BREAKAWAY_FROM_JOB` first (the engine may sit in a kill-on-close job)
+  and retrying without it if the job forbids breakaway. The launcher reads one
+  line, not to EOF: the agent can inherit a copy of the pipe.
+- The agent starts suspended, goes into a kill-on-close job only the shim
+  holds, then resumes (pipes: Toolhelp finds the one thread, as in
+  `pty_windows_job.rs`; ConPTY: the thread handle from `CreateProcessW`). The
+  job is the process group: `Stop` and the after-exit sweep use
+  `TerminateJobObject`, and a dead shim takes the job with it.
+- There are no signals. SIGTERM and SIGKILL end the job; SIGINT on a terminal
+  writes Ctrl-C (`0x03`) to the console; others are ignored.
+- ConPTY output only ends once `ClosePseudoConsole` runs, which the shim calls
+  after the agent exits while its readers still drain.
+- `.bat`/`.cmd` agents (npm shims) run through `cmd.exe /d /s /c`.
+- The shim links the C runtime statically (`crates/workspacer-shim/.cargo/
+  config.toml`), because it runs from its copy in the app data folder, away
+  from the DLLs shipped beside the app. That config only applies when cargo
+  runs inside the crate's directory, so build it from there.
+
 ## Journal and replay
 
-Every byte on the agent's pipes is appended in order: stdout `o`, stderr `e`,
+For the stream transports (Claude, Antigravity, Pi RPC, Copilot turns), every byte on the agent's pipes is appended in order: stdout `o`, stderr `e`,
 and stdin `i` (what the engine sent). A connection replays from an offset (the
 engine always uses 0), then sends `Live`. The engine sends stdin as whole lines
 (`write_loop`), so a crash never leaves half a line in the journal.
@@ -129,6 +179,11 @@ same connection. Tokio's `OwnedWriteHalf` shuts the socket down when dropped,
 which would beat that stop to the shim, so `write_loop` holds it in `Writer`,
 which `forget`s it.
 
+A driver dropping its end of the agent's stdin while the engine detaches must
+not reach the agent as EOF: `write_loop` sends `CloseStdin` only when not
+detaching. Without that check an update restart ended every agent that treats
+stdin EOF as "quit" (most do), and the portable reattach test caught it.
+
 ## Gotchas
 
 - `systemd` services with the default `KillMode=control-group` kill shims on
@@ -138,21 +193,34 @@ which `forget`s it.
 - Logging out ends the user's systemd manager unless lingering is on.
   Rebooting kills everything; recovery is the existing transcript resume.
 - A shim keeps the whole journal on disk for the agent's life; there is no
-  compaction yet. Replay time grows with session length.
+  compaction yet. Replay time grows with session length; PTY sessions replay
+  only the last 512 KiB of screen output.
+- Codex app-server and OpenCode approvals that were pending when the engine
+  went away are lost (the server's request went to the old connection).
+  OpenCode events emitted during the gap are not replayed; history is re-read.
+- A Codex fallback (TUI) session assumes its instructions were already sent.
+- A Windows engine in a job that forbids breakaway still starts shims, but
+  closing that job kills them.
 - Hooks and MCP calls fail for the seconds the engine is down. The agent sees
   a tool error. Nothing retries mutating calls.
 
 ## Verification
 
-- `cd crates/workspacer-shim && cargo test`: the real binary against shell
-  agents (reconnect and replay, takeover, group kill, unattended exit, orphan
-  timeout, offsets, protocol mismatch).
+- `cd crates/workspacer-shim && cargo test`: `tests/portable.rs` runs the real
+  binary against the `test_agent` example on every platform (drive and replay,
+  exit codes, the job/group kill of a grandchild, a wrong token, the orphan
+  timeout, a terminal agent); `tests/shim.rs` adds the Unix shell-agent cases
+  (takeover, offsets, protocol mismatch, signals and window changes).
 - `cd services/claudemon && cargo test --lib -- replay:: agent_shim::`: the
-  replay rules.
-- `services/claudemon/tests/agent_shim_reattach.rs` needs a built shim
-  (`WKS_SHIM_TEST_BIN`, or a build in the crate's `target/`). Engine one parks
-  an approval and is dropped; engine two reattaches, sees the card and answers
-  it to the same CLI process. A second test checks that without detach a
-  dropped engine still stops its agent. CI builds the shim first.
+  replay rules and the default mode.
+- `services/claudemon/tests/agent_shim_portable.rs` (all platforms) and
+  `agent_shim_reattach.rs` (Unix: Claude approval, Codex app-server, OpenCode
+  serve plus attach, hybrid Pi TUI, native PTY) need a built shim:
+  `cargo build --bins --examples` in the shim crate, or `WKS_SHIM_TEST_BIN`.
+- CI: the `shim` job runs on Linux, macOS and Windows; `agent-shim-windows`
+  runs the engine's portable test on Windows; `claudemon` runs the rest.
+- Cross-checking Windows from Linux: install `mingw-w64`, then
+  `cargo check --target x86_64-pc-windows-gnu --all-targets` in the shim and
+  in claudemon.
 - Measured: a running shim is about 2.2 MB RSS (0.3 MB private); the release
   binary is about 0.5 MB.
