@@ -883,12 +883,13 @@ mod shim {
                 ws_ypixel: 0,
             };
             // SAFETY: out-parameters are valid; name and termios may be null.
+            // (`null_mut` for termios: Linux takes `*const`, macOS `*mut`.)
             let result = unsafe {
                 libc::openpty(
                     &mut master,
                     &mut slave,
                     std::ptr::null_mut(),
-                    std::ptr::null(),
+                    std::ptr::null_mut(),
                     &size as *const libc::winsize as *mut libc::winsize,
                 )
             };
