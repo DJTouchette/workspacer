@@ -2,6 +2,7 @@
 //! The catalog is the Go reference's schema, filtered to migrated handlers.
 pub(crate) mod access;
 pub use access::UntokenedAccess;
+mod agent_rows;
 mod config_save;
 mod conversation;
 mod fleet;
@@ -629,6 +630,11 @@ impl ServerHandler for Adapter {
             };
             let value = if fleet {
                 fleet::merge(&client, &method, params, value).await
+            } else {
+                value
+            };
+            let value = if request.name == "list_agents" {
+                agent_rows::overview(value)
             } else {
                 value
             };

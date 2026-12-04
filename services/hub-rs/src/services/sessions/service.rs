@@ -1,6 +1,6 @@
 //! Session service over claudemon's in-process API and typed update stream.
 mod codex;
-mod fleet_list;
+pub(crate) mod fleet_list;
 mod handlers;
 mod params;
 mod pull_request_watch;

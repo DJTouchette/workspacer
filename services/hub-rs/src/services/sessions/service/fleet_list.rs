@@ -38,10 +38,25 @@ const FLEET_OMITS: &[&str] = &[
     "windowsSandbox",
 ];
 
-pub(super) fn fleet_view(mut row: Value) -> Value {
+/// Also the MCP `list_agents` overview (`mcp::agent_rows`), so the phone and
+/// the fleet tools agree on what a fleet row is.
+pub(crate) fn fleet_view(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
         for key in FLEET_OMITS {
             object.remove(*key);
+        }
+        // The status line's capability inventory lists every MCP server,
+        // skill, plugin and agent of the Claude Code install (~40K per Claude
+        // row). The counts beside it stay. `compat` copies `capabilities`
+        // into `statusLine` and leaves `status_line` in place, so both go.
+        for key in ["statusLine", "status_line"] {
+            if let Some(capabilities) = object
+                .get_mut(key)
+                .and_then(|line| line.get_mut("capabilities"))
+                .and_then(Value::as_object_mut)
+            {
+                capabilities.remove("inventory");
+            }
         }
     }
     row
@@ -101,6 +116,23 @@ mod tests {
         // A key the list does not name is kept.
         let kept = fleet_view(json!({"sessionId":"c","somethingNew":1}));
         assert_eq!(kept["somethingNew"], 1);
+    }
+
+    #[test]
+    fn fleet_view_drops_the_capability_inventory_but_keeps_its_counts() {
+        let slim = fleet_view(json!({
+            "sessionId":"a",
+            "statusLine":{"contextUsedPct":12,"capabilities":{"skills":43,"inventory":{"skills":[{"name":"x"}]}}},
+            "status_line":{"capabilities":{"skills":43,"inventory":{}}}
+        }));
+        assert_eq!(
+            slim,
+            json!({
+                "sessionId":"a",
+                "statusLine":{"contextUsedPct":12,"capabilities":{"skills":43}},
+                "status_line":{"capabilities":{"skills":43}}
+            })
+        );
     }
 
     #[test]
