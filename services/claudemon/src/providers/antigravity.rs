@@ -36,10 +36,11 @@ use std::time::Duration;
 use anyhow::Context;
 use directories::BaseDirs;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
 
@@ -55,8 +56,9 @@ use crate::session::store::{
 };
 use crate::session::{ConversationStore, ModelSwitch, SessionStore};
 
-/// Spawn-time configuration for an Antigravity ACP session.
-#[derive(Clone)]
+/// Spawn-time configuration for an Antigravity ACP session. Serialized beside
+/// an agent shim so a later engine can drive the same `agy acp` again.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpawnConfig {
     pub session_id: String,
     pub cwd: String,
@@ -473,8 +475,8 @@ async fn read_rpc_reply(
     anyhow::bail!("agy acp closed stdout before replying to request {expected_id}")
 }
 
-async fn write_json_line(
-    stdin: &mut tokio::process::ChildStdin,
+async fn write_json_line<W: AsyncWrite + Unpin + ?Sized>(
+    stdin: &mut W,
     value: &Value,
 ) -> anyhow::Result<()> {
     let mut bytes = serde_json::to_vec(value)?;
@@ -1154,17 +1156,43 @@ enum PendingRpc {
     ModelSwitch {
         remaining_effort: Option<String>,
         fallback_compound: Option<(String, String)>,
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: Reply<Result<(), String>>,
     },
     EffortSwitch {
-        reply: oneshot::Sender<Result<(), String>>,
+        reply: Reply<Result<(), String>>,
     },
     PermissionMode {
         canonical: String,
         target_yolo: bool,
-        reply: oneshot::Sender<Result<String, String>>,
+        reply: Reply<Result<String, String>>,
     },
 }
+
+/// Who waits for a request's outcome. Requests a reattached engine learns of
+/// from the journal have no caller left (theirs went with the old engine).
+struct Reply<T>(Option<oneshot::Sender<T>>);
+
+impl<T> Reply<T> {
+    fn none() -> Self {
+        Reply(None)
+    }
+
+    fn send(self, value: T) -> Result<(), T> {
+        match self.0 {
+            Some(sender) => sender.send(value),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<T> From<oneshot::Sender<T>> for Reply<T> {
+    fn from(sender: oneshot::Sender<T>) -> Self {
+        Reply(Some(sender))
+    }
+}
+
+/// The agent's stdin, or a stand-in while a journal is replayed.
+type Out = Box<dyn AsyncWrite + Send + Unpin>;
 
 /// Spawn a managed Antigravity ACP session and drive it until termination.
 pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnConfig) {
@@ -1195,8 +1223,6 @@ async fn run_driver(
     conv: ConversationStore,
     cfg: SpawnConfig,
 ) -> anyhow::Result<()> {
-    let session_id = cfg.session_id.clone();
-
     let mut cmd = Command::new(&cfg.bin);
     cmd.arg("acp");
     if cfg.yolo {
@@ -1215,18 +1241,261 @@ async fn run_driver(
         .kill_on_drop(true)
         .no_console_window();
 
-    let mut child = cmd
-        .spawn()
+    let agent = AgentProcess::spawn(&mut cmd, Some(&shim_record(&cfg)))
+        .await
         .with_context(|| format!("failed to launch `{}`", cfg.bin))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("agy acp stdin unavailable"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("agy acp stdout unavailable"))?;
-    let stderr = child.stderr.take();
+    drive(store, conv, cfg, agent, None).await
+}
+
+/// What a later engine needs to drive this session's `agy acp` again,
+/// recorded beside its shim (see [`reattach_session`]).
+fn shim_record(cfg: &SpawnConfig) -> EngineRecord {
+    EngineRecord {
+        session_id: cfg.session_id.clone(),
+        provider: "antigravity".into(),
+        transport: "acp".into(),
+        config: serde_json::to_value(cfg).unwrap_or_default(),
+    }
+}
+
+/// A reattached shim's journal, and who waits for it to be replayed.
+struct Reattach {
+    records: Vec<Record>,
+    replayed: Option<oneshot::Sender<()>>,
+}
+
+/// Pick up an `agy acp` a previous engine left running under an agent shim:
+/// revive the session row, reconnect, and replay the journal (which rebuilds
+/// the conversation, the mode, parked permissions and in-flight requests)
+/// before going live. The receiver resolves once the replay is done, or is
+/// dropped if reattaching failed.
+pub fn reattach_session(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: crate::agent_shim::Found,
+) -> oneshot::Receiver<()> {
+    let (replayed, done) = oneshot::channel();
+    let cfg: SpawnConfig = match serde_json::from_value(found.record.config.clone()) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "agent shim record unreadable; leaving it");
+            return done;
+        }
+    };
+    tokio::spawn(async move {
+        let session_id = cfg.session_id.clone();
+        store.register_managed(
+            &session_id,
+            &cfg.cwd,
+            crate::session::state::Provider::Antigravity,
+        );
+        store.set_transport(&session_id, crate::session::state::Transport::Stream);
+        let generation = store.claim_generation(&session_id);
+        let result = match crate::agent_shim::attach(&found).await {
+            Ok((agent, records)) => {
+                let reattach = Reattach {
+                    records,
+                    replayed: Some(replayed),
+                };
+                drive(store.clone(), conv.clone(), cfg, agent, Some(reattach)).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(err) = result {
+            tracing::warn!(?err, session = %session_id, "antigravity reattach ended with error");
+        }
+        let _ = store.deregister_managed(&session_id, generation);
+    });
+    done
+}
+
+/// One line for the driver loop: from the replayed journal (what the agent
+/// wrote, or what the previous engine sent it) or live from the agent.
+enum Incoming {
+    Received(String),
+    Sent(Vec<u8>),
+}
+
+async fn next_incoming<R: AsyncBufRead + Unpin>(
+    replay: &mut VecDeque<(Stream, Vec<u8>)>,
+    lines: &mut tokio::io::Lines<R>,
+) -> std::io::Result<Option<Incoming>> {
+    if let Some((stream, line)) = replay.pop_front() {
+        return Ok(Some(match stream {
+            Stream::Stdin => Incoming::Sent(line),
+            _ => Incoming::Received(String::from_utf8_lossy(&line).trim_end().to_owned()),
+        }));
+    }
+    Ok(lines.next_line().await?.map(Incoming::Received))
+}
+
+/// A JSON-RPC message's identity on the wire: our request `n` or our answer
+/// to the agent's request `n`. Notifications have none.
+fn rpc_key(value: &Value) -> Option<String> {
+    let id = value.get("id")?;
+    Some(if value.get("method").is_some() {
+        format!("req:{id}")
+    } else {
+        format!("res:{id}")
+    })
+}
+
+/// One line the previous engine wrote to `agy acp`, met while replaying the
+/// journal. Requests of ours are remembered (continuing the id sequence) so
+/// their responses are understood; an answer to one of the agent's
+/// permission requests unparks it; a prompt marks the turn in flight and
+/// shows in the conversation. Requests the replayed loop issues itself (the
+/// handshake, bootstrap config) are already known and left as they are.
+#[allow(clippy::too_many_arguments)]
+fn replay_sent(
+    value: &Value,
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    cfg: &SpawnConfig,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    next_rpc_id: &mut u64,
+    inflight: &mut HashMap<u64, PendingRpc>,
+    parked_perms: &mut VecDeque<ParkedPermission>,
+    in_flight_prompt: &mut bool,
+    translate_state: &TranslateState,
+    sent_keys: &mut HashSet<String>,
+) {
+    let Some(key) = rpc_key(value) else {
+        return;
+    };
+    sent_keys.insert(key);
+    let method = value.get("method").and_then(Value::as_str);
+    let Some(method) = method else {
+        // Our answer to one of the agent's requests.
+        let id = value.get("id");
+        let was_head = parked_perms
+            .front()
+            .is_some_and(|head| Some(&head.rpc_id) == id);
+        parked_perms.retain(|perm| Some(&perm.rpc_id) != id);
+        if was_head {
+            match parked_perms.front() {
+                Some(next) => apply_updates(
+                    store,
+                    conv,
+                    session_id,
+                    vec![AgentUpdate::PermissionPending {
+                        id: Some(next.pending_id.clone()),
+                        tool: next.tool.clone(),
+                        summary: next.summary.clone(),
+                        raw: next.raw.clone(),
+                    }],
+                    cur_mode,
+                    acc,
+                ),
+                None => set_mode(
+                    store,
+                    session_id,
+                    if *in_flight_prompt {
+                        SessionMode::Responding
+                    } else {
+                        SessionMode::Input
+                    },
+                    PendingWrite::Resolve(PendingOwner::Primary),
+                    cur_mode,
+                ),
+            }
+        }
+        return;
+    };
+    let Some(id) = value.get("id").and_then(Value::as_u64) else {
+        return;
+    };
+    *next_rpc_id = (*next_rpc_id).max(id + 1);
+    if inflight.contains_key(&id) {
+        return;
+    }
+    let params = value.get("params").unwrap_or(&Value::Null);
+    let pending = match method {
+        "initialize" => PendingRpc::Initialize,
+        "session/new" => PendingRpc::SessionNew,
+        "session/load" => PendingRpc::SessionLoad {
+            acp_id: params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        },
+        "session/prompt" => {
+            let text: String = params
+                .get("prompt")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let is_compact = text == "/compact" || text.starts_with("/compact ");
+            note_user_send(store, session_id, cur_mode);
+            let update = if is_compact {
+                AgentUpdate::Compacting(true)
+            } else {
+                AgentUpdate::UserText(text)
+            };
+            apply_updates(store, conv, session_id, vec![update], cur_mode, acc);
+            set_mode(
+                store,
+                session_id,
+                SessionMode::Responding,
+                PendingWrite::Keep,
+                cur_mode,
+            );
+            *in_flight_prompt = true;
+            PendingRpc::Prompt {
+                is_compact,
+                pre_tokens: translate_state.last_context_tokens,
+            }
+        }
+        "session/set_config_option" => match params.get("configId").and_then(Value::as_str) {
+            Some("model") => PendingRpc::ModelSwitch {
+                remaining_effort: None,
+                fallback_compound: None,
+                reply: Reply::none(),
+            },
+            _ => PendingRpc::EffortSwitch {
+                reply: Reply::none(),
+            },
+        },
+        "session/set_mode" => {
+            let mode_id = params
+                .get("modeId")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
+            // `auto` is also what bypassing approvals maps to; which one the
+            // previous engine meant is not on the wire, so assume the one
+            // that keeps asking unless the agent was started bypassing.
+            let target_yolo = mode_id != "plan" && cfg.yolo;
+            PendingRpc::PermissionMode {
+                canonical: observed_mode_from_acp(mode_id, target_yolo).to_owned(),
+                target_yolo,
+                reply: Reply::none(),
+            }
+        }
+        _ => return,
+    };
+    inflight.insert(id, pending);
+}
+
+/// How long `agy acp` gets to act on `session/close` before it is stopped.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+
+async fn drive(
+    store: SessionStore,
+    conv: ConversationStore,
+    cfg: SpawnConfig,
+    mut agent: AgentProcess,
+    reattach: Option<Reattach>,
+) -> anyhow::Result<()> {
+    let session_id = cfg.session_id.clone();
+    let io = agent.take_io()?;
+    let stdout = io.stdout;
+    let stderr = io.stderr;
 
     // Drain stderr so the child never blocks on a full pipe; retain a bounded tail for diagnostics.
     let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
@@ -1304,24 +1573,46 @@ async fn run_driver(
     let mut pending_prompts: VecDeque<QueuedPrompt> = VecDeque::new();
     let mut parked_perms: VecDeque<ParkedPermission> = VecDeque::new();
 
-    // Send `initialize` immediately.
-    let init_id = next_rpc_id;
-    next_rpc_id += 1;
-    inflight.insert(init_id, PendingRpc::Initialize);
-    write_json_line(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": init_id,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": 1,
-                "clientCapabilities": {},
-                "clientInfo": { "name": "workspacer", "version": env!("CARGO_PKG_VERSION") }
-            }
-        }),
-    )
-    .await?;
+    // A reattached agent was initialized by the engine that spawned it: its
+    // journal is replayed through this loop first, with writes captured
+    // instead of sent (the agent already got them), and only what the
+    // previous engine never sent goes out once the replay is done.
+    let capture = crate::agent_shim::Capture::default();
+    let mut replay: VecDeque<(Stream, Vec<u8>)> = VecDeque::new();
+    let mut replayed: Option<oneshot::Sender<()>> = None;
+    let mut sent_keys: HashSet<String> = HashSet::new();
+    let mut live_stdin: Option<Out> = None;
+    let mut stdin: Out;
+    if let Some(Reattach {
+        records,
+        replayed: waiter,
+    }) = reattach
+    {
+        replay = crate::agent_shim::journal_lines(records).into();
+        replayed = waiter;
+        live_stdin = Some(io.stdin);
+        stdin = Box::new(capture.clone());
+    } else {
+        stdin = io.stdin;
+        // Send `initialize` immediately.
+        let init_id = next_rpc_id;
+        next_rpc_id += 1;
+        inflight.insert(init_id, PendingRpc::Initialize);
+        write_json_line(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": { "name": "workspacer", "version": env!("CARGO_PKG_VERSION") }
+                }
+            }),
+        )
+        .await?;
+    }
 
     let mut stdout_lines = BufReader::new(stdout).lines();
     let mut artifact_tick = tokio::time::interval(Duration::from_secs(1));
@@ -1330,6 +1621,25 @@ async fn run_driver(
         Vec::new();
 
     loop {
+        if replay.is_empty() {
+            if let Some(mut real) = live_stdin.take() {
+                for line in capture.lines() {
+                    let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                        continue;
+                    };
+                    if rpc_key(&value).is_some_and(|key| !sent_keys.contains(&key)) {
+                        tracing::info!(session = %session_id, "antigravity: sending what the previous engine never sent");
+                        write_json_line(&mut real, &value).await?;
+                    }
+                }
+                stdin = real;
+                tracing::info!(session = %session_id, "antigravity: reattached and replayed the shim journal");
+                if let Some(waiter) = replayed.take() {
+                    let _ = waiter.send(());
+                }
+            }
+        }
+        let live = live_stdin.is_none();
         // Dispatch the next queued prompt whenever ready and idle.
         if ready_for_prompts && !in_flight_prompt {
             if let (Some(sid), Some(queued)) =
@@ -1397,9 +1707,30 @@ async fn run_driver(
         }
 
         tokio::select! {
-            line = stdout_lines.next_line() => {
-                let Some(line) = line? else {
-                    break;
+            incoming = next_incoming(&mut replay, &mut stdout_lines) => {
+                let line = match incoming? {
+                    None => break,
+                    Some(Incoming::Received(line)) => line,
+                    Some(Incoming::Sent(bytes)) => {
+                        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                            replay_sent(
+                                &value,
+                                &store,
+                                &conv,
+                                &session_id,
+                                &cfg,
+                                &mut cur_mode,
+                                &mut acc,
+                                &mut next_rpc_id,
+                                &mut inflight,
+                                &mut parked_perms,
+                                &mut in_flight_prompt,
+                                &translate_state,
+                                &mut sent_keys,
+                            );
+                        }
+                        continue;
+                    }
                 };
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -1834,7 +2165,7 @@ async fn run_driver(
                 }
             }
 
-            prompt = prompt_rx.recv() => {
+            prompt = prompt_rx.recv(), if live => {
                 let Some(prompt) = prompt else {
                     terminated_by_us = true;
                     if let Some(sid) = acp_session_id.as_deref() {
@@ -1850,7 +2181,7 @@ async fn run_driver(
                         )
                         .await;
                     }
-                    let _ = child.kill().await;
+                    let _ = agent.shutdown(CLOSE_GRACE).await;
                     break;
                 };
                 if in_flight_prompt && prompt.delivery == Delivery::Now {
@@ -1877,7 +2208,7 @@ async fn run_driver(
                 }
             }
 
-            Some(decision) = dec_rx.recv() => {
+            Some(decision) = dec_rx.recv(), if live => {
                 let Some(head) = parked_perms.front() else {
                     continue;
                 };
@@ -1956,7 +2287,7 @@ async fn run_driver(
                 }
             }
 
-            Some(ConfirmedModelSwitch { switch, reply }) = model_rx.recv() => {
+            Some(ConfirmedModelSwitch { switch, reply }) = model_rx.recv(), if live => {
                 let Some(sid) = acp_session_id.as_deref() else {
                     let _ = reply.send(Err("antigravity session is still starting".into()));
                     continue;
@@ -1972,7 +2303,7 @@ async fn run_driver(
                             PendingRpc::ModelSwitch {
                                 remaining_effort: effort,
                                 fallback_compound: fallback,
-                                reply,
+                                reply: reply.into(),
                             },
                         );
                         write_json_line(
@@ -1993,7 +2324,7 @@ async fn run_driver(
                     ModelSwitch { model: None, effort: Some(effort) } => {
                         let req_id = next_rpc_id;
                         next_rpc_id += 1;
-                        inflight.insert(req_id, PendingRpc::EffortSwitch { reply });
+                        inflight.insert(req_id, PendingRpc::EffortSwitch { reply: reply.into() });
                         write_json_line(
                             &mut stdin,
                             &json!({
@@ -2015,7 +2346,7 @@ async fn run_driver(
                 }
             }
 
-            Some(ManagedPermissionSwitch { mode, reply }) = perm_rx.recv() => {
+            Some(ManagedPermissionSwitch { mode, reply }) = perm_rx.recv(), if live => {
                 let Some((acp_mode, target_yolo, canonical)) = map_permission_mode(&mode) else {
                     let _ = reply.send(Err(format!("unsupported antigravity permission mode '{mode}'")));
                     continue;
@@ -2037,7 +2368,7 @@ async fn run_driver(
                     PendingRpc::PermissionMode {
                         canonical: canonical.to_owned(),
                         target_yolo,
-                        reply,
+                        reply: reply.into(),
                     },
                 );
                 write_json_line(
@@ -2055,7 +2386,7 @@ async fn run_driver(
                 .await?;
             }
 
-            Some(ManagedSessionControl { action, reply }) = ctl_rx.recv() => {
+            Some(ManagedSessionControl { action, reply }) = ctl_rx.recv(), if live => {
                 match action {
                     SessionControlAction::Compact { instructions } => {
                         let args = instructions
@@ -2097,7 +2428,7 @@ async fn run_driver(
                 }
             }
 
-            Some(()) = int_rx.recv() => {
+            Some(()) = int_rx.recv(), if live => {
                 if let Some(sid) = acp_session_id.as_deref() {
                     let _ = write_json_line(
                         &mut stdin,
@@ -2111,7 +2442,7 @@ async fn run_driver(
                 }
             }
 
-            _ = artifact_tick.tick(), if acp_session_id.is_some() => {
+            _ = artifact_tick.tick(), if live && acp_session_id.is_some() => {
                 if let Some(sid) = acp_session_id.as_deref() {
                     sync_brain_artifacts(
                         &store,
@@ -2140,15 +2471,16 @@ async fn run_driver(
         }
     }
 
-    let status = child.wait().await.ok();
-    if status.is_some_and(|s| !s.success()) && !terminated_by_us {
+    // Stdout ended: the agent is exiting (or the shim connection was lost).
+    let teardown = agent.shutdown(CLOSE_GRACE).await;
+    if !terminated_by_us && !ready_for_prompts {
         let tail = stderr_tail
             .lock()
             .ok()
             .map(|s| s.trim().to_owned())
             .unwrap_or_default();
-        if !tail.is_empty() && !ready_for_prompts {
-            anyhow::bail!("agy acp exited with {status:?}: {tail}");
+        if !tail.is_empty() {
+            anyhow::bail!("agy acp exited ({teardown:?}): {tail}");
         }
     }
     Ok(())
@@ -2162,7 +2494,7 @@ async fn apply_session_bootstrap(
     result: &Value,
     cfg: &SpawnConfig,
     yolo_live: &Arc<AtomicBool>,
-    stdin: &mut tokio::process::ChildStdin,
+    stdin: &mut Out,
     next_rpc_id: &mut u64,
     inflight: &mut HashMap<u64, PendingRpc>,
     cur_mode: &mut SessionMode,

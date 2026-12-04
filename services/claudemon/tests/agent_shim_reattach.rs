@@ -120,30 +120,38 @@ fn fixture() -> Option<Fixture> {
     })
 }
 
+type Spawn<'a> = &'a dyn Fn(SessionStore, ConversationStore);
+type Reattach =
+    fn(SessionStore, ConversationStore, agent_shim::Found) -> tokio::sync::oneshot::Receiver<()>;
+
 /// Engine one: spawn the session and leave it blocked on an approval.
-fn first_engine_blocks(fx: &Fixture, sid: &str) {
+fn first_engine_blocks(sid: &str, provider: &str, cwd: &Path, spawn: Spawn) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let store = SessionStore::new();
         let conv = ConversationStore::new();
-        store.register_managed(sid, &fx.dir.to_string_lossy(), "claude");
+        store.register_managed(sid, &cwd.to_string_lossy(), provider);
         store.set_transport(sid, Transport::Stream);
-        spawn_session(store.clone(), conv, config(sid, &fx.dir, &fx.stub));
+        spawn(store.clone(), conv);
         assert!(settles(|| store.is_managed(sid)).await);
         assert!(
             agent_shim::is_shimmed(sid),
-            "the CLI should run under a shim"
+            "the agent should run under a shim"
         );
-        assert!(matches!(
-            store.submit_message(sid, "list the root".into()),
-            MessageOutcome::Sent
-        ));
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "list the root".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
         assert!(
             settles(|| store
                 .get(sid)
                 .is_some_and(|s| s.mode == SessionMode::Approval))
             .await,
-            "the stub's permission request should park an approval"
+            "the stub's permission request should park an approval, got {:?}",
+            store.get(sid).map(|s| s.mode)
         );
     });
     // The engine goes away without tearing anything down, as a crash or
@@ -151,24 +159,19 @@ fn first_engine_blocks(fx: &Fixture, sid: &str) {
     drop(runtime);
 }
 
-#[test]
-fn a_new_engine_reattaches_and_the_parked_approval_is_still_answerable() {
-    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(fx) = fixture() else { return };
-    let settings = agent_shim::install(fx.settings.clone(), true);
-    let sid = "reattach-1";
-    first_engine_blocks(&fx, sid);
-
+/// Engine two: find the shim, reattach, and answer the approval engine one
+/// left parked; then stop the session normally.
+fn second_engine_answers(settings: &Settings, sid: &str, reattach: Reattach) -> ConversationStore {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let found = agent_shim::discover(&settings);
+        let found = agent_shim::discover(settings);
         assert_eq!(found.len(), 1, "the shim and its agent outlived the engine");
         assert_eq!(found[0].record.session_id, sid);
 
         // A fresh engine: nothing in memory about this session.
         let store = SessionStore::new();
         let conv = ConversationStore::new();
-        let replayed = reattach_session(store.clone(), conv.clone(), found[0].clone());
+        let replayed = reattach(store.clone(), conv.clone(), found[0].clone());
         tokio::time::timeout(Duration::from_secs(10), replayed)
             .await
             .expect("replay finished in time")
@@ -179,25 +182,106 @@ fn a_new_engine_reattaches_and_the_parked_approval_is_still_answerable() {
         assert!(row.pending().is_some(), "the approval card is back");
         assert!(store.is_managed(sid));
 
-        // The card is real: answering it reaches the same CLI process.
+        // The card is real: answering it reaches the same agent process.
         assert!(store.submit_managed_decision(sid, true));
         assert!(
             settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await,
-            "the CLI finished its turn, got {:?}",
+            "the agent finished its turn, got {:?}",
             store.get(sid).map(|s| s.mode)
         );
 
         // An ordinary stop still stops it, and the shim cleans up.
         store.terminate_managed(sid);
         assert!(
-            settles(|| agent_shim::discover(&settings).is_empty()
+            settles(|| agent_shim::discover(settings).is_empty()
                 && std::fs::read_dir(&settings.state_root)
                     .map(|entries| entries.flatten().all(|e| e.file_name() == "bin"))
                     .unwrap_or(true))
             .await,
             "the shim removed its state once released"
         );
+        conv
+    })
+}
+
+#[test]
+fn a_new_engine_reattaches_and_the_parked_approval_is_still_answerable() {
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let sid = "reattach-1";
+    first_engine_blocks(sid, "claude", &fx.dir, &|store, conv| {
+        spawn_session(store, conv, config(sid, &fx.dir, &fx.stub))
     });
+    second_engine_answers(&settings, sid, reattach_session);
+    agent_shim::reset();
+}
+
+/// An ACP agent: hands out a session, asks permission for the first
+/// prompt, and finishes the turn once that is answered.
+fn write_acp_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-agy");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      printf '%s\n' '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"acp-1","toolCall":{"toolCallId":"t1","title":"Run ls /","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}' ;;
+    *'"perm-1"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"listed it"}}}}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt" ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn an_antigravity_agent_is_reattached_mid_approval() {
+    use claudemon::providers::antigravity;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_acp_stub(&fx.dir);
+    let sid = "reattach-agy";
+    let cfg = antigravity::SpawnConfig {
+        session_id: sid.into(),
+        cwd: fx.dir.to_string_lossy().into(),
+        bin: stub.to_string_lossy().into(),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        resume: None,
+        extra_args: vec![],
+        skill_roots: vec![],
+        env: HashMap::new(),
+        yolo: false,
+        facade: Facade::default(),
+    };
+    first_engine_blocks(sid, "antigravity", &fx.dir, &|store, conv| {
+        antigravity::spawn_session(store, conv, cfg.clone())
+    });
+    let conv = second_engine_answers(&settings, sid, antigravity::reattach_session);
+    let text = format!("{:?}", conv.snapshot(sid));
+    assert!(
+        text.contains("list the root"),
+        "the prompt is back in the pane: {text}"
+    );
+    assert!(
+        text.contains("listed it"),
+        "and the live reply follows it: {text}"
+    );
     agent_shim::reset();
 }
 
@@ -206,7 +290,10 @@ fn without_detach_an_orderly_engine_exit_still_stops_the_agent() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let Some(fx) = fixture() else { return };
     let settings = agent_shim::install(fx.settings.clone(), false);
-    first_engine_blocks(&fx, "no-detach-1");
+    let sid = "no-detach-1";
+    first_engine_blocks(sid, "claude", &fx.dir, &|store, conv| {
+        spawn_session(store, conv, config(sid, &fx.dir, &fx.stub))
+    });
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         assert!(

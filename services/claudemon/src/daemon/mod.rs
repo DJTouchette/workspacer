@@ -410,22 +410,16 @@ async fn reattach_shims(
     drop(superseded);
     let mut replays = Vec::new();
     for (session_id, shim) in newest {
-        match (
-            shim.record.provider.as_str(),
-            shim.record.transport.as_str(),
-        ) {
-            ("claude", "stream") => {
-                tracing::info!(session = %session_id, "reattaching to a running agent");
-                replays.push(crate::providers::claude_stream::reattach_session(
-                    store.clone(),
-                    conv.clone(),
-                    shim,
-                ));
+        let (provider, transport) = (shim.record.provider.clone(), shim.record.transport.clone());
+        match crate::providers::reattach_session(store.clone(), conv.clone(), shim) {
+            Some(replayed) => {
+                tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
+                replays.push(replayed);
             }
-            (provider, transport) => tracing::warn!(
+            None => tracing::warn!(
                 session = %session_id,
-                provider,
-                transport,
+                %provider,
+                %transport,
                 "an agent shim this engine cannot drive; leaving it to its orphan timeout"
             ),
         }

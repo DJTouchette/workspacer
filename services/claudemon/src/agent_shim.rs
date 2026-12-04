@@ -369,6 +369,69 @@ impl AgentProcess {
     }
 }
 
+/// A journal cut into whole lines, in the order the shim saw them. Each
+/// stream is reassembled on its own (a line can span records); a stream's
+/// unterminated tail is dropped. Stderr is left out.
+pub fn journal_lines(records: Vec<Record>) -> Vec<(Stream, Vec<u8>)> {
+    let (mut stdout, mut stdin) = (Vec::new(), Vec::new());
+    let mut lines = Vec::new();
+    for record in records {
+        let buffer = match record.stream {
+            Stream::Stdout => &mut stdout,
+            Stream::Stdin => &mut stdin,
+            Stream::Stderr => continue,
+        };
+        buffer.extend_from_slice(&record.data);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            lines.push((record.stream, line));
+        }
+    }
+    lines
+}
+
+/// A writer that keeps what it is given: stands in for an agent's stdin
+/// while a driver replays a journal, so the replay's writes can be compared
+/// with what the previous engine actually sent.
+#[derive(Clone, Default)]
+pub struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Capture {
+    /// Everything written so far, as whole lines.
+    pub fn lines(&self) -> Vec<Vec<u8>> {
+        let bytes = std::mem::take(&mut *self.0.lock().unwrap());
+        bytes
+            .split_inclusive(|b| *b == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+}
+
+impl AsyncWrite for Capture {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
 /// A shim a previous engine left behind.
 #[derive(Debug, Clone)]
 pub struct Found {

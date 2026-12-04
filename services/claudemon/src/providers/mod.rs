@@ -123,3 +123,22 @@ pub fn context_window_for(model: &str) -> Option<u64> {
 pub fn requested_context_window_for(model: &str) -> Option<u64> {
     crate::session::windows::requested_window_for(model)
 }
+
+/// Pick up an agent a previous engine left running under a shim, by the
+/// provider and transport recorded beside it. `None` when this engine has no
+/// driver for that kind (the shim then stops its agent once its orphan
+/// timeout passes). The receiver resolves once the journal is replayed.
+pub fn reattach_session(
+    store: crate::session::SessionStore,
+    conv: crate::session::ConversationStore,
+    found: crate::agent_shim::Found,
+) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    match (
+        found.record.provider.as_str(),
+        found.record.transport.as_str(),
+    ) {
+        ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
+        ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
+        _ => None,
+    }
+}

@@ -143,6 +143,14 @@ pub(super) async fn run(
         saved_mcp_port.or(options.preferred_mcp_port),
         "MCP",
     ));
+    // The engine's own callbacks (PTY Claude hooks, the statusline, the
+    // per-session ask endpoint) are baked into each agent at launch too, and
+    // agents under a shim survive the engine, so these ports stay put as well.
+    let engine_api_file = options.config_dir.join("engine-api-port");
+    let engine_hook_file = options.config_dir.join("engine-hook-port");
+    let (saved_api, saved_hook) = (read_port(&engine_api_file), read_port(&engine_hook_file));
+    let engine_api_port = listen_address(saved_api, "engine API").port();
+    let engine_hook_port = listen_address(saved_hook, "engine hook").port();
     hub_options.trusted_hosts_file = Some(options.config_dir.join("hub-trusted-hosts"));
     hub_options.config_dir = Some(options.config_dir);
     hub_options.peers_file = hub_options
@@ -167,8 +175,8 @@ pub(super) async fn run(
     let mut owner = workspacer_hub::backend::Backend::prepare(
         claudemon::daemon::ServeConfig {
             host: "127.0.0.1".into(),
-            hook_port: 0,
-            api_port: 0,
+            hook_port: engine_hook_port,
+            api_port: engine_api_port,
             db_path: options.database,
         },
         claudemon::daemon::embedded::Options { usage_poll_on_boot },
@@ -181,6 +189,11 @@ pub(super) async fn run(
         let handle = owner.handle();
         let (backend,events)=Backend::in_process(&handle).await?;
         let engine=owner.engine_endpoints().context("Owned engine stopped before native readiness")?;
+        for (saved,file,addr) in [(saved_api,&engine_api_file,engine.api_addr),(saved_hook,&engine_hook_file,engine.hook_addr)]{
+            if saved!=Some(addr.port()) && let Err(error)=std::fs::write(file,format!("{}\n",addr.port())){
+                eprintln!("could not save an engine port: {error:#}");
+            }
+        }
         let mut owned_listeners=vec![engine.api_addr,engine.hook_addr];
         if let workspacer_hub::Status::Ready{address,mcp_address,..}=handle.status().borrow().clone(){
             if let Some(address)=address && keeps_port(saved_port,preferred_hub_port,address.port()) && let Err(error)=std::fs::write(&port_file,format!("{}\n",address.port())){
