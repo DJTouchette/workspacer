@@ -55,6 +55,7 @@ pub struct SpawnExtras {
 /// each drives a structured GUI from its own machine interface *and* runs the
 /// agent's native TUI in a PTY attached to the same live session, so the GUI and
 /// Term are two views of one conversation.
+#[cfg(test)]
 pub(crate) fn spawn_attach_pty(
     store: &SessionStore,
     session_id: &str,

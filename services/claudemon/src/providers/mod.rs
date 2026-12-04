@@ -52,8 +52,10 @@ pub(crate) use models::cached_or_refresh;
 pub use models::{persist_models_at, ModelInfo};
 #[cfg(unix)]
 pub(crate) use spawn::reattach_pty;
+#[cfg(test)]
+pub(crate) use spawn::spawn_attach_pty;
 pub use spawn::SpawnExtras;
-pub(crate) use spawn::{spawn_attach_pty, spawn_attach_pty_with, wire_attach_pty};
+pub(crate) use spawn::{spawn_attach_pty_with, wire_attach_pty};
 pub use updates::{apply_updates, conversation_item, AgentUpdate};
 pub(crate) use updates::{note_user_send, plan_from_value, set_mode};
 pub use usage_acc::UsageAcc;
@@ -149,6 +151,8 @@ pub fn reattach_session(
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
         ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
+        #[cfg(unix)]
+        ("pi", "tui") => Some(pi::reattach_tui_session(store, conv, found)),
         (crate::daemon::spawn::NATIVE_PTY_PROVIDER, "pty") => Some(
             crate::daemon::spawn::reattach_native_pty(store, conv, found, Vec::new()),
         ),

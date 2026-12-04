@@ -388,6 +388,7 @@ pub fn spawn_session(
                 model,
                 &bin,
                 ask_ext.as_deref(),
+                None,
             )
             .await
         };
@@ -822,6 +823,7 @@ fn tui_argv(
 /// the `--mode rpc` stdio channel, which the TUI doesn't have — but the PTY
 /// Ctrl-C pump already covers interrupts here (the same capability cliff as
 /// codex's rollout fallback).
+#[allow(clippy::too_many_arguments)]
 async fn run_tui_session(
     store: &SessionStore,
     conv: &ConversationStore,
@@ -830,17 +832,47 @@ async fn run_tui_session(
     model: Option<String>,
     bin: &str,
     ask_ext: Option<&std::path::Path>,
+    // The TUI an earlier engine left under a shim, and the end of its output.
+    reattached: Option<(std::sync::Arc<crate::wrapper::pty::PtyHandle>, Vec<u8>)>,
 ) -> anyhow::Result<()> {
-    let argv = tui_argv(bin, session_id, model.as_deref(), ask_ext);
-    // No env: pi is not a profile harness — see the opencode note.
-    let tui = super::spawn_attach_pty(
-        store,
-        session_id,
-        &argv,
-        cwd,
-        &std::collections::HashMap::new(),
-    )
-    .context("spawning pi TUI")?;
+    let tui = match reattached {
+        Some((tui, replay)) => {
+            super::wire_attach_pty(store, session_id, tui.clone(), None, replay)
+                .context("rewiring pi TUI")?;
+            tui
+        }
+        None => {
+            let argv = tui_argv(bin, session_id, model.as_deref(), ask_ext);
+            // Under a shim when shims are on, so the TUI can outlive this
+            // engine; the record is what a later one needs to drive it.
+            let record = EngineRecord {
+                session_id: session_id.to_string(),
+                provider: "pi".into(),
+                transport: "tui".into(),
+                config: serde_json::to_value(RpcConfig {
+                    session_id: session_id.to_string(),
+                    cwd: cwd.to_string(),
+                    model: model.clone(),
+                    bin: bin.to_string(),
+                    yolo: false,
+                    facade: Facade::default(),
+                    ask_ext: ask_ext.map(std::path::Path::to_path_buf),
+                })
+                .unwrap_or_default(),
+            };
+            // No env: pi is not a profile harness — see the opencode note.
+            super::spawn_attach_pty_with(
+                store,
+                session_id,
+                &argv,
+                cwd,
+                &std::collections::HashMap::new(),
+                None,
+                Some(&record),
+            )
+            .context("spawning pi TUI")?
+        }
+    };
 
     // Ready for input as soon as the TUI is up (mode-gates the GUI composer).
     store.set_managed_mode(
@@ -996,6 +1028,58 @@ pub fn reattach_session(
         };
         if let Err(err) = result {
             tracing::warn!(?err, session = %session_id, "pi reattach ended with error");
+        }
+        if let Some(path) = &cfg.ask_ext {
+            let _ = std::fs::remove_file(path);
+        }
+        if store.deregister_managed(&session_id, generation) {
+            conv.forget(&session_id);
+        }
+    });
+    done
+}
+
+/// Pick up a hybrid Pi whose TUI a previous engine left running under an
+/// agent shim: its screen comes back into the pane and the session file is
+/// tailed again from the start, which rebuilds the conversation.
+#[cfg(unix)]
+pub fn reattach_tui_session(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: crate::agent_shim::Found,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (replayed, done) = tokio::sync::oneshot::channel();
+    let cfg: RpcConfig = match serde_json::from_value(found.record.config.clone()) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "agent shim record unreadable; leaving it");
+            return done;
+        }
+    };
+    tokio::spawn(async move {
+        let session_id = cfg.session_id.clone();
+        store.register_managed(&session_id, &cfg.cwd, "pi");
+        store.set_transport(&session_id, crate::session::state::Transport::Pty);
+        let generation = store.claim_generation(&session_id);
+        let result = match super::reattach_pty(&found).await {
+            Ok(tui) => {
+                let _ = replayed.send(());
+                run_tui_session(
+                    &store,
+                    &conv,
+                    &session_id,
+                    &cfg.cwd,
+                    cfg.model.clone(),
+                    &cfg.bin,
+                    cfg.ask_ext.as_deref(),
+                    Some(tui),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(err) = result {
+            tracing::warn!(?err, session = %session_id, "pi TUI reattach ended with error");
         }
         if let Some(path) = &cfg.ask_ext {
             let _ = std::fs::remove_file(path);

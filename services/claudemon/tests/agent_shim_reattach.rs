@@ -1046,3 +1046,105 @@ fn an_opencode_server_and_its_attach_tui_are_reattached() {
     });
     agent_shim::reset();
 }
+
+#[test]
+fn a_hybrid_pi_tui_is_reattached_and_still_takes_prompts() {
+    use claudemon::providers::{pi, Facade};
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_tui_stub(&fx.dir);
+    let sid = "reattach-pi-tui";
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "pi");
+        pi::spawn_session(
+            store.clone(),
+            conv,
+            sid.into(),
+            fx.dir.to_string_lossy().into(),
+            None,
+            stub.to_string_lossy().into(),
+            false,
+            Facade::default(),
+        );
+        assert!(
+            settles(|| agent_shim::is_shimmed(sid)).await,
+            "the TUI runs under a shim"
+        );
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("READY") })
+            })
+            .await
+        );
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "first".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("first") })
+            })
+            .await
+        );
+    });
+    drop(runtime);
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1, "the TUI outlived the engine");
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed =
+            claudemon::providers::reattach_session(store.clone(), conv, found[0].clone(), None)
+                .expect("a Pi TUI can be reattached");
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .expect("reattach finished in time")
+            .expect("reattach succeeded");
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("first") })
+            })
+            .await,
+            "the earlier screen is replayed"
+        );
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "second".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("second") })
+            })
+            .await,
+            "a GUI prompt reaches the same TUI, got {:?}",
+            output(&store, sid).await
+        );
+        store.terminate_managed(sid);
+        assert!(
+            settles(|| agent_shim::discover(&settings).is_empty()).await,
+            "an ordinary stop still stops the TUI"
+        );
+    });
+    agent_shim::reset();
+}
