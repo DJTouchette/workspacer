@@ -7,7 +7,7 @@
 //! see `scheduling::work_queue::install_project_links`).
 //!
 //! Bus namespaces: `projects.*`, `projectGroups.*`, `projectLinks.*`, `fs.*`,
-//! `git.*`, `worktrees.*`, `pr.*`, `library.*`, `search.*`. A session's link
+//! `git.*`, `worktrees.*`, `pr.*`, `tickets.*`, `library.*`, `search.*`. A session's link
 //! to a pull request is Sessions' (`sessions.linkPullRequest`).
 pub mod files;
 pub mod filewatch;
@@ -17,6 +17,7 @@ pub(crate) mod library_watch;
 pub mod project_groups;
 pub mod pull_requests;
 pub mod search;
+pub(crate) mod tickets;
 pub mod worktrees;
 
 use crate::{
@@ -58,7 +59,7 @@ pub(crate) fn install(
     let host = &services.host;
     let handle = &services.handle;
     let mut library_watcher = None;
-    if let (Some(directory), Some(_)) = (services.configured_dir(), services.config.as_ref()) {
+    if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.as_ref()) {
         library_watcher = Some(library::install(
             registrar,
             directory.clone(),
@@ -69,6 +70,10 @@ pub(crate) fn install(
         if let Some(service) = services.pull_requests.clone() {
             pull_requests::install(registrar, service);
         }
+        tickets::install(
+            registrar,
+            Arc::new(tickets::Service::new(config.clone(), host.home_dir.clone())),
+        );
     }
     if let Some(directory) = host.config_dir.clone() {
         project_groups::install(registrar, directory, handle.clone());

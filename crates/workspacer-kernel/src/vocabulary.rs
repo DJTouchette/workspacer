@@ -193,6 +193,12 @@ pub const ALL_METHODS: &[&str] = &[
     methods::PR_PROVIDERS,
     methods::SESSIONS_PULL_REQUEST,
     methods::PR_THREADS,
+    methods::PR_SEARCH,
+    methods::TICKETS_PROVIDERS,
+    methods::TICKETS_MINE,
+    methods::TICKETS_SEARCH,
+    methods::TICKETS_GET,
+    methods::TICKETS_ATTACHMENT,
 ];
 
 /// Every event topic pattern, verbatim and in vocabulary order. A
@@ -612,6 +618,18 @@ pub mod methods {
     pub const SESSIONS_PULL_REQUEST: &str = "sessions.pullRequest";
     /// `pr.threads`
     pub const PR_THREADS: &str = "pr.threads";
+    /// `pr.search`
+    pub const PR_SEARCH: &str = "pr.search";
+    /// `tickets.providers`
+    pub const TICKETS_PROVIDERS: &str = "tickets.providers";
+    /// `tickets.mine`
+    pub const TICKETS_MINE: &str = "tickets.mine";
+    /// `tickets.search`
+    pub const TICKETS_SEARCH: &str = "tickets.search";
+    /// `tickets.get`
+    pub const TICKETS_GET: &str = "tickets.get";
+    /// `tickets.attachment`
+    pub const TICKETS_ATTACHMENT: &str = "tickets.attachment";
 }
 
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`

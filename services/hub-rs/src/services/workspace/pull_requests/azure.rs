@@ -3,7 +3,7 @@
 //! and `byDesign` count as resolved. Threads made only of system comments
 //! (votes, pushes, policy updates) are not discussion and are left out.
 use super::{
-    GitProvider,
+    GitProvider, PrQuery,
     credentials::Credentials,
     http,
     model::{Comment, PullRequest, State, Thread, Threads},
@@ -129,6 +129,49 @@ impl GitProvider for Azure {
             )
             .await?;
         Ok(comment(&value))
+    }
+
+    async fn search(&self, repo: &Repo, query: &PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
+        // Azure DevOps has no title search: filter the most recent ones
+        // (newest first), and look a number up exactly.
+        let value = self
+            .send(
+                repo,
+                reqwest::Method::GET,
+                "/pullrequests",
+                &[("searchCriteria.status", "all"), ("$top", "100")],
+                None,
+            )
+            .await?;
+        let mut found: Vec<PullRequest> = value["value"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|node| pull_request(repo, node))
+            .filter(|pr| query.matches(pr))
+            .collect();
+        if let PrQuery::Number(number) = query
+            && !found.iter().any(|pr| pr.number == *number)
+            && let Ok(node) = self
+                .send(
+                    repo,
+                    reqwest::Method::GET,
+                    &format!("/pullrequests/{number}"),
+                    &[],
+                    None,
+                )
+                .await
+            // Pull request ids are shared across the organisation: keep it
+            // only when it is this repository's.
+            && node["pullRequestId"].as_u64() == Some(*number)
+            && node["repository"]["name"]
+                .as_str()
+                .is_none_or(|name| name.eq_ignore_ascii_case(&repo.name))
+        {
+            found.insert(0, pull_request(repo, &node));
+        }
+        found.truncate(limit);
+        Ok(found)
     }
 
     async fn comment(&self, pr: &PrRef, body: &str) -> Result<Comment> {

@@ -155,6 +155,12 @@
     "sessions.pullRequest",
     "usage.refresh",
     "pr.threads",
+    "pr.search",
+    "tickets.providers",
+    "tickets.mine",
+    "tickets.search",
+    "tickets.get",
+    "tickets.attachment",
     "sessions.unlinkPullRequest",
     "launch.providers",
     "launch.models",
@@ -430,11 +436,35 @@
     },
     "pr.get": {
       "authority": "git.status",
-      "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
+      "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user and only the repository's own pull requests are returned. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
     },
     "pr.threads": {
       "authority": "git.status",
       "reason": "Rust pull-request comment-thread read: the same parsed-URL, read-only provider access as pr.get. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
+    },
+    "pr.search": {
+      "authority": "git.status",
+      "reason": "Rust pull-request search for the composer's # menu: cwd is canonicalized as for pr.detect and git runs fixed read-only commands in it; query is reduced to title words or a number (no provider search qualifiers or boolean operators), the provider's API for the repository's own host is read as the signed-in user. Credentials come from the user's own gh/az CLI sign-in, are held only in the hub's memory and sent only to that host. Nothing is written locally or remotely."
+    },
+    "tickets.providers": {
+      "authority": "launch.providers",
+      "reason": "Rust ticket tracker status: no params. Reads tickets.jira from config, reports which transport is available (a Jira API token or acli on the hub's PATH) and asks Jira who the user is with fixed hub-chosen requests or argv. Credentials are a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config), or the user's own acli sign-in run with hub-chosen argv; nothing is held after the call, persisted or returned."
+    },
+    "tickets.mine": {
+      "authority": "git.status",
+      "reason": "Rust ticket read: the open Jira tickets assigned to the user, with hub-built JQL (or the user's configured tickets.jira.jql) and limit 1-100. Credentials are a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config), or the user's own acli sign-in run with hub-chosen argv; nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.search": {
+      "authority": "git.status",
+      "reason": "Rust ticket read for the composer's # menu: query (at most 200 characters) becomes a validated key, a number tried in the configured projects, or title words stripped of JQL and Lucene syntax inside hub-built JQL. Credentials are a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config), or the user's own acli sign-in run with hub-chosen argv; nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.get": {
+      "authority": "git.status",
+      "reason": "Rust ticket read: key must match PROJ-123 (letters, digits, underscore, a positive number) before it reaches a REST path or acli argv. Credentials are a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config), or the user's own acli sign-in run with hub-chosen argv; nothing is held after the call, persisted or returned. Nothing is written locally or remotely."
+    },
+    "tickets.attachment": {
+      "authority": "git.status",
+      "reason": "Rust ticket attachment read: id must be digits. Only the API-token transport downloads: from the configured site's own content endpoint (Server links must stay on that origin), capped at 16 MiB, returned inline as a data URL and never written to disk; acli never downloads. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); nothing is held after the call, persisted or returned."
     },
     "pr.reply": {
       "authority": "git.push",

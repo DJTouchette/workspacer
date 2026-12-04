@@ -9,6 +9,8 @@
 //! - `pr.providers` — each provider's CLI and sign-in state
 //! - `pr.detect {cwd}` — the project's provider, remotes, repository, branch
 //! - `pr.forBranch {cwd}` — the open pull request for the current branch
+//! - `pr.search {cwd, query?, limit?}` — pull requests by number or title,
+//!   for the composer's `#` menu
 //! - `pr.get {url}`, `pr.threads {url}` — details and discussion
 //! - `pr.reply {url, threadId, body}`, `pr.comment {url, body}`,
 //!   `pr.resolve {url, threadId, resolved}`
@@ -55,6 +57,15 @@ pub(crate) trait GitProvider: Send + Sync {
         thread: &str,
         body: &str,
     ) -> impl Future<Output = Result<Comment>> + Send;
+    /// Pull requests of `repo` for the composer's `#` menu, most recently
+    /// updated first: `text` is words of a title, `number` the start of a
+    /// pull request number; neither = the most recent ones.
+    fn search(
+        &self,
+        repo: &Repo,
+        query: &PrQuery,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<PullRequest>>> + Send;
     /// A new top-level comment on the pull request.
     fn comment(&self, pr: &PrRef, body: &str) -> impl Future<Output = Result<Comment>> + Send;
     fn set_resolved(
@@ -63,6 +74,76 @@ pub(crate) trait GitProvider: Send + Sync {
         thread: &str,
         resolved: bool,
     ) -> impl Future<Output = Result<()>> + Send;
+}
+
+/// What the composer's `#` menu typed, as a pull request search reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrQuery {
+    Recent,
+    /// Digits: pull requests whose number starts with them.
+    Number(u64),
+    /// Words of a title, free of anything a provider's search syntax reads
+    /// as a qualifier.
+    Text(String),
+}
+
+impl PrQuery {
+    pub(crate) fn parse(raw: &str) -> Self {
+        let raw = raw.trim().trim_start_matches(['#', '!']).trim();
+        if raw.is_empty() {
+            return PrQuery::Recent;
+        }
+        if raw.len() <= 10 && raw.bytes().all(|b| b.is_ascii_digit()) {
+            return match raw.parse::<u64>() {
+                Ok(0) | Err(_) => PrQuery::Recent,
+                Ok(n) => PrQuery::Number(n),
+            };
+        }
+        let words: Vec<String> = raw
+            .chars()
+            .take(200)
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            // A leading `-` excludes and AND/OR/NOT combine in GitHub's
+            // search (in any case, with parentheses), which could widen it
+            // past the repository: they are dropped.
+            .map(|w| w.trim_start_matches('-'))
+            .filter(|w| {
+                !w.is_empty()
+                    && !["and", "or", "not"]
+                        .iter()
+                        .any(|op| w.eq_ignore_ascii_case(op))
+            })
+            .map(str::to_owned)
+            .collect();
+        if words.is_empty() {
+            PrQuery::Recent
+        } else {
+            PrQuery::Text(words.join(" "))
+        }
+    }
+
+    /// Whether a pull request matches, for providers that filter a recent
+    /// list themselves.
+    pub(crate) fn matches(&self, pr: &PullRequest) -> bool {
+        match self {
+            PrQuery::Recent => true,
+            PrQuery::Number(n) => pr.number.to_string().starts_with(&n.to_string()),
+            PrQuery::Text(words) => {
+                let title = pr.title.to_lowercase();
+                words
+                    .split_whitespace()
+                    .all(|w| title.contains(&w.to_lowercase()))
+            }
+        }
+    }
 }
 
 /// Runs `$body` with `$provider` bound to the implementation for `$kind`.
@@ -282,6 +363,22 @@ impl Service {
             .ok_or_else(|| anyhow!("not a GitHub or Azure DevOps pull request URL: {url}"))
     }
 
+    /// `pr.search`: pull requests of the repository `cwd` is in.
+    pub(crate) async fn search(
+        &self,
+        cwd: &Path,
+        query: &str,
+        limit: usize,
+    ) -> Result<(Detected, Vec<PullRequest>)> {
+        let detected = self.detect(cwd).await?;
+        let Some(repo) = &detected.repo else {
+            return Ok((detected, Vec::new()));
+        };
+        let query = PrQuery::parse(query);
+        let found = with_provider!(self, repo.kind, |p| p.search(repo, &query, limit).await)?;
+        Ok((detected, found))
+    }
+
     pub(crate) async fn pull_request(&self, pr: &PrRef) -> Result<PullRequest> {
         with_provider!(self, pr.repo.kind, |p| p.pull_request(pr).await)
     }
@@ -330,6 +427,21 @@ impl Service {
     async fn for_branch(self: Arc<Self>, params: Cwd) -> Result<Value> {
         let (detected, found) = self.for_cwd(&cwd(&params.cwd)?).await?;
         Ok(json!({"detected": detected.wire(), "pullRequest": found}))
+    }
+
+    /// `pr.search {cwd, query?, limit?}`.
+    async fn search_cwd(self: Arc<Self>, params: Search) -> Result<Value> {
+        let query = params.query.unwrap_or_default();
+        if query.chars().count() > 200 {
+            bail!("query is too long");
+        }
+        let limit = match params.limit {
+            None => 20,
+            Some(n) if (1..=50).contains(&n) => n as usize,
+            Some(_) => bail!("limit must be 1-50"),
+        };
+        let (detected, found) = self.search(&cwd(&params.cwd)?, &query, limit).await?;
+        Ok(json!({"detected": detected.wire(), "pullRequests": found}))
     }
 
     /// `pr.get`.
@@ -407,6 +519,7 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         &service,
         Service::for_branch,
     );
+    route(registrar, methods::PR_SEARCH, &service, Service::search_cwd);
     route(registrar, methods::PR_GET, &service, Service::get);
     route(
         registrar,
@@ -434,6 +547,18 @@ struct NoParams {}
 struct Cwd {
     #[serde(deserialize_with = "lenient")]
     cwd: Option<ProjectPath>,
+}
+
+/// `{ cwd, query?, limit? }`: `pr.search`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Search {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<ProjectPath>,
+    #[serde(deserialize_with = "lenient")]
+    query: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    limit: Option<u64>,
 }
 
 /// `{ url, provider?, … }`: a method on one pull request. `pr.reply` adds

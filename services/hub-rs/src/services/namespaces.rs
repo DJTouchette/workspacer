@@ -88,6 +88,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("git", Workspace),
     ("worktrees", Workspace),
     ("pr", Workspace),
+    ("tickets", Workspace),
     ("library", Workspace),
     ("search", Workspace),
     ("hosts", Topology),

@@ -41,6 +41,10 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // the slot counts or zero the pressure floors could steer when host
         // code runs. Owner only, like queue.setConfig.
         root.remove("queue");
+        // The issue tracker: tickets.jira.site/api pick the host the hub
+        // sends the Jira token to, tokenFile which file it reads as one.
+        // A bus caller that could set them would receive the token.
+        root.remove("tickets");
         for (section, key) in [
             ("agents", "binaries"),
             ("claude", "profiles"),

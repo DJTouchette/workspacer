@@ -2,7 +2,7 @@
 //! threads (which carry resolution, unlike REST review comments) and the
 //! general conversation.
 use super::{
-    GitProvider,
+    GitProvider, PrQuery,
     credentials::Credentials,
     http,
     model::{Comment, PullRequest, State, Thread, Threads},
@@ -145,6 +145,59 @@ impl GitProvider for GitHub {
             )
             .await?;
         Ok(comment(&data["addPullRequestReviewThreadReply"]["comment"]))
+    }
+
+    async fn search(&self, repo: &Repo, query: &PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
+        // The repository qualifier comes first; the words cannot add another
+        // (PrQuery keeps no `:` or quotes).
+        let own = format!("{}/{}", repo.owner, repo.name);
+        let mut terms = format!("repo:{own} is:pr sort:updated-desc");
+        if let PrQuery::Text(words) = query {
+            terms.push_str(" in:title ");
+            terms.push_str(words);
+        }
+        // A number is matched against recent pull requests, and looked up
+        // exactly so an old one is still found.
+        let first = match query {
+            PrQuery::Number(_) => 100,
+            _ => limit.clamp(1, 50),
+        };
+        let data = self
+            .query(
+                &repo.host,
+                &format!("query($q:String!,$first:Int!){{search(query:$q,type:ISSUE,first:$first){{nodes{{... on PullRequest{{{PR_FIELDS} repository{{nameWithOwner}}}}}}}}}}"),
+                json!({"q": terms, "first": first}),
+            )
+            .await?;
+        let mut found: Vec<PullRequest> = data["search"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|node| node["number"].is_u64())
+            // Whatever the search matched, only this repository's.
+            .filter(|node| {
+                node["repository"]["nameWithOwner"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&own))
+            })
+            .map(|node| pull_request(repo, node))
+            // GitHub matched title words itself (with stemming); a number is
+            // matched here.
+            .filter(|pr| !matches!(query, PrQuery::Number(_)) || query.matches(pr))
+            .collect();
+        if let PrQuery::Number(number) = query
+            && !found.iter().any(|pr| pr.number == *number)
+            && let Ok(exact) = self
+                .pull_request(&PrRef {
+                    repo: repo.clone(),
+                    number: *number,
+                })
+                .await
+        {
+            found.insert(0, exact);
+        }
+        found.truncate(limit);
+        Ok(found)
     }
 
     async fn comment(&self, pr: &PrRef, body: &str) -> Result<Comment> {

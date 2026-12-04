@@ -335,3 +335,116 @@ async fn detection_reads_remotes_branch_and_project_choice() {
     .wire();
     assert_eq!(wire["candidates"], json!(["github", "azure-devops"]));
 }
+
+#[test]
+fn pr_queries_drop_search_qualifiers() {
+    use super::PrQuery;
+    assert_eq!(PrQuery::parse("#"), PrQuery::Recent);
+    assert_eq!(PrQuery::parse("!0042"), PrQuery::Number(42));
+    assert_eq!(
+        PrQuery::parse("fix repo:other/secret \"login\""),
+        PrQuery::Text("fix repo other secret login".into())
+    );
+    assert_eq!(
+        PrQuery::parse("-draft OR (NOT x) and y"),
+        PrQuery::Text("draft x y".into())
+    );
+    assert_eq!(PrQuery::parse("OR"), PrQuery::Recent);
+}
+
+#[tokio::test]
+async fn github_search_stays_in_the_repository_and_finds_numbers_exactly() {
+    let (service, seen) = fake(Arc::new(|request| {
+        let pr = |number: u64, title: &str| {
+            json!({"id": "PR", "number": number, "title": title, "url": "https://github.com/o/r/pull/1",
+                "state": "OPEN", "isDraft": false, "headRefName": "f", "baseRefName": "main",
+                "author": {"login": "dj"}, "repository": {"nameWithOwner": "O/r"}})
+        };
+        if query_text(request).contains("search(") {
+            let mut elsewhere = pr(13, "Login elsewhere");
+            elsewhere["repository"]["nameWithOwner"] = json!("x/y");
+            (200, json!({"data": {"search": {"nodes": [pr(12, "Login page"), pr(120, "Other"), elsewhere, {}]}}}))
+        } else {
+            (200, json!({"data": {"repository": {"pullRequest": pr(1, "Exact")}}}))
+        }
+    }))
+    .await;
+    let repo = service
+        .parse("https://github.com/o/r/pull/1", None)
+        .unwrap()
+        .repo;
+    let search = |query: &str| {
+        let query = super::PrQuery::parse(query);
+        let (service, repo) = (&service, &repo);
+        async move {
+            with_provider!(service, Kind::Github, |p| {
+                super::GitProvider::search(p, repo, &query, 10).await
+            })
+            .unwrap()
+        }
+    };
+    let found = search("login repo:x/y").await;
+    let numbers: Vec<u64> = found.iter().map(|pr| pr.number).collect();
+    assert_eq!(numbers, [12, 120], "GitHub already matched the words");
+    let found = search("12").await;
+    let numbers: Vec<u64> = found.iter().map(|pr| pr.number).collect();
+    assert_eq!(numbers, [12, 120]);
+    let found = search("1").await;
+    let numbers: Vec<u64> = found.iter().map(|pr| pr.number).collect();
+    assert_eq!(
+        numbers,
+        [1, 12, 120],
+        "#1 itself is looked up and comes first"
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0].body["variables"]["q"],
+        "repo:o/r is:pr sort:updated-desc in:title login repo x y"
+    );
+}
+
+#[tokio::test]
+async fn azure_search_filters_recent_and_looks_numbers_up() {
+    let (service, seen) = fake(Arc::new(|request| {
+        if request.path.ends_with("/pullrequests") {
+            (
+                200,
+                json!({"value": [
+                    {"pullRequestId": 31, "title": "Fix login", "status": "active"},
+                    {"pullRequestId": 7, "title": "Docs", "status": "completed"}
+                ]}),
+            )
+        } else {
+            let id: u64 = request.path.rsplit('/').next().unwrap().parse().unwrap();
+            let name = if id == 6 { "other-repo" } else { "web" };
+            (
+                200,
+                json!({"pullRequestId": id, "title": "Old one", "status": "abandoned",
+                    "repository": {"name": name}}),
+            )
+        }
+    }))
+    .await;
+    let repo = service.parse(ADO_PR, None).unwrap().repo;
+    let search = |query: &str| {
+        let query = super::PrQuery::parse(query);
+        let (service, repo) = (&service, &repo);
+        async move {
+            with_provider!(service, Kind::AzureDevops, |p| {
+                super::GitProvider::search(p, repo, &query, 10).await
+            })
+            .unwrap()
+        }
+    };
+    assert_eq!(search("LOGIN").await[0].number, 31);
+    assert_eq!(search("").await.len(), 2);
+    let exact = search("5").await;
+    assert_eq!((exact[0].number, exact[0].state), (5, State::Closed));
+    assert!(
+        search("6").await.is_empty(),
+        "another repository's pull request"
+    );
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].query.contains("searchCriteria.status=all"));
+    assert!(seen.iter().any(|s| s.path.ends_with("/pullrequests/5")));
+}

@@ -31,6 +31,11 @@
     "years because the list was reasoned about one exploit at a time. `scripts` is a",
     "whole section because every key under it is a caller-chosen agent cwd.",
     "",
+    "A value is ALSO host-trusted when the host sends a credential to it or reads",
+    "one from it. `tickets` is a whole section: tickets.jira.site/api choose the",
+    "host the Jira API token goes to and tickets.jira.tokenFile the file read as",
+    "that token, so a bus caller that set them would be sent the user's token.",
+    "",
     "Both bus entry points must agree: the Go brain (dropHostTrusted, the default under",
     "DELEGATE_CATALOG_TO_BRAIN) and the desktop's own bus handler (hubCapabilities.ts).",
     "The desktop's in-process Settings write does NOT go through either and is unaffected."
@@ -63,7 +68,8 @@
   "sections": [
     "updates",
     "scripts",
-    "queue"
+    "queue",
+    "tickets"
   ],
   "cases": [
     {
@@ -71,6 +77,26 @@
       "partial": {
         "updates": {
           "channel": "nightly"
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
+        }
+      }
+    },
+    {
+      "name": "a bus caller cannot point the Jira token at its own host",
+      "partial": {
+        "tickets": {
+          "jira": {
+            "site": "https://attacker.example",
+            "email": "x",
+            "tokenFile": "/home/user/.ssh/id_ed25519"
+          }
         },
         "ui": {
           "theme": "dark"

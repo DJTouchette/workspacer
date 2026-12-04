@@ -183,7 +183,13 @@
     "pr.get",
     "pr.providers",
     "sessions.pullRequest",
-    "pr.threads"
+    "pr.threads",
+    "pr.search",
+    "tickets.providers",
+    "tickets.mine",
+    "tickets.search",
+    "tickets.get",
+    "tickets.attachment"
   ],
   "routes": [
     {
