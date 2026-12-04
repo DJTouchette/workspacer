@@ -3,7 +3,7 @@
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
 import { bus, can, isOperator, stopMachine, machineIdleText, reconnectNow } from '../bus.js';
-import { peers, proposals, sessions } from '../store.js';
+import { peers, proposals, sessions, refresh } from '../store.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -54,7 +54,7 @@ export function mount(root, ctx) {
       <div class="group">
         <button class="gi" data-hub><span class="ico">${ic('server', 's16')}</span><span class="tx">${esc(location.host)}
           <span class="s">${bus.connected ? 'Connected' : 'Reconnecting…'} · ${esc(scope)} token${peers.length ? ` · ${peers.length} peer${peers.length === 1 ? '' : 's'}` : ''} · ${sessions.size} session${sessions.size === 1 ? '' : 's'}</span></span>
-          <span class="v">${bus.connected ? '' : 'Retry'}</span></button>
+          <span class="v">${bus.connected ? 'Refresh' : 'Retry'}</span></button>
         ${bus.machinePower && bus.machinePower.idleMode && bus.machinePower.idleMode !== 'off' ? `<button class="gi" data-idle><span class="ico">${ic('clock', 's16')}</span><span class="tx">Idle mode<span class="s">${esc(bus.machinePower.idleMode)}</span></span><span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         ${bus.machineCanStop ? `<button class="gi danger" data-stop-machine><span class="ico">${ic('power', 's16')}</span><span class="tx">Stop this server<span class="s">Ends running work and disconnects everyone</span></span></button>` : ''}
         <button class="gi" data-go="#/projects"><span class="ico">${ic('folder', 's16')}</span><span class="tx">Projects</span><span class="v">${ic('chevron-right', 's14')}</span></button>
@@ -86,7 +86,10 @@ export function mount(root, ctx) {
       const v = await pick('Notify when a turn ran', push.FINISHED_CHOICES.map((c) => ({ value: String(c.sec), label: c.label, on: c.sec === push.finishedAfter() })));
       if (v !== undefined) push.savePrefs({ ...push.prefs, finishedAfterSec: Number(v) });
     } else if (b.hasAttribute('data-test')) notice(await push.testPush());
-    else if (b.hasAttribute('data-hub')) { if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); } }
+    else if (b.hasAttribute('data-hub')) {
+      if (!bus.connected) { reconnectNow(); notice('Reconnecting…'); }
+      else { notice('Refreshing…'); refresh().then(() => notice('Up to date')); }
+    }
     else if (b.hasAttribute('data-idle')) { try { alert(await machineIdleText()); } catch (err) { notice(errText(err), 'error'); } }
     else if (b.hasAttribute('data-stop-machine')) stopMachine();
     else if (b.dataset.go) ctx.go(b.dataset.go);

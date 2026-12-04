@@ -1,0 +1,217 @@
+#!/usr/bin/env node
+// /m-next's data layer (assets/web/m-next/js/store.js) against a scripted hub
+// over a fake socket and a controlled clock. It proves the client reads only
+// what changed or what is on screen:
+//   - the fleet is read slim (`view: "fleet"`) with the hashes it holds, rows
+//     the hub names in `same` are kept as held, and a row in neither is gone
+//   - a row a live event changed is never vouched for by its old hash
+//   - an older hub's plain array still reads as a full list
+//   - the 25s reconcile stands down while events arrive, but not forever
+//   - refresh() rereads every row
+//   - a chat opens on one small page, fetches older pages only when asked,
+//     polls fast only while its agent works, and not at all while hidden
+import path from 'node:path';
+import { mock } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const JS = path.join(ROOT, 'services/hub-rs/assets/web/m-next/js');
+mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+
+// ── the scripted hub ──────────────────────────────────────────────────────
+const calls = [];
+const replies = new Map();     // method -> (params) => result
+const reply = (method, fn) => replies.set(method, fn);
+let socket = null, sockets = 0;
+class FakeSocket {
+  static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+  constructor() {
+    this.readyState = 0;
+    socket = this;
+    sockets++;
+    setTimeout(() => {
+      this.readyState = 1;
+      this.onopen && this.onopen();
+      this.frame({ op: 'hello', scope: 'operator', methods: [] });
+    }, 0);
+  }
+  frame(f) { this.onmessage && this.onmessage({ data: JSON.stringify(f) }); }
+  send(text) {
+    const f = JSON.parse(text);
+    if (f.op === 'subscribe') { setTimeout(() => this.frame({ op: 'subscribed', topics: f.topics }), 0); return; }
+    if (f.op !== 'call') return;
+    calls.push({ method: f.method, params: f.params });
+    const fn = replies.get(f.method);
+    const result = fn ? fn(f.params) : null;
+    setTimeout(() => this.frame({ op: 'result', id: f.id, result }), 0);
+  }
+  close() { this.readyState = 3; }
+}
+const handlers = new Map();
+const target = () => ({
+  addEventListener(type, fn) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push(fn); },
+});
+const store = new Map([['hubToken', 't0k']]);
+globalThis.WebSocket = FakeSocket;
+globalThis.location = { search: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example' };
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+globalThis.document = Object.assign(target(), { visibilityState: 'visible' });
+globalThis.window = target();
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 16);
+const fire = (type) => { for (const fn of handlers.get(type) || []) fn({}); };
+
+const settle = async (ms = 50) => {
+  for (let left = ms; left > 0; left -= 10) {
+    mock.timers.tick(Math.min(10, left));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  }
+};
+const callsOf = (method) => calls.filter((c) => c.method === method);
+const failures = [];
+const check = (name, ok, detail = '') => { if (!ok) failures.push(name + (detail ? ': ' + detail : '')); };
+
+// The hub's fleet. A hash is anything stable per row content here.
+let fleet = {
+  a: { sessionId: 'a', mode: 'idle', provider: 'claude', transport: 'stream' },
+  b: { sessionId: 'b', mode: 'working', provider: 'claude', transport: 'stream' },
+};
+const hashOf = (row) => 'h' + JSON.stringify(row).length + ':' + row.mode;
+let legacy = false;
+reply('sessions.snapshots', (p) => {
+  const rows = Object.values(fleet);
+  if (legacy) return rows;
+  const known = (p && p.known) || {};
+  const out = { rows: [], same: [], hashes: {} };
+  for (const r of rows) {
+    const h = hashOf(r);
+    if (known[r.sessionId] === h) out.same.push(r.sessionId);
+    else { out.rows.push(r); out.hashes[r.sessionId] = h; }
+  }
+  return out;
+});
+reply('federation.peers', () => []);
+
+const S = await import(pathToFileURL(path.join(JS, 'store.js')).href);
+const { connect } = await import(pathToFileURL(path.join(JS, 'bus.js')).href);
+
+// 1. First read: slim, nothing known, every row sent.
+connect();
+await settle();
+const first = callsOf('sessions.snapshots').at(-1);
+check('the fleet is read slim', first && first.params.view === 'fleet');
+check('with nothing held, nothing is claimed', first && Object.keys(first.params.known).length === 0);
+check('both rows held', S.sessions.has('a') && S.sessions.has('b'));
+check('history is not read on connect with no screen showing it', callsOf('sessions.history').length === 0);
+
+// 2. The next read claims both; the hub sends nothing back and both stay.
+S.seed();
+await settle();
+const second = callsOf('sessions.snapshots').at(-1);
+check('held rows are claimed by hash', second.params.known.a === hashOf(fleet.a) && second.params.known.b === hashOf(fleet.b),
+  JSON.stringify(second.params.known));
+check('rows named same are kept', S.sessions.has('a') && S.sessions.has('b'));
+
+// 3. A live event changes b: its old hash is no longer offered.
+socket.frame({ op: 'event', event: { type: 'sessions.snapshot', data: { sessionId: 'b', mode: 'idle', provider: 'claude', transport: 'stream' } } });
+S.seed();
+await settle();
+const third = callsOf('sessions.snapshots').at(-1);
+check('a row changed by an event is asked for again', !('b' in third.params.known) && third.params.known.a === hashOf(fleet.a));
+check('and the hub copy wins', S.sessions.get('b').mode === 'working');
+
+// 4. A row the hub no longer lists is dropped.
+delete fleet.a;
+S.seed();
+await settle();
+check('a row in neither rows nor same leaves', !S.sessions.has('a') && S.sessions.has('b'));
+
+// 5. An older hub answers with the array: a full list.
+legacy = true;
+fleet.c = { sessionId: 'c', mode: 'idle' };
+S.seed();
+await settle();
+check('an older hub\'s array reads as the full list', S.sessions.has('b') && S.sessions.has('c'));
+legacy = false;
+
+// 6. refresh() rereads every row.
+S.seed();
+await settle();
+S.refresh();
+await settle();
+const fresh = callsOf('sessions.snapshots').at(-1);
+check('refresh claims nothing, so every row is resent', Object.keys(fresh.params.known).length === 0);
+
+// 7. The 25s reconcile stands down while events arrive, but not forever.
+await settle(25_000);   // let the interval's phase settle
+let reads = callsOf('sessions.snapshots').length;
+const busy = setInterval(() => socket.frame({ op: 'event', event: { type: 'workflow.tick', data: {} } }), 5000);
+await settle(60_000);
+check('no reconcile reads while events flow', callsOf('sessions.snapshots').length === reads,
+  String(callsOf('sessions.snapshots').length - reads));
+await settle(70_000);
+check('but one still runs within two minutes', callsOf('sessions.snapshots').length > reads);
+clearInterval(busy);
+await settle(30_000);
+reads = callsOf('sessions.snapshots').length;
+await settle(26_000);
+check('quiet again, the reconcile runs every 25s', callsOf('sessions.snapshots').length === reads + 1,
+  String(callsOf('sessions.snapshots').length - reads));
+check('a quiet spell is proven without a spare handshake', sockets === 1, String(sockets));
+
+// 8. A chat: one small page, older only on request, polling by activity.
+fleet = { d: { sessionId: 'd', mode: 'idle', provider: 'claude', transport: 'pty' } };
+S.refresh();
+await settle();
+let seq = 0;
+reply('sessions.conversation', (p) => {
+  if (p.beforeSeq) return { seq, items: [{ kind: 'user_message', text: 'old', timestamp: 1 }], first_seq: 1, window_first_seq: 400, before: p.beforeSeq };
+  if (p.limit) { seq = 500; return { seq, items: [{ kind: 'user_message', text: 'hi', timestamp: 2 }], first_seq: 1, window_first_seq: 450 }; }
+  return { seq, items: [] };
+});
+S.watchConversation('d');
+await settle(100);
+const open = callsOf('sessions.conversation');
+check('a chat opens on one small page', open.length === 1 && open[0].params.limit === 50, JSON.stringify(open.map((c) => c.params)));
+check('older items exist', S.convOf('d').hasOlder === true);
+await settle(5_000);
+check('no older page is fetched until the reader scrolls', !callsOf('sessions.conversation').some((c) => c.params.beforeSeq));
+let polls = callsOf('sessions.conversation').length;
+await settle(10_000);
+check('an idle chat polls slowly', callsOf('sessions.conversation').length - polls === 1, String(callsOf('sessions.conversation').length - polls));
+S.loadOlder('d');
+await settle(100);
+check('scrolling up fetches the page before it', callsOf('sessions.conversation').some((c) => c.params.beforeSeq === 450 && c.params.limit === 100));
+// The agent starts working: its snapshot event fetches at once, then fast polls.
+polls = callsOf('sessions.conversation').length;
+socket.frame({ op: 'event', event: { type: 'sessions.snapshot', data: { sessionId: 'd', mode: 'working', provider: 'claude', transport: 'pty' } } });
+await settle(1_100);
+check('a snapshot event fetches the open chat now', callsOf('sessions.conversation').length > polls);
+polls = callsOf('sessions.conversation').length;
+await settle(5_000);
+check('a working chat polls every second', callsOf('sessions.conversation').length - polls >= 4, String(callsOf('sessions.conversation').length - polls));
+// Hidden: no polling; visible again: one read now.
+document.visibilityState = 'hidden';
+await settle(1_100);
+polls = callsOf('sessions.conversation').length;
+await settle(30_000);
+check('a hidden page does not poll', callsOf('sessions.conversation').length === polls, String(callsOf('sessions.conversation').length - polls));
+document.visibilityState = 'visible';
+fire('visibilitychange');
+await settle(1_100);
+check('coming back reads at once', callsOf('sessions.conversation').length > polls);
+// Refresh conversation: the newest page again, from scratch.
+const before = callsOf('sessions.conversation').length;
+S.refreshConversation('d');
+await settle(100);
+const again = callsOf('sessions.conversation').slice(before);
+check('refreshing a chat rereads its newest page', again.some((c) => c.params.limit === 50 && !c.params.sinceSeq && !c.params.beforeSeq),
+  JSON.stringify(again.map((c) => c.params)));
+
+mock.timers.reset();
+if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
+console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling');
+process.exit(0);

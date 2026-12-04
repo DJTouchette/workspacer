@@ -5,7 +5,7 @@
 // sessions.recent still works, without paging or delete.
 import { call, can } from '../bus.js';
 import {
-  sessions, recents, loadRecents, loadOlderHistory, searchHistory, forgetSession,
+  sessions, recents, loadRecents, holdRecents, loadOlderHistory, searchHistory, forgetSession,
   historyAvailable, historyNext, historySearch, archiveReady,
   isArchived, setArchived, status, titleOf, modelOf, providerOf, seed,
 } from '../store.js';
@@ -133,7 +133,9 @@ export function mount(root, ctx) {
       ? `<button class="btn sm self-start" data-load-more${loadingMore ? ' disabled' : ''}>${loadingMore ? 'Loading older sessions…' : 'Load older sessions'}</button>`
       : '';
   }
+  // History is on screen: a reconnect reads it again while this is open.
+  const release = holdRecents();
   loadRecents();
   update();
-  return { update };
+  return { update, destroy: release };
 }

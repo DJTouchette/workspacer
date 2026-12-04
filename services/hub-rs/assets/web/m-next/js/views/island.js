@@ -6,6 +6,7 @@ import { call, can, isOperator, bus } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
   costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, qualify, drafts,
+  refreshConversation, refresh,
 } from '../store.js';
 import { esc, ic, mark, fmtTokens, fmtUSD, fmtElapsed, modelName, errText, providerName } from '../util.js';
 import * as act from '../actions.js';
@@ -57,6 +58,7 @@ export function openMenu(s, { go }) {
         ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(permissionOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
+        <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
         ${can('sessionArchive.set') ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
         ${live && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
       </div>
@@ -73,6 +75,7 @@ export function openMenu(s, { go }) {
     const cur = sessions.get(id) || s;
     if (b.hasAttribute('data-x')) { close(); return; }
     if (b.hasAttribute('data-tasks')) { close(); openTasks(cur, { go }); return; }
+    if (b.hasAttribute('data-refresh')) { close(); refreshConversation(id); refresh(); return; }
     if (b.hasAttribute('data-children')) { close(); openChildren(cur, go); return; }
     if (b.hasAttribute('data-changes')) { close(); openChanges(cur); return; }
     if (b.hasAttribute('data-interrupt')) { close(); act.interrupt(id); return; }

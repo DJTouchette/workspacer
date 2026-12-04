@@ -47,6 +47,9 @@ export let peers = [];
 // Two providers serve snapshots: rich desktop rows and sparse headless rows.
 // A sparse row must never clobber detail we already hold — merge it over.
 function fold(snap) {
+  // Whatever the hub last hashed for this row no longer describes what is
+  // held: the next list read must send it again (see readFleet).
+  rowHashes.delete(snap.sessionId);
   const prev = sessions.get(snap.sessionId);
   const next = snap.sparse && prev ? Object.assign({}, prev, snap) : snap;
   // `starting` is present only while the hub calls the row Starting; a later
@@ -61,18 +64,64 @@ export function upsert(snap) {
 }
 
 export let seeded = false;
+
+// ── fleet reads ───────────────────────────────────────────────────────────
+// The list is read with `view: "fleet"` (no per-session detail this client
+// never renders) and `known`: the hash the hub gave for each row held. The
+// hub then sends only rows that changed and names the rest in `same`, so a
+// reconnect or a reconcile costs the rows that moved, not the fleet. A hub
+// (or peer) without that answers with the plain array, read as a full list.
+// A row a live event changed has its hash dropped (fold), so the next read
+// sends it again: nothing held is ever trusted past what the hub hashed.
+const rowHashes = new Map();            // sessionId -> the hub's hash of the row held
+async function readFleet(hubName) {
+  const known = {};
+  for (const [id, h] of rowHashes) {
+    if ((sessionHub.get(id) || '') === hubName && sessions.has(id)) known[id] = h;
+  }
+  const method = hubName ? `hub:${hubName}/sessions.snapshots` : 'sessions.snapshots';
+  const r = await call(method, { view: 'fleet', known });
+  if (Array.isArray(r)) return { rows: r, same: [], hashes: {} };
+  if (!r || !Array.isArray(r.rows)) return { rows: [], same: [], hashes: {} };
+  return {
+    rows: r.rows,
+    same: Array.isArray(r.same) ? r.same : [],
+    hashes: (r.hashes && typeof r.hashes === 'object') ? r.hashes : {},
+  };
+}
+/** Fold one fleet read; every listed id goes into `seen`. */
+function applyFleet(read, hubName, seen) {
+  for (const row of read.rows) {
+    if (!row || !row.sessionId) continue;
+    if (hubName) { row.hub = hubName; sessionHub.set(row.sessionId, hubName); }
+    else sessionHub.delete(row.sessionId);
+    seen.add(row.sessionId);
+    fold(row);
+    const h = read.hashes[row.sessionId];
+    if (typeof h === 'string') rowHashes.set(row.sessionId, h);
+  }
+  for (const id of read.same) {
+    // Dropped here since the read went out: the next read asks for it.
+    if (sessions.has(id)) seen.add(id);
+  }
+}
+
+let lastSeedAt = 0, lastEventAt = 0;
+/** While events are arriving the socket is plainly live and rows are being
+ *  pushed: the reconcile only has missed events to repair, so it runs this
+ *  often instead of every 25s. */
+const BUSY_RECONCILE_MS = 120000;
 export async function seed() {
   try {
+    lastSeedAt = Date.now();
     // The peer fleets and the sidebar set do not depend on the local roster:
     // ask for all three at once (a reconnect then costs the slowest read, not
     // their sum over a phone link) and apply them in the order they are owed.
     const peersRead = readPeers();
     const openRead = readOpen();
-    const list = await call('sessions.snapshots', {});
+    const local = await readFleet('');
     const seen = new Set();
-    for (const s of list || []) {
-      if (s && s.sessionId) { seen.add(s.sessionId); sessionHub.delete(s.sessionId); fold(s); }
-    }
+    applyFleet(local, '', seen);
     applyPeers(await peersRead, seen);
     await seedKept(seen, openRead);
     // The providers' lists ARE the visible fleet — drop what they no longer
@@ -81,13 +130,29 @@ export async function seed() {
       if (seen.has(id)) continue;
       const h = sessionHub.get(id);
       if (h && offlineHubs.has(h)) continue;
-      sessions.delete(id); sessionHub.delete(id);
+      sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id);
     }
     pruneConv();
     seeded = true;
     changed();
   } catch { /* the hub line shows offline */ }
 }
+function reconcile() {
+  if (Date.now() - lastEventAt < 25000 && Date.now() - lastSeedAt < BUSY_RECONCILE_MS) return;
+  seed();
+}
+
+/** Pull everything again from scratch: the fleet with no hashes (every row
+ *  resent), the shared documents, what the open screen shows, and the open
+ *  chat's conversation. For when something looks wrong. */
+export async function refresh() {
+  rowHashes.clear();
+  loadConfig(); loadArchive(); loadNodes(); loadUsage(true); loadJobs();
+  if (recentsHolds) loadRecents();
+  if (watching) refreshConversation(watching);
+  await seed();
+}
+
 /** The peer list and each connected peer's fleet. Reads only (never rejects):
  *  null when the list could not be read, null rows for a peer that did not
  *  answer. */
@@ -95,9 +160,7 @@ async function readPeers() {
   let list;
   try { list = (await call('federation.peers', {})) || []; } catch { return null; }
   const named = list.filter((p) => p && p.name);
-  const rows = await Promise.all(named.map((p) => (p.connected
-    ? call(`hub:${p.name}/sessions.snapshots`, {}).then((r) => r || [], () => null)
-    : null)));
+  const rows = await Promise.all(named.map((p) => (p.connected ? readFleet(p.name).catch(() => null) : null)));
   return { named, rows };
 }
 function applyPeers(read, seen) {
@@ -113,35 +176,22 @@ function applyPeers(read, seen) {
   for (const h of [...offlineHubs.keys()]) if (!names.has(h)) offlineHubs.delete(h);
   peers.forEach((p, i) => {
     if (!p.connected) return;
-    const rows = read.rows[i];
-    if (!rows) {
+    const fleet = read.rows[i];
+    if (!fleet) {
       // A blip on a nominally-connected link must not wipe the peer's rows.
       for (const [id, h] of sessionHub) if (h === p.name) seen.add(id);
       return;
     }
-    for (const row of rows) {
-      if (!row || !row.sessionId) continue;
-      row.hub = p.name;
-      seen.add(row.sessionId);
-      sessionHub.set(row.sessionId, p.name);
-      fold(row);
-    }
+    applyFleet(fleet, p.name, seen);
   });
 }
 /** A peer's link came back: replace its fleet wholesale. */
 async function reseedPeer(name) {
   try {
-    const rows = (await call(`hub:${name}/sessions.snapshots`, {})) || [];
     const seen = new Set();
-    for (const row of rows) {
-      if (!row || !row.sessionId) continue;
-      row.hub = name;
-      seen.add(row.sessionId);
-      sessionHub.set(row.sessionId, name);
-      fold(row);
-    }
+    applyFleet(await readFleet(name), name, seen);
     for (const [id, h] of [...sessionHub]) {
-      if (h === name && !seen.has(id)) { sessions.delete(id); sessionHub.delete(id); }
+      if (h === name && !seen.has(id)) { sessions.delete(id); sessionHub.delete(id); rowHashes.delete(id); }
     }
   } catch { /* the 25s reconcile retries */ }
   changed();
@@ -430,6 +480,16 @@ export let historyNext = null;        // cursor for older rows, or null
 export let historySearch = null;      // {query, rows}: the hub's own matches
 const HISTORY_PAGE = 200;
 const historyRows = (page) => (page && Array.isArray(page.sessions) ? page.sessions : null);
+/** History rows are a page of 200; only screens that show them hold this
+ *  (History, New agent), and only then does a reconnect read them again. */
+let recentsHolds = 0, recentsAt = 0;
+/** Read within the last minute: a picker can open on what is held. */
+export const recentsFresh = () => Date.now() - recentsAt < 60000;
+export function holdRecents() {
+  recentsHolds++;
+  let held = true;
+  return () => { if (held) { held = false; recentsHolds--; } };
+}
 export async function loadRecents() {
   if (can('sessions.history')) {
     try {
@@ -437,6 +497,7 @@ export async function loadRecents() {
       const rows = historyRows(page);
       if (rows) {
         recents = rows;
+        recentsAt = Date.now();
         historyNext = (page && typeof page.next === 'string' && page.next) || null;
         historyAvailable = true;
         changed();
@@ -447,7 +508,7 @@ export async function loadRecents() {
   historyAvailable = false;
   historyNext = null;
   if (!can('sessions.recent')) { recents = []; changed(); return; }
-  try { recents = (await call('sessions.recent', {})) || []; } catch { recents = []; }
+  try { recents = (await call('sessions.recent', {})) || []; recentsAt = Date.now(); } catch { recents = []; }
   changed();
 }
 // One more page of the unfiltered list; dropped if a refresh replaced it.
@@ -541,9 +602,15 @@ export const proposals = () => (jobs || []).filter((j) => j && String(j.proposed
 // window. One without paging at all answers in full and never reports a
 // window, so it never offers older items.
 const conv = new Map();
-const CONV_REFRESH_MS = 1000;
-const CONV_FIRST = 80;   // the page a chat opens on
-const CONV_PAGE = 200;   // each older page
+// Only what is on screen is fetched: a chat opens on its newest page, older
+// pages come when the reader scrolls toward the top (chat.js backfill), and
+// the open chat is polled quickly only while its agent works. Idle, it is
+// polled slowly; any snapshot event for it fetches at once (a new message
+// moves the row); a hidden page does not poll at all.
+const CONV_REFRESH_MS = 1000;      // while the agent works
+const CONV_IDLE_MS = 15000;        // otherwise; its snapshot events fetch sooner
+const CONV_FIRST = 50;   // the page a chat opens on
+const CONV_PAGE = 100;   // each older page
 const CONV_MAX = 3000;   // past this the phone stops paging; History owns the rest
 const MAX_TURNS = 1500;
 const MAX_RESULT = 4000;
@@ -573,11 +640,35 @@ export function watchConversation(id) {
   watching = id || '';
   if (id) fetchConv(id);
 }
-function scheduleConv(id) {
+/** The next poll of the open chat. `soon`: something moved (its snapshot
+ *  changed), so read after the short throttle even if it is idle. */
+function scheduleConv(id, soon) {
   const st = convOf(id);
-  if (st.inflight || st.timer || watching !== id) return;
-  const wait = Math.max(0, st.at + CONV_REFRESH_MS - Date.now());
-  st.timer = setTimeout(() => { st.timer = null; fetchConv(id); }, wait);
+  if (st.inflight || watching !== id) return;
+  if (document.visibilityState === 'hidden') { clearTimeout(st.timer); st.timer = null; return; }
+  const s = sessions.get(id);
+  const every = soon || isWorking(s) || !st.loaded ? CONV_REFRESH_MS : CONV_IDLE_MS;
+  const due = st.at + every;
+  if (st.timer) {
+    if (!soon || st.due <= due) return;
+    clearTimeout(st.timer);
+  }
+  st.due = due;
+  st.timer = setTimeout(() => { st.timer = null; fetchConv(id); }, Math.max(0, due - Date.now()));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && watching) scheduleConv(watching, true);
+});
+/** Read the open chat's newest page again from scratch. */
+export function refreshConversation(id) {
+  const st = conv.get(id);
+  if (!st) return;
+  clearTimeout(st.timer); st.timer = null;
+  resetConv(st);
+  st.loaded = false;
+  st.reload = true;
+  changed(id);
+  if (!st.inflight) fetchConv(id);
 }
 function resetConv(st) {
   st.seq = 0; st.turns = []; st.tools = new Map(); st.items = []; st.windowFirst = 0;
@@ -671,8 +762,7 @@ async function fetchConv(id) {
   if (older || full) st.loadingOlder = st.reload;
   st.inflight = false; st.fetchingOlder = false;
   if (didChange) changed(id);
-  // The page above the one a chat opened on, fetched once behind the paint.
-  if (full && st.hasOlder && !st.prefetched) { st.prefetched = true; if (st.cursor) st.older = true; }
+  // Older pages wait for the reader to scroll toward them (loadOlder).
   if ((st.reload || st.older) && watching === id) fetchConv(id);
   else scheduleConv(id);
 }
@@ -805,11 +895,11 @@ export function questionSig(s) {
 
 // ── bus wiring ────────────────────────────────────────────────────────────
 onBus('open', () => { seed(); });
-onBus('reconcile', () => { seed(); });
+onBus('reconcile', reconcile);
 onBus('hello', () => {
   loadConfig();
   loadArchive();
-  loadRecents();
+  if (recentsHolds) loadRecents();
   loadNodes();
   loadUsage(true);
   loadJobs();
@@ -817,6 +907,7 @@ onBus('hello', () => {
 });
 onBus('state', () => changed());
 onBus('event', (ev) => {
+  lastEventAt = Date.now();
   const t = ev.type || '';
   const peer = ev.hub || '';
   if (t === 'sessions.snapshot' && ev.data && ev.data.sessionId) {
@@ -828,7 +919,7 @@ onBus('event', (ev) => {
       offlineHubs.delete(peer);
     }
     upsert(snap);
-    if (watching === snap.sessionId) scheduleConv(snap.sessionId);
+    if (watching === snap.sessionId) scheduleConv(snap.sessionId, true);
   } else if (t === 'hub.peer.disconnected') {
     const d = ev.data || {};
     if (d.peer) { offlineHubs.set(d.peer, Date.parse(d.lastSeen || '') || Date.now()); changed(); }

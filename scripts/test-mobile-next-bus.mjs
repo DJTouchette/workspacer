@@ -143,7 +143,10 @@ check('a fresh socket is trusted', sockets.length === before && live.sent.filter
 
 // 3. A zombie: the probe goes unanswered, the spare replaces it, calls fail now.
 tick(60_000);
+before = sockets.length;
 check('a quiet but live socket survives a minute in the foreground', bus.connected === true && opens === 2 && pendingDials().length === 0);
+tick(60_000);
+check('and proving it in the foreground costs no handshake', sockets.length === before, String(sockets.length - before));
 live.zombie = true;
 const stuck = call('sessions.snapshots', {}).then(() => 'resolved', (e) => e.message);
 fire('document', 'visibilitychange');

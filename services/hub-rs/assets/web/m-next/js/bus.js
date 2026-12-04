@@ -210,7 +210,7 @@ function adopt(sock) {
   clearInterval(reconcileTimer);
   reconcileTimer = setInterval(() => {
     if (document.visibilityState !== 'visible' || !isOpen(ws)) return;
-    if (Date.now() - lastActivity > STALE_MS) verify();
+    if (Date.now() - lastActivity > STALE_MS) verify(true);
     emit('reconcile');
   }, 25000);
 }
@@ -262,13 +262,16 @@ export function reconnectNow() { connect(); }
 
 /** Is the socket still there? Ask it (a subscribe is acknowledged, and asking
  *  again changes nothing) and dial a spare beside it, so a zombie costs no
- *  more than the handshake that replaces it and a live one costs a round trip. */
-function verify() {
+ *  more than the handshake that replaces it and a live one costs a round trip.
+ *  `lazy` (a quiet spell while in the foreground, not a wake): dial only if
+ *  the probe goes unanswered, so a live socket costs one small frame and no
+ *  handshake. */
+function verify(lazy = false) {
   if (bus.machinePaused || !bus.token || probeTimer) return;
   if (!isOpen(ws)) { dropSocket(); startDial(); return; }
   const sock = ws;
   try { sock.send(JSON.stringify({ op: 'subscribe', topics: TOPICS })); } catch { /* the timer decides */ }
-  startDial();
+  if (!lazy) startDial();
   probeTimer = setTimeout(() => {
     probeTimer = null;
     if (ws !== sock) return;

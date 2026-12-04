@@ -16,7 +16,7 @@
 // so any asset change installs a fresh shell.
 
 // <generated-shell>
-const CACHE = 'wks-m-next-b34e7196c4f8';
+const CACHE = 'wks-m-next-8cb3487f936d';
 const SHELL = [
   "./",
   "app.css",

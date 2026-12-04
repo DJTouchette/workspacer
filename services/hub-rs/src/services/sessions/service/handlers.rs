@@ -256,6 +256,20 @@ pub(super) fn session(id: &Option<SessionId>) -> Result<&str> {
 #[derive(Deserialize)]
 pub(super) struct NoParams {}
 
+/// `sessions.snapshots` options (see `fleet_list`): with neither, the reply
+/// is the plain row array.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct ListParams {
+    /// `"fleet"`: leave out per-session detail a fleet client never reads.
+    #[serde(deserialize_with = "lenient")]
+    view: Option<String>,
+    /// sessionId -> the row hash the caller holds: rows still current are
+    /// named in `same` instead of being sent again.
+    #[serde(deserialize_with = "lenient")]
+    known: Option<std::collections::BTreeMap<String, String>>,
+}
+
 /// `{ sessionId }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -539,8 +553,21 @@ impl Sessions {
         self.reparent(&params).await
     }
 
-    async fn list(self: Arc<Self>, _: NoParams) -> Result<Value> {
-        Ok(self.listed_rows())
+    async fn list(self: Arc<Self>, params: ListParams) -> Result<Value> {
+        let rows = self.listed_rows();
+        let fleet = params.view.as_deref() == Some("fleet");
+        if !fleet && params.known.is_none() {
+            return Ok(rows);
+        }
+        let rows = match rows {
+            Value::Array(rows) => rows,
+            other => vec![other],
+        };
+        Ok(super::fleet_list::delta(
+            rows,
+            fleet,
+            &params.known.unwrap_or_default(),
+        ))
     }
 
     async fn snapshot(self: Arc<Self>, params: Target) -> Result<Value> {

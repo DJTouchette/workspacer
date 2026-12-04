@@ -203,7 +203,10 @@ missing file is an empty set. Without the method, stopped sessions show as
 Ended and are still resumable by sending.
 
 Chat loading and scrolling: the first `sessions.conversation` read is a small
-page (`limit` 80; native opens on 200); follow-ups poll `sinceSeq`. Every read
+page (`limit` 50; native opens on 200); follow-ups poll `sinceSeq`, every
+second while the agent works (`isWorking`), every 15 s otherwise, at once
+(after the 1 s throttle) when the session's snapshot event arrives, and not at
+all while the page is hidden. Every read
 sends `resultChars` 4000: claudemon clips each tool result and command output
 in the reply (the log stays whole) to what the client keeps anyway, so a page
 does not weigh what the agent's file reads did. Tool inputs are not clipped
@@ -211,7 +214,8 @@ does not weigh what the agent's file reads did. Tool inputs are not clipped
 client-side slice still applies.
 
 Older pages come by cursor, in both this client and native: `beforeSeq` set to
-the held window's `window_first_seq` returns the `limit` (200) items before
+the held window's `window_first_seq` returns the `limit` (100 here, 200 in
+native) items before
 it, each once, and the reply echoes it as `before`. The echo is the feature
 test: a hub or daemon without the cursor ignores the param, answers with its
 newest page and no echo, and the client then pages that chat the old way, by
@@ -221,7 +225,8 @@ together with them from scratch, so a tool call on one page still takes its
 result from the next and streamed text across the seam is one message; do not
 "optimise" this into folding the page alone and splicing rows. The live cursor
 (`seq`) is never taken from an older-page reply, whose `seq` describes the
-log. Here the first older page is fetched behind the first paint. Paging stops
+log. Older pages are fetched only when the reader nears the top (chat.js
+`backfill`); nothing is prefetched behind the first paint. Paging stops
 while the reply's `window_first_seq` no longer exceeds `first_seq` (capped at
 3000 items / 1500 turns, past which History owns the rest); answered-question
 trace anchors shift by the turns prepended. The view renders a window of the newest 60 transcript
@@ -237,8 +242,26 @@ cache-first. `push.js` calls `registration.update()` whenever the socket opens
 days); the worker installs only if the whole shell precached, and `main.js`
 reloads into it the next time the page is hidden with no draft in progress.
 
-Tests: `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`
-and `scripts/test-mobile-next-bus.mjs` (in `make check-hub-rust-assets`). The
+Fleet reads: `sessions.snapshots` is read with `view: "fleet"` (the hub drops
+per-session detail this client never renders: slash commands, MCP servers,
+hooks, receipts, transcript path, config root, engine, sandbox, goal) and
+`known`, the hash the hub returned for each row held. The reply is then
+`{rows, same, hashes}`: only rows that changed are sent, `same` names held rows
+that are current, and a held row in neither has left the list. The hub keeps no
+per-client state (`services/sessions/service/fleet_list.rs`); a call with
+neither option still gets the plain array, and the client reads an array
+(older hub or peer) as a full list. A row changed by a live event has its hash
+dropped, so the next read resends it. The 25 s reconcile stands down while
+events arrive (one at least every 2 minutes still runs, to repair dropped
+events), and the bus then proves a quiet socket with the one-frame probe alone,
+dialling a spare only if it goes unanswered. History (`sessions.history`, 200
+rows) is read only while History or the New agent picker shows it. Settings →
+the hub row (Refresh) and the session menu's Refresh conversation reread
+everything from scratch.
+
+Tests: `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.mjs`,
+`scripts/test-mobile-next-bus.mjs` and `scripts/test-mobile-next-store.mjs` (in
+`make check-hub-rust-assets`). The
 Playwright suite that drove it in a browser was deleted with the Electron app.
 
 Class-name hazard: the CSS is global; generic class names collide (a `.other`

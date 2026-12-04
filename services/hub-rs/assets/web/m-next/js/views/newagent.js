@@ -2,7 +2,7 @@
 // Refresh / Effort → Task → Options (access, session name, continue a
 // conversation) → a sticky footer summary with Start agent.
 import { call, can, bus } from '../bus.js';
-import { cfg, recents, seed, sessions, drafts } from '../store.js';
+import { cfg, recents, recentsFresh, loadRecents, seed, sessions, drafts } from '../store.js';
 import { esc, ic, mark, modelName, errText, providerName, basename, when } from '../util.js';
 import { notice, pick, sheet, closeSheet } from '../ui.js';
 import * as act from '../actions.js';
@@ -155,6 +155,8 @@ export function mount(root, ctx, params) {
     });
   }
   async function chooseResume() {
+    // History is read when this picker needs it, not on every reconnect.
+    if (!recentsFresh()) await loadRecents();
     const rows = (recents || []).filter((r) => r && r.sessionId && r.cwd && (r.provider || 'claude') === st.provider && !sessions.has(r.sessionId)).slice(0, 30);
     const v = await pick('Continue a conversation', [
       { value: '', label: 'Start a new conversation', on: !st.resume },
