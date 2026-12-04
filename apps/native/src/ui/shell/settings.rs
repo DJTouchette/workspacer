@@ -652,6 +652,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Workspace,
+            "jira-tickets",
+            "Issue tracker (Jira)",
+            "Connect Jira for the Tickets page, `#` ticket search in the composer, and clickable ticket keys in chat. Saved in the hub's shared settings; only the hub's owner can change it.",
+            "jira tickets issues tracker atlassian site email token file jql projects hash #",
+            Layout::Block,
+            self.render_jira_settings(cx),
+        ));
+        entries.push(Entry::new(
+            S::Workspace,
             "agent-setup",
             "Provider setup",
             "Install and connect the provider CLIs on your workspace host.",

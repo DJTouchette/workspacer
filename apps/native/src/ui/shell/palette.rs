@@ -1,0 +1,1076 @@
+//! Omni search / command palette (`Ctrl+K` / `Cmd+K`): jump to any session,
+//! start a new agent (globally or in a project), open any screen, or search
+//! Jira tickets and pull requests from one keyboard-first modal.
+use super::*;
+use crate::ui::shell::settings::{SettingsSection, settings_match};
+use gpui::{AnyElement, Task};
+use gpui_component::input::{InputEvent, MoveDown, MoveUp};
+use std::collections::HashSet;
+use wks_native::{
+    kernel::{Provider, SessionId, methods},
+    requests::WorkspaceRequest,
+    workspace::tickets::Summary as TicketSummary,
+};
+
+/// Delay after typing stops before asking the hub for tickets and pull requests.
+const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(180);
+/// Approximate row height used to scroll the highlighted row into view.
+const ROW_STEP: f32 = 40.;
+/// Max rows shown per section when no query is typed.
+const DEFAULT_SESSIONS: usize = 5;
+const DEFAULT_TICKETS: usize = 4;
+const DEFAULT_PROJECTS: usize = 4;
+/// Max rows shown per section while filtering.
+const FILTERED_CAP: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OmniSection {
+    Actions,
+    Sessions,
+    Tickets,
+    PullRequests,
+    Projects,
+    GoTo,
+}
+
+impl OmniSection {
+    const ALL: [Self; 6] = [
+        Self::Actions,
+        Self::Sessions,
+        Self::Tickets,
+        Self::PullRequests,
+        Self::Projects,
+        Self::GoTo,
+    ];
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Actions => "ACTIONS",
+            Self::Sessions => "SESSIONS",
+            Self::Tickets => "TICKETS",
+            Self::PullRequests => "PULL REQUESTS",
+            Self::Projects => "PROJECTS — NEW AGENT",
+            Self::GoTo => "GO TO",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum OmniIcon {
+    Name(IconName),
+    Ticket,
+    PullRequest,
+    Provider(Provider),
+}
+
+#[derive(Clone)]
+enum OmniAction {
+    NewSession,
+    NewSessionInProject(String),
+    SelectSession(SessionId),
+    OpenScreen(Screen),
+    OpenSettings(SettingsSection),
+    OpenTicket(String),
+    OpenUrl(String),
+    ToggleTerminal,
+    ToggleSidebar,
+}
+
+#[derive(Clone)]
+struct OmniItem {
+    id: String,
+    section: OmniSection,
+    title: String,
+    subtitle: String,
+    /// Optional shortcut keycap or status label on the right.
+    badge: String,
+    /// Monospace key shown before the title (e.g. `PROJ-7` or `#12`).
+    key_prefix: String,
+    icon: OmniIcon,
+    action: OmniAction,
+    /// Higher ranks earlier within its section.
+    rank: u8,
+}
+
+pub(in crate::ui) struct OmniUi {
+    pub open: bool,
+    pub query: Entity<InputState>,
+    _watch: gpui::Subscription,
+    pub cursor: usize,
+    scroll: gpui::ScrollHandle,
+    pending: Option<Task<()>>,
+    searched: Option<(String, String)>,
+}
+
+impl OmniUi {
+    pub(in crate::ui) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let query = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search sessions, tickets, PRs, projects, commands…")
+        });
+        let _watch = cx.subscribe_in(
+            &query,
+            window,
+            |this: &mut Workspace, _, event: &InputEvent, window, cx| {
+                if !this.omni.open {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => {
+                        this.omni.cursor = 0;
+                        this.omni.scroll.set_offset(gpui::Point::default());
+                        this.schedule_omni_search(cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { secondary: false } => {
+                        this.activate_omni_cursor(window, cx);
+                    }
+                    _ => {}
+                }
+            },
+        );
+        Self {
+            open: false,
+            query,
+            _watch,
+            cursor: 0,
+            scroll: gpui::ScrollHandle::new(),
+            pending: None,
+            searched: None,
+        }
+    }
+}
+
+/// Score a match against `query`: `None` if not every search term matches;
+/// higher scores for exact or prefix hits on the primary label/key.
+fn match_rank(query: &str, primary: &str, haystacks: &[&str]) -> Option<u8> {
+    if query.is_empty() {
+        return Some(1);
+    }
+    if !settings_match(query, haystacks) {
+        return None;
+    }
+    let q = query.trim().to_ascii_lowercase();
+    let p = primary.trim().to_ascii_lowercase();
+    if p == q {
+        Some(4)
+    } else if p.starts_with(&q) {
+        Some(3)
+    } else if p.contains(&q) {
+        Some(2)
+    } else {
+        Some(1)
+    }
+}
+
+impl Workspace {
+    /// Open or close the `Ctrl+K` omni palette.
+    pub(in crate::ui) fn toggle_omni(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.omni.open {
+            self.close_omni(window, cx);
+        } else {
+            self.open_omni(window, cx);
+        }
+    }
+
+    pub(in crate::ui) fn open_omni(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.links.menu = None;
+        self.nav_menu = None;
+        self.omni.open = true;
+        self.omni.cursor = 0;
+        self.omni.pending = None;
+        self.omni.searched = None;
+        self.omni.scroll.set_offset(gpui::Point::default());
+        self.omni.query.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        // Warm assigned tickets if Jira is signed in and the list isn't loaded yet.
+        if self.omni_tickets_ready()
+            && self.view.workspace.tickets_mine.value.is_none()
+            && !self.view.workspace.tickets_mine.is_loading()
+        {
+            self.request(WorkspaceRequest::TicketsMine, cx);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn close_omni(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.omni.open {
+            return false;
+        }
+        self.omni.open = false;
+        self.omni.pending = None;
+        self.omni.searched = None;
+        self.omni
+            .query
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if self.screen == Screen::Conversation && !self.new_session {
+            self.composer
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            window.focus(&self.focus);
+        }
+        cx.notify();
+        true
+    }
+
+    fn omni_tickets_ready(&self) -> bool {
+        self.view.may_call(methods::TICKETS_SEARCH)
+            && self
+                .view
+                .workspace
+                .ticket_providers
+                .ready()
+                .and_then(|t| t.0.first())
+                .is_some_and(|t| t.available && t.signed_in)
+    }
+
+    fn omni_pr_cwd(&self) -> Option<String> {
+        self.selected_session()
+            .map(|s| s.cwd.to_string())
+            .filter(|cwd| !cwd.is_empty() && self.view.may_call(methods::PR_SEARCH))
+    }
+
+    fn schedule_omni_search(&mut self, cx: &mut Context<Self>) {
+        let raw = self.omni.query.read(cx).value().trim().to_owned();
+        let search_q = raw.trim_start_matches('#').trim().to_owned();
+        if search_q.is_empty() {
+            self.omni.pending = None;
+            return;
+        }
+        let cwd = self.omni_pr_cwd();
+        let tickets = self.omni_tickets_ready();
+        if cwd.is_none() && !tickets {
+            self.omni.pending = None;
+            return;
+        }
+        let key = (cwd.clone().unwrap_or_default(), search_q.clone());
+        if self.omni.searched.as_ref() == Some(&key) {
+            return;
+        }
+        self.omni.pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.omni.pending = None;
+                if !this.omni.open {
+                    return;
+                }
+                let current = this
+                    .omni
+                    .query
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_owned();
+                if current.is_empty() {
+                    return;
+                }
+                let cwd = this.omni_pr_cwd();
+                let tickets = this.omni_tickets_ready();
+                this.omni.searched = Some((cwd.clone().unwrap_or_default(), current.clone()));
+                if let Some(cwd) = cwd {
+                    this.request(
+                        WorkspaceRequest::PrSearch {
+                            cwd,
+                            query: current.clone(),
+                        },
+                        cx,
+                    );
+                }
+                if tickets {
+                    this.request(WorkspaceRequest::TicketSearch { query: current }, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn omni_items(&self, cx: &App) -> Vec<OmniItem> {
+        let raw = self.omni.query.read(cx).value().trim().to_owned();
+        let query = raw.as_str();
+        let ref_query = query.trim_start_matches('#').trim();
+        let searching = !query.is_empty();
+        let mut items = Vec::new();
+        let has_session = self.selected_session().is_some();
+
+        // 1. Actions
+        if !self.demo
+            && let Some(rank) = match_rank(
+                query,
+                "New agent",
+                &[
+                    "New agent",
+                    "Start a new coding session",
+                    "new session agent spawn create launch claude codex",
+                ],
+            )
+        {
+            items.push(OmniItem {
+                id: "action-new-session".into(),
+                section: OmniSection::Actions,
+                title: "New agent".into(),
+                subtitle: "Start a new session in any project".into(),
+                badge: "Ctrl+N".into(),
+                key_prefix: String::new(),
+                icon: OmniIcon::Name(IconName::Plus),
+                action: OmniAction::NewSession,
+                rank,
+            });
+        }
+        if has_session
+            && let Some(rank) = match_rank(
+                query,
+                "Toggle terminal",
+                &[
+                    "Toggle terminal",
+                    "Show or hide the session shell",
+                    "terminal shell console pty",
+                ],
+            )
+        {
+            items.push(OmniItem {
+                id: "action-toggle-terminal".into(),
+                section: OmniSection::Actions,
+                title: "Toggle terminal".into(),
+                subtitle: "Show or hide the selected session's shell".into(),
+                badge: String::new(),
+                key_prefix: String::new(),
+                icon: OmniIcon::Name(IconName::SquareTerminal),
+                action: OmniAction::ToggleTerminal,
+                rank,
+            });
+        }
+        if let Some(rank) = match_rank(
+            query,
+            "Toggle sidebar",
+            &[
+                "Toggle sidebar",
+                "Collapse or expand the sidebar",
+                "sidebar rail",
+            ],
+        ) {
+            items.push(OmniItem {
+                id: "action-toggle-sidebar".into(),
+                section: OmniSection::Actions,
+                title: "Toggle sidebar".into(),
+                subtitle: if self.sidebar_collapsed {
+                    "Expand the session sidebar".into()
+                } else {
+                    "Collapse the sidebar to a rail".into()
+                },
+                badge: String::new(),
+                key_prefix: String::new(),
+                icon: OmniIcon::Name(if self.sidebar_collapsed {
+                    IconName::PanelLeftOpen
+                } else {
+                    IconName::PanelLeftClose
+                }),
+                action: OmniAction::ToggleSidebar,
+                rank,
+            });
+        }
+        if searching
+            && let Some(rank) = match_rank(
+                query,
+                "Configure Jira / Issue tracker",
+                &[
+                    "Configure Jira",
+                    "Issue tracker settings",
+                    "jira tickets token site email config settings",
+                ],
+            )
+        {
+            items.push(OmniItem {
+                id: "action-jira-settings".into(),
+                section: OmniSection::Actions,
+                title: "Configure Jira / Issue tracker".into(),
+                subtitle: "Settings → Workspace".into(),
+                badge: String::new(),
+                key_prefix: String::new(),
+                icon: OmniIcon::Ticket,
+                action: OmniAction::OpenSettings(SettingsSection::Workspace),
+                rank,
+            });
+        }
+
+        // 2. Live sessions
+        let p = self.palette();
+        let folder_of = |path: &str| {
+            path.trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(path)
+                .to_owned()
+        };
+        let session_cap = if searching {
+            FILTERED_CAP
+        } else {
+            DEFAULT_SESSIONS
+        };
+        let mut session_hits = Vec::new();
+        for session in self
+            .view
+            .sessions
+            .roster
+            .iter()
+            .filter(|s| !self.archived(s.id.as_str()))
+        {
+            let title = self.session_title(session);
+            let folder = folder_of(session.cwd.as_str());
+            let provider = session.provider.as_str();
+            let status = self.status_of(session, p).0;
+            if let Some(rank) = match_rank(
+                query,
+                &title,
+                &[&title, &folder, session.cwd.as_str(), provider, status],
+            ) {
+                let badge = if self.view.sessions.selected.as_ref() == Some(&session.id) {
+                    "Current".into()
+                } else {
+                    status.to_owned()
+                };
+                session_hits.push(OmniItem {
+                    id: format!("session-{}", session.id),
+                    section: OmniSection::Sessions,
+                    title,
+                    subtitle: folder,
+                    badge,
+                    key_prefix: String::new(),
+                    icon: OmniIcon::Provider(session.provider.clone()),
+                    action: OmniAction::SelectSession(session.id.clone()),
+                    rank,
+                });
+            }
+        }
+        session_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+        items.extend(session_hits.into_iter().take(session_cap));
+
+        // 3. Jira tickets (live search results + assigned tickets, deduplicated)
+        let ticket_cap = if searching {
+            FILTERED_CAP
+        } else {
+            DEFAULT_TICKETS
+        };
+        let mut seen_tickets = HashSet::new();
+        let mut ticket_hits = Vec::new();
+        let push_ticket = |t: &TicketSummary,
+                           from_search: bool,
+                           seen: &mut HashSet<String>,
+                           out: &mut Vec<OmniItem>| {
+            if !seen.insert(t.key.clone()) {
+                return;
+            }
+            let rank = if from_search && !ref_query.is_empty() {
+                match_rank(
+                    ref_query,
+                    &t.key,
+                    &[&t.key, &t.title, &t.status, &t.issue_type, &t.assignee],
+                )
+                .unwrap_or(2)
+            } else {
+                let Some(r) = match_rank(
+                    ref_query,
+                    &t.key,
+                    &[&t.key, &t.title, &t.status, &t.issue_type, &t.assignee],
+                ) else {
+                    return;
+                };
+                r
+            };
+            out.push(OmniItem {
+                id: format!("ticket-{}", t.key),
+                section: OmniSection::Tickets,
+                title: t.title.clone(),
+                subtitle: t.kind(),
+                badge: t.status.clone(),
+                key_prefix: t.key.clone(),
+                icon: OmniIcon::Ticket,
+                action: OmniAction::OpenTicket(t.key.clone()),
+                rank,
+            });
+        };
+        if searching
+            && matches!(
+                &self.view.workspace.ticket_search.request,
+                Some(WorkspaceRequest::TicketSearch { query: q }) if q == ref_query
+            )
+            && let Some(list) = self.view.workspace.ticket_search.ready()
+        {
+            for t in &list.tickets {
+                push_ticket(t, true, &mut seen_tickets, &mut ticket_hits);
+            }
+        }
+        if let Some(list) = self.view.workspace.tickets_mine.value.as_deref() {
+            for t in &list.tickets {
+                push_ticket(t, false, &mut seen_tickets, &mut ticket_hits);
+            }
+        }
+        ticket_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+        items.extend(ticket_hits.into_iter().take(ticket_cap));
+
+        // 4. Pull requests (from pr.search for the selected session's repo)
+        if searching
+            && let Some(cwd) = self.omni_pr_cwd()
+            && matches!(
+                &self.view.workspace.pr_search.request,
+                Some(WorkspaceRequest::PrSearch { cwd: c, query: q })
+                    if *c == cwd && q == ref_query
+            )
+            && let Some(matches) = self.view.workspace.pr_search.ready()
+        {
+            let mut pr_hits = Vec::new();
+            for pr in &matches.pull_requests {
+                let num = format!("#{}", pr.number);
+                let rank = match_rank(
+                    ref_query,
+                    &num,
+                    &[&num, &pr.title, &pr.state, &pr.author, &pr.repo],
+                )
+                .unwrap_or(2);
+                pr_hits.push(OmniItem {
+                    id: format!("pr-{}", pr.number),
+                    section: OmniSection::PullRequests,
+                    title: pr.title.clone(),
+                    subtitle: if pr.author.is_empty() {
+                        pr.repo.clone()
+                    } else {
+                        format!("{} · {}", pr.repo, pr.author)
+                    },
+                    badge: pr.state.clone(),
+                    key_prefix: num,
+                    icon: OmniIcon::PullRequest,
+                    action: OmniAction::OpenUrl(pr.url.clone()),
+                    rank,
+                });
+            }
+            pr_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+            items.extend(pr_hits.into_iter().take(FILTERED_CAP));
+        }
+
+        // 5. Projects (pick to start a new agent in that project)
+        if !self.demo {
+            let project_cap = if searching {
+                FILTERED_CAP
+            } else {
+                DEFAULT_PROJECTS
+            };
+            let mut project_hits = Vec::new();
+            for project in self.known_projects() {
+                let path = project.path.to_string();
+                let label = project
+                    .label
+                    .clone()
+                    .filter(|l| !l.trim().is_empty())
+                    .unwrap_or_else(|| folder_of(&path));
+                if let Some(rank) = match_rank(
+                    query,
+                    &label,
+                    &[&label, &path, "project repo folder new agent"],
+                ) {
+                    project_hits.push(OmniItem {
+                        id: format!("project-{path}"),
+                        section: OmniSection::Projects,
+                        title: label,
+                        subtitle: path.clone(),
+                        badge: if project.favourite {
+                            "Pinned".into()
+                        } else {
+                            String::new()
+                        },
+                        key_prefix: String::new(),
+                        icon: OmniIcon::Name(IconName::Folder),
+                        action: OmniAction::NewSessionInProject(path),
+                        rank: rank + u8::from(project.favourite),
+                    });
+                }
+            }
+            project_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+            items.extend(project_hits.into_iter().take(project_cap));
+        }
+
+        // 6. Go to screens
+        let mut pages: Vec<(&str, &str, &str, &str, OmniIcon, OmniAction)> = vec![
+            (
+                "goto-tickets",
+                "Tickets",
+                "Open Jira tickets assigned to you",
+                "g i",
+                OmniIcon::Ticket,
+                OmniAction::OpenScreen(Screen::Tickets),
+            ),
+            (
+                "goto-projects",
+                "All projects",
+                "Browse and manage project folders",
+                "g p",
+                OmniIcon::Name(IconName::Folder),
+                OmniAction::OpenScreen(Screen::Projects),
+            ),
+            (
+                "goto-history",
+                "Session history",
+                "Resume or search past sessions",
+                "g h",
+                OmniIcon::Name(IconName::Inbox),
+                OmniAction::OpenScreen(Screen::Recent),
+            ),
+            (
+                "goto-jobs",
+                "Scheduled jobs",
+                "View and run hub scheduled jobs",
+                "g j",
+                OmniIcon::Name(IconName::Calendar),
+                OmniAction::OpenScreen(Screen::Jobs),
+            ),
+            (
+                "goto-hosts",
+                "Hosts",
+                "Connected machines, peers and project links",
+                "g o",
+                OmniIcon::Name(IconName::Globe),
+                OmniAction::OpenScreen(Screen::Hosts),
+            ),
+            (
+                "goto-settings",
+                "Settings",
+                "Appearance, workspace, providers, Jira and remote",
+                "g s",
+                OmniIcon::Name(IconName::Settings),
+                OmniAction::OpenScreen(Screen::Settings),
+            ),
+            (
+                "goto-setup",
+                "Provider setup",
+                "Install and connect Claude, Codex and Antigravity",
+                "g a",
+                OmniIcon::Name(IconName::Bot),
+                OmniAction::OpenScreen(Screen::Setup),
+            ),
+        ];
+        if has_session {
+            pages.extend([
+                (
+                    "goto-changes",
+                    "Review changes",
+                    "Git diff, staging and commits for the current session",
+                    "g d",
+                    OmniIcon::Name(IconName::File),
+                    OmniAction::OpenScreen(Screen::Changes),
+                ),
+                (
+                    "goto-pr",
+                    "Pull request",
+                    "Review threads on the session's linked pull request",
+                    "",
+                    OmniIcon::PullRequest,
+                    OmniAction::OpenScreen(Screen::PullRequest),
+                ),
+                (
+                    "goto-model",
+                    "Model, effort and access",
+                    "Switch the current session's model or permission mode",
+                    "g m",
+                    OmniIcon::Name(IconName::Settings2),
+                    OmniAction::OpenScreen(Screen::Model),
+                ),
+                (
+                    "goto-session",
+                    "Session details",
+                    "Rename, MCP servers and session metadata",
+                    "g e",
+                    OmniIcon::Name(IconName::Info),
+                    OmniAction::OpenScreen(Screen::Session),
+                ),
+                (
+                    "goto-handoff",
+                    "Handoff session",
+                    "Continue this session on another provider",
+                    "",
+                    OmniIcon::Name(IconName::ArrowRight),
+                    OmniAction::OpenScreen(Screen::Handoff),
+                ),
+            ]);
+        }
+        if searching {
+            pages.push((
+                "goto-design",
+                "Design system",
+                "Live gallery of palette roles, tokens and components",
+                "g y",
+                OmniIcon::Name(IconName::Palette),
+                OmniAction::OpenScreen(Screen::DesignSystem),
+            ));
+        }
+        let mut page_hits = Vec::new();
+        for (id, title, subtitle, shortcut, icon, action) in pages {
+            if id == "goto-tickets" && !self.view.may_call(methods::TICKETS_PROVIDERS) {
+                continue;
+            }
+            if let Some(rank) = match_rank(query, title, &[title, subtitle, shortcut, "open go to"])
+            {
+                page_hits.push(OmniItem {
+                    id: id.into(),
+                    section: OmniSection::GoTo,
+                    title: title.into(),
+                    subtitle: subtitle.into(),
+                    badge: shortcut.into(),
+                    key_prefix: String::new(),
+                    icon,
+                    action,
+                    rank,
+                });
+            }
+        }
+        page_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+        items.extend(page_hits.into_iter().take(FILTERED_CAP));
+
+        // Sort into canonical section order while preserving intra-section ranking.
+        items.sort_by_key(|item| {
+            OmniSection::ALL
+                .iter()
+                .position(|s| *s == item.section)
+                .unwrap_or(usize::MAX)
+        });
+        items
+    }
+
+    fn move_omni_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
+        let len = self.omni_items(cx).len();
+        if len == 0 {
+            self.omni.cursor = 0;
+            return;
+        }
+        let current = self.omni.cursor.min(len - 1) as isize;
+        let next = (current + step).rem_euclid(len as isize) as usize;
+        self.omni.cursor = next;
+        // Keep the highlighted item visible inside the scrollable list.
+        let top = px(next as f32 * ROW_STEP);
+        let view = -self.omni.scroll.offset().y;
+        let height = px(320.);
+        let next_view = if top < view {
+            top
+        } else if top + px(ROW_STEP) > view + height {
+            top + px(ROW_STEP) - height
+        } else {
+            view
+        };
+        self.omni
+            .scroll
+            .set_offset(gpui::point(gpui::Pixels::ZERO, -next_view));
+        cx.notify();
+    }
+
+    fn activate_omni_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.omni_items(cx);
+        if items.is_empty() {
+            return;
+        }
+        let ix = self.omni.cursor.min(items.len() - 1);
+        let action = items[ix].action.clone();
+        self.run_omni_action(action, window, cx);
+    }
+
+    fn run_omni_action(&mut self, action: OmniAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.omni.open = false;
+        self.omni.pending = None;
+        self.omni.searched = None;
+        self.omni
+            .query
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        match action {
+            OmniAction::NewSession => self.show_new_session(window, cx),
+            OmniAction::NewSessionInProject(path) => self.new_agent_in_project(path, window, cx),
+            OmniAction::SelectSession(id) => {
+                self.show_screen(Screen::Conversation, window, cx);
+                self.command(Command::Select(id), cx);
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            OmniAction::OpenScreen(screen) => match screen {
+                Screen::Projects | Screen::Settings | Screen::DesignSystem => {
+                    self.show_screen(screen, window, cx)
+                }
+                other => self.open_feature(other, window, cx),
+            },
+            OmniAction::OpenSettings(section) => {
+                self.enter_settings_section(section, cx);
+                self.show_screen(Screen::Settings, window, cx);
+            }
+            OmniAction::OpenTicket(key) => self.show_ticket(key, window, cx),
+            OmniAction::OpenUrl(url) => {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    cx.open_url(&url);
+                }
+                window.focus(&self.focus);
+            }
+            OmniAction::ToggleTerminal => self.toggle_terminal(window, cx),
+            OmniAction::ToggleSidebar => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                self.save_settings(cx);
+                window.focus(&self.focus);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn render_omni_palette(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.omni.open {
+            return None;
+        }
+        let p = self.palette();
+        let query = self.omni.query.read(cx).value().trim().to_owned();
+        let items = self.omni_items(cx);
+        let cursor = if items.is_empty() {
+            0
+        } else {
+            self.omni.cursor.min(items.len() - 1)
+        };
+        let remote_loading = !query.is_empty()
+            && (self.omni.pending.is_some()
+                || self.view.workspace.ticket_search.is_loading()
+                || self.view.workspace.pr_search.is_loading());
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_section: Option<OmniSection> = None;
+        for (ix, item) in items.into_iter().enumerate() {
+            if last_section != Some(item.section) {
+                last_section = Some(item.section);
+                rows.push(
+                    div()
+                        .px_2()
+                        .pt(px(if ix == 0 { 2. } else { 8. }))
+                        .pb_1()
+                        .child(overline(item.section.heading(), p))
+                        .into_any_element(),
+                );
+            }
+            let selected = ix == cursor;
+            let selector = format!("omni-item-{}", item.id);
+            let action = item.action.clone();
+            let icon_el: AnyElement = match item.icon {
+                OmniIcon::Name(name) => Icon::new(name)
+                    .size(px(icon_size::MD))
+                    .text_color(rgb(if selected { p.accent } else { p.muted }))
+                    .flex_shrink_0()
+                    .into_any_element(),
+                OmniIcon::Ticket => crate::ui::workspace::tickets::icon()
+                    .size(px(icon_size::MD))
+                    .text_color(rgb(if selected { p.accent } else { p.muted }))
+                    .flex_shrink_0()
+                    .into_any_element(),
+                OmniIcon::PullRequest => crate::ui::workspace::pull_request::icon()
+                    .size(px(icon_size::MD))
+                    .text_color(rgb(if selected { p.accent } else { p.muted }))
+                    .flex_shrink_0()
+                    .into_any_element(),
+                OmniIcon::Provider(provider) => chrome::provider_glyph(&provider, icon_size::MD, p),
+            };
+            rows.push(
+                div()
+                    .id(("omni-row", ix))
+                    .debug_selector(move || selector.clone())
+                    .px_2()
+                    .py_2()
+                    .rounded(px(p.control_radius))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(rgb(p.selected)))
+                    .hover(|d| d.bg(rgb(p.selected)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_omni_action(action.clone(), window, cx)
+                    }))
+                    .child(icon_el)
+                    .when(!item.key_prefix.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(mono_font())
+                                .text_size(px(scale::META))
+                                .text_color(rgb(if selected { p.accent } else { p.text }))
+                                .child(item.key_prefix),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(scale::BODY))
+                                    .font_weight(if selected {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(p.text))
+                                    .child(item.title),
+                            )
+                            .when(!item.subtitle.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(scale::CAPTION))
+                                        .text_color(rgb(p.muted))
+                                        .child(item.subtitle),
+                                )
+                            }),
+                    )
+                    .when(!item.badge.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(radius::TAG))
+                                .bg(chrome::tonal(p, alpha::SUBTLE))
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(item.badge),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let body: AnyElement = if rows.is_empty() {
+            div()
+                .debug_selector(|| "omni-empty".into())
+                .py_8()
+                .px_4()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .text_size(px(scale::META))
+                .text_color(rgb(p.muted))
+                .child(if remote_loading {
+                    "Searching Jira tickets and pull requests…".to_owned()
+                } else {
+                    format!("Nothing matches “{query}”.")
+                })
+                .into_any_element()
+        } else {
+            div()
+                .id("omni-results")
+                .debug_selector(|| "omni-results".into())
+                .track_scroll(&self.omni.scroll)
+                .overflow_y_scroll()
+                .max_h(px(360.))
+                .p_2()
+                .flex()
+                .flex_col()
+                .children(rows)
+                .into_any_element()
+        };
+        let card = div()
+            .id("omni-palette")
+            .debug_selector(|| "omni-palette".into())
+            .occlude()
+            .w_full()
+            .max_w(px(620.))
+            .flex()
+            .flex_col()
+            .rounded(px(p.panel_radius))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.border))
+            .shadow(chrome::floating_shadow(p))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                this.move_omni_cursor(-1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                this.move_omni_cursor(1, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(if remote_loading {
+                        brand_spinner(icon_size::MD, p).into_any_element()
+                    } else {
+                        Icon::new(IconName::Search)
+                            .size(px(icon_size::LG))
+                            .text_color(rgb(p.muted))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .debug_selector(|| "omni-input".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.omni.query).appearance(false)),
+                    )
+                    .child(keycap("Esc", p)),
+            )
+            .child(body)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child("↑↓ navigate · Enter open · Esc close")
+                    .child(if self.omni_tickets_ready() {
+                        "Sessions · Tickets · PRs · Projects · Commands"
+                    } else {
+                        "Sessions · PRs · Projects · Commands"
+                    }),
+            );
+        Some(
+            gpui::deferred(
+                div()
+                    .id("omni-scrim")
+                    .debug_selector(|| "omni-scrim".into())
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .flex()
+                    .items_start()
+                    .justify_center()
+                    .pt(px(72.))
+                    .px_4()
+                    .bg(chrome::tonal(p, alpha::FAINT))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.close_omni(window, cx);
+                        }),
+                    )
+                    .child(card),
+            )
+            .with_priority(3)
+            .into_any_element(),
+        )
+    }
+}

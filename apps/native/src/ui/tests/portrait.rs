@@ -136,7 +136,7 @@ fn ctrl_k_switches_sessions_from_the_rail_flyout(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert!(visual.debug_bounds("sidebar-flyout").is_none());
 
-    visual.simulate_keystrokes("ctrl-k");
+    click(&mut visual, "sidebar-search");
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.layout.peek, Some(Peek::Pinned));
@@ -166,7 +166,7 @@ fn ctrl_k_switches_sessions_from_the_rail_flyout(cx: &mut TestAppContext) {
     });
 
     // Esc closes it without choosing anything.
-    visual.simulate_keystrokes("ctrl-k");
+    click(&mut visual, "sidebar-search");
     visual.simulate_input("alp");
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();

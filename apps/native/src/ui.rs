@@ -474,6 +474,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-p", ShowProjects, Some("Workspace")),
         KeyBinding::new("ctrl-k", SwitchSession, Some("Workspace")),
         KeyBinding::new("cmd-k", SwitchSession, Some("Workspace")),
+        KeyBinding::new("ctrl-k", SwitchSession, Some("Workspace > Input")),
+        KeyBinding::new("cmd-k", SwitchSession, Some("Workspace > Input")),
         KeyBinding::new("ctrl-=", ZoomIn, Some("Workspace")),
         KeyBinding::new("ctrl-+", ZoomIn, Some("Workspace")),
         KeyBinding::new("ctrl--", ZoomOut, Some("Workspace")),
@@ -625,6 +627,7 @@ pub struct Workspace {
     pr: pull_request::PrUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
+    omni: shell::palette::OmniUi,
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
@@ -1007,6 +1010,7 @@ impl Workspace {
         window.focus(&focus);
         let launch_menus = launch::LaunchMenus::new(Appearance::default().palette(), window, cx);
         let queue = message_queue::QueueUi::new(window, cx);
+        let omni = shell::palette::OmniUi::new(window, cx);
         // Any change to the workspace redraws its main view.
         let this = cx.entity().downgrade();
         let main = cx.new(|_| MainView(this));
@@ -1021,6 +1025,7 @@ impl Workspace {
             pr,
             tickets: Default::default(),
             refs: Default::default(),
+            omni,
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
@@ -1772,11 +1777,18 @@ impl Workspace {
             .get(id.as_str())
             .cloned()
             .unwrap_or_default();
+        let picked_refs = self
+            .refs
+            .picked
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default();
         self.extras.sent_drafts.insert(id.to_string(), draft);
         self.extras.sent_quotes.insert(id.to_string(), quotes);
         self.extras
             .sent_attachments
             .insert(id.to_string(), attachments);
+        self.refs.sent.insert(id.to_string(), picked_refs);
         self.act(action, cx);
     }
 
@@ -2176,6 +2188,7 @@ impl Workspace {
             .child(sidebar)
             .children(flyout);
         let diagnosis = self.render_diagnosis(window, cx);
+        let omni = self.render_omni_palette(window, cx);
         if portrait {
             // Panels dock below the conversation, which keeps the width.
             main.child(
@@ -2192,6 +2205,7 @@ impl Workspace {
             main.child(content).children(docked)
         }
         .children(diagnosis)
+        .children(omni)
         .into_any_element()
     }
 }

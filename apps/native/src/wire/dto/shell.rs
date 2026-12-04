@@ -10,7 +10,9 @@ use super::decode::{exactly_true, lenient, object};
 use crate::kernel::Provider;
 use crate::requests::Reply;
 use crate::shell::diagnose::Diagnosis;
-use crate::shell::hub_settings::{ArtifactCleanup, HubSettings, KeepWarm, MANAGER_PROVIDERS};
+use crate::shell::hub_settings::{
+    ArtifactCleanup, HubSettings, JiraSettings, KeepWarm, MANAGER_PROVIDERS,
+};
 use crate::shell::state::{ChildAccess, ExternalMcp, JobAccess};
 use crate::shell::updates::{Downloaded, UpdateCheck};
 
@@ -50,6 +52,7 @@ impl Reply for HubSettings {
         let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
         let warm = &reply["keepWarm"];
         let cleanup = &reply["artifactCleanup"];
+        let jira = &reply["jira"];
         Some(HubSettings {
             keep_warm: KeepWarm {
                 enabled: warm["enabled"] == true,
@@ -79,6 +82,20 @@ impl Reply for HubSettings {
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
+            jira: JiraSettings {
+                site: text(&jira["site"]),
+                email: text(&jira["email"]),
+                token_file: text(&jira["tokenFile"]),
+                api: text(&jira["api"]),
+                projects: jira["projects"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                jql: text(&jira["jql"]),
+            },
         })
     }
 }

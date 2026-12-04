@@ -1,0 +1,176 @@
+//! Omni search / command palette (`Ctrl+K` / `Cmd+K`): switching sessions,
+//! starting a new agent, navigating to screens, and searching Jira tickets
+//! and pull requests.
+use super::*;
+use serde_json::json;
+
+fn refresh(visual: &mut VisualTestContext) {
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+}
+
+fn ready_workspace(workspace: &Entity<Workspace>, visual: &mut VisualTestContext) {
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster)[0].cwd = "/repo".into();
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(view), window, cx);
+            window.focus(&this.focus);
+        })
+    });
+    visual.run_until_parked();
+    request_state(
+        workspace,
+        visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+        10,
+        json!([{"id": "jira", "label": "Jira", "site": "https://acme.atlassian.net",
+            "projects": ["PROJ"], "problems": [], "available": true, "signedIn": true,
+            "transport": "token", "attachments": true, "user": "Dana", "error": ""}]),
+    );
+    refresh(visual);
+}
+
+#[gpui::test]
+fn ctrl_k_opens_omni_palette_switches_sessions_and_closes_on_escape(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    ready_workspace(&workspace, &mut visual);
+
+    // Ctrl+K works even when the composer has focus.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.focus(window, cx));
+        })
+    });
+    visual.run_until_parked();
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("omni-palette").is_some());
+    assert!(
+        visual
+            .debug_bounds("omni-item-action-new-session")
+            .is_some()
+    );
+
+    // Filter to session "beta" and hit Enter to switch to it.
+    visual.simulate_input("beta");
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("omni-item-session-b").is_some());
+    visual.simulate_keystrokes("enter");
+    refresh(&mut visual);
+    assert!(
+        effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Select(id) if id == "b"))
+    );
+    assert!(!workspace.read_with(&visual, |this, _| this.omni.open));
+
+    // Ctrl+K then Escape closes without acting.
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    assert!(workspace.read_with(&visual, |this, _| this.omni.open));
+    visual.simulate_keystrokes("escape");
+    refresh(&mut visual);
+    assert!(!workspace.read_with(&visual, |this, _| this.omni.open));
+}
+
+#[gpui::test]
+fn ctrl_k_searches_tickets_and_prs_and_opens_selected_ticket(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    ready_workspace(&workspace, &mut visual);
+
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    effects(&mut commands);
+
+    visual.simulate_input("PROJ-7");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    visual.run_until_parked();
+    let ws_sent: Vec<_> = effects(&mut commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(ContextRequest::Workspace(r)) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        ws_sent
+            .iter()
+            .any(|r| matches!(r, WorkspaceRequest::TicketSearch { query } if query == "PROJ-7")),
+        "{ws_sent:?}"
+    );
+    assert!(
+        ws_sent.iter().any(|r| matches!(
+            r,
+            WorkspaceRequest::PrSearch { cwd, query } if cwd == "/repo" && query == "PROJ-7"
+        )),
+        "{ws_sent:?}"
+    );
+
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketSearch {
+            query: "PROJ-7".into(),
+        }),
+        21,
+        json!({"tickets": [{"provider": "jira", "key": "PROJ-7",
+            "url": "https://acme.atlassian.net/browse/PROJ-7",
+            "title": "Login fails on Safari", "status": "In Progress",
+            "statusCategory": "inProgress", "issueType": "Bug", "priority": "High",
+            "assignee": "Dana", "updated": "2026-11-30T10:00:00.000+0000"}], "truncated": false}),
+    );
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("omni-item-ticket-PROJ-7").is_some());
+
+    visual.simulate_keystrokes("enter");
+    refresh(&mut visual);
+    let (screen, selected, open) = workspace.read_with(&visual, |this, _| {
+        (this.screen, this.tickets.selected.clone(), this.omni.open)
+    });
+    assert!(!open);
+    assert_eq!(screen, Screen::Tickets);
+    assert_eq!(selected.as_deref(), Some("PROJ-7"));
+}
+
+#[gpui::test]
+fn ctrl_k_can_start_a_new_agent_or_open_settings(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    ready_workspace(&workspace, &mut visual);
+
+    // "New agent" is first when query matches "new agent".
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    visual.simulate_input("new agent");
+    refresh(&mut visual);
+    visual.simulate_keystrokes("enter");
+    refresh(&mut visual);
+    assert!(workspace.read_with(&visual, |this, _| this.new_session));
+
+    // "configure jira" jumps straight to Settings -> Workspace.
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    visual.simulate_input("configure jira");
+    refresh(&mut visual);
+    assert!(
+        visual
+            .debug_bounds("omni-item-action-jira-settings")
+            .is_some()
+    );
+    visual.simulate_keystrokes("enter");
+    refresh(&mut visual);
+    let (screen, section) =
+        workspace.read_with(&visual, |this, _| (this.screen, this.settings_section));
+    assert_eq!(screen, Screen::Settings);
+    assert_eq!(
+        section,
+        crate::ui::shell::settings::SettingsSection::Workspace
+    );
+}

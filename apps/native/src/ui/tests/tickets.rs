@@ -557,3 +557,123 @@ fn esc_closes_the_menu_for_one_session_only(cx: &mut TestAppContext) {
     let dismissed = workspace.read_with(&visual, |this, _| this.refs_dismissed());
     assert_eq!(dismissed, Some(("a".to_owned(), "#log".to_owned())));
 }
+
+/// Picking a PR or ticket from `#` shows an icon chip above the composer;
+/// clicking its remove button drops the chip and strips the token from the
+/// draft.
+#[gpui::test]
+fn picked_refs_show_composer_chips_and_remove_cleanly(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    empty_composer(&workspace, &mut visual, &mut commands);
+    visual.simulate_input("Fix #log");
+    wait_for_search(&mut visual);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrSearch {
+            cwd: "/repo".into(),
+            query: "log".into(),
+        }),
+        20,
+        json!({"detected": {"provider": "github", "repo": "o/r"},
+            "pullRequests": [pr(12, "Login page")]}),
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketSearch {
+            query: "log".into(),
+        }),
+        21,
+        json!({"tickets": [summary("PROJ-7", "Login fails on Safari")], "truncated": false}),
+    );
+    refresh(&mut visual);
+    // Pick the ticket (first row for word queries).
+    visual.simulate_keystrokes("tab");
+    refresh(&mut visual);
+    assert_eq!(draft(&workspace, &mut visual), "Fix PROJ-7 ");
+    assert!(visual.debug_bounds("composer-refs").is_some());
+    assert!(visual.debug_bounds("draft-ref-ticket-PROJ-7").is_some());
+    // Removing the chip strips PROJ-7 from the draft and clears the chip.
+    tap(&mut visual, "draft-ref-remove-ticket-PROJ-7");
+    assert_eq!(draft(&workspace, &mut visual), "Fix");
+    let remaining = workspace.read_with(&visual, |this, cx| this.draft_refs(cx));
+    assert!(remaining.is_empty());
+}
+
+/// Jira settings live under Settings -> Workspace, load from HubSettings,
+/// save to `/tickets/jira`, and are reachable from the Tickets setup card.
+#[gpui::test]
+fn jira_settings_appear_in_workspace_settings_and_save_to_hub(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    open_page(&workspace, &mut visual, &mut commands);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+        10,
+        tracker(false),
+    );
+    refresh(&mut visual);
+    tap(&mut visual, "tickets-open-settings");
+    let (screen, section) =
+        workspace.read_with(&visual, |this, _| (this.screen, this.settings_section));
+    assert_eq!(screen, Screen::Settings);
+    assert_eq!(
+        section,
+        crate::ui::shell::settings::SettingsSection::Workspace
+    );
+    let hub_reply = wks_native::shell::hub_settings::hub_settings(&json!({
+        "tickets": {
+            "jira": {
+                "site": "https://acme.atlassian.net",
+                "email": "dana@acme.com",
+                "tokenFile": "~/.config/workspacer/jira-token",
+                "api": "cloud",
+                "projects": ["PROJ"],
+                "jql": "",
+            }
+        }
+    }));
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Shell(ShellRequest::HubSettings { set: None }),
+        15,
+        hub_reply,
+    );
+    refresh(&mut visual);
+    assert!(visual.debug_bounds("setting-jira-tickets").is_some());
+    let site_val = workspace.read_with(&visual, |this, cx| {
+        this.extras.jira_site.read(cx).value().to_string()
+    });
+    assert_eq!(site_val, "https://acme.atlassian.net");
+    effects(&mut commands);
+    tap(&mut visual, "jira-settings-save");
+    let shell_sent: Vec<_> = effects(&mut commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(ContextRequest::Shell(req)) => Some(req),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        shell_sent.iter().any(|r| matches!(
+            r,
+            ShellRequest::HubSettings { set: Some(change) }
+                if change.pointer == "/tickets/jira"
+                    && change.value["site"] == "https://acme.atlassian.net"
+                    && change.value["projects"] == json!(["PROJ"])
+        )),
+        "{shell_sent:?}"
+    );
+}

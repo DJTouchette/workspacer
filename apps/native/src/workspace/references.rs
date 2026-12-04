@@ -133,6 +133,8 @@ pub struct Choice {
     pub finished: bool,
     /// What replaces the `#…` token in the draft.
     pub insert: String,
+    /// Where the item lives on the web, when known (`https://…`).
+    pub url: String,
 }
 
 impl Choice {
@@ -144,6 +146,7 @@ impl Choice {
             status: pr.state.clone(),
             finished: matches!(pr.state.as_str(), "merged" | "closed"),
             insert: format!("#{}", pr.number),
+            url: pr.url.clone(),
         }
     }
 
@@ -155,6 +158,7 @@ impl Choice {
             status: ticket.status.clone(),
             finished: ticket.category == Category::Done,
             insert: ticket.key.clone(),
+            url: ticket.url.clone(),
         }
     }
 
@@ -201,6 +205,87 @@ pub fn choices(prs: Option<&PrMatches>, tickets: Option<&TicketList>, query: &st
 /// `12`: a query that names a pull request by number.
 pub fn is_number(query: &str) -> bool {
     !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_ref_word_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-')
+}
+
+/// Whether `draft` still contains `token` (`#12`, `PROJ-7`) as a whole
+/// reference rather than as a prefix of `#1203` or `PROJ-70`.
+pub fn draft_contains_ref(draft: &str, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(rel) = draft[from..].find(token) {
+        let start = from + rel;
+        let end = start + token.len();
+        let left_ok = draft[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_ref_word_char(c));
+        let right_ok = draft[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_ref_word_char(c));
+        if left_ok && right_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// Remove every whole-reference occurrence of `token` from `draft`,
+/// collapsing any double space left behind.
+pub fn remove_ref_from_draft(draft: &str, token: &str) -> String {
+    if token.is_empty() {
+        return draft.to_owned();
+    }
+    let mut out = String::with_capacity(draft.len());
+    let mut rest = draft;
+    let mut removed = false;
+    while let Some(pos) = rest.find(token) {
+        let before = &rest[..pos];
+        let after = &rest[pos + token.len()..];
+        let prev = before
+            .chars()
+            .next_back()
+            .or_else(|| out.chars().next_back());
+        let left_ok = prev.is_none_or(|c| !is_ref_word_char(c));
+        let right_ok = after.chars().next().is_none_or(|c| !is_ref_word_char(c));
+        if left_ok && right_ok {
+            out.push_str(before);
+            // Collapse adjacent horizontal spaces around the removed token.
+            let after_space = after.strip_prefix(' ');
+            if let Some(tail) = after_space
+                && (tail.is_empty() || tail.starts_with('\n'))
+                && out.ends_with(' ')
+            {
+                out.pop();
+                rest = tail;
+            } else if let Some(tail) = after_space
+                && (out.ends_with(' ') || out.is_empty() || out.ends_with('\n'))
+            {
+                rest = tail;
+            } else if out.ends_with(' ') && (after.is_empty() || after.starts_with('\n')) {
+                out.pop();
+                rest = after;
+            } else {
+                rest = after;
+            }
+            removed = true;
+        } else {
+            out.push_str(&rest[..pos + token.len()]);
+            rest = after;
+        }
+    }
+    if !removed {
+        return draft.to_owned();
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Where `#number` goes, from what `pr.search` found in the session's
@@ -457,5 +542,24 @@ pub(crate) mod tests {
         assert!(replace_projects(false, ["PROJ"]));
         assert!(!ticket_like("PROJ-12"));
         forget_projects();
+    }
+
+    #[test]
+    fn draft_ref_presence_and_removal_respect_token_boundaries() {
+        assert!(draft_contains_ref("Fix #12 ", "#12"));
+        assert!(draft_contains_ref("Fix #12.", "#12"));
+        assert!(!draft_contains_ref("Fix #1203 ", "#12"));
+        assert!(draft_contains_ref("Check PROJ-7 and PROJ-70", "PROJ-7"));
+        assert!(!draft_contains_ref("Check PROJ-70", "PROJ-7"));
+        assert_eq!(
+            remove_ref_from_draft("Fix PROJ-7 please", "PROJ-7"),
+            "Fix please"
+        );
+        assert_eq!(remove_ref_from_draft("PROJ-7 ", "PROJ-7"), "");
+        assert_eq!(remove_ref_from_draft("Fix #12 ", "#12"), "Fix");
+        assert_eq!(
+            remove_ref_from_draft("Fix #12 and #1203", "#12"),
+            "Fix and #1203"
+        );
     }
 }

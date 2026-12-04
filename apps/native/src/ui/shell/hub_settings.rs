@@ -5,10 +5,10 @@
 //! and verified on readback like child access (see `wks_native::shell::hub_settings`).
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
-use wks_native::requests::ShellRequest;
+use wks_native::requests::{ShellRequest, WorkspaceRequest};
 use wks_native::shell::hub_settings::{
-    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, KEEP_WARM_PROVIDERS,
-    MANAGER_PROVIDERS, shift_daily_at,
+    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, JIRA_APIS,
+    KEEP_WARM_PROVIDERS, MANAGER_PROVIDERS, parse_jira_projects, shift_daily_at,
 };
 
 const INTERVALS: [f64; 6] = [1., 2., 3., 5., 8., 12.];
@@ -667,6 +667,247 @@ impl Workspace {
                 &["/usage/pollOnBoot", "/agents/checkProviderOnStartup"],
                 None,
             ))
+    }
+
+    /// Copy the hub's saved `tickets.jira` settings into the Settings inputs
+    /// whenever the hub's value changes.
+    pub(in crate::ui) fn sync_jira_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(jira) = self.hub_value().map(|h| h.jira.clone()) else {
+            return;
+        };
+        if self.extras.jira_applied.as_ref() == Some(&jira) {
+            return;
+        }
+        let projects = jira.projects.join(", ");
+        self.extras
+            .jira_site
+            .update(cx, |i, cx| i.set_value(jira.site.clone(), window, cx));
+        self.extras
+            .jira_email
+            .update(cx, |i, cx| i.set_value(jira.email.clone(), window, cx));
+        self.extras
+            .jira_token_file
+            .update(cx, |i, cx| i.set_value(jira.token_file.clone(), window, cx));
+        self.extras
+            .jira_projects
+            .update(cx, |i, cx| i.set_value(projects, window, cx));
+        self.extras
+            .jira_jql
+            .update(cx, |i, cx| i.set_value(jira.jql.clone(), window, cx));
+        self.extras.jira_api = jira.api.clone();
+        self.extras.jira_applied = Some(jira);
+    }
+
+    fn save_jira_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.hub_writable() {
+            return;
+        }
+        let site = self.extras.jira_site.read(cx).value().trim().to_owned();
+        let email = self.extras.jira_email.read(cx).value().trim().to_owned();
+        let token_file = self
+            .extras
+            .jira_token_file
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let projects = parse_jira_projects(self.extras.jira_projects.read(cx).value().as_ref());
+        let jql = self.extras.jira_jql.read(cx).value().trim().to_owned();
+        let api = self.extras.jira_api.trim().to_owned();
+        self.change_hub(
+            HubChange::new(
+                "/tickets/jira",
+                serde_json::json!({
+                    "site": site,
+                    "email": email,
+                    "tokenFile": token_file,
+                    "api": api,
+                    "projects": projects,
+                    "jql": jql,
+                }),
+            ),
+            cx,
+        );
+    }
+
+    /// `tickets.jira`: site, email, token file, projects, API version and JQL.
+    pub(in crate::ui) fn render_jira_settings(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let writable = self.hub_writable();
+        let field = |label: &'static str, selector: &'static str, input: &Entity<InputState>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(scale::CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || selector.into())
+                        .flex()
+                        .child(Input::new(input).flex_1().disabled(!writable)),
+                )
+        };
+        let api_label = |api: &str| match api {
+            "cloud" => "Cloud (v3)",
+            "server" => "Server / DC (v2)",
+            _ => "Auto",
+        };
+        let api_options: Vec<(String, String)> = JIRA_APIS
+            .iter()
+            .map(|&a| (a.to_owned(), api_label(a).to_owned()))
+            .collect();
+        let api_control = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(scale::CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted))
+                    .child("API"),
+            )
+            .child(div().debug_selector(|| "jira-api-control".into()).child(
+                self.segmented_enabled(
+                    "jira-api",
+                    api_options,
+                    self.extras.jira_api.clone(),
+                    writable,
+                    |this, value, _, cx| {
+                        this.extras.jira_api = value;
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ));
+        let providers = &self.view.workspace.ticket_providers;
+        let tracker = providers.value.as_ref().and_then(|t| t.0.first());
+        let signed_in = tracker.is_some_and(|t| t.available && t.signed_in);
+        let status = if let Some(hub_status) = self.hub_status(&["/tickets/jira"]) {
+            Some(hub_status)
+        } else if !self
+            .view
+            .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS)
+        {
+            Some((
+                "This connection's access does not include tickets.".into(),
+                chrome::Tone::Info,
+            ))
+        } else if providers.is_loading() {
+            Some(("Checking the issue tracker…".into(), chrome::Tone::Loading))
+        } else if let Some(tracker) = tracker {
+            if tracker.available && tracker.signed_in {
+                let via = if tracker.transport == "acli" {
+                    "acli"
+                } else {
+                    "API token"
+                };
+                let who = if tracker.user.is_empty() {
+                    "signed in".into()
+                } else {
+                    format!("as {}", tracker.user)
+                };
+                let where_to = if tracker.site.is_empty() {
+                    String::new()
+                } else {
+                    format!(" to {}", tracker.site)
+                };
+                Some((
+                    format!("Connected{where_to} {who} ({via})."),
+                    chrome::Tone::Success,
+                ))
+            } else if !tracker.error.is_empty() {
+                Some((tracker.error.clone(), chrome::Tone::Warning))
+            } else if let Some(problem) = tracker.problems.first() {
+                Some((problem.clone(), chrome::Tone::Warning))
+            } else {
+                Some((
+                    "Not signed in. Save your site, email and token file, set JIRA_API_TOKEN, or run `acli jira auth login`.".into(),
+                    chrome::Tone::Info,
+                ))
+            }
+        } else {
+            None
+        };
+        let can_check = self.view.shell.connected
+            && !self.demo
+            && !providers.is_loading()
+            && self
+                .view
+                .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS);
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(field("Site URL", "jira-site-input", &self.extras.jira_site))
+            .child(field("Email", "jira-email-input", &self.extras.jira_email))
+            .child(field(
+                "API token file (or set JIRA_API_TOKEN / `acli jira auth login`)",
+                "jira-token-file-input",
+                &self.extras.jira_token_file,
+            ))
+            .child(field(
+                "Projects (optional — what `#123` tries and scopes search/links)",
+                "jira-projects-input",
+                &self.extras.jira_projects,
+            ))
+            .child(api_control)
+            .child(field(
+                "Custom JQL (optional)",
+                "jira-jql-input",
+                &self.extras.jira_jql,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.primary_button("jira-settings-save", "Save", writable)
+                            .debug_selector(|| "jira-settings-save".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.save_jira_settings(cx))),
+                    )
+                    .child(
+                        self.button("jira-settings-refresh", "Check connection", can_check)
+                            .debug_selector(|| "jira-settings-refresh".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.request(WorkspaceRequest::TicketProviders, cx);
+                            })),
+                    )
+                    .when(signed_in, |d| {
+                        d.child(
+                            self.quiet_button(
+                                "jira-settings-open-tickets",
+                                "Open Tickets",
+                                IconName::ArrowRight,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_feature(Screen::Tickets, window, cx)
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .when_some(status, |d, (text, tone)| {
+                d.child(
+                    div()
+                        .debug_selector(|| "jira-settings-status".into())
+                        .child(chrome::notice_line(text, tone, p)),
+                )
+            })
     }
 }
 

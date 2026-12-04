@@ -37,10 +37,15 @@ pub(in crate::ui) struct RefsUi {
     /// The search waiting for typing to pause.
     pending: Option<Task<()>>,
     /// The list's scroll, from the top for each (session, query).
-    scroll: gpui::ScrollHandle,
-    scrolled_for: Option<(String, String)>,
+    pub scroll: gpui::ScrollHandle,
+    pub scrolled_for: Option<(String, String)>,
     /// The list's height in the last frame, to scroll a row into view.
-    list_height: gpui::Pixels,
+    pub list_height: gpui::Pixels,
+    /// References picked into each session's draft (shown as icon chips above
+    /// the composer while their token stays in the draft).
+    pub picked: HashMap<String, Vec<Choice>>,
+    /// References carried by an in-flight send, cleared on send receipt.
+    pub sent: HashMap<String, Vec<Choice>>,
 }
 
 /// What the open menu shows.
@@ -381,10 +386,176 @@ impl Workspace {
         if choice.kind == ChoiceKind::Ticket {
             references::remember_keys([choice.insert.as_str()]);
         }
+        self.add_draft_ref(choice.clone());
         self.refs.highlight = None;
         self.refs.pending = None;
         self.composer.read(cx).focus_handle(cx).focus(window);
         cx.notify();
+    }
+
+    /// Record a reference chip for the selected session (deduplicated by id).
+    pub(in crate::ui) fn add_draft_ref(&mut self, choice: Choice) {
+        let session = self.ref_session();
+        if session.is_empty() {
+            return;
+        }
+        let list = self.refs.picked.entry(session).or_default();
+        let id = choice.id();
+        if let Some(existing) = list.iter_mut().find(|c| c.id() == id) {
+            *existing = choice;
+        } else {
+            list.push(choice);
+        }
+    }
+
+    /// Picked references for the selected session whose token is still in the
+    /// draft (so deleting `#12` or `PROJ-7` from text clears its chip too).
+    pub(in crate::ui) fn draft_refs(&self, cx: &App) -> Vec<Choice> {
+        let session = self.ref_session();
+        let Some(picked) = self.refs.picked.get(&session) else {
+            return Vec::new();
+        };
+        let draft = self.composer.read(cx).value();
+        picked
+            .iter()
+            .filter(|c| references::draft_contains_ref(draft.as_ref(), &c.insert))
+            .cloned()
+            .collect()
+    }
+
+    /// Remove a reference chip and strip its token from the draft.
+    pub(in crate::ui) fn remove_draft_ref(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.ref_session();
+        let removed = self.refs.picked.get_mut(&session).and_then(|list| {
+            let pos = list.iter().position(|c| c.id() == id)?;
+            Some(list.remove(pos))
+        });
+        if let Some(choice) = removed {
+            let current = self.composer.read(cx).value().to_string();
+            let next = references::remove_ref_from_draft(&current, &choice.insert);
+            if next != current {
+                self.composer
+                    .update(cx, |input, cx| input.set_value(next, window, cx));
+            }
+            self.composer.read(cx).focus_handle(cx).focus(window);
+            cx.notify();
+        }
+    }
+
+    /// Icon chips above the composer for PRs and tickets picked into the draft.
+    pub(in crate::ui) fn render_draft_refs(
+        &self,
+        refs: Vec<Choice>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let busy = self.view.shell.busy;
+        div()
+            .debug_selector(|| "composer-refs".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .children(refs.into_iter().enumerate().map(|(ix, choice)| {
+                let id = choice.id();
+                let chip_selector = format!("draft-ref-{id}");
+                let remove_selector = format!("draft-ref-remove-{id}");
+                let icon = match choice.kind {
+                    ChoiceKind::PullRequest => crate::ui::workspace::pull_request::icon(),
+                    ChoiceKind::Ticket => crate::ui::workspace::tickets::icon(),
+                };
+                let tip_text = if choice.title.is_empty() {
+                    choice.label.clone()
+                } else {
+                    format!("{} · {}", choice.label, choice.title)
+                };
+                let open_choice = choice.clone();
+                let remove_id = id.clone();
+                div()
+                    .id(("draft-ref", ix))
+                    .debug_selector(move || chip_selector.clone())
+                    .pl_2()
+                    .pr_1()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(p.selected))
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(("draft-ref-open", ix))
+                            .cursor_pointer()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip_text.clone())
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| match open_choice.kind {
+                                    ChoiceKind::Ticket => {
+                                        this.show_ticket(open_choice.label.clone(), window, cx);
+                                    }
+                                    ChoiceKind::PullRequest => {
+                                        if open_choice.url.starts_with("https://")
+                                            || open_choice.url.starts_with("http://")
+                                        {
+                                            cx.open_url(&open_choice.url);
+                                        }
+                                    }
+                                },
+                            ))
+                            .child(
+                                icon.size(px(icon_size::SM))
+                                    .text_color(rgb(p.accent))
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(mono_font())
+                                    .text_size(px(scale::CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .child(choice.label.clone()),
+                            )
+                            .when(!choice.title.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .max_w(px(220.))
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(scale::CAPTION))
+                                        .text_color(rgb(p.muted))
+                                        .child(choice.title.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        self.icon_button(
+                            SharedString::from(format!("remove-draft-ref-{ix}")),
+                            "Remove reference",
+                            IconName::Close,
+                            !busy,
+                        )
+                        .debug_selector(move || remove_selector.clone())
+                        .size(px(20.))
+                        .when(!busy, |d| {
+                            d.on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_draft_ref(&remove_id, window, cx)
+                            }))
+                        }),
+                    )
+            }))
     }
 
     /// The menu above the composer's input: a row per pull request or

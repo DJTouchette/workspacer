@@ -64,12 +64,18 @@ impl Workspace {
                 {
                     draft.retain(|quote| !sent.contains(quote));
                 }
+                if let Some(sent) = self.refs.sent.remove(receipt.session.as_str())
+                    && let Some(picked) = self.refs.picked.get_mut(receipt.session.as_str())
+                {
+                    picked.retain(|item| !sent.iter().any(|s| s.id() == item.id()));
+                }
             } else {
                 self.extras
                     .sent_attachments
                     .remove(receipt.session.as_str());
                 self.extras.sent_quotes.remove(receipt.session.as_str());
                 self.extras.sent_drafts.remove(receipt.session.as_str());
+                self.refs.sent.remove(receipt.session.as_str());
             }
         }
     }

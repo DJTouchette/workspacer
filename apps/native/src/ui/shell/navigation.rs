@@ -221,6 +221,16 @@ impl Workspace {
                 cx,
             );
         }
+        if screen == Screen::Settings
+            && !self.demo
+            && self.view.shell.connected
+            && self
+                .view
+                .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS)
+            && !self.view.workspace.ticket_providers.is_loading()
+        {
+            self.request(wks_native::requests::WorkspaceRequest::TicketProviders, cx);
+        }
         if screen == Screen::Settings {
             self.load_terminal_shell(cx);
             self.load_provider_clis(cx);
@@ -243,6 +253,9 @@ impl Workspace {
     }
 
     fn normal_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_omni(window, cx) {
+            return;
+        }
         if self.links.menu.take().is_some() {
             cx.notify();
             return;
@@ -627,7 +640,7 @@ impl Workspace {
                 cx.listener(|this, _: &OpenProject, window, cx| this.open_project(window, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &SwitchSession, window, cx| this.open_switcher(window, cx)),
+                cx.listener(|this, _: &SwitchSession, window, cx| this.toggle_omni(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &SearchEnter, window, cx| this.open_search_match(window, cx)),

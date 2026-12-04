@@ -1054,6 +1054,7 @@ impl Workspace {
             .filter(|_| !self.title_carries_context())
             .and_then(|s| gauge::context_meter(s, p));
         let draft_files = self.draft_files(cx);
+        let draft_refs = self.draft_refs(cx);
         let viewport = window.viewport_size().height;
         let attachments_share = if unzoom(viewport) < 300. { 0.05 } else { 0.10 };
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
@@ -1196,6 +1197,9 @@ impl Workspace {
                         .overflow_y_scroll()
                         .child(self.render_draft_quotes(cx)),
                 )
+            })
+            .when(!draft_refs.is_empty(), |d| {
+                d.child(self.render_draft_refs(draft_refs, cx))
             })
             .when(!draft_files.is_empty() || uploading, |d| {
                 d.child(

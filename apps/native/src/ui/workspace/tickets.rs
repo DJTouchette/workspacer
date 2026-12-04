@@ -113,6 +113,9 @@ impl Workspace {
         let text = ticket_brief(ticket);
         self.screen = Screen::Conversation;
         self.prefill(&text, window, cx);
+        self.add_draft_ref(wks_native::workspace::references::Choice::ticket(
+            &ticket.summary,
+        ));
     }
 
     pub(in crate::ui) fn tickets_refresh(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -170,7 +173,7 @@ impl Workspace {
                 return page.child(chrome::notice_line(error, chrome::Tone::Error, p));
             }
             Some(tracker) if !(tracker.available && tracker.signed_in) => {
-                return page.child(self.render_ticket_setup(&tracker));
+                return page.child(self.render_ticket_setup(&tracker, cx));
             }
             Some(_) => {}
         }
@@ -181,7 +184,7 @@ impl Workspace {
     }
 
     /// Jira is not set up or not signed in: why, and how to fix it.
-    fn render_ticket_setup(&self, tracker: &Tracker) -> Div {
+    fn render_ticket_setup(&self, tracker: &Tracker, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let mut card = chrome::card(p)
             .debug_selector(|| "tickets-setup".into())
@@ -191,16 +194,34 @@ impl Workspace {
             .gap_3()
             .child(
                 div()
-                    .text_size(px(chrome::scale::HEADING))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "Connect {}",
-                        if tracker.label.is_empty() {
-                            "Jira"
-                        } else {
-                            &tracker.label
-                        }
-                    )),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(chrome::scale::HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!(
+                                "Connect {}",
+                                if tracker.label.is_empty() {
+                                    "Jira"
+                                } else {
+                                    &tracker.label
+                                }
+                            )),
+                    )
+                    .child(
+                        self.primary_button("tickets-open-settings", "Configure in Settings", true)
+                            .debug_selector(|| "tickets-open-settings".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.enter_settings_section(
+                                    crate::ui::shell::settings::SettingsSection::Workspace,
+                                    cx,
+                                );
+                                this.show_screen(Screen::Settings, window, cx);
+                            })),
+                    ),
             );
         if !tracker.error.is_empty() {
             card = card.child(chrome::notice_line(

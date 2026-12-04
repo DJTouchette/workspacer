@@ -216,6 +216,15 @@ pub(in crate::ui) struct Extras {
     /// last read or saved (see `features::hub_settings`); `None` until read.
     pub hub_settings: Option<std::sync::Arc<wks_native::shell::hub_settings::HubSettings>>,
     pub hub_settings_receipt: u64,
+    /// Jira (`tickets.jira`) Settings fields, and the last hub value copied
+    /// into them so unrelated refreshes never overwrite edits in progress.
+    pub jira_site: Entity<InputState>,
+    pub jira_email: Entity<InputState>,
+    pub jira_token_file: Entity<InputState>,
+    pub jira_projects: Entity<InputState>,
+    pub jira_jql: Entity<InputState>,
+    pub jira_api: String,
+    pub jira_applied: Option<wks_native::shell::hub_settings::JiraSettings>,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
     pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
@@ -402,6 +411,21 @@ impl Extras {
             external_mcp_receipt: 0,
             hub_settings: None,
             hub_settings_receipt: 0,
+            jira_site: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://acme.atlassian.net")),
+            jira_email: cx
+                .new(|cx| InputState::new(window, cx).placeholder("you@acme.com (Jira Cloud)")),
+            jira_token_file: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("~/.config/workspacer/jira-token")
+            }),
+            jira_projects: cx
+                .new(|cx| InputState::new(window, cx).placeholder("PROJ, OPS (optional)")),
+            jira_jql: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Optional JQL (default: open issues assigned to you)")
+            }),
+            jira_api: String::new(),
+            jira_applied: None,
             titles: None,
             titles_receipt: 0,
             terminal_shell: None,
@@ -781,6 +805,15 @@ impl Workspace {
             // A failed write leaves the last verified state, never the guess.
             if state.error.is_none() {
                 self.extras.hub_settings = hub.value.clone();
+                self.sync_jira_settings(window, cx);
+                if matches!(
+                    state.request,
+                    wks_native::requests::ShellRequest::HubSettings { set: Some(change) }
+                        if change.pointer.starts_with("/tickets/jira")
+                ) && next.may_call(methods::TICKETS_PROVIDERS)
+                {
+                    self.request(WorkspaceRequest::TicketProviders, cx);
+                }
             }
         }
         let titles = &next.sessions.titles;

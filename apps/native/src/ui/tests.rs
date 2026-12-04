@@ -32,6 +32,7 @@ mod job_list;
 mod kept_sessions;
 mod message_queue;
 mod new_agent;
+mod palette;
 mod portrait;
 mod preferences;
 mod project_groups;

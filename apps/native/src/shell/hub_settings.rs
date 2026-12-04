@@ -30,13 +30,21 @@ impl HubChange {
     }
 
     /// Whether the saved config holds the value; numbers compare by value so
-    /// a writer that stores 5 for 5.0 still counts.
+    /// a writer that stores 5 for 5.0 still counts, and objects check every
+    /// key sent so extra keys on the hub do not look like a failed save.
     pub(crate) fn kept(&self, saved: &Value) -> bool {
-        match (saved.pointer(self.pointer), &self.value) {
-            (Some(Value::Number(saved)), Value::Number(sent)) => saved.as_f64() == sent.as_f64(),
-            (Some(saved), sent) => saved == sent,
-            (None, _) => false,
+        fn matches(saved: &Value, sent: &Value) -> bool {
+            match (saved, sent) {
+                (Value::Number(saved), Value::Number(sent)) => saved.as_f64() == sent.as_f64(),
+                (Value::Object(saved), Value::Object(sent)) => sent
+                    .iter()
+                    .all(|(k, v)| saved.get(k).is_some_and(|sv| matches(sv, v))),
+                (saved, sent) => saved == sent,
+            }
         }
+        saved
+            .pointer(self.pointer)
+            .is_some_and(|saved| matches(saved, &self.value))
     }
 }
 
@@ -70,6 +78,20 @@ pub fn hub_settings(config: &Value) -> Value {
         .map(str::trim)
         .filter(|p| MANAGER_PROVIDERS.contains(&Provider::from(*p)))
         .unwrap_or(Provider::Claude.as_str());
+    let jira = &config["tickets"]["jira"];
+    let jira_projects: Vec<String> = jira["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let jira_api = match jira["api"].as_str().map(str::trim) {
+        Some("cloud") => "cloud",
+        Some("server" | "datacenter" | "data-center") => "server",
+        _ => "",
+    };
     json!({
         "keepWarm": {
             "enabled": warm["enabled"] == true,
@@ -94,6 +116,14 @@ pub fn hub_settings(config: &Value) -> Value {
             "provider": config["agents"]["diagnose"]["provider"].as_str().map(str::trim).unwrap_or(""),
             "claudeModel": config["agents"]["diagnose"]["models"]["claude"].as_str().map(str::trim).unwrap_or(""),
         },
+        "jira": {
+            "site": jira["site"].as_str().map(str::trim).unwrap_or(""),
+            "email": jira["email"].as_str().map(str::trim).unwrap_or(""),
+            "tokenFile": jira["tokenFile"].as_str().map(str::trim).unwrap_or(""),
+            "api": jira_api,
+            "projects": jira_projects,
+            "jql": jira["jql"].as_str().map(str::trim).unwrap_or(""),
+        },
     })
 }
 
@@ -111,6 +141,35 @@ pub struct HubSettings {
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
     pub diagnose_claude_model: String,
+    /// `tickets.jira`.
+    pub jira: JiraSettings,
+}
+
+/// `tickets.jira`: how the hub reaches Jira.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JiraSettings {
+    pub site: String,
+    pub email: String,
+    pub token_file: String,
+    /// `""` (auto-detect), `"cloud"` or `"server"`.
+    pub api: String,
+    pub projects: Vec<String>,
+    pub jql: String,
+}
+
+/// API modes Settings offers for Jira ("" = auto-detect from host).
+pub const JIRA_APIS: [&str; 3] = ["", "cloud", "server"];
+
+/// Parse comma- or whitespace-separated Jira project keys (`"hvms, ops"` -> `["HVMS", "OPS"]`).
+pub fn parse_jira_projects(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        let key = part.trim().to_ascii_uppercase();
+        if !key.is_empty() && !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
 }
 
 /// `claude.keepWarm`.
@@ -173,8 +232,47 @@ mod tests {
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "diagnose": {"provider": "", "claudeModel": ""},
+                "jira": {
+                    "site": "",
+                    "email": "",
+                    "tokenFile": "",
+                    "api": "",
+                    "projects": [],
+                    "jql": "",
+                },
             })
         );
+        assert_eq!(
+            hub_settings(&json!({
+                "tickets": {
+                    "jira": {
+                        "site": " https://acme.atlassian.net ",
+                        "email": "a@acme.com",
+                        "tokenFile": "~/.config/workspacer/jira-token",
+                        "api": "cloud",
+                        "projects": ["proj", " OPS "],
+                        "jql": "project = PROJ",
+                    }
+                }
+            }))["jira"],
+            json!({
+                "site": "https://acme.atlassian.net",
+                "email": "a@acme.com",
+                "tokenFile": "~/.config/workspacer/jira-token",
+                "api": "cloud",
+                "projects": ["PROJ", "OPS"],
+                "jql": "project = PROJ",
+            })
+        );
+        assert_eq!(parse_jira_projects("hvms, ops HVMS "), vec!["HVMS", "OPS"]);
+        let change = HubChange::new(
+            "/tickets/jira",
+            json!({"site": "https://acme.atlassian.net"}),
+        );
+        assert!(change.kept(
+            &json!({"tickets": {"jira": {"site": "https://acme.atlassian.net", "extra": 1}}})
+        ));
+        assert!(!change.kept(&json!({})));
         assert_eq!(
             hub_settings(&json!({"agents": {"diagnose": {"provider": " codex ",
                 "models": {"claude": "haiku"}}}}))["diagnose"],
