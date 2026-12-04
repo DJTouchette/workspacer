@@ -211,7 +211,29 @@ const again = callsOf('sessions.conversation').slice(before);
 check('refreshing a chat rereads its newest page', again.some((c) => c.params.limit === 50 && !c.params.sinceSeq && !c.params.beforeSeq),
   JSON.stringify(again.map((c) => c.params)));
 
+// 9. Nesting matches native: both parent spellings, filters by lineage.
+{
+  const ids = (list) => list.map((x) => x.sessionId).join(',');
+  const rows = [
+    { sessionId: 'mgr', mode: 'idle' },
+    { sessionId: 'w1', parentSessionId: 'mgr', mode: 'working' },
+    { sessionId: 'w2', parent_session_id: 'mgr', mode: 'idle' },
+    { sessionId: 'solo', mode: 'idle' },
+    { sessionId: 'loopA', parentSessionId: 'loopB' },
+    { sessionId: 'loopB', parentSessionId: 'loopA' },
+  ];
+  check('the engine spelling names a parent too', S.parentOf(rows[2]) === 'mgr' && S.parentOf(rows[1]) === 'mgr' && S.parentOf(rows[3]) === '');
+  const working = (x) => x.mode === 'working';
+  check('a matching worker brings its manager as context, not its idle sibling',
+    ids(S.lineageFilter(rows, working)) === 'mgr,w1', ids(S.lineageFilter(rows, working)));
+  const isMgr = (x) => x.sessionId === 'mgr';
+  check('a matching manager keeps its workers under it',
+    ids(S.lineageFilter(rows, isMgr)) === 'mgr,w1,w2', ids(S.lineageFilter(rows, isMgr)));
+  check('a cycle does not hang and still filters', ids(S.lineageFilter(rows, (x) => x.sessionId === 'loopA')) === 'loopA,loopB');
+  check('a session with no lineage match is dropped', !S.lineageFilter(rows, working).some((x) => x.sessionId === 'solo'));
+}
+
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-store:\n  ' + failures.join('\n  ')); process.exit(1); }
-console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling');
+console.log('test-mobile-next-store: delta fleet reads, event invalidation, busy reconcile, refresh, on-screen chat paging and polling, lineage nesting');
 process.exit(0);

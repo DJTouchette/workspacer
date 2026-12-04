@@ -6,7 +6,7 @@ import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName 
 import { renderMarkdown, assistantBlocks } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
 import { parseFleetMessage, fleetCardHtml, resultCardHtml } from '../fleet.js';
-import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status } from '../store.js';
+import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
 const READ = new Set(['read', 'read_file', 'view']);
@@ -153,7 +153,7 @@ function spawnHtml(tc, s) {
     childrenOf(s).find((c) => !c.toolUseId && c.description && c.description === target);
   // A workspacer spawn_agent tool starts a whole session under this one.
   const spawned = !child && /spawn_agent$/.test(String(tc.name || ''))
-    ? [...sessions.values()].find((x) => x.parentSessionId === s.sessionId && (x.label === (i.label || i.title) || x.label === target))
+    ? [...sessions.values()].find((x) => parentOf(x) === s.sessionId && (x.label === (i.label || i.title) || x.label === target))
     : null;
   const badge = tc.status === 'failed' ? '<span class="badge error">Failed</span>'
     : tc.status === 'running' && !child && !spawned ? `<span class="badge busy">${ic('loader-circle', 's12 spinning')}Starting</span>`

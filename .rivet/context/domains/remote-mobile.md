@@ -264,6 +264,14 @@ Tests: `scripts/check-mobile-next-assets.mjs`, `scripts/test-mobile-next-fleet.m
 `make check-hub-rust-assets`). The
 Playwright suite that drove it in a browser was deleted with the Electron app.
 
+Nesting matches native's sidebar (`shell/navigation.rs`): the parent is
+`parentSessionId` or the engine's `parent_session_id` (`store.parentOf`, as
+native's wire DTO reads both); the filter chips and search apply by lineage
+(`store.lineageFilter`, a port of `lineage_filter`), so a matching worker keeps
+its manager above it as context and a matching manager keeps its workers; and
+children list newest made first. Filtering row by row used to let workers whose
+manager did not match appear as top-level rows.
+
 Class-name hazard: the CSS is global; generic class names collide (a `.other`
 input rule once resized the island's `.mchip.other`). Prefer specific names.
 

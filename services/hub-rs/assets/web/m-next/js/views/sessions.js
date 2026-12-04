@@ -6,6 +6,7 @@ import { bus, can, reconnectNow } from '../bus.js';
 import {
   sessions, archiveReady, isArchived, status, isWorking, isPaused, needsYou, titleOf, projectOf, modelOf, providerOf,
   hubOf, hubDown, peers, coldCache, childrenOf, childActive, childStatus, isCleared, clearChild, setArchived,
+  parentOf, lineageFilter, createdAt,
   keptSupported, canResume, usage, loadUsage, proposals, seeded,
   cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
 } from '../store.js';
@@ -57,15 +58,19 @@ const childMatches = (c) => {
 };
 
 /** Parent-first tree, as native's session_tree: missing/filtered parents
- *  become roots; a visited set keeps malformed cycles visible. */
+ *  become roots (the filter keeps ancestors, so that is only a parent that is
+ *  archived or gone); children newest made first; a visited set keeps
+ *  malformed cycles visible. */
 function tree(list) {
   const ids = new Map(list.map((s) => [s.sessionId, s]));
   const kids = new Map(), roots = [];
   for (const s of list) {
-    const p = s.parentSessionId;
+    const p = parentOf(s);
     if (p && p !== s.sessionId && ids.has(p)) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(s); }
     else roots.push(s);
   }
+  // Stable: equal or unknown times keep the list's order.
+  for (const list of kids.values()) list.sort((a, b) => createdAt(b) - createdAt(a));
   const out = [], seen = new Set();
   const visit = (s, depth) => {
     if (seen.has(s.sessionId)) return;
@@ -292,8 +297,9 @@ export function mount(root, ctx) {
       `<button role="tab" aria-selected="${filter === f.id}" class="${filter === f.id ? 'on' : ''}" data-filter="${f.id}">` +
       `${f.id === 'needs' && counts.needs ? '<span class="dot t-warning"></span>' : ''}${esc(f.label)} <span class="n">${counts[f.id]}</span></button>`).join('');
 
-    const shown = all.filter((s) => matches(s) && matchesQuery(s));
-    // Child rows whose parent matched the query still show.
+    // By lineage, as native: a worker that matches brings its manager as
+    // context, and a matching manager keeps its workers under it.
+    const shown = lineageFilter(lineageFilter(all, matches), matchesQuery);
     const rows = tree(shown);
     const parts = [nodesHtml()];
     parts.push(cleanupHtml());

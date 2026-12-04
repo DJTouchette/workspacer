@@ -341,6 +341,43 @@ export const titleOf = (s) => (s && (s.label || s.customName || s.name || s.titl
   String((s && s.sessionId) || '').slice(0, 8) || 'Session';
 export const projectOf = (s) => basename((s && s.cwd) || '');
 
+// ── lineage (native shell/navigation.rs) ──────────────────────────────────
+/** The session that started this one. Like native's wire DTO, the engine's
+ *  `parent_session_id` spelling counts too. */
+export const parentOf = (s) => String((s && (s.parentSessionId || s.parent_session_id)) || '');
+/** Filters apply to whole lineages, not single rows (native lineage_filter):
+ *  spawned workers run in their own worktrees and states, so a filter that
+ *  matches only the manager would drop its workers, and one that matches only
+ *  a worker would show it with no manager, as a row of its own. A session is
+ *  kept when it or an ancestor in `list` matches; the ancestors of every kept
+ *  session are kept too, as context, so nesting survives filtering. */
+export function lineageFilter(list, matches) {
+  const byId = new Map(list.map((s) => [s.sessionId, s]));
+  const ancestors = (s) => {
+    const out = [], seen = new Set([s.sessionId]);
+    for (let cur = s; ;) {
+      const p = parentOf(cur);
+      const up = p && !seen.has(p) && byId.get(p);
+      if (!up) return out;
+      seen.add(p); out.push(up); cur = up;
+    }
+  };
+  const keep = new Set();
+  for (const s of list) {
+    const chain = ancestors(s);
+    if (matches(s) || chain.some(matches)) {
+      keep.add(s.sessionId);
+      for (const a of chain) keep.add(a.sessionId);
+    }
+  }
+  return list.filter((s) => keep.has(s.sessionId));
+}
+/** When the session was made (ms), for newest-first children; 0 unknown. */
+export const createdAt = (s) => {
+  const t = Date.parse((s && s.startedAt) || '');
+  return Number.isFinite(t) ? t : 0;
+};
+
 /** The model this session runs: the requested selection, else the runtime's. */
 export function modelOf(s) {
   if (!s) return '';
