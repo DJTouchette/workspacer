@@ -191,23 +191,22 @@ impl SessionStore {
     /// (and starving `signal_child`/`has_exited`, which take the same mutex), reap
     /// on the blocking pool and kill first if the child hasn't already exited.
     pub(super) fn reap_handle(&self, handle: Arc<crate::wrapper::pty::PtyHandle>) {
-        tokio::task::spawn_blocking(move || {
-            let mut child = handle.child.lock().expect("PTY child mutex poisoned");
-            // Already exited (the common EOF path) → try_wait reaps it right away.
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            // Reader broke while the child lives → kill so the following wait()
-            // returns promptly instead of blocking indefinitely.
-            let _ = child.kill();
-            let _ = child.wait();
-        });
+        // Already exited (the common EOF path) → reaped right away; a reader
+        // that broke while the child lives kills it first.
+        tokio::task::spawn_blocking(move || handle.reap_blocking());
     }
 
     /// Kill every live in-daemon PTY child. Called on daemon shutdown so the
     /// `claude` processes it spawned don't outlive the daemon (and the launcher).
+    ///
+    /// When detaching (see [`crate::agent_shim::detaching`]), terminal agents
+    /// under a shim are left running for a later engine to reattach.
     pub fn kill_all_ptys(&self) {
+        let detaching = crate::agent_shim::detaching();
         for entry in self.pty.ptys.iter() {
+            if detaching && entry.value().is_shim() {
+                continue;
+            }
             let _ =
                 crate::wrapper::pty::signal_child(entry.value(), crate::protocol::Signal::Sigkill);
         }
@@ -217,16 +216,12 @@ impl SessionStore {
     /// Called only on the backend owner thread, never on the UI/executor.
     pub(crate) fn reap_shutdown_ptys(&self) {
         self.kill_all_ptys();
+        let detaching = crate::agent_shim::detaching();
         for entry in self.pty.ptys.iter() {
-            let mut child = entry
-                .value()
-                .child
-                .lock()
-                .expect("PTY child mutex poisoned");
-            if !matches!(child.try_wait(), Ok(Some(_))) {
-                let _ = child.kill();
-                let _ = child.wait();
+            if detaching && entry.value().is_shim() {
+                continue;
             }
+            entry.value().reap_blocking();
         }
     }
 

@@ -36,7 +36,9 @@ pub const SHIM_FILE: &str = "shim.json";
 pub const ENGINE_FILE: &str = "engine.json";
 pub const LOG_FILE: &str = "shim.log";
 
-/// Which pipe a journal record or output frame belongs to.
+/// Which pipe a journal record or output frame belongs to. A terminal
+/// agent's output (the PTY master) is [`Stream::Stdout`], its input
+/// [`Stream::Stdin`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Stream {
     #[serde(rename = "o")]
@@ -85,6 +87,13 @@ pub enum ToShim {
     /// state and exits. Also how the engine releases a shim whose agent has
     /// already exited.
     Stop { grace_ms: u64 },
+    /// A terminal agent (`--pty`) only: set the window size. The foreground
+    /// job gets SIGWINCH even when the size is unchanged, so this also asks a
+    /// TUI to redraw.
+    Resize { cols: u16, rows: u16 },
+    /// Send `signal` to the agent's process group, and to the terminal's
+    /// foreground job when that is another group.
+    Signal { signal: i32 },
 }
 
 /// Shim → engine.
@@ -97,6 +106,9 @@ pub enum FromShim {
         shim_pid: u32,
         child_pid: u32,
         end: u64,
+        /// A terminal agent's current window size, `[cols, rows]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<[u16; 2]>,
     },
     /// A journal record. During replay this includes stdin records; once
     /// live, only stdout and stderr. `at` is the record's journal offset.

@@ -35,17 +35,12 @@ impl SessionStore {
             .ptys
             .iter()
             .map(|entry| entry.value().clone())
+            .filter(|handle| !(detaching && handle.is_shim()))
             .collect();
         self.kill_all_ptys();
         let mut reapers = tokio::task::JoinSet::new();
         for handle in handles {
-            reapers.spawn_blocking(move || {
-                let mut child = handle.child.lock().expect("PTY child mutex poisoned");
-                if !matches!(child.try_wait(), Ok(Some(_))) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            });
+            reapers.spawn_blocking(move || handle.reap_blocking());
         }
         while let Some(result) = reapers.join_next().await {
             if let Err(error) = result {

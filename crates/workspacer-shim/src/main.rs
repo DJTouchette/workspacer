@@ -1,7 +1,7 @@
 //! `wks-shim`: owns one agent process so the engine can come and go.
 //!
 //! ```text
-//! wks-shim run --dir <state dir> --socket <path> [--orphan-secs <n>] -- <program> [args...]
+//! wks-shim run --dir <state dir> --socket <path> [--orphan-secs <n>] [--pty <cols>x<rows>] -- <program> [args...]
 //! wks-shim --version
 //! ```
 //!
@@ -20,6 +20,9 @@
 //!   timeout, so a crashed engine that never comes back leaks nothing.
 //! - After the agent is gone and the engine has released it (or the orphan
 //!   timeout passed), the shim deletes its state directory and socket.
+//! - With `--pty` the agent runs on a terminal the shim allocates (it leads
+//!   a session of its own with that terminal as its controlling tty) instead
+//!   of pipes; its output is the stdout stream, its input stdin.
 //!
 //! See the library docs for the protocol and the journal.
 
@@ -68,6 +71,7 @@ mod unix {
         dir: PathBuf,
         socket: PathBuf,
         orphan: Duration,
+        pty: Option<(u16, u16)>,
         program: OsString,
         args: Vec<OsString>,
     }
@@ -81,9 +85,9 @@ mod unix {
         match argv.next().as_deref().and_then(|a| a.to_str()) {
             Some("--version") => return Ok(Cli::Version),
             Some("run") => {}
-            _ => return Err("usage: wks-shim run --dir <dir> --socket <path> [--orphan-secs <n>] -- <program> [args...]".into()),
+            _ => return Err("usage: wks-shim run --dir <dir> --socket <path> [--orphan-secs <n>] [--pty <cols>x<rows>] -- <program> [args...]".into()),
         }
-        let (mut dir, mut socket, mut orphan) = (None, None, DEFAULT_ORPHAN);
+        let (mut dir, mut socket, mut orphan, mut pty) = (None, None, DEFAULT_ORPHAN, None);
         loop {
             let flag = argv.next().ok_or("missing `--` before the agent command")?;
             let mut value = || argv.next().ok_or(format!("{flag:?} needs a value"));
@@ -99,6 +103,16 @@ mod unix {
                         .ok_or("--orphan-secs takes a whole number of seconds")?;
                     orphan = Duration::from_secs(secs);
                 }
+                Some("--pty") => {
+                    let size = value()?;
+                    pty = Some(
+                        size.to_str()
+                            .and_then(|s| s.split_once('x'))
+                            .and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)))
+                            .filter(|&(c, r): &(u16, u16)| c > 0 && r > 0)
+                            .ok_or("--pty takes <cols>x<rows>")?,
+                    );
+                }
                 _ => return Err(format!("unknown argument {flag:?}")),
             }
         }
@@ -107,6 +121,7 @@ mod unix {
             dir: dir.ok_or("--dir is required")?,
             socket: socket.ok_or("--socket is required")?,
             orphan,
+            pty,
             program,
             args: argv.collect(),
         }))
@@ -245,6 +260,8 @@ mod unix {
         /// Remove the state and exit as soon as the agent is gone.
         finishing: bool,
         stdin: Option<mpsc::Sender<StdinOp>>,
+        /// A terminal agent's window size.
+        size: Option<(u16, u16)>,
     }
 
     struct Shared {
@@ -253,6 +270,8 @@ mod unix {
         shim_pid: u32,
         child_pid: i32,
         orphan: Duration,
+        /// A terminal agent's PTY master, kept for resizing and job lookup.
+        master: Option<File>,
         state: Mutex<State>,
         changed: Condvar,
     }
@@ -270,11 +289,43 @@ mod unix {
         listener: UnixListener,
         shim_pid: u32,
         child_pid: i32,
-        pipes: Option<(
-            std::process::ChildStdin,
-            std::process::ChildStdout,
-            std::process::ChildStderr,
-        )>,
+        pipes: Option<Pipes>,
+    }
+
+    /// The agent's input and output ends: pipes, or a terminal's master.
+    struct Pipes {
+        stdin: Box<dyn Write + Send>,
+        stdout: Box<dyn Read + Send>,
+        stderr: Option<Box<dyn Read + Send>>,
+    }
+
+    /// A new terminal: `(master, slave)`, both close-on-exec.
+    fn open_pty(cols: u16, rows: u16) -> io::Result<(File, File)> {
+        let (mut master, mut slave) = (0, 0);
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: out-parameters are valid; name and termios may be null.
+        let result = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &size as *const libc::winsize as *mut libc::winsize,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for fd in [master, slave] {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        // SAFETY: openpty handed us both descriptors.
+        Ok(unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) })
     }
 
     impl Shim {
@@ -307,17 +358,38 @@ mod unix {
 
             let shim_pid = std::process::id();
             let mut command = Command::new(&args.program);
-            command
-                .args(&args.args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            command.args(&args.args);
+            let terminal = match args.pty {
+                Some((cols, rows)) => {
+                    let (master, slave) = open_pty(cols, rows)?;
+                    command
+                        .stdin(Stdio::from(slave.try_clone()?))
+                        .stdout(Stdio::from(slave.try_clone()?))
+                        .stderr(Stdio::from(slave));
+                    Some(master)
+                }
+                None => {
+                    command
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    None
+                }
+            };
+            let on_terminal = terminal.is_some();
             let parent = shim_pid as libc::pid_t;
             // SAFETY: only async-signal-safe calls between fork and exec.
             unsafe {
                 command.pre_exec(move || {
-                    // Its own group, so teardown reaches everything it starts.
-                    if libc::setpgid(0, 0) != 0 {
+                    if on_terminal {
+                        // A session of its own (so also its own group) with
+                        // the terminal as its controlling tty, as a terminal
+                        // emulator would start a shell.
+                        if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                    } else if libc::setpgid(0, 0) != 0 {
+                        // Its own group, so teardown reaches everything it starts.
                         return Err(io::Error::last_os_error());
                     }
                     #[cfg(target_os = "linux")]
@@ -337,12 +409,21 @@ mod unix {
                 });
             }
             let mut child = command.spawn()?;
+            // The terminal's slave ends went to the child with the command.
+            drop(command);
             let child_pid = child.id() as i32;
-            let pipes = (
-                child.stdin.take().expect("piped stdin"),
-                child.stdout.take().expect("piped stdout"),
-                child.stderr.take().expect("piped stderr"),
-            );
+            let pipes = match &terminal {
+                Some(master) => Pipes {
+                    stdin: Box::new(master.try_clone()?),
+                    stdout: Box::new(master.try_clone()?),
+                    stderr: None,
+                },
+                None => Pipes {
+                    stdin: Box::new(child.stdin.take().expect("piped stdin")),
+                    stdout: Box::new(child.stdout.take().expect("piped stdout")),
+                    stderr: Some(Box::new(child.stderr.take().expect("piped stderr"))),
+                },
+            };
             // The handle is not needed: exit is observed with waitid below.
             drop(child);
 
@@ -375,6 +456,7 @@ mod unix {
                 shim_pid,
                 child_pid,
                 orphan: args.orphan,
+                master: terminal,
                 state: Mutex::new(State {
                     journal,
                     end: 0,
@@ -386,6 +468,7 @@ mod unix {
                     stopping: false,
                     finishing: false,
                     stdin: None,
+                    size: args.pty,
                 }),
                 changed: Condvar::new(),
             });
@@ -400,14 +483,14 @@ mod unix {
 
         fn run(mut self) -> ! {
             let shared = self.shared.clone();
-            let (stdin, stdout, stderr) = self.pipes.take().expect("pipes taken once");
+            let pipes = self.pipes.take().expect("pipes taken once");
             let (stdin_tx, stdin_rx) = mpsc::channel();
             shared.lock().stdin = Some(stdin_tx);
-            std::thread::spawn(move || pump_stdin(stdin_rx, stdin));
-            let readers = vec![
-                spawn_output(shared.clone(), stdout, Stream::Stdout),
-                spawn_output(shared.clone(), stderr, Stream::Stderr),
-            ];
+            std::thread::spawn(move || pump_stdin(stdin_rx, pipes.stdin));
+            let mut readers = vec![spawn_output(shared.clone(), pipes.stdout, Stream::Stdout)];
+            if let Some(stderr) = pipes.stderr {
+                readers.push(spawn_output(shared.clone(), stderr, Stream::Stderr));
+            }
             {
                 let shared = shared.clone();
                 std::thread::spawn(move || monitor(shared, readers));
@@ -505,6 +588,8 @@ mod unix {
         std::thread::spawn(move || {
             let mut buf = vec![0u8; CHUNK];
             loop {
+                // A terminal's master reads EIO once every slave end is
+                // closed: that is its end of output.
                 let n = match pipe.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => n,
@@ -532,7 +617,7 @@ mod unix {
         })
     }
 
-    fn pump_stdin(ops: mpsc::Receiver<StdinOp>, mut stdin: std::process::ChildStdin) {
+    fn pump_stdin(ops: mpsc::Receiver<StdinOp>, mut stdin: Box<dyn Write + Send>) {
         for op in ops {
             match op {
                 StdinOp::Write(data) => {
@@ -608,7 +693,49 @@ mod unix {
         let state = shared.lock();
         if !state.reaped {
             unsafe { libc::killpg(shared.child_pid, signal) };
+            // A terminal agent's foreground job may be a group of its own
+            // (a shell job, a TUI's child); it is in the agent's session.
+            if let Some(job) = foreground_job(shared) {
+                unsafe { libc::killpg(job, signal) };
+            }
         }
+    }
+
+    /// The terminal's foreground process group, when it belongs to the
+    /// agent's session and is not the agent's own group.
+    fn foreground_job(shared: &Shared) -> Option<libc::pid_t> {
+        use std::os::fd::AsRawFd;
+        let master = shared.master.as_ref()?.as_raw_fd();
+        let job = unsafe { libc::tcgetpgrp(master) };
+        let session = unsafe { libc::getsid(job) };
+        (job > 0 && job != shared.child_pid && session == shared.child_pid).then_some(job)
+    }
+
+    /// Set a terminal agent's window size, and make sure its foreground job
+    /// hears about it even when the size did not change (a redraw).
+    fn resize(shared: &Shared, cols: u16, rows: u16) {
+        use std::os::fd::AsRawFd;
+        let Some(master) = shared.master.as_ref() else {
+            return;
+        };
+        let mut state = shared.lock();
+        if state.reaped {
+            return;
+        }
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
+        if state.size == Some((cols, rows)) {
+            let job = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+            if job > 0 {
+                unsafe { libc::killpg(job, libc::SIGWINCH) };
+            }
+        }
+        state.size = Some((cols, rows));
     }
 
     fn wait_exit(shared: &Shared, limit: Duration) -> bool {
@@ -707,13 +834,13 @@ mod unix {
 
         // Take over from any earlier client before replaying, so its frames
         // stop and the journal end we report is final for phase one.
-        let (id, end) = {
+        let (id, end, size) = {
             let mut state = shared.lock();
             if let Some(old) = state.client.take() {
                 let _ = old.stream.shutdown(std::net::Shutdown::Both);
             }
             state.next_client += 1;
-            (state.next_client, state.end)
+            (state.next_client, state.end, state.size)
         };
         send(
             &mut stream,
@@ -722,6 +849,7 @@ mod unix {
                 shim_pid: shared.shim_pid,
                 child_pid: shared.child_pid as u32,
                 end,
+                size: size.map(|(cols, rows)| [cols, rows]),
             },
         )?;
         if from > end {
@@ -802,6 +930,8 @@ mod unix {
                     }
                 }
                 ToShim::Stop { grace_ms } => begin_stop(shared, Duration::from_millis(grace_ms)),
+                ToShim::Resize { cols, rows } => resize(shared, cols, rows),
+                ToShim::Signal { signal } => signal_group(shared, signal),
                 ToShim::Hello { .. } => log(format_args!("ignoring a repeated hello")),
             }
         };

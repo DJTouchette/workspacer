@@ -179,6 +179,47 @@ impl Db {
         Ok(results)
     }
 
+    /// A session's hook events since it last started (`SessionStart`), oldest
+    /// first, at most `limit` of the newest. What a reattached terminal agent's
+    /// live state is rebuilt from.
+    pub fn hooks_since_start(&self, session_id: &str, limit: usize) -> Result<Vec<HookEvent>> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = guard.prepare(
+            "SELECT event_type, timestamp, payload_json FROM events
+             WHERE session_id = ?1
+               AND id >= COALESCE((SELECT MAX(id) FROM events
+                                    WHERE session_id = ?1 AND event_type = 'SessionStart'), 0)
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (event, timestamp, payload) = row?;
+            let payload = match serde_json::from_str::<Value>(&payload) {
+                Ok(Value::Object(map)) => map,
+                _ => continue,
+            };
+            events.push(HookEvent {
+                event,
+                session_id: session_id.to_string(),
+                cwd: payload
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                timestamp: OffsetDateTime::from_unix_timestamp(timestamp).ok(),
+                payload,
+            });
+        }
+        events.reverse();
+        Ok(events)
+    }
+
     /// Record one keep-warm heartbeat (see `daemon::heartbeat`). Returns the
     /// stored row with its assigned id.
     pub fn insert_heartbeat(&self, row: &HeartbeatRow) -> Result<HeartbeatRow> {

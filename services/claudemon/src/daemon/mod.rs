@@ -206,7 +206,7 @@ async fn run_controlled(
         *control.conversations.lock().unwrap() = Some(conv.clone());
     }
     if let Some(settings) = crate::agent_shim::configure(&cfg.db_path) {
-        reattach_shims(&settings, &store, &conv).await;
+        reattach_shims(&settings, &db, &store, &conv).await;
     }
 
     // Persistence runs out-of-band: subscribe to the raw-hook broadcast and
@@ -380,8 +380,12 @@ const REATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Reconnect to every agent shim a previous engine left running, newest per
 /// session (an older duplicate is stopped), and wait (bounded) for their
 /// journals to be replayed.
+/// How many of a reattached terminal agent's latest hooks rebuild its state.
+const REATTACH_HOOKS: usize = 2000;
+
 async fn reattach_shims(
     settings: &crate::agent_shim::Settings,
+    db: &Db,
     store: &SessionStore,
     conv: &ConversationStore,
 ) {
@@ -436,7 +440,25 @@ async fn reattach_shims(
     }
     for (session_id, shim) in newest {
         let (provider, transport) = (shim.record.provider.clone(), shim.record.transport.clone());
-        match crate::providers::reattach_session(store.clone(), conv.clone(), shim) {
+        let reattached = if provider == crate::daemon::spawn::NATIVE_PTY_PROVIDER {
+            // A terminal agent's state comes from its hooks, and the last of
+            // those may have fired long ago (an agent idle at its prompt).
+            let hooks = db
+                .hooks_since_start(&session_id, REATTACH_HOOKS)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(session = %session_id, %error, "reading a reattached agent's hooks");
+                    Vec::new()
+                });
+            Some(crate::daemon::spawn::reattach_native_pty(
+                store.clone(),
+                conv.clone(),
+                shim,
+                hooks,
+            ))
+        } else {
+            crate::providers::reattach_session(store.clone(), conv.clone(), shim)
+        };
+        match reattached {
             Some(replayed) => {
                 tracing::info!(session = %session_id, %provider, %transport, "reattaching to a running agent");
                 replays.push(replayed);

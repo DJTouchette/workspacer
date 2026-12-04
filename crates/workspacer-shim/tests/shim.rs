@@ -18,6 +18,10 @@ struct Started {
 }
 
 fn start(orphan_secs: u64, agent: &[&str]) -> Started {
+    start_with(orphan_secs, &[], agent)
+}
+
+fn start_with(orphan_secs: u64, flags: &[&str], agent: &[&str]) -> Started {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("state");
     let socket = tmp.path().join("run").join("a.sock");
@@ -29,6 +33,7 @@ fn start(orphan_secs: u64, agent: &[&str]) -> Started {
         .arg(&socket)
         .arg("--orphan-secs")
         .arg(orphan_secs.to_string())
+        .args(flags)
         .arg("--")
         .args(agent)
         .output()
@@ -299,4 +304,100 @@ fn a_mismatched_protocol_is_refused() {
     client.replay();
     client.send(&ToShim::Stop { grace_ms: 2000 });
     assert!(matches!(client.next(), Some(FromShim::Exited { .. })));
+}
+
+#[test]
+fn a_terminal_agent_gets_a_tty_input_and_window_changes() {
+    let shim = start_with(
+        60,
+        &["--pty", "80x24"],
+        &[
+            "sh",
+            "-c",
+            "trap 'stty size' WINCH; [ -t 0 ] && echo tty; stty size; read x; echo got:$x; while :; do sleep 0.05; done",
+        ],
+    );
+    let mut client = Client::connect(&shim.socket, 0);
+    assert!(matches!(
+        client.next(),
+        Some(FromShim::Welcome {
+            size: Some([80, 24]),
+            ..
+        })
+    ));
+    let mut seen = String::new();
+    loop {
+        match client.next().unwrap() {
+            FromShim::Out { s, d, .. } => {
+                assert_eq!(s, Stream::Stdout, "a terminal has one output stream");
+                seen.push_str(&String::from_utf8(decode_bytes(&d).unwrap()).unwrap());
+            }
+            FromShim::Live { .. } => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    if !seen.contains("24 80") {
+        seen.push_str(&client.read_stdout_until("24 80"));
+    }
+    assert!(seen.contains("tty"), "stdin is a terminal: {seen:?}");
+    client.input("hi\r");
+    client.read_stdout_until("got:hi");
+    client.send(&ToShim::Resize {
+        cols: 100,
+        rows: 30,
+    });
+    client.read_stdout_until("30 100");
+    // The same size again still reaches the job: a redraw request.
+    client.send(&ToShim::Resize {
+        cols: 100,
+        rows: 30,
+    });
+    let again = client.read_stdout_until("30 100");
+    assert!(again.contains("30 100"));
+    client.send(&ToShim::Stop { grace_ms: 100 });
+    loop {
+        match client.next() {
+            Some(FromShim::Exited { .. }) => break,
+            Some(FromShim::Out { .. }) => continue,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(wait_until(Duration::from_secs(5), || !alive(
+        shim.child_pid
+    )));
+}
+
+#[test]
+fn a_signal_reaches_a_terminal_agent() {
+    let shim = start_with(
+        60,
+        &["--pty", "80x24"],
+        &[
+            "sh",
+            "-c",
+            "trap 'echo usr1' USR1; while :; do sleep 0.05; done",
+        ],
+    );
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    std::thread::sleep(Duration::from_millis(200));
+    client.send(&ToShim::Signal {
+        signal: libc::SIGUSR1,
+    });
+    client.read_stdout_until("usr1");
+    client.send(&ToShim::Signal {
+        signal: libc::SIGKILL,
+    });
+    loop {
+        match client.next() {
+            Some(FromShim::Exited { signal, .. }) => {
+                assert_eq!(signal, Some(libc::SIGKILL));
+                break;
+            }
+            Some(FromShim::Out { .. }) => continue,
+            other => panic!("{other:?}"),
+        }
+    }
+    client.send(&ToShim::Stop { grace_ms: 0 });
+    assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()));
 }

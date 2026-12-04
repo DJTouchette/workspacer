@@ -302,7 +302,7 @@ impl AgentProcess {
     ) -> std::io::Result<Self> {
         #[cfg(unix)]
         if let (Some(settings), Some(record)) = (settings(), record) {
-            match unix::spawn(&settings, command, record).await {
+            match unix::spawn(&settings, command, record, None).await {
                 Ok(shim) => return Ok(AgentProcess::Shim(shim)),
                 Err(error) => tracing::warn!(
                     session = %record.session_id,
@@ -327,6 +327,15 @@ impl AgentProcess {
 
     pub fn is_shim(&self) -> bool {
         !matches!(self, AgentProcess::Group(_))
+    }
+
+    /// The shim connection, when this agent runs under one.
+    #[cfg(unix)]
+    pub fn into_shim(self) -> Option<unix::ShimProcess> {
+        match self {
+            AgentProcess::Shim(shim) => Some(shim),
+            AgentProcess::Group(_) => None,
+        }
     }
 
     /// Take the pipes. Call once.
@@ -636,8 +645,8 @@ pub async fn attach(found: &Found) -> anyhow::Result<(AgentProcess, Vec<Record>)
 pub mod unix {
     use super::*;
     use anyhow::{bail, Context};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
-    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::net::unix::OwnedWriteHalf;
     use tokio::sync::{mpsc, watch};
     use workspacer_shim::{
         decode_bytes, encode_bytes, to_line, FromShim, ShimInfo, ToShim, ENGINE_FILE, PROTOCOL,
@@ -645,7 +654,6 @@ pub mod unix {
     };
 
     const PIPE_BUFFER: usize = 1 << 20;
-    const START_LIMIT: Duration = Duration::from_secs(15);
     const CONNECT_LIMIT: Duration = Duration::from_secs(5);
     /// Shim-side teardown after the grace: SIGTERM wait plus output drain.
     const TEARDOWN_SLACK: Duration = Duration::from_secs(7);
@@ -656,6 +664,8 @@ pub mod unix {
     pub struct ShimProcess {
         session_id: String,
         child_pid: u32,
+        /// A terminal agent's window size when connected.
+        size: Option<(u16, u16)>,
         commands: mpsc::UnboundedSender<ToShim>,
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
@@ -671,6 +681,25 @@ pub mod unix {
 
         pub fn take_io(&mut self) -> Option<AgentIo> {
             self.io.take()
+        }
+
+        /// A terminal agent's window size as of connecting.
+        pub fn size(&self) -> Option<(u16, u16)> {
+            self.size
+        }
+
+        /// Send a message to the shim. False once the connection is gone.
+        pub fn send(&self, message: ToShim) -> bool {
+            self.commands.send(message).is_ok()
+        }
+
+        /// Release the shim without waiting: stop the agent at once if it is
+        /// still running; the shim then cleans up and exits.
+        pub fn release(&mut self) {
+            if !self.finished {
+                let _ = self.commands.send(ToShim::Stop { grace_ms: 0 });
+                self.finished = true;
+            }
         }
 
         pub fn exit_status(&self) -> Option<ShimExit> {
@@ -723,11 +752,67 @@ pub mod unix {
         }
     }
 
+    /// What the shim needs to start the agent: the command's program,
+    /// arguments, environment changes and directory.
+    struct AgentSpec {
+        program: std::ffi::OsString,
+        args: Vec<std::ffi::OsString>,
+        envs: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+        cwd: Option<PathBuf>,
+    }
+
+    impl AgentSpec {
+        fn of(command: &std::process::Command) -> Self {
+            Self {
+                program: command.get_program().to_owned(),
+                args: command.get_args().map(ToOwned::to_owned).collect(),
+                envs: command
+                    .get_envs()
+                    .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+                    .collect(),
+                cwd: command.get_current_dir().map(Path::to_path_buf),
+            }
+        }
+    }
+
+    /// Start `command` under a new shim and connect to it. `pty`: run it on
+    /// a terminal of that size (`cols`, `rows`) instead of pipes.
     pub(super) async fn spawn(
         settings: &Settings,
         command: &tokio::process::Command,
         record: &EngineRecord,
+        pty: Option<(u16, u16)>,
     ) -> anyhow::Result<ShimProcess> {
+        let spec = AgentSpec::of(command.as_std());
+        let (settings, record) = (settings.clone(), record.clone());
+        let found =
+            tokio::task::spawn_blocking(move || launch(&settings, spec, &record, pty)).await??;
+        // A fresh agent may already have written something; it is ordinary
+        // output, not history.
+        let (shim, _) = connect(&found, true).await?;
+        Ok(shim)
+    }
+
+    /// [`spawn`] for callers that cannot await (they must still be inside a
+    /// tokio runtime): blocks until the shim is ready and connected.
+    pub fn spawn_now(
+        settings: &Settings,
+        command: &std::process::Command,
+        record: &EngineRecord,
+        pty: Option<(u16, u16)>,
+    ) -> anyhow::Result<ShimProcess> {
+        let found = launch(settings, AgentSpec::of(command), record, pty)?;
+        let handshake = handshake(&found.info.socket)?;
+        let (shim, _) = wire(&found, handshake, true)?;
+        Ok(shim)
+    }
+
+    fn launch(
+        settings: &Settings,
+        spec: AgentSpec,
+        record: &EngineRecord,
+        pty: Option<(u16, u16)>,
+    ) -> anyhow::Result<Found> {
         let entry = format!(
             "{}.{}",
             sanitize(&record.session_id),
@@ -735,53 +820,52 @@ pub mod unix {
         );
         let dir = settings.state_root.join(entry);
         private_dir(&dir)?;
-        let result = start(settings, command, record, &dir).await;
+        let result = launch_in(settings, spec, record, pty, &dir);
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&dir);
         }
         result
     }
 
-    async fn start(
+    fn launch_in(
         settings: &Settings,
-        command: &tokio::process::Command,
+        spec: AgentSpec,
         record: &EngineRecord,
+        pty: Option<(u16, u16)>,
         dir: &Path,
-    ) -> anyhow::Result<ShimProcess> {
+    ) -> anyhow::Result<Found> {
         write_private(&dir.join(ENGINE_FILE), &serde_json::to_vec_pretty(record)?)?;
         private_dir(&settings.socket_root)?;
         let socket = settings
             .socket_root
             .join(format!("{}.sock", uuid::Uuid::new_v4().simple()));
 
-        let agent = command.as_std();
-        let mut shim = tokio::process::Command::new(&settings.bin);
+        let mut shim = std::process::Command::new(&settings.bin);
         shim.arg("run")
             .arg("--dir")
             .arg(dir)
             .arg("--socket")
             .arg(&socket)
             .arg("--orphan-secs")
-            .arg(settings.orphan.as_secs().to_string())
-            .arg("--")
-            .arg(agent.get_program())
-            .args(agent.get_args());
-        for (key, value) in agent.get_envs() {
+            .arg(settings.orphan.as_secs().to_string());
+        if let Some((cols, rows)) = pty {
+            shim.arg("--pty").arg(format!("{cols}x{rows}"));
+        }
+        shim.arg("--").arg(&spec.program).args(&spec.args);
+        for (key, value) in spec.envs {
             match value {
                 Some(value) => shim.env(key, value),
                 None => shim.env_remove(key),
             };
         }
-        if let Some(cwd) = agent.get_current_dir() {
+        if let Some(cwd) = spec.cwd {
             shim.current_dir(cwd);
         }
         shim.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(START_LIMIT, shim.output())
-            .await
-            .context("the shim did not report ready in time")??;
+            .stderr(std::process::Stdio::piped());
+        // The launcher exits as soon as the daemonized shim reports ready.
+        let output = shim.output().context("starting the agent shim")?;
         let ready = String::from_utf8_lossy(&output.stdout);
         if !output.status.success() || !ready.starts_with("ready ") {
             bail!(
@@ -790,15 +874,11 @@ pub mod unix {
             );
         }
         let info: ShimInfo = serde_json::from_slice(&std::fs::read(dir.join(SHIM_FILE))?)?;
-        let found = Found {
+        Ok(Found {
             dir: dir.to_path_buf(),
             info,
             record: record.clone(),
-        };
-        // A fresh agent may already have written something; it is ordinary
-        // output, not history.
-        let (shim, _) = connect(&found, true).await?;
-        Ok(shim)
+        })
     }
 
     pub(super) fn discover(settings: &Settings) -> Vec<Found> {
@@ -863,41 +943,51 @@ pub mod unix {
         connect(found, false).await
     }
 
-    /// `fresh`: the agent was just started, so whatever its journal already
-    /// holds is live output rather than history to replay.
-    async fn connect(found: &Found, fresh: bool) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
-        let std_stream = tokio::time::timeout(CONNECT_LIMIT, {
-            let socket = found.info.socket.clone();
-            async move {
-                tokio::task::spawn_blocking(move || std::os::unix::net::UnixStream::connect(socket))
-                    .await?
-            }
-        })
-        .await
-        .context("connecting to the agent shim timed out")?
-        .with_context(|| format!("connecting to {}", found.info.socket.display()))?;
-        let sync = std_stream.try_clone()?;
-        std_stream.set_nonblocking(true)?;
-        let stream = tokio::net::UnixStream::from_std(std_stream)?;
-        let (read, mut write) = stream.into_split();
-        write
-            .write_all(&to_line(&ToShim::Hello {
-                proto: PROTOCOL,
-                from: 0,
-            }))
-            .await?;
-        let mut lines = BufReader::new(read);
+    /// The handshake's outcome: the shim's answer and its journal, read
+    /// synchronously, and the connection to go on with.
+    struct Handshake {
+        child_pid: u32,
+        size: Option<(u16, u16)>,
+        replay: Vec<Record>,
+        stream: std::os::unix::net::UnixStream,
+        /// Bytes read past the end of the replay: the first live frames.
+        leftover: Vec<u8>,
+    }
 
-        let child_pid = match next(&mut lines).await? {
+    /// How long one read of the handshake may take: generous, as a long
+    /// journal is replayed through it.
+    const HANDSHAKE_READ_LIMIT: Duration = Duration::from_secs(30);
+
+    fn handshake(socket: &Path) -> anyhow::Result<Handshake> {
+        use std::io::{BufRead, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(socket)
+            .with_context(|| format!("connecting to {}", socket.display()))?;
+        stream.set_read_timeout(Some(HANDSHAKE_READ_LIMIT))?;
+        stream.write_all(&to_line(&ToShim::Hello {
+            proto: PROTOCOL,
+            from: 0,
+        }))?;
+        let mut reader = std::io::BufReader::new(stream.try_clone()?);
+        let mut next = || -> anyhow::Result<Option<FromShim>> {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(None);
+            }
+            Ok(Some(serde_json::from_str(line.trim())?))
+        };
+        let (child_pid, size) = match next()? {
             Some(FromShim::Welcome {
-                proto, child_pid, ..
-            }) if proto == PROTOCOL => child_pid,
+                proto,
+                child_pid,
+                size,
+                ..
+            }) if proto == PROTOCOL => (child_pid, size.map(|[cols, rows]| (cols, rows))),
             Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
             other => bail!("unexpected first message from the agent shim: {other:?}"),
         };
         let mut replay = Vec::new();
         loop {
-            match next(&mut lines).await? {
+            match next()? {
                 Some(FromShim::Out { s, d, .. }) => replay.push(Record {
                     stream: s,
                     data: decode_bytes(&d).map_err(anyhow::Error::msg)?,
@@ -907,13 +997,54 @@ pub mod unix {
                 other => bail!("unexpected message during replay: {other:?}"),
             }
         }
+        let leftover = reader.buffer().to_vec();
+        stream.set_read_timeout(None)?;
+        Ok(Handshake {
+            child_pid,
+            size,
+            replay,
+            stream,
+            leftover,
+        })
+    }
+
+    /// `fresh`: the agent was just started, so whatever its journal already
+    /// holds is live output rather than history to replay.
+    async fn connect(found: &Found, fresh: bool) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
+        let socket = found.info.socket.clone();
+        let handshake = tokio::time::timeout(
+            CONNECT_LIMIT + HANDSHAKE_READ_LIMIT,
+            tokio::task::spawn_blocking(move || handshake(&socket)),
+        )
+        .await
+        .context("connecting to the agent shim timed out")???;
+        wire(found, handshake, fresh)
+    }
+
+    /// Hand a connected shim to tokio tasks. Must run inside a runtime.
+    fn wire(
+        found: &Found,
+        handshake: Handshake,
+        fresh: bool,
+    ) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
+        let Handshake {
+            child_pid,
+            size,
+            mut replay,
+            stream,
+            leftover,
+        } = handshake;
+        let sync = stream.try_clone()?;
+        stream.set_nonblocking(true)?;
+        let stream = tokio::net::UnixStream::from_std(stream)?;
+        let (read, write) = stream.into_split();
+        let lines: Lines = BufReader::new(Box::new(std::io::Cursor::new(leftover).chain(read)));
         let carry = if fresh {
-            let early = replay
+            replay
                 .drain(..)
                 .filter(|r| r.stream == Stream::Stdout)
                 .flat_map(|r| r.data)
-                .collect();
-            early
+                .collect()
         } else {
             split_partial_stdout(&mut replay)
         };
@@ -930,6 +1061,7 @@ pub mod unix {
             ShimProcess {
                 session_id: found.record.session_id.clone(),
                 child_pid,
+                size,
                 commands,
                 exit,
                 io: Some(AgentIo {
@@ -943,6 +1075,9 @@ pub mod unix {
             replay,
         ))
     }
+
+    /// The shim's frames: the handshake's leftover bytes, then the socket.
+    type Lines = BufReader<Box<dyn AsyncRead + Send + Unpin>>;
 
     /// Cut the stdout bytes after the replay's last newline out of `replay`:
     /// that partial line continues in live output.
@@ -969,7 +1104,7 @@ pub mod unix {
         tail.into_iter().rev().flatten().collect()
     }
 
-    async fn next(lines: &mut BufReader<OwnedReadHalf>) -> anyhow::Result<Option<FromShim>> {
+    async fn next(lines: &mut Lines) -> anyhow::Result<Option<FromShim>> {
         let mut line = String::new();
         if lines.read_line(&mut line).await? == 0 {
             return Ok(None);
@@ -1030,7 +1165,7 @@ pub mod unix {
     }
 
     async fn read_loop(
-        mut lines: BufReader<OwnedReadHalf>,
+        mut lines: Lines,
         carry: Vec<u8>,
         mut stdout: DuplexStream,
         mut stderr: DuplexStream,

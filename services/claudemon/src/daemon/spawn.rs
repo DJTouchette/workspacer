@@ -34,7 +34,7 @@ use crate::wrapper::pty;
 #[path = "pty_output.rs"]
 mod pty_output;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct SpawnPayload {
     /// Command + args, e.g. `["claude", "--resume", "..."]`.
     pub argv: Vec<String>,
@@ -314,7 +314,7 @@ fn pty_child_env(
     env
 }
 
-pub(crate) fn start_native_pty(
+pub fn start_native_pty(
     store: &SessionStore,
     conv: &ConversationStore,
     db: &crate::store::Db,
@@ -338,7 +338,19 @@ pub(crate) fn start_native_pty(
         std::env::var_os(crate::providers::claude_stream::TODO_TOOLS_ENV),
     );
 
-    let pty_handle = match pty::spawn(
+    // Under an agent shim when shims are on, so the terminal agent can
+    // outlive this engine (see `reattach_native_pty`).
+    let record = crate::agent_shim::EngineRecord {
+        session_id: session_id.clone(),
+        provider: NATIVE_PTY_PROVIDER.into(),
+        transport: "pty".into(),
+        config: serde_json::to_value(SpawnPayload {
+            first_message: None,
+            ..payload.clone()
+        })
+        .unwrap_or_default(),
+    };
+    let pty_handle = match pty::spawn_agent(
         &payload.argv,
         &cwd,
         PtySize {
@@ -348,6 +360,7 @@ pub(crate) fn start_native_pty(
             pixel_height: 0,
         },
         &env,
+        Some(&record),
     ) {
         Ok(h) => Arc::new(h),
         Err(err) => {
@@ -360,112 +373,16 @@ pub(crate) fn start_native_pty(
         }
     };
 
-    // daemon → child input pump (mpsc<WrapperMessage> → PTY)
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();
-    let pty_for_input = pty_handle.clone();
-    let input_task = tokio::spawn(async move {
-        while let Some(msg) = input_rx.recv().await {
-            match msg {
-                WrapperMessage::Input { bytes } => {
-                    if let Ok(decoded) = B64.decode(bytes.as_bytes()) {
-                        if let Err(err) = pty::write_bytes(&pty_for_input, &decoded).await {
-                            // A failed write means input (possibly a chat send
-                            // the store already reported delivered) was lost —
-                            // make it visible instead of vanishing.
-                            tracing::warn!(?err, len = decoded.len(), "PTY input write failed");
-                        }
-                    }
-                }
-                WrapperMessage::Signal { signal } => match signal {
-                    // Interactive interrupt: Ctrl-C byte through the tty.
-                    crate::protocol::Signal::Sigint => {
-                        let _ = pty::write_bytes(&pty_for_input, b"\x03").await;
-                    }
-                    // Terminate / kill: real process signal so a runaway session stops.
-                    other => {
-                        if let Err(err) = pty::signal_child(&pty_for_input, other) {
-                            tracing::warn!(?err, "signal delivery failed");
-                        }
-                    }
-                },
-                WrapperMessage::Resize { cols, rows } => {
-                    let _ = pty::resize(&pty_for_input, cols, rows).await;
-                }
-                _ => {}
-            }
-        }
-    });
-
-    // child → store output pump (PTY → output buffer + bytes broadcast)
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    if let Err(err) = pty::start_reader(&pty_handle, out_tx) {
-        tracing::error!(?err, "start_reader failed");
-        // Kill the child and abort the input pump so nothing leaks.
-        let _ = pty::signal_child(&pty_handle, crate::protocol::Signal::Sigkill);
-        input_task.abort();
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "could not start PTY reader",
-        )
-            .into_response();
-    }
-    let store_for_reader = store.clone();
-    let session_for_reader = session_id.clone();
-    let cwd_for_reader = cwd.clone();
-    // This spawn's identity. A restart reuses the session id, so by the time this
-    // reader sees EOF the store may already belong to a newer child — the teardown
-    // below is gated on still owning both the generation and the PTY handle.
-    let generation = store.claim_generation(&session_id);
-    let handle_for_reader = pty_handle.clone();
-    tokio::spawn(async move {
-        #[cfg(windows)]
-        let mut exit_drain = pty_output::ExitDrain::new();
-        loop {
-            #[cfg(windows)]
-            let chunk = exit_drain
-                .recv(&mut out_rx, || pty::has_exited(&handle_for_reader))
-                .await;
-            #[cfg(not(windows))]
-            let chunk = out_rx.recv().await;
-            let Some(chunk) = chunk else { break };
-            store_for_reader
-                .record_output(&session_for_reader, &chunk)
-                .await;
-        }
-        // EOF, or positively observed Windows child exit plus the final drain.
-        // ConPTY may hold its output pipe open until our master is dropped.
-        // Reap the child (so it doesn't linger as a zombie)
-        // and make sure we don't leak a pending spawn entry if SessionStart never
-        // fired (e.g. claude crashed at startup).
-        store_for_reader.reap_pty_owned(&session_for_reader, &handle_for_reader);
-        if store_for_reader.is_resumable(&session_for_reader) {
-            // The session was actually used. Drop the live plumbing but KEEP the
-            // row: `SessionEnd` already marked it Stopped and the desktop lists
-            // it as resumable. Deleting it here raced the post-terminate refetch
-            // burst and made a quit agent disappear from Recent/History.
-            store_for_reader.release_spawn(&session_for_reader, &cwd_for_reader, generation);
-        } else {
-            // Never bound to a real agent — nothing to resume, so drop it whole.
-            store_for_reader.drop_pending_spawn(&session_for_reader, &cwd_for_reader, generation);
-        }
-        if let Some(scope) = &store_for_reader.execution_scope {
-            scope.finish();
-        }
-        tracing::info!(session = %session_for_reader, generation, "in-daemon PTY reader ended");
-    });
-
-    store.register_pty(&session_id, pty_handle.clone());
-    store.register_spawn(&session_id, &cwd, WrapperHandle { tx: input_tx });
-    // Which ACCOUNT this session bills against, recorded from the spawn env at
-    // the one moment it is known for certain. Deriving it later from the
-    // transcript path works only while nothing has resolved that path, and a
-    // profile's `projects` is a symlink at the shared one — so a `realpath`
-    // anywhere upstream would silently merge two logins' usage. See
-    // `account_usage::root_from_spawn_env`.
-    store.set_config_root(
+    if let Err(response) = wire_native_pty(
+        store,
         &session_id,
-        &crate::session::account_usage::root_from_spawn_env(&payload.env),
-    );
+        &cwd,
+        &payload.env,
+        pty_handle,
+        Vec::new(),
+    ) {
+        return response;
+    }
     // The caller's own answer first, argv only as a fallback — see
     // `SpawnPayload::model`. Recorded unconditionally when either is present:
     // the guard used to be "a model appeared on argv", which is empty for every
@@ -516,6 +433,246 @@ pub(crate) fn start_native_pty(
         "first_message_queued": first_message_queued,
     }))
     .into_response()
+}
+
+/// `EngineRecord::provider` of a terminal agent started by [`start_native_pty`].
+pub const NATIVE_PTY_PROVIDER: &str = "native";
+
+/// Wire a terminal agent into the store: the input pump, the output pump
+/// (which first records `replay`, a reattached agent's earlier output), the
+/// PTY and spawn registrations and the account root.
+#[allow(clippy::result_large_err)]
+fn wire_native_pty(
+    store: &SessionStore,
+    session_id: &str,
+    cwd: &str,
+    spawn_env: &HashMap<String, String>,
+    pty_handle: Arc<pty::PtyHandle>,
+    replay: Vec<u8>,
+) -> Result<(), axum::response::Response> {
+    let session_id = session_id.to_string();
+    let cwd = cwd.to_string();
+    // daemon → child input pump (mpsc<WrapperMessage> → PTY)
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();
+    let pty_for_input = pty_handle.clone();
+    let input_task = tokio::spawn(async move {
+        while let Some(msg) = input_rx.recv().await {
+            match msg {
+                WrapperMessage::Input { bytes } => {
+                    if let Ok(decoded) = B64.decode(bytes.as_bytes()) {
+                        if let Err(err) = pty::write_bytes(&pty_for_input, &decoded).await {
+                            // A failed write means input (possibly a chat send
+                            // the store already reported delivered) was lost —
+                            // make it visible instead of vanishing.
+                            tracing::warn!(?err, len = decoded.len(), "PTY input write failed");
+                        }
+                    }
+                }
+                WrapperMessage::Signal { signal } => match signal {
+                    // Interactive interrupt: Ctrl-C byte through the tty.
+                    crate::protocol::Signal::Sigint => {
+                        let _ = pty::write_bytes(&pty_for_input, b"\x03").await;
+                    }
+                    // Terminate / kill: real process signal so a runaway session stops.
+                    other => {
+                        if let Err(err) = pty::signal_child(&pty_for_input, other) {
+                            tracing::warn!(?err, "signal delivery failed");
+                        }
+                    }
+                },
+                WrapperMessage::Resize { cols, rows } => {
+                    let _ = pty::resize(&pty_for_input, cols, rows).await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    // child → store output pump (PTY → output buffer + bytes broadcast)
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    // A reattached agent's earlier output goes first.
+    if !replay.is_empty() {
+        let _ = out_tx.send(replay);
+    }
+    if let Err(err) = pty::start_reader(&pty_handle, out_tx) {
+        tracing::error!(?err, "start_reader failed");
+        // Kill the child and abort the input pump so nothing leaks.
+        let _ = pty::signal_child(&pty_handle, crate::protocol::Signal::Sigkill);
+        input_task.abort();
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not start PTY reader",
+        )
+            .into_response());
+    }
+    let store_for_reader = store.clone();
+    let session_for_reader = session_id.clone();
+    let cwd_for_reader = cwd.clone();
+    // This spawn's identity. A restart reuses the session id, so by the time this
+    // reader sees EOF the store may already belong to a newer child — the teardown
+    // below is gated on still owning both the generation and the PTY handle.
+    let generation = store.claim_generation(&session_id);
+    let handle_for_reader = pty_handle.clone();
+    let (registered, wait_registered) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        // Output is recorded once the session is registered below.
+        let _ = wait_registered.await;
+        #[cfg(windows)]
+        let mut exit_drain = pty_output::ExitDrain::new();
+        loop {
+            #[cfg(windows)]
+            let chunk = exit_drain
+                .recv(&mut out_rx, || pty::has_exited(&handle_for_reader))
+                .await;
+            #[cfg(not(windows))]
+            let chunk = out_rx.recv().await;
+            let Some(chunk) = chunk else { break };
+            store_for_reader
+                .record_output(&session_for_reader, &chunk)
+                .await;
+        }
+        // EOF, or positively observed Windows child exit plus the final drain.
+        // ConPTY may hold its output pipe open until our master is dropped.
+        // Reap the child (so it doesn't linger as a zombie)
+        // and make sure we don't leak a pending spawn entry if SessionStart never
+        // fired (e.g. claude crashed at startup).
+        store_for_reader.reap_pty_owned(&session_for_reader, &handle_for_reader);
+        if store_for_reader.is_resumable(&session_for_reader) {
+            // The session was actually used. Drop the live plumbing but KEEP the
+            // row: `SessionEnd` already marked it Stopped and the desktop lists
+            // it as resumable. Deleting it here raced the post-terminate refetch
+            // burst and made a quit agent disappear from Recent/History.
+            store_for_reader.release_spawn(&session_for_reader, &cwd_for_reader, generation);
+        } else {
+            // Never bound to a real agent — nothing to resume, so drop it whole.
+            store_for_reader.drop_pending_spawn(&session_for_reader, &cwd_for_reader, generation);
+        }
+        if let Some(scope) = &store_for_reader.execution_scope {
+            scope.finish();
+        }
+        tracing::info!(session = %session_for_reader, generation, "in-daemon PTY reader ended");
+    });
+
+    store.register_pty(&session_id, pty_handle.clone());
+    store.register_spawn(&session_id, &cwd, WrapperHandle { tx: input_tx });
+    // Which ACCOUNT this session bills against, recorded from the spawn env at
+    // the one moment it is known for certain. Deriving it later from the
+    // transcript path works only while nothing has resolved that path, and a
+    // profile's `projects` is a symlink at the shared one — so a `realpath`
+    // anywhere upstream would silently merge two logins' usage. See
+    // `account_usage::root_from_spawn_env`.
+    store.set_config_root(
+        &session_id,
+        &crate::session::account_usage::root_from_spawn_env(spawn_env),
+    );
+    let _ = registered.send(());
+    Ok(())
+}
+
+/// Pick up a terminal agent a previous engine left running under an agent
+/// shim: re-register the session's terminal, replay the end of its output
+/// (enough for the screen and the paste-mode state) and ask the agent to
+/// redraw. Hooks and the statusline reach this engine on the same ports, so
+/// the session's state follows from the agent's next hook.
+pub fn reattach_native_pty(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: crate::agent_shim::Found,
+    hooks: Vec<crate::session::HookEvent>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (replayed, done) = tokio::sync::oneshot::channel();
+    let payload: SpawnPayload = match serde_json::from_value(found.record.config.clone()) {
+        Ok(payload) => payload,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "agent shim record unreadable; leaving it");
+            return done;
+        }
+    };
+    let session_id = found.record.session_id.clone();
+    tokio::spawn(async move {
+        let process = match crate::agent_shim::attach(&found).await {
+            Ok((agent, records)) => agent.into_shim().map(|shim| (shim, records)),
+            Err(error) => {
+                tracing::warn!(session = %session_id, %error, "could not reattach a terminal agent");
+                None
+            }
+        };
+        let Some((process, records)) = process else {
+            return;
+        };
+        let output: Vec<u8> = records
+            .into_iter()
+            .filter(|record| record.stream == crate::agent_shim::Stream::Stdout)
+            .flat_map(|record| record.data)
+            .collect();
+        let handle = match pty::PtyHandle::from_shim(process) {
+            Ok(handle) => Arc::new(handle),
+            Err(error) => {
+                tracing::warn!(session = %session_id, %error, "could not reattach a terminal agent");
+                return;
+            }
+        };
+        let size = handle.shim_size();
+        crate::session::transcript::allow_spawn_env(&payload.env);
+        if wire_native_pty(
+            &store,
+            &session_id,
+            &payload.cwd,
+            &payload.env,
+            handle.clone(),
+            replay_tail(&output),
+        )
+        .is_err()
+        {
+            return;
+        }
+        store.restore_hook_state(&session_id, &hooks);
+        if let Some((cols, rows)) = size.or(payload.cols.zip(payload.rows)) {
+            store.note_term_size(&session_id, cols, rows);
+            // The same size again: the agent redraws its screen.
+            let _ = pty::resize(&handle, cols, rows).await;
+        }
+        if payload
+            .rollout_provider
+            .as_deref()
+            .map(Provider::from)
+            .is_some_and(|provider| {
+                crate::providers::adapter::adapter_for(&provider, &crate::session::Transport::Pty)
+                    .tails_pty_rollout()
+            })
+        {
+            crate::providers::codex_rollout::spawn_tailer(
+                store.clone(),
+                conv.clone(),
+                session_id.clone(),
+                payload.cwd.clone(),
+            );
+        }
+        tracing::info!(session = %session_id, "reattached a terminal agent");
+        let _ = replayed.send(());
+    });
+    done
+}
+
+/// How much of a reattached terminal agent's earlier output is replayed: the
+/// screen buffer keeps less than this, and the agent redraws anyway.
+const REPLAY_TAIL: usize = 512 * 1024;
+
+/// The end of a terminal's output, prefixed with the bracketed-paste switch
+/// it last set (that state gates message delivery and is set once, early).
+fn replay_tail(output: &[u8]) -> Vec<u8> {
+    const ON: &[u8] = b"\x1b[?2004h";
+    const OFF: &[u8] = b"\x1b[?2004l";
+    let last = |needle: &[u8]| output.windows(needle.len()).rposition(|w| w == needle);
+    let paste = match (last(ON), last(OFF)) {
+        (Some(on), Some(off)) if on > off => Some(ON),
+        (Some(_), None) => Some(ON),
+        _ => None,
+    };
+    let start = output.len().saturating_sub(REPLAY_TAIL);
+    let mut replay = paste.map(<[u8]>::to_vec).unwrap_or_default();
+    replay.extend_from_slice(&output[start..]);
+    replay
 }
 
 /// `POST /sessions/spawn-managed` — spawn a *managed* (adapter-driven) session.

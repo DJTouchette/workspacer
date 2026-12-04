@@ -140,6 +140,9 @@ pub fn reattach_session(
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
         ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
+        (crate::daemon::spawn::NATIVE_PTY_PROVIDER, "pty") => Some(
+            crate::daemon::spawn::reattach_native_pty(store, conv, found, Vec::new()),
+        ),
         _ => None,
     }
 }

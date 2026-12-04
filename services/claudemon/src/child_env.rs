@@ -107,10 +107,11 @@ mod tests {
             &extra,
         )
         .unwrap();
-        let mut reader = handle.master.lock().unwrap().try_clone_reader().unwrap();
+        let local = handle.local().unwrap();
+        let mut reader = local.master.lock().unwrap().try_clone_reader().unwrap();
         let mut bytes = Vec::new();
         let _ = reader.by_ref().take(1024 * 1024).read_to_end(&mut bytes);
-        handle.child.lock().unwrap().wait().unwrap();
+        local.child.lock().unwrap().wait().unwrap();
         verify(&bytes);
         assert!(String::from_utf8_lossy(&bytes)
             .lines()

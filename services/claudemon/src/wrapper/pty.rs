@@ -13,11 +13,190 @@ use tokio::sync::mpsc;
 #[path = "pty_owned.rs"]
 mod owned;
 
+/// A terminal agent: on a PTY this engine owns, or on one an agent shim owns
+/// (see [`crate::agent_shim`]), in which case the agent can outlive the
+/// engine. The free functions below work on either.
 pub struct PtyHandle {
+    backend: Backend,
+}
+
+enum Backend {
+    Local(LocalPty),
+    #[cfg(unix)]
+    Shim(ShimPty),
+}
+
+/// A PTY pair owned by this engine.
+pub struct LocalPty {
     pub master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     pub writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pub child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     scope: Arc<owned::Scope>,
+}
+
+/// A terminal an agent shim owns; input, resizes and signals go to the shim.
+#[cfg(unix)]
+pub struct ShimPty {
+    process: Mutex<crate::agent_shim::unix::ShimProcess>,
+    /// Held, never written: dropping it would close the agent's input.
+    _stdin: Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>,
+    stdout: Mutex<Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>>,
+}
+
+impl PtyHandle {
+    /// The engine-owned PTY, when this is one.
+    pub fn local(&self) -> Option<&LocalPty> {
+        match &self.backend {
+            Backend::Local(local) => Some(local),
+            #[cfg(unix)]
+            Backend::Shim(_) => None,
+        }
+    }
+
+    /// Whether an agent shim owns this terminal (so the agent may be left
+    /// running when the engine detaches).
+    pub fn is_shim(&self) -> bool {
+        !matches!(self.backend, Backend::Local(_))
+    }
+
+    /// A reattached shim's terminal.
+    #[cfg(unix)]
+    pub fn from_shim(mut process: crate::agent_shim::unix::ShimProcess) -> Result<Self> {
+        let io = process
+            .take_io()
+            .context("the shim connection has no streams")?;
+        Ok(Self {
+            backend: Backend::Shim(ShimPty {
+                process: Mutex::new(process),
+                _stdin: Mutex::new(io.stdin),
+                stdout: Mutex::new(Some(io.stdout)),
+            }),
+        })
+    }
+
+    /// The window size a shim reported when connected.
+    pub fn shim_size(&self) -> Option<(u16, u16)> {
+        match &self.backend {
+            Backend::Local(_) => None,
+            #[cfg(unix)]
+            Backend::Shim(shim) => shim.lock().size(),
+        }
+    }
+
+    /// Stop the agent if it still runs, and collect it. Blocks: call on a
+    /// blocking thread.
+    pub fn reap_blocking(&self) {
+        match &self.backend {
+            Backend::Local(local) => {
+                let mut child = local.child.lock().expect("PTY child mutex poisoned");
+                // Already exited (the common EOF path) → try_wait reaps it.
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            #[cfg(unix)]
+            Backend::Shim(shim) => {
+                shim.lock().release();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while shim.lock().exit_status().is_none() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl ShimPty {
+    fn lock(&self) -> std::sync::MutexGuard<'_, crate::agent_shim::unix::ShimProcess> {
+        self.process.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<()> {
+        let sent = self.lock().send(workspacer_shim::ToShim::In {
+            d: workspacer_shim::encode_bytes(bytes),
+        });
+        anyhow::ensure!(sent, "the agent shim connection is gone");
+        Ok(())
+    }
+
+    fn exit_status(&self) -> Option<portable_pty::ExitStatus> {
+        self.lock()
+            .exit_status()
+            .map(|exit| match (exit.code, exit.signal) {
+                (Some(code), _) => portable_pty::ExitStatus::with_exit_code(code as u32),
+                (None, Some(signal)) => {
+                    portable_pty::ExitStatus::with_signal(&format!("signal {signal}"))
+                }
+                (None, None) => portable_pty::ExitStatus::with_exit_code(1),
+            })
+    }
+}
+
+/// Spawn a terminal agent: under an agent shim when shims are on and
+/// `record` says how a later engine would drive it again, else (or when the
+/// shim cannot start) on a PTY this engine owns, like [`spawn`]. Must run
+/// inside a tokio runtime.
+pub fn spawn_agent(
+    argv: &[String],
+    cwd: &str,
+    size: PtySize,
+    extra_env: &std::collections::HashMap<String, String>,
+    record: Option<&crate::agent_shim::EngineRecord>,
+) -> Result<PtyHandle> {
+    #[cfg(unix)]
+    if let (Some(settings), Some(record)) = (crate::agent_shim::settings(), record) {
+        match spawn_shim(&settings, argv, cwd, size, extra_env, record) {
+            Ok(handle) => return Ok(handle),
+            Err(error) => tracing::warn!(
+                session = %record.session_id,
+                %error,
+                "agent shim failed to start; spawning the terminal agent directly"
+            ),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = record;
+    spawn(argv, cwd, size, extra_env)
+}
+
+#[cfg(unix)]
+fn spawn_shim(
+    settings: &crate::agent_shim::Settings,
+    argv: &[String],
+    cwd: &str,
+    size: PtySize,
+    extra_env: &std::collections::HashMap<String, String>,
+    record: &crate::agent_shim::EngineRecord,
+) -> Result<PtyHandle> {
+    let program = argv.first().context("empty command")?;
+    let mut command = std::process::Command::new(program);
+    command.args(&argv[1..]).current_dir(cwd);
+    // The same environment `spawn` builds: the daemon's own, the caller's
+    // overrides on top, never a host authority key.
+    for (key, value) in extra_env {
+        if crate::child_env::is_host_authority(std::ffi::OsStr::new(key)) {
+            command.env_remove(key);
+        } else {
+            command.env(key, value);
+        }
+    }
+    for (key, _) in std::env::vars_os() {
+        if crate::child_env::is_host_authority(&key) {
+            command.env_remove(key);
+        }
+    }
+    for key in crate::child_env::HOST_AUTHORITY_KEYS {
+        command.env_remove(key);
+    }
+    let process = crate::agent_shim::unix::spawn_now(
+        settings,
+        &command,
+        record,
+        Some((size.cols, size.rows)),
+    )?;
+    PtyHandle::from_shim(process)
 }
 
 /// Spawn a command in a new PTY.
@@ -82,10 +261,12 @@ pub fn spawn(
     }
     .context("taking PTY writer")?;
     Ok(PtyHandle {
-        master,
-        writer: Arc::new(Mutex::new(writer)),
-        child: Arc::new(Mutex::new(child)),
-        scope,
+        backend: Backend::Local(LocalPty {
+            master,
+            writer: Arc::new(Mutex::new(writer)),
+            child: Arc::new(Mutex::new(child)),
+            scope,
+        }),
     })
 }
 
@@ -93,7 +274,37 @@ pub fn spawn(
 /// `tx` carries owned `Vec<u8>` chunks (each up to 8 KiB). Channel close
 /// signals EOF / child exit.
 pub fn start_reader(handle: &PtyHandle, tx: mpsc::UnboundedSender<Vec<u8>>) -> Result<()> {
-    let master = handle.master.clone();
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => {
+            let stdout = shim
+                .stdout
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+                .context("the shim terminal's reader is already started")?;
+            let runtime = tokio::runtime::Handle::try_current()
+                .context("a shim terminal's reader needs a tokio runtime")?;
+            runtime.spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut stdout = stdout;
+                let mut buf = vec![0u8; 8192];
+                loop {
+                    match stdout.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            return Ok(());
+        }
+    };
+    let master = local.master.clone();
     let mut reader = {
         let m = master.lock().expect("PTY master mutex poisoned");
         m.try_clone_reader().context("clone PTY reader")?
@@ -119,7 +330,12 @@ pub fn start_reader(handle: &PtyHandle, tx: mpsc::UnboundedSender<Vec<u8>>) -> R
 }
 
 pub async fn write_bytes(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
-    let writer = handle.writer.clone();
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => return shim.write(bytes),
+    };
+    let writer = local.writer.clone();
     let chunk = bytes.to_vec();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut w = writer.lock().expect("PTY writer mutex poisoned");
@@ -140,7 +356,12 @@ pub async fn write_bytes(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
 /// multi-thread one). The stdin pump is already on its own `spawn_blocking`
 /// thread, so it writes directly to the PTY writer here instead.
 pub fn write_bytes_blocking(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
-    let mut w = handle.writer.lock().expect("PTY writer mutex poisoned");
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => return shim.write(bytes),
+    };
+    let mut w = local.writer.lock().expect("PTY writer mutex poisoned");
     w.write_all(bytes)?;
     w.flush()?;
     Ok(())
@@ -149,8 +370,22 @@ pub fn write_bytes_blocking(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
 /// Signal only the verified owned PTY session/group (or per-child Windows job).
 /// The direct-child mutex excludes concurrent reap before numeric Unix signals.
 pub fn signal_child(handle: &PtyHandle, sig: crate::protocol::Signal) -> Result<()> {
-    let _child = handle.child.lock().expect("PTY child mutex poisoned");
-    handle.scope.signal(sig).context("signal owned PTY")
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => {
+            let signal = match sig {
+                crate::protocol::Signal::Sigint => nix::libc::SIGINT,
+                crate::protocol::Signal::Sigterm => nix::libc::SIGTERM,
+                crate::protocol::Signal::Sigkill => nix::libc::SIGKILL,
+            };
+            let sent = shim.lock().send(workspacer_shim::ToShim::Signal { signal });
+            anyhow::ensure!(sent, "the agent shim connection is gone");
+            return Ok(());
+        }
+    };
+    let _child = local.child.lock().expect("PTY child mutex poisoned");
+    local.scope.signal(sig).context("signal owned PTY")
 }
 
 /// A blocking waiter that releases the child mutex between polls, so an external
@@ -159,8 +394,18 @@ pub fn signal_child(handle: &PtyHandle, sig: crate::protocol::Signal) -> Result<
 /// tell from instant rather than 50 wakeups a second; a blocking wait would
 /// have to hold the mutex that `signal_child` needs.
 pub fn wait_child(handle: &PtyHandle) -> Result<portable_pty::ExitStatus> {
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => loop {
+            if let Some(status) = shim.exit_status() {
+                return Ok(status);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        },
+    };
     loop {
-        if let Some(status) = handle
+        if let Some(status) = local
             .child
             .lock()
             .expect("PTY child mutex poisoned")
@@ -177,12 +422,28 @@ pub fn wait_child(handle: &PtyHandle) -> Result<portable_pty::ExitStatus> {
 /// (rather than leaving the driver + provider server running against a dead
 /// thread). Reaps the child if it has exited, so it doesn't linger as a zombie.
 pub fn has_exited(handle: &PtyHandle) -> bool {
-    let mut child = handle.child.lock().expect("PTY child mutex poisoned");
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => return shim.exit_status().is_some(),
+    };
+    let mut child = local.child.lock().expect("PTY child mutex poisoned");
     matches!(child.try_wait(), Ok(Some(_)))
 }
 
 pub async fn resize(handle: &PtyHandle, cols: u16, rows: u16) -> Result<()> {
-    let master = handle.master.clone();
+    let local = match &handle.backend {
+        Backend::Local(local) => local,
+        #[cfg(unix)]
+        Backend::Shim(shim) => {
+            let sent = shim
+                .lock()
+                .send(workspacer_shim::ToShim::Resize { cols, rows });
+            anyhow::ensure!(sent, "the agent shim connection is gone");
+            return Ok(());
+        }
+    };
+    let master = local.master.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let m = master.lock().expect("PTY master mutex poisoned");
         m.resize(PtySize {

@@ -508,3 +508,166 @@ fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
     });
     agent_shim::reset();
 }
+
+/// A terminal agent: turns on bracketed paste, says it is ready, and echoes
+/// each line it reads back with a marker.
+fn write_tui_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-tui");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+printf '\033[?2004hREADY\n'
+while IFS= read -r line; do
+  printf 'got:%s\n' "$line"
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn hook(sid: &str, event: &str) -> claudemon::session::HookEvent {
+    serde_json::from_value(serde_json::json!({
+        "hook_event_name": event,
+        "session_id": sid,
+    }))
+    .unwrap()
+}
+
+async fn output(store: &SessionStore, sid: &str) -> String {
+    String::from_utf8_lossy(&store.output_snapshot(sid).await.unwrap_or_default()).into_owned()
+}
+
+async fn type_line(store: &SessionStore, sid: &str, line: &str) {
+    use base64::Engine as _;
+    let wrapper = store.wrapper(sid).expect("the terminal takes input");
+    let bytes = base64::engine::general_purpose::STANDARD.encode(format!("{line}\r"));
+    wrapper
+        .tx
+        .send(claudemon::protocol::WrapperMessage::Input { bytes })
+        .unwrap();
+}
+
+async fn eventually(
+    mut cond: impl FnMut() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+) -> bool {
+    for _ in 0..1000 {
+        if cond().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[test]
+fn a_terminal_agent_is_reattached_with_its_screen_and_state() {
+    use claudemon::daemon::spawn::{reattach_native_pty, start_native_pty, SpawnPayload};
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_tui_stub(&fx.dir);
+    let db = claudemon::store::Db::open(fx.dir.join("db.sqlite")).unwrap();
+    let sid = "reattach-tui";
+    let payload: SpawnPayload = serde_json::from_value(serde_json::json!({
+        "argv": [stub.to_string_lossy()],
+        "cwd": fx.dir.to_string_lossy(),
+        "cols": 100,
+        "rows": 30,
+    }))
+    .unwrap();
+
+    // Engine one: the agent starts, reaches its prompt, and takes a line.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let response = start_native_pty(&store, &conv, &db, sid, payload, None);
+        assert!(response.status().is_success());
+        assert!(
+            agent_shim::is_shimmed(sid),
+            "the agent should run under a shim"
+        );
+        for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+            let event = hook(sid, event);
+            db.record_event(&event).unwrap();
+            store.ingest(event);
+        }
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("READY") })
+            })
+            .await
+        );
+        type_line(&store, sid, "first").await;
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("got:first") })
+            })
+            .await
+        );
+    });
+    drop(runtime);
+
+    // Engine two: the same agent, its screen, and its idle prompt are back.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1, "the shim and its agent outlived the engine");
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let hooks = db.hooks_since_start(sid, 100).unwrap();
+        assert_eq!(hooks.len(), 3);
+        let replayed = reattach_native_pty(store.clone(), conv, found[0].clone(), hooks);
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .expect("reattach finished in time")
+            .expect("reattach succeeded");
+        assert_eq!(
+            store.get(sid).map(|s| s.mode),
+            Some(SessionMode::Input),
+            "the agent was idle at its prompt"
+        );
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("got:first") })
+            })
+            .await,
+            "the earlier screen is replayed"
+        );
+        type_line(&store, sid, "second").await;
+        let s = store.clone();
+        assert!(
+            eventually(|| {
+                let s = s.clone();
+                Box::pin(async move { output(&s, sid).await.contains("got:second") })
+            })
+            .await,
+            "input reaches the same agent, got {:?}",
+            output(&store, sid).await
+        );
+
+        // An ordinary stop still stops it, and the shim cleans up.
+        store
+            .wrapper(sid)
+            .unwrap()
+            .tx
+            .send(claudemon::protocol::WrapperMessage::Signal {
+                signal: claudemon::protocol::Signal::Sigterm,
+            })
+            .unwrap();
+        assert!(
+            settles(|| agent_shim::discover(&settings).is_empty()).await,
+            "the shim exited with its agent"
+        );
+    });
+    agent_shim::reset();
+}

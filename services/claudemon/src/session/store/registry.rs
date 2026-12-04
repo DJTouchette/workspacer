@@ -334,6 +334,37 @@ impl SessionStore {
         state
     }
 
+    /// Rebuild a reattached terminal agent's live state (mode, open picker,
+    /// background subagents) from the hooks it fired under a previous engine,
+    /// oldest first. Its counters already came back with the row, so they are
+    /// kept as they are. The agent is running, so it never reads as stopped.
+    pub fn restore_hook_state(&self, session_id: &str, events: &[HookEvent]) {
+        if events.is_empty() {
+            return;
+        }
+        let state = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return;
+            };
+            let (tool_calls, user_prompts) = (entry.tool_calls, entry.user_prompts);
+            for event in events {
+                entry.apply(event);
+            }
+            entry.tool_calls = tool_calls;
+            entry.user_prompts = user_prompts;
+            if entry.mode == SessionMode::Stopped {
+                entry.mode = SessionMode::Unknown;
+                entry.clear_pending();
+            }
+            entry.clone()
+        };
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: session_id.to_string(),
+            event: "Reattach".to_string(),
+            state,
+        });
+    }
+
     /// Mark which transport drives this session. Set at spawn time (before the
     /// driver task starts) so `ingest`'s hooks guard and every snapshot see it
     /// from the session's first instant. No-op for unknown ids.
