@@ -449,7 +449,7 @@ impl Workspace {
                 });
             }
         }
-        session_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+        session_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
         items.extend(session_hits.into_iter().take(session_cap));
 
         // 3. Jira tickets (live search results + assigned tickets, deduplicated)
@@ -512,7 +512,7 @@ impl Workspace {
                 push_ticket(t, false, &mut seen_tickets, &mut ticket_hits);
             }
         }
-        ticket_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+        ticket_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
         items.extend(ticket_hits.into_iter().take(ticket_cap));
 
         // 4. Pull requests (from pr.search for the selected session's repo)
@@ -550,7 +550,7 @@ impl Workspace {
                     rank,
                 });
             }
-            pr_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+            pr_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
             items.extend(pr_hits.into_iter().take(FILTERED_CAP));
         }
 
@@ -591,7 +591,7 @@ impl Workspace {
                     });
                 }
             }
-            project_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+            project_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
             items.extend(project_hits.into_iter().take(project_cap));
         }
 
@@ -728,7 +728,7 @@ impl Workspace {
                 });
             }
         }
-        page_hits.sort_by(|a, b| b.rank.cmp(&a.rank));
+        page_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
         items.extend(page_hits.into_iter().take(FILTERED_CAP));
 
         // Sort into canonical section order while preserving intra-section ranking.

@@ -1235,6 +1235,7 @@ mod shim {
                     return 2;
                 }
             }
+            keep_stdio_private();
             let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
             let spawn = |flags: u32| {
                 Command::new(&exe)
@@ -1269,8 +1270,12 @@ mod shim {
             super::relay_ready(&first)
         }
 
-        /// The relaunched shim: nothing it holds now may reach the agent.
-        pub fn daemon(args: Args) -> i32 {
+        /// Keep this process's standard handles out of every child. Windows
+        /// hands a child every inheritable handle, not just the ones it is
+        /// given as stdio: the launcher's would keep the engine's output
+        /// pipes open for the daemon's whole life (the engine waits for their
+        /// EOF), and the daemon's would reach the agent.
+        fn keep_stdio_private() {
             for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
                 // SAFETY: the standard handles belong to this process.
                 unsafe {
@@ -1280,6 +1285,11 @@ mod shim {
                     }
                 }
             }
+        }
+
+        /// The relaunched shim: nothing it holds now may reach the agent.
+        pub fn daemon(args: Args) -> i32 {
+            keep_stdio_private();
             super::serve(args, io::stdout())
         }
 

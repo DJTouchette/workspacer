@@ -2,7 +2,7 @@
 //! platform (Windows included), against the `test_agent` example.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -13,11 +13,12 @@ type Conn = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type Conn = std::net::TcpStream;
 
-/// `cargo test` builds examples next to the test binaries' `deps` folder.
+/// `cargo test` builds examples into the artifact directory, beside the
+/// `wks-shim` binary (not beside this test, whose place varies by cargo
+/// version).
 fn agent() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let debug = exe.parent().unwrap().parent().unwrap();
-    let path = debug
+    let artifacts = Path::new(env!("CARGO_BIN_EXE_wks-shim")).parent().unwrap();
+    let path = artifacts
         .join("examples")
         .join(format!("test_agent{}", std::env::consts::EXE_SUFFIX));
     static BUILT: std::sync::Once = std::sync::Once::new();
@@ -28,7 +29,7 @@ fn agent() -> PathBuf {
                 .args(["build", "--example", "test_agent", "--manifest-path"])
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
                 .arg("--target-dir")
-                .arg(debug.parent().unwrap())
+                .arg(artifacts.parent().unwrap())
                 .status()
                 .unwrap();
             assert!(status.success());

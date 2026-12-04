@@ -7,6 +7,8 @@
 !crates
 !crates/workspacer-kernel
 !crates/workspacer-kernel/**
+!crates/workspacer-shim
+!crates/workspacer-shim/**
 !plugins
 !plugins/examples
 !plugins/examples/**

@@ -671,6 +671,21 @@ pub mod shim {
 
     const PIPE_BUFFER: usize = 1 << 20;
     const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+    /// How long a shim may take to start its agent and report ready.
+    const LAUNCH_LIMIT: Duration = Duration::from_secs(20);
+
+    /// Run a blocking read on its own thread; its result arrives on the
+    /// channel (or never, if the read never ends: the thread then ends with
+    /// the pipe).
+    fn read_off_thread(
+        read: impl FnOnce() -> String + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read());
+        });
+        rx
+    }
     /// Shim-side teardown after the grace: SIGTERM wait plus output drain.
     const TEARDOWN_SLACK: Duration = Duration::from_secs(7);
     /// The grace a dropped (never shut down) agent gets: the same three
@@ -895,13 +910,43 @@ pub mod shim {
             shim.creation_flags(0x0800_0000);
         }
         // The launcher exits as soon as the daemonized shim reports ready.
-        let output = shim.output().context("starting the agent shim")?;
-        let ready = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() || !ready.starts_with("ready ") {
-            bail!(
-                "the shim failed to start: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+        // Read that one line rather than waiting for EOF: should any copy of
+        // these pipes leak into the daemon or the agent, EOF would only come
+        // when they exit.
+        let mut launcher = shim.spawn().context("starting the agent shim")?;
+        let stdout = launcher.stdout.take().expect("piped stdout");
+        let stderr = launcher.stderr.take().expect("piped stderr");
+        let ready = read_off_thread(move || {
+            let mut line = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line);
+            line
+        });
+        let errors = read_off_thread(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(
+                &mut std::io::Read::take(stderr, 16 * 1024),
+                &mut text,
             );
+            text
+        });
+        let ready = ready.recv_timeout(LAUNCH_LIMIT).unwrap_or_default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            match launcher.try_wait()? {
+                Some(status) => break Some(status),
+                None if std::time::Instant::now() >= deadline => {
+                    let _ = launcher.kill();
+                    let _ = launcher.wait();
+                    break None;
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        if !status.is_some_and(|s| s.success()) || !ready.starts_with("ready ") {
+            let errors = errors
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap_or_default();
+            bail!("the shim failed to start: {}", errors.trim());
         }
         let info: ShimInfo = serde_json::from_slice(&std::fs::read(dir.join(SHIM_FILE))?)?;
         Ok(Found {

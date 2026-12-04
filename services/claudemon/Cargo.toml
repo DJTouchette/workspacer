@@ -82,3 +82,7 @@ strip = true
 
 [patch.crates-io]
 portable-pty = { path = "../../vendor/portable-pty" }
+
+[lints.rust]
+# Set only by tools/windows-contract-check, which compiles wrapper/pty.rs alone.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pty_standalone)'] }

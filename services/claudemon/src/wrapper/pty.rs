@@ -1,5 +1,9 @@
 //! PTY plumbing for the wrapper.
 //!
+//! `tools/windows-contract-check` compiles this file on its own, without the
+//! rest of the engine; its build script sets `pty_standalone`, which leaves
+//! out the agent-shim backend.
+//!
 //! `portable-pty` exposes blocking `Read`/`Write` handles for the master
 //! side. We bridge them to tokio with `spawn_blocking` for reads and a
 //! plain `Mutex<Box<dyn Write>>` behind tokio tasks for writes.
@@ -22,6 +26,7 @@ pub struct PtyHandle {
 
 enum Backend {
     Local(LocalPty),
+    #[cfg(not(pty_standalone))]
     Shim(ShimPty),
 }
 
@@ -34,6 +39,7 @@ pub struct LocalPty {
 }
 
 /// A terminal an agent shim owns; input, resizes and signals go to the shim.
+#[cfg(not(pty_standalone))]
 pub struct ShimPty {
     process: Mutex<crate::agent_shim::shim::ShimProcess>,
     /// Held, never written: dropping it would close the agent's input.
@@ -46,6 +52,7 @@ impl PtyHandle {
     pub fn local(&self) -> Option<&LocalPty> {
         match &self.backend {
             Backend::Local(local) => Some(local),
+            #[cfg(not(pty_standalone))]
             Backend::Shim(_) => None,
         }
     }
@@ -57,6 +64,7 @@ impl PtyHandle {
     }
 
     /// A reattached shim's terminal.
+    #[cfg(not(pty_standalone))]
     pub fn from_shim(mut process: crate::agent_shim::shim::ShimProcess) -> Result<Self> {
         let io = process
             .take_io()
@@ -74,6 +82,7 @@ impl PtyHandle {
     pub fn shim_size(&self) -> Option<(u16, u16)> {
         match &self.backend {
             Backend::Local(_) => None,
+            #[cfg(not(pty_standalone))]
             Backend::Shim(shim) => shim.lock().size(),
         }
     }
@@ -90,6 +99,7 @@ impl PtyHandle {
                     let _ = child.wait();
                 }
             }
+            #[cfg(not(pty_standalone))]
             Backend::Shim(shim) => {
                 shim.lock().release();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -101,6 +111,7 @@ impl PtyHandle {
     }
 }
 
+#[cfg(not(pty_standalone))]
 impl ShimPty {
     fn lock(&self) -> std::sync::MutexGuard<'_, crate::agent_shim::shim::ShimProcess> {
         self.process.lock().unwrap_or_else(|p| p.into_inner())
@@ -131,6 +142,7 @@ impl ShimPty {
 /// `record` says how a later engine would drive it again, else (or when the
 /// shim cannot start) on a PTY this engine owns, like [`spawn`]. Must run
 /// inside a tokio runtime.
+#[cfg(not(pty_standalone))]
 pub fn spawn_agent(
     argv: &[String],
     cwd: &str,
@@ -151,6 +163,7 @@ pub fn spawn_agent(
     spawn(argv, cwd, size, extra_env)
 }
 
+#[cfg(not(pty_standalone))]
 fn spawn_shim(
     settings: &crate::agent_shim::Settings,
     argv: &[String],
@@ -265,6 +278,7 @@ pub fn spawn(
 pub fn start_reader(handle: &PtyHandle, tx: mpsc::UnboundedSender<Vec<u8>>) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => {
             let stdout = shim
                 .stdout
@@ -320,6 +334,7 @@ pub fn start_reader(handle: &PtyHandle, tx: mpsc::UnboundedSender<Vec<u8>>) -> R
 pub async fn write_bytes(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => return shim.write(bytes),
     };
     let writer = local.writer.clone();
@@ -345,6 +360,7 @@ pub async fn write_bytes(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
 pub fn write_bytes_blocking(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => return shim.write(bytes),
     };
     let mut w = local.writer.lock().expect("PTY writer mutex poisoned");
@@ -358,6 +374,7 @@ pub fn write_bytes_blocking(handle: &PtyHandle, bytes: &[u8]) -> Result<()> {
 pub fn signal_child(handle: &PtyHandle, sig: crate::protocol::Signal) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => {
             let signal = match sig {
                 // The shim protocol speaks POSIX numbers on every platform.
@@ -382,6 +399,7 @@ pub fn signal_child(handle: &PtyHandle, sig: crate::protocol::Signal) -> Result<
 pub fn wait_child(handle: &PtyHandle) -> Result<portable_pty::ExitStatus> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => loop {
             if let Some(status) = shim.exit_status() {
                 return Ok(status);
@@ -409,6 +427,7 @@ pub fn wait_child(handle: &PtyHandle) -> Result<portable_pty::ExitStatus> {
 pub fn has_exited(handle: &PtyHandle) -> bool {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => return shim.exit_status().is_some(),
     };
     let mut child = local.child.lock().expect("PTY child mutex poisoned");
@@ -418,6 +437,7 @@ pub fn has_exited(handle: &PtyHandle) -> bool {
 pub async fn resize(handle: &PtyHandle, cols: u16, rows: u16) -> Result<()> {
     let local = match &handle.backend {
         Backend::Local(local) => local,
+        #[cfg(not(pty_standalone))]
         Backend::Shim(shim) => {
             let sent = shim
                 .lock()
