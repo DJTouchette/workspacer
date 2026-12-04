@@ -153,6 +153,17 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   and checks relative imports. Run it with `--write` after adding a file.
 - `scripts/test-mobile-next-fleet.mjs` runs `js/fleet.js` against
   `contracts/fleet-message-cases.json`.
+
+Reconnect (`js/bus.js`): browsers allow one WebSocket per host in the
+connecting state (Chrome and Firefox queue the rest), so extra handshakes
+dialled beside a stalled one do not race it, they wait behind it. A handshake
+whose SYN left before a phone's tailnet was back sits in the OS's SYN retry
+for up to minutes. The client therefore keeps one handshake in flight, aborts
+it with `close()` once it misses its budget (3, 5, 8, 12, then 20 s, reset on
+open) and dials a fresh one, and on wake replaces handshakes begun before
+sleep. Abandoned handshakes are always closed, never left to finish.
+`scripts/test-mobile-next-bus.mjs` models the one-connecting-slot rule.
+
 - `scripts/test-mobile-next-bus.mjs` runs `js/bus.js` against scripted sockets
   and a mocked clock (handshake race, resume probe, zombie swap, backoff).
 

@@ -65,11 +65,15 @@ bus.machineWakeURL = safeWakeURL(localStorage.getItem(machineWakeKey));
 // handshake over a tailnet that is still waking can stall for seconds. So:
 //   - a quiet socket is PROBED (one frame, one round trip) while a spare
 //     handshake is dialled beside it; whichever answers first is the socket.
-//   - a handshake that has not opened is not abandoned for a newer one: more
-//     are started beside it and the first to open wins.
+//   - a handshake that has not opened within its budget is ABORTED and a
+//     fresh one dialled. Browsers let only one WebSocket per host sit in the
+//     connecting state (RFC 6455 4.1; Chrome and Firefox queue the rest), so
+//     a handshake whose SYN went out before the tunnel was up, and is now in
+//     the OS's exponential SYN retry, blocks every newer one until it is
+//     closed. Dialling more beside it only queues them behind it.
 //   - calls on a socket that is gone fail now, not at their 15s timeout.
 let ws = null, callSeq = 0, backoff = 500, reconnectTimer = null, reconcileTimer = null;
-let lastActivity = 0, lastInteractionSent = 0, lastDialAt = 0, raceTimer = null, probeTimer = null;
+let lastActivity = 0, lastInteractionSent = 0, lastDialAt = 0, probeTimer = null, attempt = 0;
 const pending = new Map();
 /** Handshakes in flight: socket -> the timer that gives up on it. */
 const dialing = new Map();
@@ -79,11 +83,10 @@ const STALE_MS = 30000;
 const FRESH_MS = 4000;
 /** A live hub acknowledges a subscribe in one round trip. */
 const PROBE_MS = 2500;
-/** A cold tailnet leg can need this long to finish one handshake. */
-const HANDSHAKE_MS = 20000;
-/** While none has opened, start another this long after the previous one. */
-const RACE_MS = [1500, 3000];
-const MAX_DIALS = 4;
+/** How long each handshake since the last open gets before it is taken as
+ *  stalled and replaced. A live tailnet opens in well under a second, even
+ *  relayed; the budget grows so a genuinely slow link still gets a long try. */
+const STALL_MS = [3000, 5000, 8000, 12000, 20000];
 const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'];
 const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
 
@@ -111,11 +114,10 @@ function failPending(sock) {
 
 function killSocket(sock) {
   if (!sock) return;
-  sock.onmessage = sock.onerror = sock.onclose = null;
-  // Closing a socket mid-handshake is reported as a failed connection; let it
-  // open and close cleanly instead.
-  if (sock.readyState === WebSocket.CONNECTING) { sock.onopen = () => { try { sock.close(); } catch { /* gone */ } }; return; }
-  sock.onopen = null;
+  sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
+  // Mid-handshake too: the browser logs it as a failed connection, but a
+  // handshake left to finish on its own holds the host's one connecting slot
+  // (see the socket notes above) for as long as the OS keeps retrying it.
   try { sock.close(); } catch { /* gone */ }
 }
 function setConnected(on) {
@@ -126,7 +128,6 @@ function setConnected(on) {
 function stopDialing() {
   for (const [sock, timer] of dialing) { clearTimeout(timer); killSocket(sock); }
   dialing.clear();
-  clearTimeout(raceTimer); raceTimer = null;
 }
 function dropSocket() {
   clearTimeout(probeTimer); probeTimer = null;
@@ -149,41 +150,44 @@ export function connect() {
   if (!bus.token) { setConnected(false); emit('state', false); return; }
   stopDialing();
   dropSocket();
-  backoff = 500;
+  backoff = 500; attempt = 0;
   startDial();
 }
 
 function dial() {
-  if (dialing.size >= MAX_DIALS) return false;
   let sock;
   try { sock = new WebSocket(`${busURL}?token=${encodeURIComponent(bus.token)}`); } catch { return false; }
   lastDialAt = Date.now();
-  dialing.set(sock, setTimeout(() => lost(sock), HANDSHAKE_MS));
+  const budget = STALL_MS[Math.min(attempt++, STALL_MS.length - 1)];
+  dialing.set(sock, setTimeout(() => stalled(sock), budget));
   sock.onopen = () => adopt(sock);
   sock.onmessage = (ev) => { if (ws === sock) received(ev); };
   sock.onclose = (ev) => closed(sock, ev);
   sock.onerror = () => { try { sock.close(); } catch { /* gone */ } };
   return true;
 }
-/** Dial, and keep adding handshakes beside a slow one until one opens. */
+/** Dial one handshake, unless one is already in flight. */
 function startDial() {
   if (bus.machinePaused || !bus.token || dialing.size) return;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-  if (!dial()) return scheduleReconnect();
-  let n = 0;
-  const more = () => {
-    raceTimer = n < RACE_MS.length ? setTimeout(() => { if (dialing.size) { dial(); more(); } }, RACE_MS[n++]) : null;
-  };
-  clearTimeout(raceTimer);
-  more();
+  if (!dial()) scheduleReconnect();
 }
-/** A handshake failed or ran out of time. */
+/** Not open within its budget: abort it, freeing the host's connecting slot,
+ *  and dial a fresh one now. A path that has just come back answers the new
+ *  SYN at once instead of at the old one's next retry. */
+function stalled(sock) {
+  if (!dialing.has(sock)) return;
+  dialing.delete(sock);
+  killSocket(sock);
+  if (bus.machinePaused || dialing.size) return;
+  if (!dial()) scheduleReconnect();
+}
+/** A handshake failed: the hub (or the path to it) answered no. Back off. */
 function lost(sock) {
   clearTimeout(dialing.get(sock));
   dialing.delete(sock);
   killSocket(sock);
   if (dialing.size) return;
-  clearTimeout(raceTimer); raceTimer = null;
   if (!ws) scheduleReconnect();
 }
 /** The first handshake to open is the socket; the rest are let go. */
@@ -195,7 +199,7 @@ function adopt(sock) {
   const old = ws;
   ws = sock;
   if (old) { killSocket(old); failPending(old); }
-  backoff = 500; lastActivity = Date.now();
+  backoff = 500; attempt = 0; lastActivity = Date.now();
   setConnected(true);
   reportInteraction(true);
   sock.send(JSON.stringify({ op: 'subscribe', topics: TOPICS }));
@@ -284,10 +288,10 @@ function wake() {
   }
   if (ws) dropSocket();
   backoff = 500;
-  // Handshakes begun before the page slept may never finish: add a fresh one
-  // beside them (these events arrive in bursts, so not one per event).
-  if (!dialing.size) startDial();
-  else if (Date.now() - lastDialAt > 1000) dial();
+  // Handshakes begun before the page slept may never finish: replace them
+  // with a fresh one (these events arrive in bursts, so not one per event).
+  if (dialing.size && Date.now() - lastDialAt > 1000) { stopDialing(); attempt = 0; }
+  startDial();
 }
 document.addEventListener('visibilitychange', wake);
 window.addEventListener('online', wake);

@@ -2,8 +2,11 @@
 // /m-next's reconnect (assets/web/m-next/js/bus.js) against a fake browser:
 // scripted sockets and a controlled clock, so the cases a real phone produces
 // (a zombie socket after sleep, a handshake that stalls on a waking tailnet)
-// are exact instead of flaky. Proves:
-//   - a stalled handshake is raced, not waited out, and the first to open wins
+// are exact instead of flaky. The fake browser, like Chrome and Firefox, lets
+// only one handshake per host be connecting: a newer one cannot open while an
+// older one is still connecting. Proves:
+//   - a stalled handshake is aborted (freeing that slot) and replaced by a
+//     fresh one on a growing budget, never piled up behind
 //   - reopening the app PROBES a quiet socket and keeps it when it answers
 //   - a zombie is replaced by the spare handshake, and its calls fail at once
 //   - a refused connection backs off instead of hammering
@@ -32,8 +35,15 @@ class FakeSocket {
     this.readyState = 3;
     this.closedByClient = true;
   }
-  // What the network does:
-  open() { this.readyState = 1; if (this.onopen) this.onopen(); }
+  // What the network does. A handshake queued behind an older connecting one
+  // cannot complete: the browser has not even started it.
+  open() {
+    if (this.readyState !== 0) return;
+    const ahead = sockets.find((s) => s.readyState === 0);
+    if (ahead !== this) throw new Error('a handshake opened while an older one held the host\'s connecting slot');
+    this.readyState = 1;
+    if (this.onopen) this.onopen();
+  }
   frame(f) { if (this.onmessage) this.onmessage({ data: JSON.stringify(f) }); }
   drop(code = 1006) { this.readyState = 3; if (this.onclose) this.onclose({ code }); }
 }
@@ -56,7 +66,14 @@ globalThis.document = Object.assign(target('document'), { visibilityState: 'visi
 globalThis.window = target('window');
 const fire = (kind, type) => { for (const fn of handlers[kind].get(type) || []) fn({}); };
 // In steps: a timer armed by a timer that just fired must get its turn.
-const tick = (ms) => { for (let left = ms; left > 0; left -= 250) mock.timers.tick(Math.min(250, left)); };
+let mostConnecting = 0;
+const connecting = () => sockets.filter((s) => s.readyState === 0).length;
+const tick = (ms) => {
+  for (let left = ms; left > 0; left -= 250) {
+    mock.timers.tick(Math.min(250, left));
+    mostConnecting = Math.max(mostConnecting, connecting());
+  }
+};
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 const { bus, connect, call, on } = await import(
@@ -70,64 +87,71 @@ const check = (name, ok, detail = '') => { if (!ok) failures.push(name + (detail
 /** A socket the client gave up on mid-handshake is left to open and close. */
 const pendingDials = () => sockets.filter((s) => s.readyState === 0 && s.onclose);
 
-// 1. A stalled handshake is raced, and the first to open wins.
+// 1. A stalled handshake is aborted and replaced, never queued behind.
 connect();
+const first = sockets[0];
 check('dials once at first', pendingDials().length === 1, String(pendingDials().length));
-tick(1499);
-check('no spare before the race delay', pendingDials().length === 1);
+tick(2999);
+check('a slow handshake gets its budget, alone', sockets.length === 1);
 tick(1);
-check('a second handshake joins the stalled one', pendingDials().length === 2, String(pendingDials().length));
-tick(3000);
-check('and a third', pendingDials().length === 3, String(pendingDials().length));
-tick(60_000);
-const [first, second, third] = sockets;
-check('the stalled handshakes were let go after their budget, and retried', sockets.length > 3 && !first.onclose);
-// Whatever is dialling now, the newest opens first.
-const winner = pendingDials().at(-1);
-const losers = pendingDials().filter((s) => s !== winner);
+check('a stalled handshake is aborted, freeing the host\'s connecting slot', first.readyState === 3 && first.closedByClient === true);
+check('and a fresh one dialled at once', sockets.length === 2 && pendingDials().length === 1);
+tick(4999);
+check('the next gets a longer budget', sockets.length === 2);
+tick(1);
+check('then is replaced too', sockets.length === 3 && pendingDials().length === 1);
+tick(120_000);
+check('budgets grow, so a slow link is not hammered', sockets.length < 3 + 120_000 / 12_000, String(sockets.length));
+check('never more than one handshake connecting at once', mostConnecting === 1 && connecting() === 1, String(mostConnecting));
+const winner = pendingDials()[0];
 winner.open();
-check('connected on the first to open', bus.connected === true && opens === 1);
+check('connected on the one that opens', bus.connected === true && opens === 1);
 check('it subscribed', winner.sent.some((f) => f.op === 'subscribe'));
-check('the losers are released, not adopted', losers.every((s) => !s.onclose && !s.onmessage));
-for (const s of losers) { s.open(); }
-check('a late loser closes itself and changes nothing', losers.every((s) => s.readyState === 3) && opens === 1 && bus.connected);
-void second; void third;
+check('every abandoned handshake was closed', sockets.filter((s) => s !== winner).every((s) => s.readyState === 3 && s.closedByClient));
+// After an open the budget starts over.
+const attempts = sockets.length;
+winner.drop();
+tick(500);
+check('a reconnect after an open starts at the short budget again', sockets.length === attempts + 1);
+tick(3000);
+check('and is replaced after 3s', sockets.length === attempts + 2);
+pendingDials()[0].open();
+check('reconnected', bus.connected === true && opens === 2);
+const live = sockets.find((s) => s.readyState === 1 && s.onclose);
 
 // 2. Reopening the app: a quiet socket that answers the probe is kept.
 tick(60_000);                       // asleep; nothing heard for a minute
 let before = sockets.length;
-let probes = winner.sent.filter((f) => f.op === 'subscribe').length;
+let probes = live.sent.filter((f) => f.op === 'subscribe').length;
 fire('document', 'visibilitychange');
 fire('window', 'focus');            // these arrive in bursts
 fire('window', 'pageshow');
-check('the quiet socket was probed once', winner.sent.filter((f) => f.op === 'subscribe').length === probes + 1);
+check('the quiet socket was probed once', live.sent.filter((f) => f.op === 'subscribe').length === probes + 1);
 check('a spare handshake was dialled beside it (one, not one per event)', sockets.length === before + 1, String(sockets.length - before));
 check('still shown as connected while proving it', bus.connected === true);
 const spare = sockets.at(-1);
 tick(RTT);
-check('the answer keeps the socket and drops the spare', !spare.onclose && bus.connected && opens === 1);
-spare.open();
-check('the unneeded spare closes itself', spare.readyState === 3 && opens === 1);
+check('the answer keeps the socket and aborts the spare', spare.readyState === 3 && spare.closedByClient && bus.connected && opens === 2);
 tick(10_000);
-check('no reconnect followed', bus.connected === true && pendingDials().length === 0);
+check('no reconnect followed', bus.connected === true && pendingDials().length === 0 && opens === 2);
 
 // A socket heard from moments ago is not probed at all.
-winner.frame({ op: 'event', event: { type: 'x' } });
-before = sockets.length; probes = winner.sent.filter((f) => f.op === 'subscribe').length;
+live.frame({ op: 'event', event: { type: 'x' } });
+before = sockets.length; probes = live.sent.filter((f) => f.op === 'subscribe').length;
 fire('window', 'focus');
-check('a fresh socket is trusted', sockets.length === before && winner.sent.filter((f) => f.op === 'subscribe').length === probes);
+check('a fresh socket is trusted', sockets.length === before && live.sent.filter((f) => f.op === 'subscribe').length === probes);
 
 // 3. A zombie: the probe goes unanswered, the spare replaces it, calls fail now.
 tick(60_000);
-check('a quiet but live socket survives a minute in the foreground', bus.connected === true && opens === 1 && pendingDials().length === 0);
-winner.zombie = true;
+check('a quiet but live socket survives a minute in the foreground', bus.connected === true && opens === 2 && pendingDials().length === 0);
+live.zombie = true;
 const stuck = call('sessions.snapshots', {}).then(() => 'resolved', (e) => e.message);
 fire('document', 'visibilitychange');
 const replacement = sockets.at(-1);
-check('a spare is dialled beside the zombie', replacement !== winner && replacement.readyState === 0);
+check('a spare is dialled beside the zombie', replacement !== live && replacement.readyState === 0);
 replacement.open();
-check('the spare took over without a disconnected flash', bus.connected === true && opens === 2);
-check('the zombie was closed', winner.readyState === 3);
+check('the spare took over without a disconnected flash', bus.connected === true && opens === 3);
+check('the zombie was closed', live.readyState === 3);
 await settle();
 check('the call on the zombie failed at once, not at its timeout', (await Promise.race([stuck, Promise.resolve('still waiting')])) === 'offline');
 const fresh = call('sessions.snapshots', {});
@@ -143,9 +167,9 @@ fire('document', 'visibilitychange');
 check('connected while the probe is out', bus.connected === true);
 tick(2500);
 check('an unanswered probe with no spare yet reads as disconnected', bus.connected === false);
-check('and the handshake race carries on', pendingDials().length >= 2, String(pendingDials().length));
+check('and the spare handshake carries on, alone', pendingDials().length === 1, String(pendingDials().length));
 pendingDials()[0].open();
-check('until one opens', bus.connected === true && opens === 3);
+check('until it opens', bus.connected === true && opens === 4);
 
 // 4. A refused connection backs off rather than hammering.
 const current = sockets.find((s) => s.readyState === 1 && s.onclose);
@@ -180,4 +204,4 @@ check('and nothing reconnects until Wake', sockets.length === before && pendingD
 
 mock.timers.reset();
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
-console.log('test-mobile-next-bus: handshake race, resume probe, zombie swap, backoff and pause hold');
+console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold');
