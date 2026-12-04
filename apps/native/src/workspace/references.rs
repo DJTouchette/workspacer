@@ -168,17 +168,20 @@ impl Choice {
 }
 
 /// The menu's rows: pull requests first when the query is a number (that is
-/// what `#12` usually means), tickets first otherwise; each kind capped.
+/// what `#12` usually means), with the one numbered exactly that at the top,
+/// tickets first otherwise; each kind capped.
 pub fn choices(prs: Option<&PrMatches>, tickets: Option<&TicketList>, query: &str) -> Vec<Choice> {
-    let prs: Vec<Choice> = prs
-        .map(|m| {
-            m.pull_requests
-                .iter()
-                .take(MENU_ROWS)
-                .map(Choice::pull_request)
-                .collect()
-        })
+    let exact: Option<u64> = query.parse().ok();
+    let mut prs: Vec<&PullRequest> = prs
+        .map(|m| m.pull_requests.iter().collect())
         .unwrap_or_default();
+    // Stable: the hub's order otherwise.
+    prs.sort_by_key(|pr| Some(pr.number) != exact);
+    let prs: Vec<Choice> = prs
+        .into_iter()
+        .take(MENU_ROWS)
+        .map(Choice::pull_request)
+        .collect();
     let tickets: Vec<Choice> = tickets
         .map(|l| {
             l.tickets
@@ -188,39 +191,89 @@ pub fn choices(prs: Option<&PrMatches>, tickets: Option<&TicketList>, query: &st
                 .collect()
         })
         .unwrap_or_default();
-    let numeric = !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit());
-    if numeric || query.is_empty() {
+    if is_number(query) || query.is_empty() {
         prs.into_iter().chain(tickets).collect()
     } else {
         tickets.into_iter().chain(prs).collect()
     }
 }
 
+/// `12`: a query that names a pull request by number.
+pub fn is_number(query: &str) -> bool {
+    !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Where `#number` goes, from what `pr.search` found in the session's
+/// folder: the pull request with that number, else the repository's issue
+/// of that number (GitHub redirects it to a pull request), or the work item
+/// on Azure DevOps.
+pub fn reference_url(matches: &PrMatches, number: u64) -> Option<String> {
+    if let Some(pr) = matches
+        .pull_requests
+        .iter()
+        .find(|pr| pr.number == number && pr.url.starts_with("https://"))
+    {
+        return Some(pr.url.clone());
+    }
+    matches
+        .pull_requests
+        .iter()
+        .find_map(|pr| {
+            crate::workspace::pull_requests::reference_url_for(&pr.provider, &pr.url, number)
+        })
+        .or_else(|| github_reference(&matches.provider, &matches.repo, number))
+}
+
+/// `https://github.com/owner/name/issues/12`, for a GitHub repository known
+/// only by its name.
+pub fn github_reference(provider: &str, repo: &str, number: u64) -> Option<String> {
+    let (owner, name) = repo.split_once('/')?;
+    let part = |p: &str| {
+        !p.is_empty()
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    (provider == "github" && part(owner) && part(name))
+        .then(|| format!("https://github.com/{owner}/{name}/issues/{number}"))
+}
+
 /// Ticket projects whose keys link in chat. Process-wide: chat text is
 /// linkified deep in Markdown rendering, which has no view to ask.
-static PROJECTS: RwLock<Option<Arc<BTreeSet<String>>>> = RwLock::new(None);
+static PROJECTS: RwLock<Option<Arc<Known>>> = RwLock::new(None);
 /// Counts changes to [`PROJECTS`]: text linkified before a change is
 /// parsed again (its view's id carries this).
 static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Known {
+    /// `tickets.jira.projects`; when set, only these link.
+    configured: BTreeSet<String>,
+    /// Projects of tickets the hub listed, while none are configured.
+    seen: BTreeSet<String>,
+}
+
+impl Known {
+    fn links(&self, project: &str) -> bool {
+        if self.configured.is_empty() {
+            self.seen.contains(project)
+        } else {
+            self.configured.contains(project)
+        }
+    }
+}
 
 /// How many times the linked projects have changed.
 pub fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
 }
 
-/// Add projects the tracker named (configured, or seen on a ticket).
-/// Returns whether any was new, so callers can re-render.
-pub fn remember_projects<'a>(projects: impl IntoIterator<Item = &'a str>) -> bool {
-    let fresh: Vec<String> = projects
-        .into_iter()
-        .filter(|p| project_like(p))
-        .map(str::to_owned)
-        .collect();
+/// Change the known projects; returns whether which keys link changed.
+fn change(edit: impl FnOnce(&mut Known)) -> bool {
     let mut held = PROJECTS.write().unwrap_or_else(|e| e.into_inner());
-    let mut next = held.as_deref().cloned().unwrap_or_default();
-    let before = next.len();
-    next.extend(fresh);
-    if next.len() == before {
+    let before = held.as_deref().cloned().unwrap_or_default();
+    let mut next = before.clone();
+    edit(&mut next);
+    if next == before {
         return false;
     }
     *held = Some(Arc::new(next));
@@ -228,12 +281,36 @@ pub fn remember_projects<'a>(projects: impl IntoIterator<Item = &'a str>) -> boo
     true
 }
 
-/// Projects of tickets' keys (`PROJ` of `PROJ-7`).
+/// The tracker answered: its configured projects replace what was known,
+/// and keys learned from an earlier tracker's tickets are forgotten. With
+/// no tracker signed in, nothing links.
+pub fn replace_projects<'a>(
+    signed_in: bool,
+    configured: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let configured: BTreeSet<String> = configured
+        .into_iter()
+        .filter(|p| signed_in && project_like(p))
+        .map(str::to_owned)
+        .collect();
+    change(|known| {
+        *known = Known {
+            configured,
+            seen: BTreeSet::new(),
+        }
+    })
+}
+
+/// Projects of tickets' keys (`PROJ` of `PROJ-7`) the hub listed. They
+/// link only while the tracker has no projects configured.
 pub fn remember_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
-    remember_projects(
-        keys.into_iter()
-            .filter_map(|k| k.rsplit_once('-').map(|(p, _)| p)),
-    )
+    let fresh: Vec<String> = keys
+        .into_iter()
+        .filter_map(|k| k.rsplit_once('-').map(|(p, _)| p))
+        .filter(|p| project_like(p))
+        .map(str::to_owned)
+        .collect();
+    change(|known| known.seen.extend(fresh))
 }
 
 #[cfg(test)]
@@ -265,7 +342,7 @@ pub fn ticket_like(token: &str) -> bool {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|known| known.contains(project))
+        .is_some_and(|known| known.links(project))
 }
 
 #[cfg(test)]
@@ -322,19 +399,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_exact_number_leads_and_references_find_a_url() {
+        let pr = |number: u64| {
+            json!({"provider": "github", "url": format!("https://github.com/o/r/pull/{number}"),
+                "repo": "o/r", "number": number, "title": "t", "state": "open"})
+        };
+        let prs = PrMatches::parse(&json!({
+            "detected": {"provider": "github", "repo": "o/r"},
+            "pullRequests": [pr(1203), pr(12), pr(120)]
+        }))
+        .unwrap();
+        let rows = choices(Some(&prs), None, "12");
+        let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["#12", "#1203", "#120"]);
+        assert_eq!(
+            reference_url(&prs, 12).as_deref(),
+            Some("https://github.com/o/r/pull/12")
+        );
+        assert_eq!(
+            reference_url(&prs, 7).as_deref(),
+            Some("https://github.com/o/r/issues/7")
+        );
+        let bare = PrMatches {
+            repo: "o/r".into(),
+            provider: "github".into(),
+            pull_requests: Vec::new(),
+        };
+        assert_eq!(
+            reference_url(&bare, 7).as_deref(),
+            Some("https://github.com/o/r/issues/7")
+        );
+        assert_eq!(github_reference("github", "o/r?x", 7), None);
+        assert_eq!(github_reference("azure-devops", "o/r", 7), None);
+    }
+
+    #[test]
     fn only_named_projects_make_keys() {
         let _guard = PROJECTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         forget_projects();
         assert!(!ticket_like("PROJ-12"), "nothing named yet");
-        assert!(remember_projects(["PROJ", "not a project", ""]));
-        assert!(!remember_projects(["PROJ"]), "nothing new");
-        assert!(remember_keys(["WEB_2-9"]));
-        assert!(ticket_like("PROJ-12"));
+        // No projects configured: keys of listed tickets link.
+        assert!(!replace_projects(true, []), "nothing changed");
+        assert!(remember_keys(["WEB_2-9", "not a key"]));
+        assert!(!remember_keys(["WEB_2-1"]), "nothing new");
         assert!(ticket_like("WEB_2-1"));
+        // Configured projects replace what was learned, and only they link.
+        assert!(replace_projects(true, ["PROJ", "not a project", ""]));
+        assert!(ticket_like("PROJ-12"));
+        assert!(!ticket_like("WEB_2-1"));
+        assert!(remember_keys(["OTHER-3"]));
+        assert!(!ticket_like("OTHER-3"), "not a configured project");
         assert!(!ticket_like("UTF-8"));
         assert!(!ticket_like("PROJ-012"));
         assert!(!ticket_like("PROJ-"));
         assert!(!ticket_like("proj-12"));
+        // Signed out, nothing links.
+        assert!(replace_projects(false, ["PROJ"]));
+        assert!(!ticket_like("PROJ-12"));
         forget_projects();
     }
 }

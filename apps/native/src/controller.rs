@@ -756,7 +756,11 @@ impl ControllerLoop {
                 self.request(SessionsRequest::Unseen);
                 // The tracker's status names the projects whose ticket keys
                 // link in chat, before the Tickets page or `#` menu opens.
-                self.request(WorkspaceRequest::TicketProviders);
+                // Once it has answered, a reconnect keeps that answer (the
+                // Tickets page reads it again when it opens).
+                if self.view.workspace.ticket_providers.ready().is_none() {
+                    self.request(WorkspaceRequest::TicketProviders);
+                }
                 // Where a launch could run: the New Agent host picker shows
                 // only when this hub answers (older hubs have no queue).
                 self.request(TopologyRequest::QueueTargets {

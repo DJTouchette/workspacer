@@ -1147,7 +1147,7 @@ impl Workspace {
         let slash_menu = if !slash_rows.is_empty() {
             Some(self.render_slash_menu(slash_rows, window, cx))
         } else if let Some(menu) = ref_menu {
-            Some(self.render_ref_menu(menu, cx))
+            Some(self.render_ref_menu(menu, window, cx))
         } else {
             self.extras.slash_menu_height = gpui::Pixels::ZERO;
             None

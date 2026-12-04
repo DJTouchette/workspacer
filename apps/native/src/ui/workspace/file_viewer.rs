@@ -2162,7 +2162,7 @@ impl Workspace {
                 Some(url) => cx.open_url(&url),
                 None => {
                     self.extras.notice = format!(
-                        "#{number} needs a repository: link this session to a pull request first."
+                        "#{number} needs a repository: type #{number} in the composer, or link this session to a pull request."
                     );
                     cx.notify();
                 }
@@ -2172,9 +2172,36 @@ impl Workspace {
 
     /// Where `#number` goes for the selected session: its linked pull
     /// request's repository.
+    /// Without one, the repository the hub found in the session's folder
+    /// (for its `#` menu, or the Pull request page's detection).
     pub(in crate::ui) fn reference_url(&self, number: u64) -> Option<String> {
-        let link = self.selected_session()?.pull_request.as_ref()?;
-        wks_native::workspace::pull_requests::reference_url(link, number)
+        use wks_native::workspace::{pull_requests, references};
+        let session = self.selected_session()?;
+        if let Some(url) = session
+            .pull_request
+            .as_ref()
+            .and_then(|link| pull_requests::reference_url(link, number))
+        {
+            return Some(url);
+        }
+        let cwd = session.cwd.to_string();
+        let workspace = &self.view.workspace;
+        let searched = workspace.pr_search.ready().filter(|_| {
+            matches!(&workspace.pr_search.request,
+                Some(WorkspaceRequest::PrSearch { cwd: was, .. }) if *was == cwd)
+        });
+        if let Some(url) = searched.and_then(|m| references::reference_url(m, number)) {
+            return Some(url);
+        }
+        let detected = workspace.pr_detect.ready().filter(|_| {
+            matches!(&workspace.pr_detect.request,
+                Some(WorkspaceRequest::PrDetect { cwd: was }) if *was == cwd)
+        })?;
+        references::github_reference(
+            detected.provider.as_deref()?,
+            detected.repo.as_deref()?,
+            number,
+        )
     }
 
     /// Ask the connected hub to read a file of `owner`'s session. The

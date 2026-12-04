@@ -302,3 +302,258 @@ fn a_connection_without_tickets_says_so(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("tickets-unavailable").is_some());
     assert!(visual.debug_bounds("tickets-setup").is_none());
 }
+
+fn request_failed(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    request: ContextRequest,
+    number: u64,
+    error: &str,
+) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.put_request(wks_native::requests::RequestState {
+                request,
+                number,
+                loading: false,
+                error: Some(error.into()),
+                value: Arc::new(serde_json::Value::Null),
+            });
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+fn pr(number: u64, title: &str) -> serde_json::Value {
+    json!({"provider": "github", "url": format!("https://github.com/o/r/pull/{number}"),
+        "repo": "o/r", "number": number, "title": title, "state": "open", "author": "dj"})
+}
+
+/// An empty composer, focused, in session "a" (`/repo`).
+fn empty_composer(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) {
+    ready_session(workspace, visual);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            })
+        })
+    });
+    visual.run_until_parked();
+    requests(commands);
+}
+
+fn wait_for_search(visual: &mut VisualTestContext) {
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    visual.run_until_parked();
+}
+
+/// `#12` is a reference already: Enter keeps its ordinary job (a new line
+/// here, a send with "Enter sends") rather than swapping in `#1203`, which
+/// the hub also found. The exact number leads the list, and a row picked
+/// with the arrows is what Enter inserts.
+#[gpui::test]
+fn enter_on_a_number_keeps_it_unless_a_row_was_picked(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    empty_composer(&workspace, &mut visual, &mut commands);
+    visual.simulate_input("Fix #12");
+    wait_for_search(&mut visual);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrSearch {
+            cwd: "/repo".into(),
+            query: "12".into(),
+        }),
+        20,
+        json!({"detected": {"provider": "github", "repo": "o/r"},
+            "pullRequests": [pr(1203, "Later"), pr(12, "Login page")]}),
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketSearch { query: "12".into() }),
+        21,
+        json!({"tickets": [], "truncated": false}),
+    );
+    refresh(&mut visual);
+    let labels = workspace.read_with(&visual, |this, cx| {
+        this.ref_menu(cx)
+            .map(|m| m.rows.into_iter().map(|r| r.label).collect::<Vec<_>>())
+    });
+    assert_eq!(labels, Some(vec!["#12".to_owned(), "#1203".to_owned()]));
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(draft(&workspace, &mut visual), "Fix #12\n");
+    // Typed again (the answer is still held), Down picks `#1203` and
+    // Enter inserts it.
+    visual.simulate_input("#12");
+    visual.run_until_parked();
+    refresh(&mut visual);
+    visual.simulate_keystrokes("down");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(draft(&workspace, &mut visual), "Fix #12\n#1203 ");
+}
+
+/// A failed search says why rather than "Nothing matches", and typing the
+/// token again searches again.
+#[gpui::test]
+fn a_failed_search_says_so_and_retries(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    empty_composer(&workspace, &mut visual, &mut commands);
+    visual.simulate_input("#log");
+    wait_for_search(&mut visual);
+    requests(&mut commands);
+    let pr_search = ContextRequest::Workspace(WorkspaceRequest::PrSearch {
+        cwd: "/repo".into(),
+        query: "log".into(),
+    });
+    request_failed(
+        &workspace,
+        &mut visual,
+        pr_search,
+        20,
+        "gh is not signed in",
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketSearch {
+            query: "log".into(),
+        }),
+        21,
+        json!({"tickets": [], "truncated": false}),
+    );
+    refresh(&mut visual);
+    let menu = workspace.read_with(&visual, |this, cx| {
+        this.ref_menu(cx).map(|m| (m.failure, m.searching))
+    });
+    assert_eq!(
+        menu,
+        Some((Some("gh is not signed in".to_owned()), false)),
+        "settled, with the reason"
+    );
+    assert!(visual.debug_bounds("ref-menu-failure").is_some());
+    // Typing the same token again asks again.
+    visual.simulate_keystrokes("backspace");
+    visual.simulate_input("g");
+    wait_for_search(&mut visual);
+    let sent = requests(&mut commands);
+    assert!(
+        sent.iter().any(|r| matches!(r,
+            WorkspaceRequest::PrSearch { query, .. } if query == "log")),
+        "{sent:?}"
+    );
+}
+
+/// Moving the cursor onto a `#12` already in the draft (no typing) still
+/// searches for it, instead of reporting that nothing matches.
+#[gpui::test]
+fn the_cursor_on_a_written_reference_searches_for_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    empty_composer(&workspace, &mut visual, &mut commands);
+    visual.simulate_input("see #12 later");
+    visual.run_until_parked();
+    wait_for_search(&mut visual);
+    requests(&mut commands);
+    // Back over " later": the cursor ends `#12`.
+    for _ in 0.." later".len() {
+        visual.simulate_keystrokes("left");
+    }
+    refresh(&mut visual);
+    let menu = workspace.read_with(&visual, |this, cx| {
+        this.ref_menu(cx).map(|m| (m.token.query, m.searching))
+    });
+    assert_eq!(menu, Some(("12".to_owned(), true)), "not 'Nothing matches'");
+    wait_for_search(&mut visual);
+    let sent = requests(&mut commands);
+    assert!(
+        sent.iter().any(|r| matches!(r,
+            WorkspaceRequest::PrSearch { query, .. } if query == "12")),
+        "{sent:?}"
+    );
+}
+
+/// A long list scrolls the highlighted row into view, and a short window
+/// shrinks the list instead of pushing the dock over the title.
+#[gpui::test]
+fn the_hash_menu_scrolls_to_its_highlight_and_fits_the_window(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    empty_composer(&workspace, &mut visual, &mut commands);
+    visual.simulate_input("#1");
+    wait_for_search(&mut visual);
+    let prs: Vec<_> = (10..18).map(|n| pr(n, "A change")).collect();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrSearch {
+            cwd: "/repo".into(),
+            query: "1".into(),
+        }),
+        20,
+        json!({"detected": {"provider": "github", "repo": "o/r"}, "pullRequests": prs}),
+    );
+    let tickets: Vec<_> = (1..9)
+        .map(|n| summary(&format!("PROJ-{n}"), "A ticket"))
+        .collect();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketSearch { query: "1".into() }),
+        21,
+        json!({"tickets": tickets, "truncated": false}),
+    );
+    refresh(&mut visual);
+    let list = visual.debug_bounds("ref-menu-list").unwrap();
+    assert!(
+        list.size.height <= px(8. * 26.) + px(0.5),
+        "eight rows, then it scrolls: {list:?}"
+    );
+    // Up from the top wraps to the last ticket: the list follows it.
+    visual.simulate_keystrokes("up");
+    refresh(&mut visual);
+    let last = visual.debug_bounds("ref-item-ticket-PROJ-8").unwrap();
+    assert!(
+        last.top() >= list.top() - px(0.5) && last.bottom() <= list.bottom() + px(0.5),
+        "{last:?} in {list:?}"
+    );
+    // A short window: the list yields, and the dock stays below the title.
+    visual.simulate_resize(size(px(1000.), px(360.)));
+    refresh(&mut visual);
+    refresh(&mut visual);
+    let list = visual.debug_bounds("ref-menu-list").unwrap();
+    assert!(list.size.height < px(8. * 26.), "{list:?}");
+    let dock = visual.debug_bounds("conversation-dock").unwrap();
+    assert!(dock.top() >= px(104.) - px(0.5), "{dock:?}");
+}
+
+/// Esc closes the menu for one session's draft; the same draft in another
+/// session still opens it.
+#[gpui::test]
+fn esc_closes_the_menu_for_one_session_only(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    empty_composer(&workspace, &mut visual, &mut commands);
+    visual.simulate_input("#log");
+    visual.run_until_parked();
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    let open = workspace.read_with(&visual, |this, cx| this.ref_menu(cx).is_some());
+    assert!(!open);
+    let dismissed = workspace.read_with(&visual, |this, _| this.refs_dismissed());
+    assert_eq!(dismissed, Some(("a".to_owned(), "#log".to_owned())));
+}

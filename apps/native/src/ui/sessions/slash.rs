@@ -267,6 +267,27 @@ impl Workspace {
         }
     }
 
+    /// The room a menu above the composer's input (the `/` or `#` menu)
+    /// has for its list: what the window has left once the cards and the
+    /// rest of the composer have theirs (the same top reserve as
+    /// `dock_cards_budget`), less the menu's own frame (`pb_1`, its border)
+    /// and the composer's `gap_2` above the input. Also the least the list
+    /// keeps when the room is short: one `row`, and that only out of the
+    /// strip of transcript the reserve keeps readable, never the title's
+    /// rows above it.
+    pub(in crate::ui) fn composer_menu_room(
+        &self,
+        row: gpui::Pixels,
+        window: &Window,
+    ) -> (gpui::Pixels, gpui::Pixels) {
+        let viewport = window.viewport_size().height;
+        let others = self.composer_dock_bounds.size.height - self.slash_menu_footprint(window);
+        let frame = window.rem_size() * 0.75 + gpui::px(1.);
+        let room = viewport - px(104.) - gpui::px(24.) - others - frame;
+        let least = (room + gpui::px(24.)).min(row).max(gpui::Pixels::ZERO);
+        (room, least)
+    }
+
     /// The open menu, drawn inside the composer above the input: a list
     /// that scrolls past [`SLASH_MENU_ROWS`] rows (and shrinks before the
     /// dock's cards do), sectioned while browsing a bare `/`.
@@ -296,17 +317,9 @@ impl Workspace {
         // out of the strip of transcript the reserve keeps readable, never
         // the title's rows above it (a tall question card can leave the
         // menu almost nothing).
-        let viewport = window.viewport_size().height;
-        let others = self.composer_dock_bounds.size.height - self.slash_menu_footprint(window);
-        // The menu's own frame (`pb_1`, its border) and the composer's
-        // `gap_2` above the input come out of the room too.
-        let frame = window.rem_size() * 0.75 + gpui::px(1.);
-        let room = viewport - px(104.) - gpui::px(24.) - others - frame;
+        let (room, least) = self.composer_menu_room(px(ROW_HEIGHT + ROW_GAP), window);
         let cap = px(SLASH_MENU_ROWS as f32 * (ROW_HEIGHT + ROW_GAP));
         let floor = px(2. * (ROW_HEIGHT + ROW_GAP));
-        let least = (room + gpui::px(24.))
-            .min(px(ROW_HEIGHT + ROW_GAP))
-            .max(gpui::Pixels::ZERO);
         let fit = |room: gpui::Pixels| room.min(cap).max(least).min(layout.total);
         // While browsing, MCP servers whose first prompt is not wholly on
         // the list's first screen get a jump link, so `/` alone shows that

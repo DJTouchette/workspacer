@@ -87,13 +87,21 @@ impl Link {
 /// item on Azure DevOps, where `#` names work items. `None` when the link's
 /// address has neither shape.
 pub fn reference_url(link: &Link, number: u64) -> Option<String> {
-    match link.provider.as_str() {
+    reference_url_for(&link.provider, &link.url, number)
+}
+
+/// [`reference_url`] from a pull request's provider and address.
+pub fn reference_url_for(provider: &str, url: &str, number: u64) -> Option<String> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    match provider {
         "github" => {
-            let (base, _) = link.url.split_once("/pull/")?;
+            let (base, _) = url.split_once("/pull/")?;
             Some(format!("{base}/issues/{number}"))
         }
         "azure-devops" => {
-            let (base, _) = link.url.split_once("/_git/")?;
+            let (base, _) = url.split_once("/_git/")?;
             Some(format!("{base}/_workitems/edit/{number}"))
         }
         _ => None,

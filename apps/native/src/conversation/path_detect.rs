@@ -197,13 +197,28 @@ fn token_in(run: &str, rule: Rule, commits: bool) -> Option<(Range<usize>, Targe
         if rule == Rule::Prose && reference_like(token) {
             return Some((start..start + token.len(), Target::Reference));
         }
-        if rule == Rule::Prose && crate::workspace::references::ticket_like(token) {
-            return Some((start..start + token.len(), Target::Ticket));
+        if rule == Rule::Prose
+            && let Some(key) = ticket_in(token)
+        {
+            // `#PROJ-7` links its key; `PROJ-7's` links without the `'s`.
+            let skip = token.len() - token.trim_start_matches('#').len();
+            return Some((start + skip..start + skip + key.len(), Target::Ticket));
         }
         token =
             token.strip_suffix(['.', ',', ';', '!', '?', ')', ']', '}', '\'', '"', '`', ':'])?;
     }
     None
+}
+
+/// The ticket key `token` is, past one leading `#` (the composer's `#`
+/// menu habit) and before a possessive `'s` / `’s`.
+fn ticket_in(token: &str) -> Option<&str> {
+    let token = token.strip_prefix('#').unwrap_or(token);
+    let key = token
+        .strip_suffix("'s")
+        .or_else(|| token.strip_suffix("’s"))
+        .unwrap_or(token);
+    crate::workspace::references::ticket_like(key).then_some(key)
 }
 
 /// 7 to 40 lowercase hex digits with at least one digit and one letter, as
@@ -475,10 +490,25 @@ running 3 tests in lib.rs and main.go";
         references::forget_projects();
         let text = "Fixes PROJ-12 (and WEB-3), not UTF-8 or PROJ-012.";
         assert!(targets(text, Source::Text).is_empty(), "nothing named yet");
-        references::remember_projects(["PROJ", "WEB"]);
+        references::replace_projects(true, ["PROJ", "WEB"]);
         assert_eq!(
             targets(text, Source::Text),
             [("PROJ-12", Target::Ticket), ("WEB-3", Target::Ticket)]
+        );
+        assert_eq!(
+            targets(
+                "Picked #PROJ-7, then PROJ-8's fix and (#WEB-3).",
+                Source::Text
+            ),
+            [
+                ("PROJ-7", Target::Ticket),
+                ("PROJ-8", Target::Ticket),
+                ("WEB-3", Target::Ticket)
+            ]
+        );
+        assert_eq!(
+            links("see #PROJ-12.", Source::Text),
+            [(5..12, "wks-ticket:PROJ-12".to_owned())]
         );
         assert_eq!(
             targets("PROJ-12", Source::InlineCode),
