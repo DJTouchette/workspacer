@@ -86,6 +86,7 @@
 //! `model.turn_started` reports Copilot's own
 //! `max_context_window_tokens` for the model — better than the window table.
 
+use crate::agent_shim::{AgentProcess, Dormant, EngineRecord, Found, FoundDormant, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
 use std::collections::VecDeque;
@@ -1120,7 +1121,10 @@ impl super::adapter::ProviderAdapter for CopilotAdapter {
 // ── Live driver ─────────────────────────────────────────────────────────────
 
 /// Everything `spawn_session` needs. A struct rather than eight positional
-/// arguments, matching `claude_stream::SpawnConfig`.
+/// arguments, matching `claude_stream::SpawnConfig`. Serialized into the
+/// session's [`Dormant`] record (owner-only, like the env it already carries
+/// to every turn), so a later engine can carry the session on.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SpawnConfig {
     pub session_id: String,
     pub cwd: String,
@@ -1145,12 +1149,65 @@ pub struct SpawnConfig {
 /// immediately; the session's id is already registered in `store` by the
 /// caller, so the UI shows it even before the first turn starts a process.
 pub fn spawn_session(store: SessionStore, conv: ConversationStore, config: SpawnConfig) {
+    start_driver(store, conv, config, None);
+}
+
+/// A session a previous engine left: its record and the turn it was running.
+struct Revive {
+    found: FoundDormant,
+    session: SessionRecord,
+    turn: Option<Found>,
+    replayed: tokio::sync::oneshot::Sender<()>,
+}
+
+/// Carry on a Copilot session a previous engine was driving: its settings,
+/// its conversation (from the history kept beside its record) and, when a
+/// turn was running, that turn's process under its shim, replayed and then
+/// followed live. The receiver resolves once all of that is replayed.
+pub fn revive_session(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: FoundDormant,
+    turn: Option<Found>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (replayed, done) = tokio::sync::oneshot::channel();
+    let session: SessionRecord = match serde_json::from_value(found.record.config.clone()) {
+        Ok(session) => session,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "copilot session record unreadable; dropping it");
+            let _ = std::fs::remove_dir_all(&found.dir);
+            return done;
+        }
+    };
+    let config = session.config.clone();
+    store.register_managed(&config.session_id, &config.cwd, "copilot");
+    store.set_transport(&config.session_id, crate::session::state::Transport::Stream);
+    start_driver(
+        store,
+        conv,
+        config,
+        Some(Revive {
+            found,
+            session,
+            turn,
+            replayed,
+        }),
+    );
+    done
+}
+
+fn start_driver(
+    store: SessionStore,
+    conv: ConversationStore,
+    config: SpawnConfig,
+    revive: Option<Revive>,
+) {
     // Claimed before the task starts: on a restart this driver can outlive its
     // own lifetime and must not tear down a successor.
     let generation = store.claim_generation(&config.session_id);
     let session_id = config.session_id.clone();
     tokio::spawn(async move {
-        if let Err(err) = run_session(&store, &conv, &config).await {
+        if let Err(err) = run_session(&store, &conv, &config, revive).await {
             tracing::warn!(?err, session = %session_id, "copilot managed session ended with error");
         }
         if store.deregister_managed(&session_id, generation) {
@@ -1164,6 +1221,213 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, config: Spawn
     });
 }
 
+/// What a later engine needs to carry a Copilot session on: the launch
+/// config plus the settings changed since.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct SessionRecord {
+    config: SpawnConfig,
+    model: Option<String>,
+    effort: Option<String>,
+    yolo: bool,
+    instructions_sent: bool,
+}
+
+impl SessionRecord {
+    fn engine_record(&self) -> EngineRecord {
+        EngineRecord {
+            session_id: self.config.session_id.clone(),
+            provider: "copilot".into(),
+            transport: "session".into(),
+            config: serde_json::to_value(self).unwrap_or_default(),
+        }
+    }
+}
+
+/// The session's turns, kept beside its [`Dormant`] record so a later engine
+/// can show them again (the process of each turn is gone; Copilot keeps the
+/// conversation itself under `--session-id`). One JSON object per line:
+/// `{"u": text}` a message shown in the pane, `{"s": text}` a turn started
+/// with it, `{"e": event}` one of the turn's events, `{"x": true}` it ended.
+const HISTORY_FILE: &str = "history.jsonl";
+
+struct History {
+    session: SessionRecord,
+    dormant: Option<Dormant>,
+    file: Option<std::fs::File>,
+}
+
+impl History {
+    fn new(session: SessionRecord, dormant: Option<Dormant>) -> Self {
+        let file = dormant.as_ref().and_then(|dormant| {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(dormant.dir().join(HISTORY_FILE)).ok()
+        });
+        Self {
+            session,
+            dormant,
+            file,
+        }
+    }
+
+    fn line(&mut self, value: Value) {
+        use std::io::Write;
+        if let Some(file) = self.file.as_mut() {
+            let mut line = serde_json::to_vec(&value).unwrap_or_default();
+            line.push(b'\n');
+            if file.write_all(&line).is_err() {
+                self.file = None;
+            }
+        }
+    }
+
+    fn user(&mut self, text: &str) {
+        self.line(serde_json::json!({ "u": text }));
+    }
+
+    fn event(&mut self, event: &Value) {
+        self.line(serde_json::json!({ "e": event }));
+    }
+
+    /// A turn starts: remember the settings it runs with, then mark it.
+    fn start(
+        &mut self,
+        text: &str,
+        model: &Option<String>,
+        effort: &Option<String>,
+        yolo: bool,
+        instructions_sent: bool,
+    ) {
+        let session = &mut self.session;
+        if session.model != *model
+            || session.effort != *effort
+            || session.yolo != yolo
+            || session.instructions_sent != instructions_sent
+        {
+            session.model = model.clone();
+            session.effort = effort.clone();
+            session.yolo = yolo;
+            session.instructions_sent = instructions_sent;
+            if let Some(dormant) = &self.dormant {
+                dormant.update(&session.engine_record());
+            }
+        }
+        self.line(serde_json::json!({ "s": text }));
+    }
+
+    fn end(&mut self) {
+        self.line(serde_json::json!({ "x": true }));
+    }
+
+    /// The session is over: nothing for a later engine to revive.
+    fn release(&mut self) {
+        self.file = None;
+        if let Some(dormant) = self.dormant.take() {
+            dormant.release();
+        }
+    }
+}
+
+/// What a revived session's history says about where it stood.
+#[derive(Default)]
+struct Replayed {
+    /// Messages shown but not yet sent (queued while a turn ran).
+    queued: VecDeque<String>,
+    /// A turn was started and never ended.
+    in_flight: bool,
+}
+
+/// Show a revived session's history again. With `skip_in_flight` the events
+/// of an unfinished last turn are left out of the pane (its shim's journal
+/// replays them) and out of the file (they are written again as replayed).
+#[allow(clippy::too_many_arguments)]
+fn replay_history(
+    path: &std::path::Path,
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    expected_servers: &[String],
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    skip_in_flight: bool,
+) -> Replayed {
+    let lines: Vec<Value> = std::fs::read(path)
+        .unwrap_or_default()
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect();
+    let last_start = lines.iter().rposition(|line| line.get("s").is_some());
+    let in_flight =
+        last_start.is_some_and(|start| !lines[start..].iter().any(|l| l.get("x").is_some()));
+    let skip_from = if in_flight && skip_in_flight {
+        last_start
+    } else {
+        None
+    };
+    let mut replayed = Replayed {
+        in_flight,
+        ..Replayed::default()
+    };
+    let mut report = TurnReport::default();
+    let mut text = TextReconciler::default();
+    let mut kept = Vec::new();
+    for (index, line) in lines.into_iter().enumerate() {
+        let skipped = skip_from.is_some_and(|from| index > from) && line.get("e").is_some();
+        if skipped {
+            continue;
+        }
+        if let Some(message) = line.get("u").and_then(Value::as_str) {
+            conv.push(
+                session_id,
+                vec![ConversationItem::UserMessage {
+                    text: message.to_owned(),
+                    uuid: None,
+                    timestamp: None,
+                }],
+            );
+            replayed.queued.push_back(message.to_owned());
+        } else if line.get("s").is_some() {
+            replayed.queued.pop_front();
+            report = TurnReport::default();
+            text = TextReconciler::default();
+            note_user_send(store, session_id, cur_mode);
+        } else if let Some(event) = line.get("e") {
+            handle_event(
+                store,
+                conv,
+                session_id,
+                event,
+                expected_servers,
+                cur_mode,
+                acc,
+                &mut report,
+                &mut text,
+            );
+        } else if line.get("x").is_some() {
+            apply_updates(
+                store,
+                conv,
+                session_id,
+                vec![AgentUpdate::Idle],
+                cur_mode,
+                acc,
+            );
+        }
+        kept.push(line);
+    }
+    if skip_from.is_some() {
+        let mut bytes = Vec::new();
+        for line in &kept {
+            bytes.extend(serde_json::to_vec(line).unwrap_or_default());
+            bytes.push(b'\n');
+        }
+        let _ = std::fs::write(path, bytes);
+    }
+    replayed
+}
+
 /// The driver loop. Copilot has no server to keep alive: between turns there is
 /// no child process at all, so the loop parks on the input channel and spawns a
 /// process per message.
@@ -1171,6 +1435,7 @@ async fn run_session(
     store: &SessionStore,
     conv: &ConversationStore,
     config: &SpawnConfig,
+    revive: Option<Revive>,
 ) -> anyhow::Result<()> {
     let session_id = config.session_id.as_str();
 
@@ -1199,14 +1464,25 @@ async fn run_session(
     let (mtx, mut mrx) = mpsc::unbounded_channel::<ModelSwitch>();
     store.register_managed_model_switch(session_id, mtx);
 
+    let session = match &revive {
+        Some(revive) => revive.session.clone(),
+        None => SessionRecord {
+            config: config.clone(),
+            model: config.model.clone(),
+            effort: config.effort.clone(),
+            yolo: config.yolo,
+            instructions_sent: false,
+        },
+    };
+
     // Approval policy, live-switchable. `spawned_yolo: false` because nothing
     // is baked into a long-lived process: every turn is a fresh argv, so
     // yolo→ask takes effect on the next message in both directions.
-    let yolo_live = Arc::new(AtomicBool::new(config.yolo));
+    let yolo_live = Arc::new(AtomicBool::new(session.yolo));
     store.register_managed_yolo(session_id, yolo_live.clone(), false);
 
-    let mut model = config.model.clone();
-    let mut effort = config.effort.clone();
+    let mut model = session.model.clone();
+    let mut effort = session.effort.clone();
     let mut cur_mode = SessionMode::Input;
     // Copilot's token figures are per model call, not session-cumulative, so
     // they sum (see `usage_from`).
@@ -1220,14 +1496,115 @@ async fn run_session(
     acc.estimate_costs();
     acc.seed_model(model.as_deref());
     // Role instructions to prepend to the first turn only (supervisors).
-    let mut pending_instructions: Option<String> = config.facade.instructions.clone();
+    let mut pending_instructions: Option<String> = if session.instructions_sent {
+        None
+    } else {
+        config.facade.instructions.clone()
+    };
 
     // Messages typed while a turn was already running: `-p` has no way to
     // inject mid-turn, so they become the next turn's prompt. The bool records
     // that they were already echoed into the conversation when they arrived.
     let mut queued: VecDeque<(String, bool)> = VecDeque::new();
 
+    // The record a later engine revives this session from (when shims are on),
+    // and the history it shows again.
+    let mut resumed_turn = None;
+    let mut history = match revive {
+        Some(revive) => {
+            let dormant = Dormant::adopt(&revive.found);
+            let replayed = replay_history(
+                &dormant.dir().join(HISTORY_FILE),
+                store,
+                conv,
+                session_id,
+                &expected_servers,
+                &mut cur_mode,
+                &mut acc,
+                revive.turn.is_some(),
+            );
+            queued.extend(replayed.queued.into_iter().map(|text| (text, true)));
+            let mut history = History::new(revive.session, Some(dormant));
+            match revive.turn {
+                Some(turn) if replayed.in_flight => {
+                    resumed_turn = Some((turn, revive.replayed));
+                }
+                turn => {
+                    if replayed.in_flight {
+                        // Its process went with the previous engine.
+                        history.end();
+                        apply_updates(
+                            store,
+                            conv,
+                            session_id,
+                            vec![AgentUpdate::Idle],
+                            &mut cur_mode,
+                            &mut acc,
+                        );
+                    }
+                    if let Some(stray) = turn {
+                        if let Ok((mut agent, _)) = crate::agent_shim::attach(&stray).await {
+                            let _ = agent.shutdown(std::time::Duration::ZERO).await;
+                        }
+                    }
+                    let _ = revive.replayed.send(());
+                }
+            }
+            history
+        }
+        None => {
+            let dormant = Dormant::create(&session.engine_record());
+            History::new(session, dormant)
+        }
+    };
+
     loop {
+        // A turn the previous engine was running: follow it to its end first.
+        if let Some((turn, replayed)) = resumed_turn.take() {
+            let attached = match crate::agent_shim::attach(&turn).await {
+                Ok((agent, records)) => Some((agent, records, replayed)),
+                Err(error) => {
+                    tracing::warn!(session = %session_id, %error, "copilot: could not reattach the running turn");
+                    let _ = replayed.send(());
+                    None
+                }
+            };
+            let outcome = match attached {
+                Some(attached) => {
+                    run_turn(
+                        store,
+                        conv,
+                        config,
+                        &[],
+                        &expected_servers,
+                        &mut cur_mode,
+                        &mut acc,
+                        &mut rx,
+                        &mut drx,
+                        &mut irx,
+                        &mut mrx,
+                        &mut model,
+                        &mut effort,
+                        &mut history,
+                        Some(attached),
+                    )
+                    .await
+                }
+                None => Ok((TurnReport::default(), Vec::new())),
+            };
+            history.end();
+            finish_turn(
+                store,
+                conv,
+                session_id,
+                outcome,
+                &mut queued,
+                &mut cur_mode,
+                &mut acc,
+            );
+            continue;
+        }
+
         // Between turns: drain anything queued mid-turn first, else park on the
         // control channels.
         let (text, already_echoed) = match queued.pop_front() {
@@ -1265,7 +1642,11 @@ async fn run_session(
                     timestamp: None,
                 }],
             );
+            history.user(&text);
         }
+        let yolo = yolo_live.load(Ordering::Relaxed);
+        // From this turn on the role brief has gone out (or there is none).
+        history.start(&text, &model, &effort, yolo, true);
         let prompt = match pending_instructions.take() {
             Some(instr) => format!("{instr}\n\n{text}"),
             None => text,
@@ -1277,7 +1658,7 @@ async fn run_session(
             session_id,
             model: model.as_deref(),
             effort: effort.as_deref(),
-            yolo: yolo_live.load(Ordering::Relaxed),
+            yolo,
             mcp_config: mcp_path.as_deref(),
             mcp_servers: &expected_servers,
             extra_args: &config.extras.extra_args,
@@ -1297,41 +1678,69 @@ async fn run_session(
             &mut mrx,
             &mut model,
             &mut effort,
+            &mut history,
+            None,
         )
         .await;
-
-        match turn {
-            Ok((report, mid_turn)) => {
-                queued.extend(mid_turn.into_iter().map(|text| (text, true)));
-                apply_updates(
-                    store,
-                    conv,
-                    session_id,
-                    turn_outcome(&report),
-                    &mut cur_mode,
-                    &mut acc,
-                );
-            }
-            Err(err) => {
-                // Couldn't even start the process (missing binary, bad cwd).
-                // That is a hard failure of the turn, never an Idle on its own.
-                apply_updates(
-                    store,
-                    conv,
-                    session_id,
-                    vec![AgentUpdate::Error(format!("{err:#}")), AgentUpdate::Idle],
-                    &mut cur_mode,
-                    &mut acc,
-                );
-            }
-        }
+        history.end();
+        finish_turn(
+            store,
+            conv,
+            session_id,
+            turn,
+            &mut queued,
+            &mut cur_mode,
+            &mut acc,
+        );
     }
 
+    history.release();
     if let Some(path) = &mcp_path {
         let _ = std::fs::remove_file(path);
     }
     Ok(())
 }
+
+/// Close out one turn: queue what arrived mid-turn, judge the outcome.
+fn finish_turn(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    turn: anyhow::Result<(TurnReport, Vec<String>)>,
+    queued: &mut VecDeque<(String, bool)>,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+) {
+    match turn {
+        Ok((report, mid_turn)) => {
+            queued.extend(mid_turn.into_iter().map(|text| (text, true)));
+            apply_updates(
+                store,
+                conv,
+                session_id,
+                turn_outcome(&report),
+                cur_mode,
+                acc,
+            );
+        }
+        Err(err) => {
+            // Couldn't even start the process (missing binary, bad cwd).
+            // That is a hard failure of the turn, never an Idle on its own.
+            apply_updates(
+                store,
+                conv,
+                session_id,
+                vec![AgentUpdate::Error(format!("{err:#}")), AgentUpdate::Idle],
+                cur_mode,
+                acc,
+            );
+        }
+    }
+}
+
+/// How long a stopped turn's process gets before its group is killed; `-p`
+/// has nothing to flush that the next turn needs.
+const TURN_STOP_GRACE: std::time::Duration = std::time::Duration::ZERO;
 
 /// Run one `copilot -p` process to completion, pumping its stdout JSONL through
 /// [`translate`] + `apply_updates` and collecting everything [`turn_outcome`]
@@ -1341,6 +1750,9 @@ async fn run_session(
 /// running — `-p` has no way to inject mid-turn, so they become the next turn's
 /// prompts (already echoed into the conversation here so the user sees their
 /// message land immediately).
+///
+/// `attached`: a turn a previous engine started, reconnected under its shim;
+/// its journal is replayed before the turn is followed live.
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
     store: &SessionStore,
@@ -1356,41 +1768,102 @@ async fn run_turn(
     mrx: &mut mpsc::UnboundedReceiver<ModelSwitch>,
     model: &mut Option<String>,
     effort: &mut Option<String>,
+    history: &mut History,
+    attached: Option<(AgentProcess, Vec<Record>, tokio::sync::oneshot::Sender<()>)>,
 ) -> anyhow::Result<(TurnReport, Vec<String>)> {
     let session_id = config.session_id.as_str();
-    let (mut child, _tie) = crate::tied_child::spawn(
-        Command::new(&config.bin)
-            .args(argv)
-            // Every TURN is its own process for this provider, so the profile's
-            // COPILOT_HOME / token must be re-applied here rather than once at
-            // session start — a session-scoped env would be right for a long-lived
-            // child and silently wrong for this one. Merged, never replacing.
-            .envs(&config.extras.env)
-            .current_dir(&config.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .scrub_host_authority()
-            .no_console_window(),
-    )
-    .with_context(|| format!("spawning `{} -p`", config.bin))?;
-
-    let mut stdout = BufReader::new(child.stdout.take().context("copilot stdout")?).lines();
-    let mut stderr = BufReader::new(child.stderr.take().context("copilot stderr")?).lines();
+    let (mut agent, replay) = match attached {
+        Some((agent, records, replayed)) => (agent, Some((records, replayed))),
+        None => {
+            let mut command = Command::new(&config.bin);
+            command
+                .args(argv)
+                // Every TURN is its own process for this provider, so the profile's
+                // COPILOT_HOME / token must be re-applied here rather than once at
+                // session start — a session-scoped env would be right for a long-lived
+                // child and silently wrong for this one. Merged, never replacing.
+                .envs(&config.extras.env)
+                .current_dir(&config.cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .scrub_host_authority()
+                .no_console_window();
+            // Under a shim when shims are on, so a turn outlives an engine
+            // restart; the session itself is the dormant record.
+            let record = EngineRecord {
+                session_id: config.session_id.clone(),
+                provider: "copilot".into(),
+                transport: "turn".into(),
+                config: Value::Null,
+            };
+            let agent = AgentProcess::spawn(&mut command, Some(&record))
+                .await
+                .with_context(|| format!("spawning `{} -p`", config.bin))?;
+            (agent, None)
+        }
+    };
+    let io = agent.take_io().context("copilot pipes")?;
+    // `-p` reads nothing: its stdin closes at once (a shim's stdin is a pipe).
+    drop(io.stdin);
+    let mut stdout = BufReader::new(io.stdout).lines();
+    let stderr_source: Box<dyn tokio::io::AsyncRead + Send + Unpin> = match io.stderr {
+        Some(stderr) => stderr,
+        None => Box::new(tokio::io::empty()),
+    };
+    let mut stderr = BufReader::new(stderr_source).lines();
 
     let mut report = TurnReport::default();
     let mut stderr_lines: Vec<String> = Vec::new();
     // Text already emitted per assistant message id, so a delta-less message
     // can be reconciled without double-rendering (see `message_tail`).
     let mut text = TextReconciler::default();
+
+    if let Some((records, replayed)) = replay {
+        let stderr_bytes: Vec<u8> = records
+            .iter()
+            .filter(|record| record.stream == Stream::Stderr)
+            .flat_map(|record| record.data.iter().copied())
+            .collect();
+        stderr_lines.extend(
+            String::from_utf8_lossy(&stderr_bytes)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned),
+        );
+        for (stream, line) in crate::agent_shim::journal_lines(records) {
+            if stream != Stream::Stdout {
+                continue;
+            }
+            let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            history.event(&event);
+            handle_event(
+                store,
+                conv,
+                session_id,
+                &event,
+                expected_servers,
+                cur_mode,
+                acc,
+                &mut report,
+                &mut text,
+            );
+        }
+        tracing::info!(session = %session_id, "copilot: reattached to the running turn");
+        let _ = replayed.send(());
+    }
+
     // User messages that arrived while this turn was running; sent as the next
     // turn's prompt. `-p` has no way to inject mid-turn.
     let mut queued: Vec<String> = Vec::new();
-    let exited: Option<std::process::ExitStatus>;
     // Once stderr hits EOF, `next_line()` resolves instantly forever; without
     // this guard the select would spin at 100% CPU for the rest of the turn.
     let mut stderr_done = false;
+    let mut stopped = false;
 
     loop {
         tokio::select! {
@@ -1399,19 +1872,16 @@ async fn run_turn(
                     let line = line.trim();
                     if line.is_empty() { continue }
                     let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+                    history.event(&event);
                     handle_event(
                         store, conv, session_id, &event, expected_servers,
                         cur_mode, acc, &mut report, &mut text,
                     );
                 }
-                Ok(None) => {
-                    // stdout EOF — wait for the process itself, then stop.
-                    exited = child.wait().await.ok();
-                    break;
-                }
+                // stdout EOF (or a read failure): the process is ending.
+                Ok(None) => break,
                 Err(err) => {
                     tracing::warn!(?err, session = %session_id, "copilot stdout read failed");
-                    exited = child.wait().await.ok();
                     break;
                 }
             },
@@ -1428,13 +1898,13 @@ async fn run_turn(
                     // Echo immediately so the user sees their message land, but
                     // hold the text for the next turn.
                     conv.push(session_id, vec![ConversationItem::UserMessage { text: text.clone(), uuid: None, timestamp: None }]);
+                    history.user(&text);
                     queued.push(text);
                 }
                 None => {
                     // Session terminated mid-turn: kill the child and stop.
-                    let _ = child.start_kill();
                     report.interrupted = true;
-                    exited = child.wait().await.ok();
+                    stopped = true;
                     break;
                 }
             },
@@ -1444,18 +1914,16 @@ async fn run_turn(
                     if !approve {
                         // "No" is the only decision with anything to act on: stop
                         // the turn, since nothing is parked waiting for a "yes".
-                        let _ = child.start_kill();
                         report.interrupted = true;
-                        exited = child.wait().await.ok();
+                        stopped = true;
                         break;
                     }
                 }
             }
             intr = irx.recv() => {
                 if intr.is_some() {
-                    let _ = child.start_kill();
                     report.interrupted = true;
-                    exited = child.wait().await.ok();
+                    stopped = true;
                     break;
                 }
             }
@@ -1469,6 +1937,11 @@ async fn run_turn(
         }
     }
 
+    if stopped {
+        let _ = agent.shutdown(TURN_STOP_GRACE).await;
+    } else {
+        agent.exited().await;
+    }
     // Drain whatever stderr is still buffered before judging the turn — the
     // whole failure shape this guards against writes its prose there.
     if !stderr_done {
@@ -1479,8 +1952,10 @@ async fn run_turn(
             }
         }
     }
+    // Reaps the process (and releases its shim).
+    let _ = agent.shutdown(TURN_STOP_GRACE).await;
     report.stderr = stderr_lines.join("\n");
-    report.process_exit_code = exited.and_then(|s| s.code());
+    report.process_exit_code = agent.exit_code();
     Ok((report, queued))
 }
 

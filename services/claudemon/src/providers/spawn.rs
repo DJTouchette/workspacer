@@ -28,7 +28,7 @@ use crate::wrapper::pty;
 /// picker and the payload on the wire — and nothing about the process that
 /// actually ran. Threading one value through every arm is what makes a dropped
 /// field a compile error instead of a silent no-op.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SpawnExtras {
     /// Merged on top of the daemon's own environment, never replacing it.
     pub env: HashMap<String, String>,

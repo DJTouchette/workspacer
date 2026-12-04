@@ -143,3 +143,18 @@ pub fn reattach_session(
         _ => None,
     }
 }
+
+/// Revive a session that had no agent process between turns (see
+/// [`crate::agent_shim::Dormant`]), with the shim of the turn it was running,
+/// if any. `None` when this engine has no driver for its provider.
+pub fn revive_dormant(
+    store: crate::session::SessionStore,
+    conv: crate::session::ConversationStore,
+    found: crate::agent_shim::FoundDormant,
+    turn: Option<crate::agent_shim::Found>,
+) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    match found.record.provider.as_str() {
+        "copilot" => Some(copilot::revive_session(store, conv, found, turn)),
+        _ => None,
+    }
+}

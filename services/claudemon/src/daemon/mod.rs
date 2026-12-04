@@ -386,7 +386,8 @@ async fn reattach_shims(
     conv: &ConversationStore,
 ) {
     let found = crate::agent_shim::discover(settings);
-    if found.is_empty() {
+    let dormant = crate::agent_shim::discover_dormant(settings);
+    if found.is_empty() && dormant.is_empty() {
         return;
     }
     // `discover` sorts oldest first, so the newest per session wins.
@@ -409,6 +410,30 @@ async fn reattach_shims(
     #[cfg(not(unix))]
     drop(superseded);
     let mut replays = Vec::new();
+    // Sessions with no process between turns; a turn in flight is a shim of
+    // the same session, handed over with it. Oldest first: a newer record
+    // of the same session supersedes an older one.
+    let mut revived = std::collections::HashMap::new();
+    for record in dormant {
+        if let Some(older) = revived.insert(record.record.session_id.clone(), record) {
+            let _ = std::fs::remove_dir_all(&older.dir);
+        }
+    }
+    for (session_id, record) in revived {
+        let turn = newest.remove(&session_id);
+        let provider = record.record.provider.clone();
+        let dir = record.dir.clone();
+        match crate::providers::revive_dormant(store.clone(), conv.clone(), record, turn) {
+            Some(replayed) => {
+                tracing::info!(session = %session_id, %provider, "reviving a session from a previous engine");
+                replays.push(replayed);
+            }
+            None => {
+                tracing::warn!(session = %session_id, %provider, "a dormant session this engine cannot drive; dropping it");
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
     for (session_id, shim) in newest {
         let (provider, transport) = (shim.record.provider.clone(), shim.record.transport.clone());
         match crate::providers::reattach_session(store.clone(), conv.clone(), shim) {

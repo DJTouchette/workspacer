@@ -366,3 +366,145 @@ fn a_headless_pi_is_reattached_mid_dialog() {
     );
     agent_shim::reset();
 }
+
+/// `copilot -p`: one process per turn. The turn for "first" waits for a
+/// go-ahead file, so an engine can be swapped out while it runs.
+fn write_copilot_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-copilot");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+prompt="$2"
+printf '%s\n' '{"type":"assistant.turn_start","data":{}}'
+case "$prompt" in
+  *first*) while [ ! -e "$GO_FILE" ]; do sleep 0.05; done ;;
+esac
+printf '{"type":"assistant.message_delta","data":{"messageId":"m-%s","deltaContent":"answered %s"}}\n' "$prompt" "$prompt"
+printf '%s\n' '{"type":"result","exitCode":0}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
+    use claudemon::providers::copilot;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_copilot_stub(&fx.dir);
+    let go = fx.dir.join("go");
+    let sid = "reattach-copilot";
+    let config = copilot::SpawnConfig {
+        session_id: sid.into(),
+        cwd: fx.dir.to_string_lossy().into(),
+        bin: stub.to_string_lossy().into(),
+        model: None,
+        effort: None,
+        yolo: false,
+        facade: Facade::default(),
+        extras: claudemon::providers::SpawnExtras {
+            env: HashMap::from([("GO_FILE".to_string(), go.to_string_lossy().into_owned())]),
+            ..Default::default()
+        },
+    };
+    let mode = |store: &SessionStore| store.get(sid).map(|s| s.mode);
+
+    // Engine one starts a turn that blocks, then goes away.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "copilot");
+        store.set_transport(sid, Transport::Stream);
+        copilot::spawn_session(store.clone(), ConversationStore::new(), config.clone());
+        assert!(settles(|| store.is_managed(sid)).await);
+        assert!(matches!(
+            store.submit_message(sid, "first".into()),
+            MessageOutcome::Sent
+        ));
+        assert!(
+            settles(|| agent_shim::is_shimmed(sid)).await,
+            "the turn runs under a shim"
+        );
+    });
+    drop(runtime);
+
+    // Engine two picks up the session and its running turn.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let dormant = agent_shim::discover_dormant(&settings);
+        assert_eq!(dormant.len(), 1, "the session was recorded");
+        let turn = agent_shim::discover(&settings);
+        assert_eq!(turn.len(), 1, "the turn outlived the engine");
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed = copilot::revive_session(
+            store.clone(),
+            conv.clone(),
+            dormant[0].clone(),
+            Some(turn[0].clone()),
+        );
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(mode(&store), Some(SessionMode::Responding), "mid-turn");
+        std::fs::write(&go, "").unwrap();
+        assert!(
+            settles(|| mode(&store) == Some(SessionMode::Input)).await,
+            "the turn finished, got {:?}",
+            mode(&store)
+        );
+        assert!(matches!(
+            store.submit_message(sid, "second".into()),
+            MessageOutcome::Sent
+        ));
+        assert!(
+            settles(
+                || format!("{:?}", conv.snapshot(sid)).contains("answered second")
+                    && mode(&store) == Some(SessionMode::Input)
+            )
+            .await
+        );
+    });
+    drop(runtime);
+
+    // Engine three: between turns, only the record and its history.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        assert!(
+            agent_shim::discover(&settings).is_empty(),
+            "no turn running"
+        );
+        let dormant = agent_shim::discover_dormant(&settings);
+        assert_eq!(dormant.len(), 1);
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed =
+            copilot::revive_session(store.clone(), conv.clone(), dormant[0].clone(), None);
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store.is_managed(sid));
+        assert_eq!(mode(&store), Some(SessionMode::Input));
+        let pane = format!("{:?}", conv.snapshot(sid));
+        for text in ["first", "answered first", "second", "answered second"] {
+            assert!(pane.contains(text), "{text:?} is back in the pane: {pane}");
+        }
+        assert_eq!(
+            pane.matches("answered first").count(),
+            1,
+            "the reattached turn shows once: {pane}"
+        );
+        store.terminate_managed(sid);
+        assert!(
+            settles(|| agent_shim::discover_dormant(&settings).is_empty()).await,
+            "an ended session leaves no record"
+        );
+    });
+    agent_shim::reset();
+}

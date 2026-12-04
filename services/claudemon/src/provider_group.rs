@@ -46,6 +46,8 @@ pub struct ProviderGroup {
     pid: u32,
     /// Set once the direct child has been reaped: no group signal may follow.
     reaped: bool,
+    /// The direct child's exit status, once reaped by [`Self::shutdown`].
+    status: Option<std::process::ExitStatus>,
     // Holds the OS-level tie (PDEATHSIG thread on Linux, job on Windows).
     #[cfg_attr(unix, allow(dead_code))]
     tie: crate::tied_child::Tie,
@@ -65,12 +67,19 @@ impl ProviderGroup {
             child,
             pid,
             reaped: false,
+            status: None,
             tie,
         })
     }
 
     pub fn id(&self) -> u32 {
         self.pid
+    }
+
+    /// The direct child's exit code, once [`Self::shutdown`] has reaped it
+    /// (`None` before that, or when a signal ended it).
+    pub fn exit_code(&self) -> Option<i32> {
+        self.status.and_then(|status| status.code())
     }
 
     /// The child, for taking its pipes. Never wait on it directly: reaping it
@@ -177,7 +186,10 @@ impl ProviderGroup {
             outcome = Teardown::Failed;
         }
         match tokio::time::timeout(TERM_GRACE, self.child.wait()).await {
-            Ok(Ok(_)) => self.reaped = true,
+            Ok(Ok(status)) => {
+                self.reaped = true;
+                self.status = Some(status);
+            }
             _ => outcome = Teardown::Failed,
         }
         outcome

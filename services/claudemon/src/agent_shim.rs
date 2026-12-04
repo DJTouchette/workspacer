@@ -336,7 +336,11 @@ impl AgentProcess {
             AgentProcess::Group(group) => {
                 let child = group.child_mut();
                 Ok(AgentIo {
-                    stdin: Box::new(child.stdin.take().ok_or_else(|| missing("stdin"))?),
+                    // A command without piped stdin writes nowhere.
+                    stdin: match child.stdin.take() {
+                        Some(stdin) => Box::new(stdin),
+                        None => Box::new(tokio::io::sink()),
+                    },
                     stdout: Box::new(child.stdout.take().ok_or_else(|| missing("stdout"))?),
                     stderr: child
                         .stderr
@@ -355,6 +359,16 @@ impl AgentProcess {
             AgentProcess::Group(group) => group.exited().await,
             #[cfg(unix)]
             AgentProcess::Shim(shim) => shim.exited().await,
+        }
+    }
+
+    /// The agent's exit code, once known: after [`Self::shutdown`] for a
+    /// direct group, as soon as the shim reports the exit for a shim.
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            AgentProcess::Group(group) => group.exit_code(),
+            #[cfg(unix)]
+            AgentProcess::Shim(shim) => shim.exit_status().and_then(|exit| exit.code),
         }
     }
 
@@ -430,6 +444,161 @@ impl AsyncWrite for Capture {
     ) -> std::task::Poll<std::io::Result<()>> {
         std::task::Poll::Ready(Ok(()))
     }
+}
+
+/// Prefix of a [`Dormant`] session's state directory.
+const DORMANT_PREFIX: &str = "dormant.";
+
+/// A session that has no agent process between turns (Copilot runs one per
+/// turn), recorded so a later engine can revive it like a shimmed one: its
+/// engine record, plus whatever files the driver keeps beside it (a history
+/// of the session's turns, say). Lives in the shim state root; follows the
+/// same rule as a shim's agent: an orderly shutdown removes it unless the
+/// engine is detaching, a crash leaves it for the next engine.
+pub struct Dormant {
+    dir: PathBuf,
+    released: bool,
+}
+
+/// A [`Dormant`] session a previous engine left behind.
+#[derive(Debug, Clone)]
+pub struct FoundDormant {
+    pub dir: PathBuf,
+    pub record: EngineRecord,
+}
+
+impl Dormant {
+    /// Record `record`'s session, when shims are on.
+    pub fn create(record: &EngineRecord) -> Option<Dormant> {
+        let settings = settings()?;
+        let dir = settings.state_root.join(format!(
+            "{DORMANT_PREFIX}{}.{}",
+            sanitize(&record.session_id),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        let created = private_dir(&dir).and_then(|()| {
+            write_private(
+                &dir.join(workspacer_shim::ENGINE_FILE),
+                &serde_json::to_vec_pretty(record).unwrap_or_default(),
+            )
+        });
+        match created {
+            Ok(()) => Some(Dormant {
+                dir,
+                released: false,
+            }),
+            Err(error) => {
+                tracing::warn!(session = %record.session_id, %error, "could not record a dormant session");
+                let _ = std::fs::remove_dir_all(&dir);
+                None
+            }
+        }
+    }
+
+    /// Take over a dormant session a previous engine left.
+    pub fn adopt(found: &FoundDormant) -> Dormant {
+        Dormant {
+            dir: found.dir.clone(),
+            released: false,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Replace the engine record (the session's settings changed).
+    pub fn update(&self, record: &EngineRecord) {
+        let tmp = self
+            .dir
+            .join(format!("{}.tmp", workspacer_shim::ENGINE_FILE));
+        let written = serde_json::to_vec_pretty(record)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| write_private(&tmp, &bytes))
+            .and_then(|()| std::fs::rename(&tmp, self.dir.join(workspacer_shim::ENGINE_FILE)));
+        if let Err(error) = written {
+            tracing::warn!(dir = %self.dir.display(), %error, "could not update a dormant session's record");
+        }
+    }
+
+    /// The session ended: its record goes.
+    pub fn release(mut self) {
+        self.released = true;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Drop for Dormant {
+    fn drop(&mut self) {
+        if !self.released && !detaching() {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// Dormant sessions a previous engine left, oldest first.
+pub fn discover_dormant(settings: &Settings) -> Vec<FoundDormant> {
+    let Ok(entries) = std::fs::read_dir(&settings.state_root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::time::SystemTime, FoundDormant)> = Vec::new();
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(DORMANT_PREFIX)
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let record = std::fs::read(dir.join(workspacer_shim::ENGINE_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<EngineRecord>(&bytes).ok());
+        match record {
+            Some(record) => {
+                let made = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                found.push((made, FoundDormant { dir, record }));
+            }
+            None => {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+    found.sort_by_key(|(made, _)| *made);
+    found.into_iter().map(|(_, found)| found).collect()
+}
+
+fn sanitize(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .take(80)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "agent".into()
+    } else {
+        clean
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// A shim a previous engine left behind.
@@ -632,38 +801,6 @@ pub mod unix {
         Ok(shim)
     }
 
-    fn sanitize(id: &str) -> String {
-        let clean: String = id
-            .chars()
-            .take(80)
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || "-_".contains(c) {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        if clean.is_empty() {
-            "agent".into()
-        } else {
-            clean
-        }
-    }
-
-    fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    }
-
     pub(super) fn discover(settings: &Settings) -> Vec<Found> {
         let Ok(entries) = std::fs::read_dir(&settings.state_root) else {
             return Vec::new();
@@ -671,7 +808,9 @@ pub mod unix {
         let mut found = Vec::new();
         for entry in entries.flatten() {
             let dir = entry.path();
-            if !dir.is_dir() || entry.file_name() == "bin" {
+            let name = entry.file_name();
+            if !dir.is_dir() || name == "bin" || name.to_string_lossy().starts_with(DORMANT_PREFIX)
+            {
                 continue;
             }
             let info = std::fs::read(dir.join(SHIM_FILE))
