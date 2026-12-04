@@ -1777,7 +1777,7 @@ fn nav_icon(path: &'static str) -> Icon {
 
 /// The Workspace menu's destinations, in the order it lists them: where the
 /// row goes, its selector, label, icon and Normal-mode chord.
-fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static str); 4] {
+fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static str); 5] {
     [
         (
             Screen::Projects,
@@ -1806,6 +1806,13 @@ fn nav_destinations() -> [(Screen, &'static str, &'static str, Icon, &'static st
             "Hosts",
             nav_icon(HOSTS_ICON),
             "g o",
+        ),
+        (
+            Screen::Tickets,
+            "nav-tickets",
+            "Tickets",
+            crate::ui::workspace::tickets::icon(),
+            "g i",
         ),
     ]
 }

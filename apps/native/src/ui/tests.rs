@@ -46,6 +46,7 @@ mod session_list;
 mod switching;
 mod tables;
 mod task_list;
+mod tickets;
 mod title;
 mod viewer;
 mod window;

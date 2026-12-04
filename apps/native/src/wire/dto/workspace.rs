@@ -416,3 +416,38 @@ pub fn saved_group_id(reply: &Value) -> Value {
     }
     object::<Saved>(reply).id
 }
+
+/// `tickets.providers`.
+impl Reply for crate::workspace::tickets::Trackers {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.mine` / `tickets.search`.
+impl Reply for crate::workspace::tickets::TicketList {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.get`.
+impl Reply for crate::workspace::tickets::Ticket {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.attachment`, prepared by `tickets::prepare`.
+impl Reply for crate::workspace::tickets::AttachmentContent {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// A saved attachment's `{path}`.
+impl Reply for crate::workspace::tickets::SavedAttachment {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}

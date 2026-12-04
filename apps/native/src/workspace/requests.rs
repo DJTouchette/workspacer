@@ -187,6 +187,24 @@ pub enum Request {
     },
     /// Whether `gh` and `az` are installed and signed in on the hub.
     PrProviders,
+    /// How the hub reaches the issue tracker (`tickets.providers`).
+    TicketProviders,
+    /// Open tickets assigned to the user (`tickets.mine`).
+    TicketsMine,
+    /// One ticket's details (`tickets.get`).
+    Ticket {
+        key: String,
+    },
+    /// An attachment, prepared to show: a viewer-sized image or text
+    /// (`tickets.attachment`).
+    TicketAttachment {
+        id: String,
+    },
+    /// An attachment written to this computer's downloads folder; answers
+    /// `{path}`. Never superseded.
+    SaveTicketAttachment {
+        id: String,
+    },
     Changes {
         cwd: String,
     },
@@ -269,6 +287,11 @@ impl Policy for Request {
             Self::PrAction(_) => "pr-action",
             Self::PrDetect { .. } => "pr-detect",
             Self::PrProviders => "pr-providers",
+            Self::TicketProviders => "ticket-providers",
+            Self::TicketsMine => "tickets-mine",
+            Self::Ticket { .. } => "ticket",
+            Self::TicketAttachment { .. } => "ticket-attachment",
+            Self::SaveTicketAttachment { .. } => "ticket-attachment-save",
             Self::Changes { .. } => "changes",
             Self::Diff { .. } | Self::CommitDiff { .. } => "diff",
             Self::Log { .. } => "git-log",
@@ -293,6 +316,7 @@ impl Policy for Request {
                 | Self::PrAction(_)
                 | Self::Git(_)
                 | Self::SaveFile { .. }
+                | Self::SaveTicketAttachment { .. }
         )
     }
 
@@ -307,6 +331,12 @@ impl Policy for Request {
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
             Self::PrDetect { .. } => Some(methods::PR_DETECT),
             Self::PrProviders => Some(methods::PR_PROVIDERS),
+            Self::TicketProviders => Some(methods::TICKETS_PROVIDERS),
+            Self::TicketsMine => Some(methods::TICKETS_MINE),
+            Self::Ticket { .. } => Some(methods::TICKETS_GET),
+            Self::TicketAttachment { .. } | Self::SaveTicketAttachment { .. } => {
+                Some(methods::TICKETS_ATTACHMENT)
+            }
             Self::ProjectGroups => Some(methods::PROJECT_GROUPS_LIST),
             Self::SaveProjectGroup { .. } => Some(methods::PROJECT_GROUPS_SAVE),
             Self::RemoveProjectGroup { .. } => Some(methods::PROJECT_GROUPS_REMOVE),
@@ -335,6 +365,9 @@ impl Policy for Request {
             }
             // A refresh of the same pull request keeps its threads on screen.
             (Self::PrThreads { url }, Self::PrThreads { url: was }) => url == was,
+            // A refresh keeps the list, and the same ticket, on screen.
+            (Self::TicketsMine, Self::TicketsMine) => !before_failed,
+            (Self::Ticket { key }, Self::Ticket { key: was }) => key == was && !before_failed,
             // Project links stay on screen while a re-read (a refresh, a link
             // change) is running.
             (Self::ProjectLinks, _) => !before_failed,
@@ -483,6 +516,31 @@ impl Request {
             }
             Self::PrDetect { cwd } => backend.call(methods::PR_DETECT, json!({"cwd":cwd})).await,
             Self::PrProviders => backend.call(methods::PR_PROVIDERS, json!({})).await,
+            Self::TicketProviders => backend.call(methods::TICKETS_PROVIDERS, json!({})).await,
+            Self::TicketsMine => {
+                backend
+                    .call(methods::TICKETS_MINE, json!({"limit":100}))
+                    .await
+            }
+            Self::Ticket { key } => backend.call(methods::TICKETS_GET, json!({"key":key})).await,
+            Self::TicketAttachment { id } => {
+                let reply = backend
+                    .call(methods::TICKETS_ATTACHMENT, json!({"id":id}))
+                    .await?;
+                tokio::task::spawn_blocking(move || crate::workspace::tickets::prepare(&reply))
+                    .await
+                    .unwrap_or_else(|e| Err(e.into()))
+            }
+            Self::SaveTicketAttachment { id } => {
+                let dir = crate::workspace::tickets::downloads_dir()
+                    .ok_or_else(|| anyhow::anyhow!("This computer has no downloads folder"))?;
+                let reply = backend
+                    .call(methods::TICKETS_ATTACHMENT, json!({"id":id}))
+                    .await?;
+                tokio::task::spawn_blocking(move || crate::workspace::tickets::save(&reply, &dir))
+                    .await
+                    .unwrap_or_else(|e| Err(e.into()))
+            }
             Self::Changes { cwd } => backend.call(methods::GIT_STATUS, json!({"cwd":cwd})).await,
             Self::Diff {
                 cwd,

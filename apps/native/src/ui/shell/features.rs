@@ -7,6 +7,7 @@ use crate::ui::sessions::titles;
 use crate::ui::topology::hosts;
 use crate::ui::workspace::projects;
 use crate::ui::workspace::pull_request;
+use crate::ui::workspace::tickets;
 use gpui::AnyElement;
 use wks_native::kernel::{Provider, methods};
 use wks_native::requests::ContextRequest;
@@ -690,6 +691,7 @@ impl Workspace {
             }
             Screen::Handoff => self.open_handoff(window, cx),
             Screen::PullRequest => self.open_pull_request(cx),
+            Screen::Tickets => self.open_tickets(cx),
             _ => {}
         }
         cx.notify();
@@ -908,6 +910,7 @@ impl Workspace {
             ),
             Screen::Handoff => (handoff_title.as_str(), Some(HANDOFF_DESCRIPTION.into())),
             Screen::PullRequest => ("Pull request", Some(pull_request::DESCRIPTION.into())),
+            Screen::Tickets => ("Tickets", Some(tickets::DESCRIPTION.into())),
             Screen::Model => ("Model, effort and access", Some(MODEL_DESCRIPTION.into())),
             _ => ("", None),
         };
@@ -980,6 +983,7 @@ impl Workspace {
                 .selected_session()
                 .map(|s| self.session_status_pill(s).into_any_element()),
             Screen::Handoff => self.handoff_continue(cx).map(IntoElement::into_any_element),
+            Screen::Tickets => self.tickets_refresh(cx),
             _ => None,
         };
         let body = match self.screen {
@@ -991,6 +995,7 @@ impl Workspace {
             Screen::Model => self.render_model(cx),
             Screen::Handoff => self.render_handoff(cx),
             Screen::PullRequest => self.render_pull_request(window, cx),
+            Screen::Tickets => self.render_tickets(window, cx),
             _ => div(),
         };
         let back = self

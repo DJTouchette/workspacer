@@ -830,6 +830,7 @@ impl Workspace {
                     ("g h / g d", "Session history / changes"),
                     ("g a / g e / g m", "Provider setup / session / model"),
                     ("g j", "Jobs"),
+                    ("g i", "Tickets"),
                     ("g s", "Settings"),
                     ("g c", "Conversation"),
                     ("r", "Quote the selected chat text in your reply"),

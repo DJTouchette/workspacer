@@ -140,6 +140,8 @@ bundled_icons!(
     "lucide/history.svg",
     "lucide/server.svg",
     "lucide/text-quote.svg",
+    "lucide/ticket.svg",
+    "lucide/paperclip.svg",
 );
 
 impl gpui::AssetSource for Assets {
@@ -422,6 +424,7 @@ actions!(
         ShowModel,
         ShowJobs,
         ShowHosts,
+        ShowTickets,
         Search,
         OpenProject,
         FirstItem,
@@ -496,6 +499,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g m", ShowModel, Some("VimNormal")),
         KeyBinding::new("g j", ShowJobs, Some("VimNormal")),
         KeyBinding::new("g o", ShowHosts, Some("VimNormal")),
+        KeyBinding::new("g i", ShowTickets, Some("VimNormal")),
         KeyBinding::new("h", ShowProjects, Some("VimNormal")),
         KeyBinding::new("l", OpenProject, Some("VimNormal")),
         KeyBinding::new("enter", OpenProject, Some("VimNormal")),
@@ -608,6 +612,7 @@ pub struct Workspace {
     extras: features::Extras,
     tools: session_tools::ToolsUi,
     pr: pull_request::PrUi,
+    tickets: workspace::tickets::TicketsUi,
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
@@ -993,6 +998,7 @@ impl Workspace {
             extras,
             tools,
             pr,
+            tickets: Default::default(),
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),
@@ -2124,7 +2130,8 @@ impl Workspace {
                 | Screen::Setup
                 | Screen::Model
                 | Screen::Handoff
-                | Screen::PullRequest => self.render_feature(window, cx).into_any_element(),
+                | Screen::PullRequest
+                | Screen::Tickets => self.render_feature(window, cx).into_any_element(),
                 Screen::Projects => self.render_projects(window, cx).into_any_element(),
                 Screen::Settings => self.render_settings(window, cx).into_any_element(),
                 Screen::DesignSystem => self.render_design_system(window, cx).into_any_element(),

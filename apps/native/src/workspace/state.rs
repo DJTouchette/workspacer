@@ -10,6 +10,7 @@ use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
 use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
 use crate::workspace::pull_requests::{BranchLookup, Detected, ProviderClis, Threads};
+use crate::workspace::tickets::{AttachmentContent, SavedAttachment, Ticket, TicketList, Trackers};
 
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceState {
@@ -56,6 +57,16 @@ pub struct WorkspaceState {
     pub pr_detect: Slot<Detected, WorkspaceRequest>,
     /// Whether `gh` and `az` are installed and signed in on the hub.
     pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
+    /// How the hub reaches the issue tracker.
+    pub ticket_providers: Slot<Trackers, WorkspaceRequest>,
+    /// Open tickets assigned to the user.
+    pub tickets_mine: Slot<TicketList, WorkspaceRequest>,
+    /// One ticket's details; its request names the key.
+    pub ticket: Slot<Ticket, WorkspaceRequest>,
+    /// An attachment prepared to show; its request names it.
+    pub ticket_attachment: Slot<AttachmentContent, WorkspaceRequest>,
+    /// An attachment saved to the downloads folder (`{path}`).
+    pub ticket_attachment_save: Slot<SavedAttachment, WorkspaceRequest>,
     /// A chat-linked file for the viewer; its request names it.
     pub file_preview: Slot<FilePreview, WorkspaceRequest>,
     /// An editor save; its request names the file.
@@ -99,6 +110,11 @@ crate::typed_slots!(WorkspaceState {
     "pr-branch" => pr_branch,
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,
+    "ticket-providers" => ticket_providers,
+    "tickets-mine" => tickets_mine,
+    "ticket" => ticket,
+    "ticket-attachment" => ticket_attachment,
+    "ticket-attachment-save" => ticket_attachment_save,
     "file-preview" => file_preview,
     "file-save" => file_save,
     "document-images" => document_images,

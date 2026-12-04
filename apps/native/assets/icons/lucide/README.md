@@ -20,3 +20,7 @@ conversation history) come from `lucide-react` 0.564's icon nodes.
 
 `text-quote.svg` (the chat's Quote action on selected text) comes from the
 same `lucide-react` 0.564 icon nodes.
+
+`ticket.svg` (the Workspace menu's Tickets row and the Tickets page) and
+`paperclip.svg` (a ticket's attachments) come from the official Lucide
+repository's `icons/` directory.

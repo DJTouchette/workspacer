@@ -1,0 +1,822 @@
+//! The Tickets page: the issue tracker's open tickets assigned to the user,
+//! and one ticket's details (description, comments, attachments) with
+//! previews of image and text attachments. Everything is read on the hub,
+//! as the user signed in to the tracker there; a saved attachment goes to
+//! this computer's downloads folder.
+use super::*;
+use crate::ui::shell::features;
+use gpui::AnyElement;
+use wks_native::{
+    requests::WorkspaceRequest,
+    workspace::tickets::{self, Attachment, Category, Content, Summary, Ticket, Tracker},
+};
+
+pub(in crate::ui) const DESCRIPTION: &str = "Open tickets assigned to you. Pick one to read it, preview its attachments or hand it to the agent.";
+
+pub(in crate::ui) const ICON: &str = "lucide/ticket.svg";
+const ATTACHMENT_ICON: &str = "lucide/paperclip.svg";
+/// The list's key column: fits PROJECT-12345 in the mono face.
+const KEY_WIDTH: f32 = 96.;
+
+/// How to set Jira up, shown while the hub cannot reach it.
+const SETUP: &str = "Add your Jira site to config.yaml and give the hub an API token, or sign in to Atlassian's CLI on the hub's machine:";
+const SETUP_EXAMPLE: &str = "tickets:\n  jira:\n    site: https://acme.atlassian.net\n    email: you@acme.com          # Jira Cloud\n    tokenFile: ~/.config/workspacer/jira-token\n    projects: [PROJ]             # optional: what #123 tries";
+
+pub(in crate::ui) fn icon() -> Icon {
+    Icon::empty().path(ICON)
+}
+
+/// The page's own state; the data lives in the view's request slots.
+#[derive(Default)]
+pub(in crate::ui) struct TicketsUi {
+    /// The ticket whose details show; `None` shows the list.
+    pub selected: Option<String>,
+    /// The attachment open under its row.
+    pub preview: Option<String>,
+    /// The previewed image, decoded once: (attachment id, image).
+    image: std::cell::RefCell<Option<(String, Arc<gpui::Image>)>>,
+}
+
+fn category_color(category: Category, p: Palette) -> u32 {
+    match category {
+        Category::Done => p.success,
+        Category::InProgress => p.accent,
+        Category::Todo => p.muted,
+    }
+}
+
+impl Workspace {
+    /// Load what the page shows: the tracker's status and the list, and the
+    /// selected ticket again.
+    pub(in crate::ui) fn open_tickets(&mut self, cx: &mut Context<Self>) {
+        self.request(WorkspaceRequest::TicketProviders, cx);
+        self.request(WorkspaceRequest::TicketsMine, cx);
+        if let Some(key) = self.tickets.selected.clone() {
+            self.request(WorkspaceRequest::Ticket { key }, cx);
+        }
+    }
+
+    /// Show one ticket's details (from the list, a link or a parent).
+    pub(in crate::ui) fn open_ticket(&mut self, key: String, cx: &mut Context<Self>) {
+        self.tickets.preview = None;
+        self.tickets.selected = Some(key.clone());
+        self.request(WorkspaceRequest::Ticket { key }, cx);
+        cx.notify();
+    }
+
+    fn tracker(&self) -> Option<&Tracker> {
+        self.view.workspace.ticket_providers.ready()?.0.first()
+    }
+
+    fn preview_attachment(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.tickets.preview.as_deref() == Some(&id) {
+            self.tickets.preview = None;
+        } else {
+            self.tickets.preview = Some(id.clone());
+            let loaded = matches!(
+                &self.view.workspace.ticket_attachment.request,
+                Some(WorkspaceRequest::TicketAttachment { id: was }) if *was == id
+            ) && self.view.workspace.ticket_attachment.ready().is_some();
+            if !loaded {
+                self.request(WorkspaceRequest::TicketAttachment { id }, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Send to agent": the ticket, quoted, in the composer for the user to
+    /// edit and send.
+    fn send_ticket_to_agent(
+        &mut self,
+        ticket: &Ticket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = ticket_brief(ticket);
+        self.screen = Screen::Conversation;
+        self.prefill(&text, window, cx);
+    }
+
+    pub(in crate::ui) fn tickets_refresh(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let connected = self.view.shell.connected;
+        Some(
+            self.quiet_button("tickets-refresh", "Refresh", IconName::Redo, connected)
+                .debug_selector(|| "tickets-refresh".into())
+                .when(connected, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.open_tickets(cx)))
+                })
+                .into_any_element(),
+        )
+    }
+
+    pub(in crate::ui) fn render_tickets(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let page = div().flex().flex_col().gap_4();
+        let providers = &self.view.workspace.ticket_providers;
+        match self.tracker().cloned() {
+            None if providers.is_loading() || providers.request.is_none() => {
+                return page.child(chrome::notice_line(
+                    "Checking the issue tracker…",
+                    chrome::Tone::Loading,
+                    p,
+                ));
+            }
+            None => {
+                let error = providers
+                    .failure()
+                    .unwrap_or("The hub has no issue tracker; it may need an update.")
+                    .to_owned();
+                return page.child(chrome::notice_line(error, chrome::Tone::Error, p));
+            }
+            Some(tracker) if !(tracker.available && tracker.signed_in) => {
+                return page.child(self.render_ticket_setup(&tracker));
+            }
+            Some(_) => {}
+        }
+        match self.tickets.selected.clone() {
+            Some(key) => page.child(self.render_ticket(key.as_str(), window, cx)),
+            None => page.child(self.render_ticket_list(cx)),
+        }
+    }
+
+    /// Jira is not set up or not signed in: why, and how to fix it.
+    fn render_ticket_setup(&self, tracker: &Tracker) -> Div {
+        let p = self.palette();
+        let mut card = chrome::card(p)
+            .debug_selector(|| "tickets-setup".into())
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(chrome::scale::HEADING))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!(
+                        "Connect {}",
+                        if tracker.label.is_empty() {
+                            "Jira"
+                        } else {
+                            &tracker.label
+                        }
+                    )),
+            );
+        if !tracker.error.is_empty() {
+            card = card.child(chrome::notice_line(
+                tracker.error.clone(),
+                chrome::Tone::Warning,
+                p,
+            ));
+        }
+        for problem in &tracker.problems {
+            card = card.child(chrome::notice_line(
+                problem.clone(),
+                chrome::Tone::Warning,
+                p,
+            ));
+        }
+        card.child(
+            div()
+                .text_size(px(chrome::scale::META))
+                .text_color(rgb(p.muted))
+                .child(SETUP),
+        )
+        .child(
+            div()
+                .p_3()
+                .rounded(px(p.control_radius))
+                .bg(rgb(p.code_block))
+                .font_family(mono_font())
+                .text_size(px(chrome::scale::CAPTION))
+                .whitespace_normal()
+                .children(SETUP_EXAMPLE.lines().map(|l| div().child(l.to_owned()))),
+        )
+        .child(
+            div()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .child("The token can also come from JIRA_API_TOKEN in the hub's environment. Without a token, the hub uses `acli jira auth login`; attachments then open in the browser."),
+        )
+    }
+
+    fn render_ticket_list(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let slot = &self.view.workspace.tickets_mine;
+        let mut list = div().flex().flex_col().gap_1();
+        if let Some(tracker) = self.tracker()
+            && (!tracker.user.is_empty() || !tracker.site.is_empty())
+        {
+            let via = if tracker.transport == "acli" {
+                " · via acli"
+            } else {
+                ""
+            };
+            let who = [tracker.user.as_str(), tracker.site.as_str()]
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            list = list.child(
+                div()
+                    .pb_2()
+                    .text_size(px(chrome::scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(format!("{who}{via}")),
+            );
+        }
+        let Some(tickets) = slot.ready() else {
+            return list.child(match slot.failure() {
+                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
+                None => chrome::notice_line("Loading your tickets…", chrome::Tone::Loading, p),
+            });
+        };
+        if let Some(error) = slot.failure() {
+            list = list.child(chrome::notice_line(
+                error.to_owned(),
+                chrome::Tone::Error,
+                p,
+            ));
+        }
+        if tickets.tickets.is_empty() {
+            return list.child(features::empty_note(
+                "No open tickets are assigned to you.",
+                p,
+            ));
+        }
+        for (ix, ticket) in tickets.tickets.iter().enumerate() {
+            list = list.child(self.render_ticket_row(ix, ticket, cx));
+        }
+        if tickets.truncated {
+            list = list.child(
+                div()
+                    .pt_2()
+                    .text_size(px(chrome::scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child("Showing the most recently updated; Jira has more."),
+            );
+        }
+        list
+    }
+
+    fn render_ticket_row(
+        &self,
+        ix: usize,
+        ticket: &Summary,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let key = ticket.key.clone();
+        let selector = format!("ticket-row-{}", ticket.key);
+        chrome::interactive_control(div().id(("ticket-row", ix)), p, true)
+            .debug_selector(move || selector.clone())
+            .px_3()
+            .py_2()
+            .rounded(px(p.control_radius))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.selected)))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(KEY_WIDTH))
+                    .font_family(mono_font())
+                    .text_size(px(chrome::scale::META))
+                    .text_color(rgb(p.muted))
+                    .child(ticket.key.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().text_size(px(chrome::scale::LABEL)).child(
+                        if ticket.title.is_empty() {
+                            ticket.key.clone()
+                        } else {
+                            ticket.title.clone()
+                        },
+                    ))
+                    .when(!ticket.kind().is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(chrome::scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(ticket.kind()),
+                        )
+                    }),
+            )
+            .child(status_pill(ticket, p))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_ticket(key.clone(), cx)))
+    }
+
+    fn render_ticket(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let back = self
+            .quiet_button("ticket-back", "All tickets", IconName::ArrowLeft, true)
+            .debug_selector(|| "ticket-back".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tickets.selected = None;
+                this.tickets.preview = None;
+                cx.notify();
+            }));
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().flex().child(back));
+        let slot = &self.view.workspace.ticket;
+        let mine = matches!(&slot.request, Some(WorkspaceRequest::Ticket { key: k }) if k == key);
+        let ticket = mine.then(|| slot.ready().cloned()).flatten();
+        let Some(ticket) = ticket else {
+            return page.child(match slot.failure().filter(|_| mine) {
+                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
+                None => chrome::notice_line(format!("Loading {key}…"), chrome::Tone::Loading, p),
+            });
+        };
+        let mut page = page.child(self.render_ticket_header(&ticket, cx));
+        if !ticket.description.is_empty() {
+            page = page.child(section("Description", p).child(self.render_markdown(
+                &format!("ticket-{}-description", ticket.summary.key),
+                &ticket.description,
+                window,
+                cx,
+            )));
+        }
+        if ticket.parent.is_some() || !ticket.subtasks.is_empty() {
+            page = page.child(self.render_ticket_relations(&ticket, cx));
+        }
+        if !ticket.attachments.is_empty() {
+            page = page.child(self.render_ticket_attachments(&ticket, cx));
+        }
+        page.child(self.render_ticket_comments(&ticket, window, cx))
+    }
+
+    fn render_ticket_header(&self, ticket: &Ticket, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let summary = &ticket.summary;
+        let open = summary.url.clone();
+        let agent = ticket.clone();
+        let can_send = self.selected_session().is_some();
+        let people = [
+            (!summary.assignee.is_empty()).then(|| format!("Assigned to {}", summary.assignee)),
+            (!ticket.reporter.is_empty()).then(|| format!("Reported by {}", ticket.reporter)),
+            (!ticket.created.is_empty())
+                .then(|| format!("Created {}", tickets::day(&ticket.created))),
+            (!summary.updated.is_empty())
+                .then(|| format!("Updated {}", tickets::day(&summary.updated))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        chrome::card(p)
+            .debug_selector(|| "ticket-header".into())
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(chrome::scale::META))
+                    .text_color(rgb(p.muted))
+                    .child(
+                        [summary.key.as_str(), summary.kind().as_str()]
+                            .into_iter()
+                            .filter(|t| !t.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    )
+                    .child(div().flex_1())
+                    .child(status_pill(summary, p)),
+            )
+            .child(
+                div()
+                    .text_size(px(chrome::scale::HEADING))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if summary.title.is_empty() {
+                        summary.key.clone()
+                    } else {
+                        summary.title.clone()
+                    }),
+            )
+            .when(!people.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(chrome::scale::META))
+                        .text_color(rgb(p.muted))
+                        .child(people),
+                )
+            })
+            .when(!ticket.labels.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .children(ticket.labels.iter().map(|label| {
+                            div()
+                                .px_2()
+                                .rounded_full()
+                                .bg(rgb(p.selected))
+                                .text_size(px(chrome::scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(label.clone())
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .when(!open.is_empty(), |d| {
+                        d.child(
+                            self.quiet_button(
+                                "ticket-open",
+                                "Open in Jira",
+                                IconName::ExternalLink,
+                                true,
+                            )
+                            .on_click(move |_, _, cx| cx.open_url(&open)),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        self.button("ticket-send", "Send to agent", can_send)
+                            .debug_selector(|| "ticket-send".into())
+                            .when(can_send, |d| {
+                                d.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.send_ticket_to_agent(&agent, window, cx)
+                                }))
+                            }),
+                    ),
+            )
+    }
+
+    fn render_ticket_relations(&self, ticket: &Ticket, cx: &mut Context<Self>) -> Div {
+        let mut rows = section("Related", self.palette());
+        if let Some(parent) = &ticket.parent {
+            rows = rows.child(self.render_related(0, "Parent", parent, cx));
+        }
+        for (ix, sub) in ticket.subtasks.iter().enumerate() {
+            rows = rows.child(self.render_related(ix + 1, "Sub-task", sub, cx));
+        }
+        rows
+    }
+
+    fn render_related(
+        &self,
+        ix: usize,
+        label: &'static str,
+        ticket: &Summary,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let key = ticket.key.clone();
+        chrome::interactive_control(div().id(("ticket-related", ix)), p, true)
+            .px_2()
+            .py_1()
+            .rounded(px(p.control_radius))
+            .hover(|s| s.bg(rgb(p.selected)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(chrome::scale::BODY))
+            .child(div().flex_shrink_0().text_color(rgb(p.muted)).child(label))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(mono_font())
+                    .text_color(rgb(p.accent))
+                    .child(ticket.key.clone()),
+            )
+            .child(div().min_w_0().truncate().child(ticket.title.clone()))
+            .child(div().flex_1())
+            .child(status_pill(ticket, p))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_ticket(key.clone(), cx)))
+    }
+
+    fn render_ticket_attachments(&self, ticket: &Ticket, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let mut rows = section("Attachments", p);
+        let saved = &self.view.workspace.ticket_attachment_save;
+        if let Some(path) = saved.ready().map(|s| s.path.clone()) {
+            rows = rows.child(chrome::notice_line(
+                format!("Saved to {path}"),
+                chrome::Tone::Success,
+                p,
+            ));
+        } else if let Some(error) = saved.failure() {
+            rows = rows.child(chrome::notice_line(
+                error.to_owned(),
+                chrome::Tone::Error,
+                p,
+            ));
+        }
+        for (ix, attachment) in ticket.attachments.iter().enumerate() {
+            rows = rows.child(self.render_attachment(ix, attachment, cx));
+            if self.tickets.preview.as_deref() == Some(&attachment.id) {
+                rows = rows.child(self.render_attachment_preview(attachment));
+            }
+        }
+        if !ticket.attachments.iter().any(|a| a.downloadable) {
+            rows = rows.child(
+                div()
+                    .text_size(px(chrome::scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child("Previews need a Jira API token on the hub; these open in the browser."),
+            );
+        }
+        rows
+    }
+
+    fn render_attachment(&self, ix: usize, attachment: &Attachment, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let connected = self.view.shell.connected;
+        let previewable = attachment.downloadable && (attachment.image() || attachment.text());
+        let (preview_id, save_id) = (attachment.id.clone(), attachment.id.clone());
+        let url = attachment.url.clone();
+        let detail = [
+            (attachment.size > 0).then(|| tickets::size_label(attachment.size)),
+            (!attachment.author.is_empty()).then(|| attachment.author.clone()),
+            (!attachment.created.is_empty()).then(|| tickets::day(&attachment.created).to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let open = self.tickets.preview.as_deref() == Some(&attachment.id);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .py_1()
+            .child(
+                Icon::empty()
+                    .path(ATTACHMENT_ICON)
+                    .size(px(icon_size::MD))
+                    .text_color(rgb(p.muted)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(chrome::scale::BODY))
+                            .child(attachment.name.clone()),
+                    )
+                    .when(!detail.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(chrome::scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(detail),
+                        )
+                    }),
+            )
+            .when(previewable, |d| {
+                d.child(
+                    self.quiet_button(
+                        SharedString::from(format!("attachment-preview-{ix}")),
+                        if open { "Hide" } else { "Preview" },
+                        IconName::Eye,
+                        connected,
+                    )
+                    .debug_selector(move || format!("attachment-preview-{ix}"))
+                    .when(connected, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.preview_attachment(preview_id.clone(), cx)
+                        }))
+                    }),
+                )
+            })
+            .when(attachment.downloadable, |d| {
+                let busy = self.view.loading("ticket-attachment-save");
+                d.child(
+                    self.quiet_button(
+                        SharedString::from(format!("attachment-save-{ix}")),
+                        "Save",
+                        IconName::ArrowDown,
+                        connected && !busy,
+                    )
+                    .debug_selector(move || format!("attachment-save-{ix}"))
+                    .when(connected && !busy, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.request(
+                                WorkspaceRequest::SaveTicketAttachment {
+                                    id: save_id.clone(),
+                                },
+                                cx,
+                            )
+                        }))
+                    }),
+                )
+            })
+            .when(!url.is_empty(), |d| {
+                d.child(
+                    self.quiet_button(
+                        SharedString::from(format!("attachment-open-{ix}")),
+                        "Open",
+                        IconName::ExternalLink,
+                        true,
+                    )
+                    .debug_selector(move || format!("attachment-open-{ix}"))
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
+    }
+
+    fn render_attachment_preview(&self, attachment: &Attachment) -> Div {
+        let p = self.palette();
+        let slot = &self.view.workspace.ticket_attachment;
+        let mine = matches!(
+            &slot.request,
+            Some(WorkspaceRequest::TicketAttachment { id }) if *id == attachment.id
+        );
+        let frame = div()
+            .debug_selector(|| "attachment-preview".into())
+            .p_3()
+            .rounded(px(p.control_radius))
+            .bg(rgb(p.code_block));
+        let Some(content) = mine.then(|| slot.ready()).flatten() else {
+            return frame.child(match slot.failure().filter(|_| mine) {
+                Some(error) => chrome::notice_line(error.to_owned(), chrome::Tone::Error, p),
+                None => chrome::notice_line("Loading the attachment…", chrome::Tone::Loading, p),
+            });
+        };
+        match &content.content {
+            Content::Image { png, width, height } => {
+                let image = self.attachment_image(&content.id, png);
+                // Never wider than the column, never enlarged.
+                frame.flex().justify_center().child(
+                    gpui::img(image)
+                        .max_w_full()
+                        .w(px(*width as f32))
+                        .max_h(px((*height as f32).min(720.)))
+                        .object_fit(gpui::ObjectFit::ScaleDown),
+                )
+            }
+            Content::Text { text, cut } => frame
+                .font_family(mono_font())
+                .text_size(px(chrome::scale::CAPTION))
+                .child(
+                    div()
+                        .id("attachment-text")
+                        .max_h(px(480.))
+                        .overflow_y_scroll()
+                        .whitespace_normal()
+                        .children(text.lines().take(4000).map(|l| div().child(l.to_owned()))),
+                )
+                .when(*cut, |d| {
+                    d.child(chrome::notice_line(
+                        "Only the start of the file is shown; save it to read all of it.",
+                        chrome::Tone::Info,
+                        p,
+                    ))
+                }),
+            Content::Other => frame.child(chrome::notice_line(
+                "This file cannot be shown here; save it or open it in the browser.",
+                chrome::Tone::Info,
+                p,
+            )),
+        }
+    }
+
+    /// The decoded image for an attachment, built once per attachment.
+    fn attachment_image(&self, id: &str, png: &[u8]) -> Arc<gpui::Image> {
+        let mut held = self.tickets.image.borrow_mut();
+        if let Some((held_id, image)) = held.as_ref()
+            && held_id == id
+        {
+            return image.clone();
+        }
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png.to_vec(),
+        ));
+        *held = Some((id.to_owned(), image.clone()));
+        image
+    }
+
+    fn render_ticket_comments(
+        &self,
+        ticket: &Ticket,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let mut rows = section(
+            if ticket.comments.is_empty() {
+                "No comments"
+            } else {
+                "Comments"
+            },
+            p,
+        );
+        for comment in &ticket.comments {
+            rows = rows.child(
+                chrome::card(p)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(chrome::scale::META))
+                            .text_color(rgb(p.muted))
+                            .child(
+                                [comment.author.as_str(), tickets::day(&comment.created)]
+                                    .into_iter()
+                                    .filter(|t| !t.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            ),
+                    )
+                    .child(self.render_markdown(
+                        &format!("ticket-{}-comment-{}", ticket.summary.key, comment.id),
+                        &comment.body,
+                        window,
+                        cx,
+                    )),
+            );
+        }
+        if ticket.comments_truncated {
+            rows = rows.child(
+                div()
+                    .text_size(px(chrome::scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child("Jira has more comments; open the ticket to read them all."),
+            );
+        }
+        rows
+    }
+}
+
+/// A titled block of the details page.
+fn section(title: &'static str, p: Palette) -> Div {
+    div().flex().flex_col().gap_2().child(
+        div()
+            .text_size(px(chrome::scale::OVERLINE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.muted))
+            .child(title.to_uppercase()),
+    )
+}
+
+fn status_pill(ticket: &Summary, p: Palette) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(rgb(p.selected))
+        .text_size(px(chrome::scale::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(category_color(ticket.category, p)))
+        .child(if ticket.status.is_empty() {
+            "Open".to_owned()
+        } else {
+            ticket.status.clone()
+        })
+}
+
+/// How much of a description "Send to agent" quotes.
+const BRIEF_LIMIT: usize = 8 * 1024;
+
+/// What "Send to agent" puts in the composer.
+pub(in crate::ui) fn ticket_brief(ticket: &Ticket) -> String {
+    let summary = &ticket.summary;
+    let mut text = format!("Work on {}: {}", summary.key, summary.title);
+    if !summary.url.is_empty() {
+        text.push_str(&format!("\n{}", summary.url));
+    }
+    if !ticket.description.is_empty() {
+        // A long description is cut at a character boundary; the agent can
+        // read the rest from the ticket.
+        let mut end = ticket.description.len().min(BRIEF_LIMIT);
+        while !ticket.description.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.push_str("\n\n");
+        text.push_str(&ticket.description[..end]);
+        if end < ticket.description.len() {
+            text.push_str("\n…");
+        }
+    }
+    text
+}
