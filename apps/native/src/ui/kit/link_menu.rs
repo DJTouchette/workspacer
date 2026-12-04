@@ -74,6 +74,7 @@ pub(in crate::ui) fn actions(link: &Link, on_this_computer: bool) -> Vec<Action>
         }
         Link::Web(_) | Link::Reference(_) => vec![Action::Open, Action::CopyLink],
         Link::Commit(_) => vec![Action::Open, Action::CopyHash],
+        Link::Ticket(_) => vec![Action::Open, Action::CopyLink],
         Link::Anchor | Link::Refused(_) => Vec::new(),
     }
 }
@@ -276,6 +277,9 @@ impl Workspace {
                 copy(url.unwrap_or_else(|| format!("#{number}")), cx)
             }
             (Action::CopyHash, Link::Commit(hash)) => copy(hash.clone(), cx),
+            (Action::CopyLink, Link::Ticket(key)) => {
+                copy(self.ticket_url(key).unwrap_or_else(|| key.clone()), cx)
+            }
             _ => {}
         }
         cx.notify();

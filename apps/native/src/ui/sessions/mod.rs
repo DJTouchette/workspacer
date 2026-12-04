@@ -13,6 +13,7 @@ pub(super) mod history;
 pub(super) mod kept;
 pub(super) mod message_queue;
 pub(super) mod questions;
+pub(super) mod references;
 pub(super) mod session_tools;
 pub(super) mod sidebar;
 pub(super) mod slash;

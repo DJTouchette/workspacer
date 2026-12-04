@@ -417,6 +417,13 @@ pub fn saved_group_id(reply: &Value) -> Value {
     object::<Saved>(reply).id
 }
 
+/// `pr.search`.
+impl Reply for crate::workspace::references::PrMatches {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// `tickets.providers`.
 impl Reply for crate::workspace::tickets::Trackers {
     fn parse(reply: &Value) -> Option<Self> {

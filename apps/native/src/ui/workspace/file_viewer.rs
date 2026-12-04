@@ -649,8 +649,8 @@ impl PreviewPane {
             DocumentLink::Other(Link::Web(url)) => cx.open_url(&url),
             DocumentLink::Other(Link::Anchor) => {}
             DocumentLink::Other(Link::Refused(message)) => self.notice = Some(message.into()),
-            DocumentLink::Other(Link::Commit(_) | Link::Reference(_)) => {
-                self.notice = Some("Commit and issue links open from the chat.".into())
+            DocumentLink::Other(Link::Commit(_) | Link::Reference(_) | Link::Ticket(_)) => {
+                self.notice = Some("Commit, issue and ticket links open from the chat.".into())
             }
             DocumentLink::Other(Link::File(next)) => {
                 // `other.md#heading`: scroll there once that file is shown.
@@ -2144,6 +2144,17 @@ impl Workspace {
                 cx.defer(move |cx| {
                     let _ = window.update(cx, |_, window, cx| {
                         workspace.update(cx, |this, cx| this.open_commit(&hash, window, cx))
+                    });
+                });
+            }
+            Link::Ticket(key) => {
+                // Changing screens needs the main window, as for commits.
+                let (Some(window), workspace) = (self.main_window, cx.entity().downgrade()) else {
+                    return;
+                };
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, cx| {
+                        workspace.update(cx, |this, cx| this.show_ticket(key, window, cx))
                     });
                 });
             }

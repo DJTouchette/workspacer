@@ -29,7 +29,12 @@ impl Workspace {
             .line_height(gpui::relative(1.6))
             .child(
                 TextView::markdown(
-                    SharedString::from(format!("markdown-{key}")),
+                    // Parsed (and linkified) once per id: a ticket project
+                    // learned later re-parses what chat already shows.
+                    SharedString::from(format!(
+                        "markdown-{key}-{}",
+                        wks_native::workspace::references::epoch()
+                    )),
                     self.markdown_source(&key, source),
                     window,
                     cx,

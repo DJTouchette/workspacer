@@ -187,6 +187,17 @@ pub enum Request {
     },
     /// Whether `gh` and `az` are installed and signed in on the hub.
     PrProviders,
+    /// Pull requests of `cwd`'s repository matching a number or title words
+    /// (`pr.search`), for the composer's `#` menu.
+    PrSearch {
+        cwd: String,
+        query: String,
+    },
+    /// Tickets matching a key, number or title words (`tickets.search`), for
+    /// the composer's `#` menu.
+    TicketSearch {
+        query: String,
+    },
     /// How the hub reaches the issue tracker (`tickets.providers`).
     TicketProviders,
     /// Open tickets assigned to the user (`tickets.mine`).
@@ -287,6 +298,8 @@ impl Policy for Request {
             Self::PrAction(_) => "pr-action",
             Self::PrDetect { .. } => "pr-detect",
             Self::PrProviders => "pr-providers",
+            Self::PrSearch { .. } => "pr-search",
+            Self::TicketSearch { .. } => "ticket-search",
             Self::TicketProviders => "ticket-providers",
             Self::TicketsMine => "tickets-mine",
             Self::Ticket { .. } => "ticket",
@@ -331,6 +344,8 @@ impl Policy for Request {
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
             Self::PrDetect { .. } => Some(methods::PR_DETECT),
             Self::PrProviders => Some(methods::PR_PROVIDERS),
+            Self::PrSearch { .. } => Some(methods::PR_SEARCH),
+            Self::TicketSearch { .. } => Some(methods::TICKETS_SEARCH),
             Self::TicketProviders => Some(methods::TICKETS_PROVIDERS),
             Self::TicketsMine => Some(methods::TICKETS_MINE),
             Self::Ticket { .. } => Some(methods::TICKETS_GET),
@@ -516,6 +531,19 @@ impl Request {
             }
             Self::PrDetect { cwd } => backend.call(methods::PR_DETECT, json!({"cwd":cwd})).await,
             Self::PrProviders => backend.call(methods::PR_PROVIDERS, json!({})).await,
+            Self::PrSearch { cwd, query } => {
+                backend
+                    .call(
+                        methods::PR_SEARCH,
+                        json!({"cwd":cwd,"query":query,"limit":8}),
+                    )
+                    .await
+            }
+            Self::TicketSearch { query } => {
+                backend
+                    .call(methods::TICKETS_SEARCH, json!({"query":query,"limit":8}))
+                    .await
+            }
             Self::TicketProviders => backend.call(methods::TICKETS_PROVIDERS, json!({})).await,
             Self::TicketsMine => {
                 backend

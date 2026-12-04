@@ -809,6 +809,7 @@ impl Workspace {
         self.sync_questions(next, window, cx);
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
+        self.sync_ticket_projects(next);
         if self.view.sessions.selected != next.sessions.selected {
             self.extras.confirm_end = None;
             if matches!(

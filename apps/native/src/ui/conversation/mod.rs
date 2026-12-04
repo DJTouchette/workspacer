@@ -1141,11 +1141,16 @@ impl Workspace {
             "Attach a file (or paste an image)"
         };
         let slash_rows = self.slash_menu(cx);
-        let slash_menu = if slash_rows.is_empty() {
+        // The `/` menu wins; the `#` menu shows when it is shut.
+        let ref_menu = slash_rows.is_empty().then(|| self.ref_menu(cx)).flatten();
+        let ref_open = ref_menu.is_some();
+        let slash_menu = if !slash_rows.is_empty() {
+            Some(self.render_slash_menu(slash_rows, window, cx))
+        } else if let Some(menu) = ref_menu {
+            Some(self.render_ref_menu(menu, cx))
+        } else {
             self.extras.slash_menu_height = gpui::Pixels::ZERO;
             None
-        } else {
-            Some(self.render_slash_menu(slash_rows, window, cx))
         };
         let edge: gpui::Hsla = if focused {
             rgb(p.accent).into()
@@ -1159,12 +1164,16 @@ impl Workspace {
         let composer = div()
             .id("floating-composer")
             .debug_selector(|| "chat-composer".into())
-            .key_context(match (self.settings.enter_sends, slash_menu.is_none()) {
-                (true, true) => "Composer ComposerEnter",
-                (false, true) => "Composer",
-                (true, false) => "Composer ComposerEnter SlashMenu",
-                (false, false) => "Composer SlashMenu",
-            })
+            .key_context(
+                match (self.settings.enter_sends, slash_menu.is_none(), ref_open) {
+                    (true, true, _) => "Composer ComposerEnter",
+                    (false, true, _) => "Composer",
+                    (true, false, true) => "Composer ComposerEnter RefMenu",
+                    (false, false, true) => "Composer RefMenu",
+                    (true, false, false) => "Composer ComposerEnter SlashMenu",
+                    (false, false, false) => "Composer SlashMenu",
+                },
+            )
             .occlude()
             .relative()
             .bg(rgb(p.surface))

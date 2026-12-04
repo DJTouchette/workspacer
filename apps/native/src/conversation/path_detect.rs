@@ -3,7 +3,9 @@
 //! like a written Markdown link. Text and inline code port the desktop's
 //! `lib/filePathDetect.ts`; keep the two in step. Commit hashes (`9a1b2c3`)
 //! and issue references (`#123`) link too, to the review view and the
-//! session's repository (see [`crate::conversation::links::COMMIT_SCHEME`]).
+//! session's repository (see [`crate::conversation::links::COMMIT_SCHEME`]),
+//! and so do ticket keys (`PROJ-123`) of the projects the tracker named, to
+//! the Tickets page (see [`crate::workspace::references::ticket_like`]).
 //!
 //! Precision beats recall: a false positive turns prose into a dead link, so
 //! prose needs a separator (absolute, `./`-relative, or several segments
@@ -78,6 +80,8 @@ pub enum Target {
     Commit,
     /// `#123`: an issue or pull request of the session's repository.
     Reference,
+    /// `PROJ-123`: a ticket of a project the tracker named.
+    Ticket,
 }
 
 /// Each span with the link it opens: a path as written, or a
@@ -95,6 +99,7 @@ pub fn links(text: &str, source: Source) -> Vec<(Range<usize>, String)> {
                     crate::conversation::links::REFERENCE_SCHEME,
                     &span[1..]
                 ),
+                Target::Ticket => format!("{}:{span}", crate::conversation::links::TICKET_SCHEME),
             };
             (range, url)
         })
@@ -119,6 +124,8 @@ pub fn detect(text: &str, source: Source) -> Vec<(Range<usize>, Target)> {
             Some(Target::Path)
         } else if commit_like(token) {
             Some(Target::Commit)
+        } else if crate::workspace::references::ticket_like(token) {
+            Some(Target::Ticket)
         } else {
             None
         };
@@ -189,6 +196,9 @@ fn token_in(run: &str, rule: Rule, commits: bool) -> Option<(Range<usize>, Targe
         }
         if rule == Rule::Prose && reference_like(token) {
             return Some((start..start + token.len(), Target::Reference));
+        }
+        if rule == Rule::Prose && crate::workspace::references::ticket_like(token) {
+            return Some((start..start + token.len(), Target::Ticket));
         }
         token =
             token.strip_suffix(['.', ',', ';', '!', '?', ')', ']', '}', '\'', '"', '`', ':'])?;
@@ -454,6 +464,35 @@ running 3 tests in lib.rs and main.go";
             .into_iter()
             .map(|(r, t)| (&text[r], t))
             .collect()
+    }
+
+    #[test]
+    fn ticket_keys_link_only_for_named_projects() {
+        use crate::workspace::references;
+        let _guard = references::tests::PROJECTS_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        references::forget_projects();
+        let text = "Fixes PROJ-12 (and WEB-3), not UTF-8 or PROJ-012.";
+        assert!(targets(text, Source::Text).is_empty(), "nothing named yet");
+        references::remember_projects(["PROJ", "WEB"]);
+        assert_eq!(
+            targets(text, Source::Text),
+            [("PROJ-12", Target::Ticket), ("WEB-3", Target::Ticket)]
+        );
+        assert_eq!(
+            targets("PROJ-12", Source::InlineCode),
+            [("PROJ-12", Target::Ticket)]
+        );
+        assert!(
+            targets("PROJ-12 failed", Source::Block).is_empty(),
+            "tool output is not prose"
+        );
+        assert_eq!(
+            links("see PROJ-12.", Source::Text),
+            [(4..11, "wks-ticket:PROJ-12".to_owned())]
+        );
+        references::forget_projects();
     }
 
     #[test]

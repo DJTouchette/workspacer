@@ -754,6 +754,9 @@ impl ControllerLoop {
                 self.request(SessionsRequest::OpenSessions);
                 // And the finished-turn marks another client may have cleared.
                 self.request(SessionsRequest::Unseen);
+                // The tracker's status names the projects whose ticket keys
+                // link in chat, before the Tickets page or `#` menu opens.
+                self.request(WorkspaceRequest::TicketProviders);
                 // Where a launch could run: the New Agent host picker shows
                 // only when this hub answers (older hubs have no queue).
                 self.request(TopologyRequest::QueueTargets {

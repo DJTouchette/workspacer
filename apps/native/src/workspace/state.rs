@@ -59,6 +59,10 @@ pub struct WorkspaceState {
     pub pr_providers: Slot<ProviderClis, WorkspaceRequest>,
     /// How the hub reaches the issue tracker.
     pub ticket_providers: Slot<Trackers, WorkspaceRequest>,
+    /// The `#` menu's pull requests; its request names the folder and query.
+    pub pr_search: Slot<crate::workspace::references::PrMatches, WorkspaceRequest>,
+    /// The `#` menu's tickets; its request names the query.
+    pub ticket_search: Slot<TicketList, WorkspaceRequest>,
     /// Open tickets assigned to the user.
     pub tickets_mine: Slot<TicketList, WorkspaceRequest>,
     /// One ticket's details; its request names the key.
@@ -111,6 +115,8 @@ crate::typed_slots!(WorkspaceState {
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,
     "ticket-providers" => ticket_providers,
+    "pr-search" => pr_search,
+    "ticket-search" => ticket_search,
     "tickets-mine" => tickets_mine,
     "ticket" => ticket,
     "ticket-attachment" => ticket_attachment,

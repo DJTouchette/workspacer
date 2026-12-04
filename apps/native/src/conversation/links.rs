@@ -24,6 +24,8 @@ pub const MAX_RENDERED_MARKDOWN_BYTES: usize = 256 * 1024;
 pub const COMMIT_SCHEME: &str = "wks-commit";
 /// Detected `#123` references link as `wks-ref:123`.
 pub const REFERENCE_SCHEME: &str = "wks-ref";
+/// Detected ticket keys link as `wks-ticket:PROJ-123`.
+pub const TICKET_SCHEME: &str = "wks-ticket";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -35,6 +37,8 @@ pub enum Link {
     Commit(String),
     /// An issue or pull request number of the session's repository.
     Reference(u64),
+    /// A ticket key (`PROJ-123`), shown on the Tickets page.
+    Ticket(String),
     /// A same-document anchor (`#heading`); nothing to open.
     Anchor,
     /// Recognised but not opened; the message says why.
@@ -95,8 +99,23 @@ pub fn describe(link: &Link) -> Option<String> {
         Link::Refused(message) => Some(message.clone()),
         Link::Commit(hash) => Some(format!("Commit {hash}: show its changes")),
         Link::Reference(number) => Some(format!("#{number} in this session's repository")),
+        Link::Ticket(key) => Some(format!("Ticket {key}: show it in Tickets")),
         Link::Anchor => None,
     }
+}
+
+/// `PROJ-123`: the shape of a ticket key, as the hub accepts it.
+fn ticket_key(key: &str) -> bool {
+    key.rsplit_once('-').is_some_and(|(project, number)| {
+        (1..=50).contains(&project.len())
+            && project.starts_with(|c: char| c.is_ascii_uppercase())
+            && project
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            && (1..=10).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && !number.starts_with('0')
+    })
 }
 
 /// Markdown documents open rendered: `.md` and `.markdown`, any case.
@@ -241,6 +260,16 @@ pub fn classify(cwd: &str, raw: &str) -> Link {
         return match number.parse::<u64>() {
             Ok(number) if number > 0 => Link::Reference(number),
             _ => Link::Refused("This reference is malformed and was not opened.".into()),
+        };
+    }
+    if let Some(key) = raw
+        .strip_prefix(TICKET_SCHEME)
+        .and_then(|r| r.strip_prefix(':'))
+    {
+        return if ticket_key(key) {
+            Link::Ticket(key.to_owned())
+        } else {
+            Link::Refused("This ticket link is malformed and was not opened.".into())
         };
     }
     if let Some(scheme) = scheme(raw) {
@@ -687,6 +716,14 @@ mod tests {
             Link::Commit("9a1b2c3".into())
         );
         assert_eq!(classify("/repo", "wks-ref:42"), Link::Reference(42));
+        assert_eq!(
+            classify("/repo", "wks-ticket:PROJ-7"),
+            Link::Ticket("PROJ-7".into())
+        );
+        assert!(matches!(
+            classify("/repo", "wks-ticket:../x"),
+            Link::Refused(_)
+        ));
         assert!(matches!(classify("/repo", "wks-ref:0"), Link::Refused(_)));
         assert!(matches!(
             classify("/repo", "wks-commit:zz"),

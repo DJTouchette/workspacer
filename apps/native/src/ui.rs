@@ -401,6 +401,11 @@ actions!(
         SlashAccept,
         SlashEnter,
         SlashClose,
+        RefUp,
+        RefDown,
+        RefAccept,
+        RefEnter,
+        RefClose,
         QueueEditSave,
         QueueEditCancel,
         SubmitAsyncAnswers,
@@ -553,6 +558,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", SlashEnter, Some("SlashMenu > Input")),
         KeyBinding::new("tab", SlashAccept, Some("SlashMenu > Input")),
         KeyBinding::new("escape", SlashClose, Some("SlashMenu > Input")),
+        // The open `#` menu, the same way.
+        KeyBinding::new("up", RefUp, Some("RefMenu > Input")),
+        KeyBinding::new("down", RefDown, Some("RefMenu > Input")),
+        KeyBinding::new("enter", RefEnter, Some("RefMenu > Input")),
+        KeyBinding::new("tab", RefAccept, Some("RefMenu > Input")),
+        KeyBinding::new("escape", RefClose, Some("RefMenu > Input")),
         // The queue panel's inline editor.
         KeyBinding::new("enter", QueueEditSave, Some("QueueEditor > Input")),
         KeyBinding::new("ctrl-enter", QueueEditSave, Some("QueueEditor > Input")),
@@ -613,6 +624,7 @@ pub struct Workspace {
     tools: session_tools::ToolsUi,
     pr: pull_request::PrUi,
     tickets: workspace::tickets::TicketsUi,
+    refs: sessions::references::RefsUi,
     explorer: explorer::Explorer,
     review: review::ReviewUi,
     terminal: terminal::TerminalUi,
@@ -827,6 +839,15 @@ impl Workspace {
                 }
             },
         )];
+        // The `#` menu follows what is typed.
+        focus_watch.push(cx.subscribe(
+            &composer,
+            |this, _, event: &gpui_component::input::InputEvent, cx| {
+                if matches!(event, gpui_component::input::InputEvent::Change) {
+                    this.follow_ref_token(cx);
+                }
+            },
+        ));
         focus_watch.push(cx.subscribe(
             &search,
             |this, _, event: &gpui_component::input::InputEvent, cx| {
@@ -999,6 +1020,7 @@ impl Workspace {
             tools,
             pr,
             tickets: Default::default(),
+            refs: Default::default(),
             explorer: Default::default(),
             review: Default::default(),
             terminal: Default::default(),

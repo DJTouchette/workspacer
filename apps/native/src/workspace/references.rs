@@ -1,0 +1,340 @@
+//! References to pull requests and tickets: the composer's `#` menu (the
+//! token being typed, what the hub found for it, the rows and what a row
+//! inserts) and the ticket keys chat links (see
+//! [`crate::conversation::path_detect`]).
+//!
+//! A ticket key (`PROJ-123`) only links when its project is one the tracker
+//! named: configured in `tickets.jira.projects`, or a project of a ticket
+//! the hub has listed. That keeps `UTF-8`, `SHA-256` and `ISO-8601` plain
+//! text for everyone, and for users without Jira nothing links at all.
+use super::tickets::{Category, Summary, TicketList};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// The most a `#` query can be; longer stops being a reference.
+const MAX_QUERY: usize = 64;
+/// Rows of each kind the menu shows.
+pub const MENU_ROWS: usize = 8;
+
+/// The `#` token the cursor ends: its byte offset (of the `#`) in the draft
+/// and what follows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub start: usize,
+    pub query: String,
+}
+
+/// The `#…` the cursor sits at the end of, when it starts a word: `#`, then
+/// letters, digits, `-`, `_` or `.` up to the cursor. `a#1` (a URL
+/// fragment), `##` (a heading) and code (`` `#x` ``) are not references.
+pub fn token_at(draft: &str, cursor: usize) -> Option<Token> {
+    let cursor = cursor.min(draft.len());
+    if !draft.is_char_boundary(cursor) {
+        return None;
+    }
+    let before = &draft[..cursor];
+    let start = before.rfind('#')?;
+    let query = &before[start + 1..];
+    if query.len() > MAX_QUERY
+        || !query
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let opens = before[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\''));
+    if !opens || inside_code(&before[..start]) {
+        return None;
+    }
+    Some(Token {
+        start,
+        query: query.to_owned(),
+    })
+}
+
+/// An odd number of backticks before: the `#` is inside inline code.
+fn inside_code(before: &str) -> bool {
+    before.matches('`').count() % 2 == 1
+}
+
+/// One pull request the hub's `pr.search` found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullRequest {
+    pub provider: String,
+    pub url: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub author: String,
+}
+
+/// `pr.search`'s answer: the folder's repository (if any) and its matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrMatches {
+    /// "owner/name" of the repository searched; empty when the folder has
+    /// none the hub recognises.
+    pub repo: String,
+    pub provider: String,
+    pub pull_requests: Vec<PullRequest>,
+}
+
+impl PrMatches {
+    pub fn parse(value: &Value) -> Option<Self> {
+        let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().trim().to_owned();
+        let detected = &value["detected"];
+        Some(Self {
+            repo: text(detected, "repo"),
+            provider: text(detected, "provider"),
+            pull_requests: value["pullRequests"]
+                .as_array()?
+                .iter()
+                .filter_map(|pr| {
+                    Some(PullRequest {
+                        number: pr["number"].as_u64().filter(|n| *n > 0)?,
+                        provider: text(pr, "provider"),
+                        url: text(pr, "url"),
+                        repo: text(pr, "repo"),
+                        title: text(pr, "title"),
+                        state: text(pr, "state"),
+                        author: text(pr, "author"),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChoiceKind {
+    PullRequest,
+    Ticket,
+}
+
+/// One row of the `#` menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub kind: ChoiceKind,
+    /// `#12` or `PROJ-7`.
+    pub label: String,
+    pub title: String,
+    /// The state or status, as the provider names it.
+    pub status: String,
+    /// Done, merged and closed read muted.
+    pub finished: bool,
+    /// What replaces the `#…` token in the draft.
+    pub insert: String,
+}
+
+impl Choice {
+    pub fn pull_request(pr: &PullRequest) -> Self {
+        Self {
+            kind: ChoiceKind::PullRequest,
+            label: format!("#{}", pr.number),
+            title: pr.title.clone(),
+            status: pr.state.clone(),
+            finished: matches!(pr.state.as_str(), "merged" | "closed"),
+            insert: format!("#{}", pr.number),
+        }
+    }
+
+    pub fn ticket(ticket: &Summary) -> Self {
+        Self {
+            kind: ChoiceKind::Ticket,
+            label: ticket.key.clone(),
+            title: ticket.title.clone(),
+            status: ticket.status.clone(),
+            finished: ticket.category == Category::Done,
+            insert: ticket.key.clone(),
+        }
+    }
+
+    /// A stable id for the row's element and test selector.
+    pub fn id(&self) -> String {
+        match self.kind {
+            ChoiceKind::PullRequest => format!("pr-{}", self.label.trim_start_matches('#')),
+            ChoiceKind::Ticket => format!("ticket-{}", self.label),
+        }
+    }
+}
+
+/// The menu's rows: pull requests first when the query is a number (that is
+/// what `#12` usually means), tickets first otherwise; each kind capped.
+pub fn choices(prs: Option<&PrMatches>, tickets: Option<&TicketList>, query: &str) -> Vec<Choice> {
+    let prs: Vec<Choice> = prs
+        .map(|m| {
+            m.pull_requests
+                .iter()
+                .take(MENU_ROWS)
+                .map(Choice::pull_request)
+                .collect()
+        })
+        .unwrap_or_default();
+    let tickets: Vec<Choice> = tickets
+        .map(|l| {
+            l.tickets
+                .iter()
+                .take(MENU_ROWS)
+                .map(Choice::ticket)
+                .collect()
+        })
+        .unwrap_or_default();
+    let numeric = !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit());
+    if numeric || query.is_empty() {
+        prs.into_iter().chain(tickets).collect()
+    } else {
+        tickets.into_iter().chain(prs).collect()
+    }
+}
+
+/// Ticket projects whose keys link in chat. Process-wide: chat text is
+/// linkified deep in Markdown rendering, which has no view to ask.
+static PROJECTS: RwLock<Option<Arc<BTreeSet<String>>>> = RwLock::new(None);
+/// Counts changes to [`PROJECTS`]: text linkified before a change is
+/// parsed again (its view's id carries this).
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// How many times the linked projects have changed.
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Relaxed)
+}
+
+/// Add projects the tracker named (configured, or seen on a ticket).
+/// Returns whether any was new, so callers can re-render.
+pub fn remember_projects<'a>(projects: impl IntoIterator<Item = &'a str>) -> bool {
+    let fresh: Vec<String> = projects
+        .into_iter()
+        .filter(|p| project_like(p))
+        .map(str::to_owned)
+        .collect();
+    let mut held = PROJECTS.write().unwrap_or_else(|e| e.into_inner());
+    let mut next = held.as_deref().cloned().unwrap_or_default();
+    let before = next.len();
+    next.extend(fresh);
+    if next.len() == before {
+        return false;
+    }
+    *held = Some(Arc::new(next));
+    EPOCH.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Projects of tickets' keys (`PROJ` of `PROJ-7`).
+pub fn remember_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> bool {
+    remember_projects(
+        keys.into_iter()
+            .filter_map(|k| k.rsplit_once('-').map(|(p, _)| p)),
+    )
+}
+
+#[cfg(test)]
+pub fn forget_projects() {
+    *PROJECTS.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn project_like(project: &str) -> bool {
+    (1..=50).contains(&project.len())
+        && project.starts_with(|c: char| c.is_ascii_uppercase())
+        && project
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Whether `token` is a key of a project the tracker named: `PROJ-123`.
+pub fn ticket_like(token: &str) -> bool {
+    let Some((project, number)) = token.rsplit_once('-') else {
+        return false;
+    };
+    if !project_like(project)
+        || !(1..=10).contains(&number.len())
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || number.starts_with('0')
+    {
+        return false;
+    }
+    PROJECTS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|known| known.contains(project))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Tests that change the known projects run one at a time.
+    pub(crate) static PROJECTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn tokens_start_a_word_and_end_at_the_cursor() {
+        let at = |draft: &str| token_at(draft, draft.len()).map(|t| (t.start, t.query));
+        assert_eq!(at("#"), Some((0, String::new())));
+        assert_eq!(at("see #12"), Some((4, "12".into())));
+        assert_eq!(at("fix (#PROJ-4"), Some((5, "PROJ-4".into())));
+        assert_eq!(at("login #page"), Some((6, "page".into())));
+        assert_eq!(at("a#1"), None, "a URL fragment");
+        assert_eq!(at("#12 done"), None, "the word ended");
+        assert_eq!(at("`#12"), None, "inside inline code");
+        assert_eq!(at("##"), None, "a heading");
+        assert_eq!(at("plain"), None);
+        let draft = "see #12 and more";
+        assert_eq!(token_at(draft, 7).map(|t| t.query), Some("12".into()));
+        assert_eq!(token_at("é#", 1), None, "not a character boundary");
+    }
+
+    #[test]
+    fn pr_search_replies_parse_and_rows_order_by_query() {
+        let prs = PrMatches::parse(&json!({
+            "detected": {"provider": "github", "repo": "o/r"},
+            "pullRequests": [
+                {"provider": "github", "url": "https://github.com/o/r/pull/12", "repo": "o/r",
+                 "number": 12, "title": "Login page", "state": "merged", "author": "dj"},
+                {"number": 0, "title": "bad"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(prs.repo, "o/r");
+        assert_eq!(prs.pull_requests.len(), 1);
+        let tickets = TicketList::parse(&json!({"tickets": [
+            {"key": "PROJ-7", "title": "Login fails", "status": "Done", "statusCategory": "done"}
+        ], "truncated": false}))
+        .unwrap();
+        let rows = choices(Some(&prs), Some(&tickets), "12");
+        assert_eq!(rows[0].label, "#12");
+        assert!(rows[0].finished);
+        assert_eq!(rows[0].insert, "#12");
+        let rows = choices(Some(&prs), Some(&tickets), "login");
+        assert_eq!(rows[0].insert, "PROJ-7");
+        assert_eq!(rows[0].id(), "ticket-PROJ-7");
+        assert_eq!(rows[1].id(), "pr-12");
+        assert!(choices(None, None, "").is_empty());
+    }
+
+    #[test]
+    fn only_named_projects_make_keys() {
+        let _guard = PROJECTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        forget_projects();
+        assert!(!ticket_like("PROJ-12"), "nothing named yet");
+        assert!(remember_projects(["PROJ", "not a project", ""]));
+        assert!(!remember_projects(["PROJ"]), "nothing new");
+        assert!(remember_keys(["WEB_2-9"]));
+        assert!(ticket_like("PROJ-12"));
+        assert!(ticket_like("WEB_2-1"));
+        assert!(!ticket_like("UTF-8"));
+        assert!(!ticket_like("PROJ-012"));
+        assert!(!ticket_like("PROJ-"));
+        assert!(!ticket_like("proj-12"));
+        forget_projects();
+    }
+}

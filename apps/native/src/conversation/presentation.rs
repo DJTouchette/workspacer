@@ -660,7 +660,8 @@ pub fn native_card_html(html: &str) -> String {
             crate::conversation::links::Link::Anchor
             | crate::conversation::links::Link::Refused(_)
             | crate::conversation::links::Link::Commit(_)
-            | crate::conversation::links::Link::Reference(_) => false,
+            | crate::conversation::links::Link::Reference(_)
+            | crate::conversation::links::Link::Ticket(_) => false,
         }
     }
     /// The component's minifier decodes attribute values and re-escapes them
