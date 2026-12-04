@@ -161,7 +161,8 @@ fn first_engine_blocks(sid: &str, provider: &str, cwd: &Path, spawn: Spawn) {
 
 /// Engine two: find the shim, reattach, and answer the approval engine one
 /// left parked; then stop the session normally.
-fn second_engine_answers(settings: &Settings, sid: &str, reattach: Reattach) -> ConversationStore {
+/// Returns the conversation as it stood before the stop, for inspection.
+fn second_engine_answers(settings: &Settings, sid: &str, reattach: Reattach) -> String {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let found = agent_shim::discover(settings);
@@ -190,6 +191,7 @@ fn second_engine_answers(settings: &Settings, sid: &str, reattach: Reattach) -> 
             store.get(sid).map(|s| s.mode)
         );
 
+        let pane = format!("{:?}", conv.snapshot(sid));
         // An ordinary stop still stops it, and the shim cleans up.
         store.terminate_managed(sid);
         assert!(
@@ -200,7 +202,7 @@ fn second_engine_answers(settings: &Settings, sid: &str, reattach: Reattach) -> 
             .await,
             "the shim removed its state once released"
         );
-        conv
+        pane
     })
 }
 
@@ -272,8 +274,7 @@ fn an_antigravity_agent_is_reattached_mid_approval() {
     first_engine_blocks(sid, "antigravity", &fx.dir, &|store, conv| {
         antigravity::spawn_session(store, conv, cfg.clone())
     });
-    let conv = second_engine_answers(&settings, sid, antigravity::reattach_session);
-    let text = format!("{:?}", conv.snapshot(sid));
+    let text = second_engine_answers(&settings, sid, antigravity::reattach_session);
     assert!(
         text.contains("list the root"),
         "the prompt is back in the pane: {text}"
@@ -301,5 +302,67 @@ fn without_detach_an_orderly_engine_exit_still_stops_the_agent() {
             "a dropped driver told its shim to stop the agent"
         );
     });
+    agent_shim::reset();
+}
+
+/// Pi in RPC mode: a dialog for the first prompt, the turn ends once it is
+/// answered.
+fn write_pi_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-pi");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"prompt"'*)
+      printf '%s\n' '{"type":"agent_start"}'
+      printf '%s\n' '{"type":"extension_ui_request","id":"ui-1","method":"confirm","title":"Run ls /?"}' ;;
+    *'"extension_ui_response"'*'"ui-1"'*|*'"ui-1"'*'"extension_ui_response"'*)
+      printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"listed it"}}'
+      printf '%s\n' '{"type":"agent_end"}' ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn a_headless_pi_is_reattached_mid_dialog() {
+    use claudemon::providers::pi;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_pi_stub(&fx.dir);
+    let sid = "reattach-pi";
+    let facade = Facade {
+        instructions: Some("You supervise.".into()),
+        ..Facade::default()
+    };
+    first_engine_blocks(sid, "pi", &fx.dir, &|store, conv| {
+        pi::spawn_session(
+            store,
+            conv,
+            sid.into(),
+            fx.dir.to_string_lossy().into(),
+            None,
+            stub.to_string_lossy().into(),
+            false,
+            facade.clone(),
+        )
+    });
+    let text = second_engine_answers(&settings, sid, pi::reattach_session);
+    assert!(text.contains("list the root"), "the prompt is back: {text}");
+    assert!(
+        !text.contains("You supervise."),
+        "without the role brief the engine prepended: {text}"
+    );
+    assert!(
+        text.contains("listed it"),
+        "and the live reply follows: {text}"
+    );
     agent_shim::reset();
 }

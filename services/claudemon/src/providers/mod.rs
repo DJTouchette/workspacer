@@ -139,6 +139,7 @@ pub fn reattach_session(
     ) {
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
+        ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
         _ => None,
     }
 }

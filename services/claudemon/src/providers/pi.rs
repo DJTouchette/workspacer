@@ -24,6 +24,7 @@
 //! The pure `translate(event)` is unit-tested; the live stdio client needs a
 //! real `pi` binary to validate end-to-end.
 
+use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
 use std::process::Stdio;
@@ -32,8 +33,10 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+#[cfg(test)]
+use tokio::process::ChildStdin;
+use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use super::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, ModelInfo, UsageAcc};
@@ -366,18 +369,16 @@ pub fn spawn_session(
         // extension (pi has no MCP; see ASK_EXTENSION_TEMPLATE for the why).
         let ask_ext = write_ask_extension(&session_id);
         let result = if headless {
-            run_session(
-                &store,
-                &conv,
-                &session_id,
-                &cwd,
+            let cfg = RpcConfig {
+                session_id: session_id.clone(),
+                cwd: cwd.clone(),
                 model,
-                &bin,
+                bin: bin.clone(),
                 yolo,
-                &facade,
-                ask_ext.as_deref(),
-            )
-            .await
+                facade: facade.clone(),
+                ask_ext: ask_ext.clone(),
+            };
+            run_session(&store, &conv, &cfg).await
         } else {
             run_tui_session(
                 &store,
@@ -904,18 +905,25 @@ async fn run_tui_session(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A headless (`--mode rpc`) Pi session's launch configuration, serialized
+/// beside its agent shim so a later engine can drive the same process.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct RpcConfig {
+    session_id: String,
+    cwd: String,
+    model: Option<String>,
+    bin: String,
+    yolo: bool,
+    facade: Facade,
+    ask_ext: Option<std::path::PathBuf>,
+}
+
 async fn run_session(
     store: &SessionStore,
     conv: &ConversationStore,
-    session_id: &str,
-    cwd: &str,
-    model: Option<String>,
-    bin: &str,
-    yolo: bool,
-    facade: &Facade,
-    ask_ext: Option<&std::path::Path>,
+    cfg: &RpcConfig,
 ) -> anyhow::Result<()> {
+    let (session_id, bin) = (cfg.session_id.as_str(), cfg.bin.as_str());
     // Supervisor facade: pi core ships NO MCP client at all (its README: "No
     // MCP. Build … an extension that adds MCP support."), so there is no
     // config seam to hand `facade.mcp_url` through — the `.mcp.json` write
@@ -923,7 +931,7 @@ async fn run_session(
     // extension exists (it would need a real streamable-HTTP client for the
     // facade, unlike the one-POST ask endpoint), a pi supervisor runs on role
     // instructions alone; warn so the missing control plane is visible.
-    if facade.mcp_url.is_some() {
+    if cfg.facade.mcp_url.is_some() {
         tracing::warn!(
             session = %session_id,
             "pi has no MCP support; workspacer facade tools are unavailable to this supervisor"
@@ -932,27 +940,88 @@ async fn run_session(
 
     let mut cmd = Command::new(bin);
     cmd.arg("--mode").arg("rpc");
-    if let Some(m) = &model {
+    if let Some(m) = &cfg.model {
         cmd.arg("--model").arg(m);
     }
     // AskUserQuestion rides a generated extension, not MCP config — `-e` loads
     // it pre-trust and in RPC mode too (see ASK_EXTENSION_TEMPLATE).
-    if let Some(ext) = ask_ext {
+    if let Some(ext) = &cfg.ask_ext {
         cmd.arg("-e").arg(ext);
     }
-    let (mut child, _tie) = crate::tied_child::spawn(
-        cmd.current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .scrub_host_authority()
-            .no_console_window(),
-    )
-    .with_context(|| format!("spawning `{bin} --mode rpc`"))?;
+    cmd.current_dir(&cfg.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .scrub_host_authority()
+        .no_console_window();
+    let record = EngineRecord {
+        session_id: cfg.session_id.clone(),
+        provider: "pi".into(),
+        transport: "rpc".into(),
+        config: serde_json::to_value(cfg).unwrap_or_default(),
+    };
+    let agent = AgentProcess::spawn(&mut cmd, Some(&record))
+        .await
+        .with_context(|| format!("spawning `{bin} --mode rpc`"))?;
+    drive(store, conv, cfg, agent, None).await
+}
 
-    let mut stdin = child.stdin.take().context("pi rpc: no stdin")?;
-    let stdout = child.stdout.take().context("pi rpc: no stdout")?;
+/// Pick up a headless Pi a previous engine left running under an agent
+/// shim: revive the session row, reconnect, and replay the journal (the
+/// conversation, mode, usage and parked dialogs) before going live.
+pub fn reattach_session(
+    store: SessionStore,
+    conv: ConversationStore,
+    found: crate::agent_shim::Found,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (replayed, done) = tokio::sync::oneshot::channel();
+    let cfg: RpcConfig = match serde_json::from_value(found.record.config.clone()) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            tracing::warn!(dir = %found.dir.display(), %error, "agent shim record unreadable; leaving it");
+            return done;
+        }
+    };
+    tokio::spawn(async move {
+        let session_id = cfg.session_id.clone();
+        store.register_managed(&session_id, &cfg.cwd, "pi");
+        store.set_transport(&session_id, crate::session::state::Transport::Stream);
+        let generation = store.claim_generation(&session_id);
+        let result = match crate::agent_shim::attach(&found).await {
+            Ok((agent, records)) => {
+                drive(&store, &conv, &cfg, agent, Some((records, replayed))).await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(err) = result {
+            tracing::warn!(?err, session = %session_id, "pi reattach ended with error");
+        }
+        if let Some(path) = &cfg.ask_ext {
+            let _ = std::fs::remove_file(path);
+        }
+        if store.deregister_managed(&session_id, generation) {
+            conv.forget(&session_id);
+        }
+    });
+    done
+}
+
+/// How long Pi gets to exit once its stdin closes before it is stopped.
+const RPC_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn drive(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    cfg: &RpcConfig,
+    mut agent: AgentProcess,
+    reattach: Option<(Vec<Record>, tokio::sync::oneshot::Sender<()>)>,
+) -> anyhow::Result<()> {
+    let session_id = cfg.session_id.as_str();
+    let yolo = cfg.yolo;
+    let io = agent.take_io()?;
+    let mut stdin: Box<dyn AsyncWrite + Send + Unpin> = io.stdin;
+    let stdout = io.stdout;
     // Pi requires splitting on LF only; tokio's line reader does exactly that
     // (and trims a trailing CR), never on U+2028/U+2029 — safe per its spec.
     let mut lines = BufReader::new(stdout).lines();
@@ -999,7 +1068,25 @@ async fn run_session(
     let mut pending_approvals: std::collections::VecDeque<Value> =
         std::collections::VecDeque::new();
     // Role instructions to prepend to the first turn only (supervisors).
-    let mut pending_instructions: Option<String> = facade.instructions.clone();
+    let mut pending_instructions: Option<String> = cfg.facade.instructions.clone();
+
+    if let Some((records, replayed)) = reattach {
+        replay_journal(
+            records,
+            store,
+            conv,
+            session_id,
+            &mut stdin,
+            &mut cur_mode,
+            &mut acc,
+            &yolo_live,
+            &mut pending_approvals,
+            &mut pending_instructions,
+        )
+        .await?;
+        tracing::info!(session = %session_id, "pi: reattached and replayed the shim journal");
+        let _ = replayed.send(());
+    }
 
     loop {
         tokio::select! {
@@ -1079,24 +1166,141 @@ async fn run_session(
                 }
                 None => break,
             },
-            status = child.wait() => {
-                tracing::info!(?status, session = %session_id, "pi rpc exited");
+            _ = agent.exited() => {
+                tracing::info!(session = %session_id, "pi rpc exited");
                 break;
             }
         }
     }
 
-    let _ = child.start_kill();
+    drop(stdin);
+    let _ = agent.shutdown(RPC_EXIT_GRACE).await;
+    Ok(())
+}
+
+/// Rebuild the loop's state from a reattached shim's journal. What Pi wrote
+/// goes through [`handle_message`] as it did live, but its writes (a yolo
+/// auto-accept) are captured: the agent already has those. What the previous
+/// engine wrote is folded in: a prompt shows in the conversation (and means
+/// the role instructions went out), an answered dialog is unparked, a model
+/// switch shows. An auto-accept the previous engine never sent goes out now.
+#[allow(clippy::too_many_arguments)]
+async fn replay_journal<W: AsyncWrite + Unpin + ?Sized>(
+    records: Vec<Record>,
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    stdin: &mut W,
+    cur_mode: &mut SessionMode,
+    acc: &mut UsageAcc,
+    yolo: &AtomicBool,
+    pending_approvals: &mut std::collections::VecDeque<Value>,
+    pending_instructions: &mut Option<String>,
+) -> anyhow::Result<()> {
+    let mut capture = crate::agent_shim::Capture::default();
+    let mut answered = std::collections::HashSet::new();
+    for (stream, line) in crate::agent_shim::journal_lines(records) {
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if stream != Stream::Stdin {
+            handle_message(
+                &value,
+                store,
+                conv,
+                session_id,
+                &mut capture,
+                cur_mode,
+                acc,
+                yolo,
+                pending_approvals,
+            )
+            .await;
+            continue;
+        }
+        match value.get("type").and_then(Value::as_str) {
+            Some("prompt") => {
+                let sent = value.get("message").and_then(Value::as_str).unwrap_or("");
+                let text = match pending_instructions.take() {
+                    Some(instructions) => sent
+                        .strip_prefix(&format!("{instructions}\n\n"))
+                        .unwrap_or(sent),
+                    None => sent,
+                };
+                conv.push(
+                    session_id,
+                    vec![ConversationItem::UserMessage {
+                        text: text.to_owned(),
+                        uuid: None,
+                        timestamp: None,
+                    }],
+                );
+                note_user_send(store, session_id, cur_mode);
+            }
+            Some("extension_ui_response") => {
+                let id = value.get("id").cloned().unwrap_or(Value::Null);
+                answered.insert(id.to_string());
+                let was_head = pending_approvals.front().and_then(|r| r.get("id")) == Some(&id);
+                pending_approvals.retain(|request| request.get("id") != Some(&id));
+                if was_head {
+                    match pending_approvals.front().cloned() {
+                        Some(next) => surface_dialog(store, conv, session_id, cur_mode, acc, &next),
+                        None => set_mode(
+                            store,
+                            session_id,
+                            SessionMode::Responding,
+                            PendingWrite::Resolve(PendingOwner::Primary),
+                            cur_mode,
+                        ),
+                    }
+                }
+            }
+            Some("set_model") => {
+                let provider = value.get("provider").and_then(Value::as_str);
+                let model_id = value.get("modelId").and_then(Value::as_str);
+                if let (Some(provider), Some(model_id)) = (provider, model_id) {
+                    let model = format!("{provider}/{model_id}");
+                    apply_updates(
+                        store,
+                        conv,
+                        session_id,
+                        vec![AgentUpdate::Usage {
+                            model: Some(model),
+                            input_tokens: None,
+                            output_tokens: None,
+                            cached_input_tokens: None,
+                            cost_usd: None,
+                            context_tokens: None,
+                            context_window: None,
+                        }],
+                        cur_mode,
+                        acc,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    for line in capture.lines() {
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let id = value.get("id").cloned().unwrap_or(Value::Null).to_string();
+        if !answered.contains(&id) {
+            tracing::info!(session = %session_id, "pi: sending an answer the previous engine never sent");
+            write_msg(stdin, &value).await?;
+        }
+    }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_message(
+async fn handle_message<W: AsyncWrite + Unpin + ?Sized>(
     value: &Value,
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
-    stdin: &mut ChildStdin,
+    stdin: &mut W,
     cur_mode: &mut SessionMode,
     acc: &mut UsageAcc,
     yolo: &AtomicBool,
@@ -1203,7 +1407,11 @@ fn resolve_dialog(
 /// resolves to an "allow"-ish option (or cancels on reject); `input`/`editor`
 /// can't be synthesized meaningfully, so accept yields empty text and reject
 /// cancels.
-async fn respond_ui(stdin: &mut ChildStdin, req: &Value, approve: bool) -> anyhow::Result<()> {
+async fn respond_ui<W: AsyncWrite + Unpin + ?Sized>(
+    stdin: &mut W,
+    req: &Value,
+    approve: bool,
+) -> anyhow::Result<()> {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req
         .get("method")
@@ -1240,7 +1448,10 @@ async fn respond_ui(stdin: &mut ChildStdin, req: &Value, approve: bool) -> anyho
 }
 
 /// Write one RPC message as a single LF-delimited JSON line.
-async fn write_msg(stdin: &mut ChildStdin, value: &Value) -> anyhow::Result<()> {
+async fn write_msg<W: AsyncWrite + Unpin + ?Sized>(
+    stdin: &mut W,
+    value: &Value,
+) -> anyhow::Result<()> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
     stdin.write_all(&line).await?;
