@@ -76,18 +76,38 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   a warning first. Links created before this release keep their access level.
   Triage's description no longer says it can answer an agent's questions:
   answering a multiple-choice question has always needed full control.
-- Credentials no longer go in URLs. The phone and browser clients authenticate
-  the bus with their session cookie, and the TUI sends an `Authorization`
-  header. Old `?token=` links still work by default: they are redirected to a
-  clean URL, given a session cookie, and logged as a warning that never
-  includes the token. Set `remote.legacyTokenLinks: reject` to refuse them.
-  `workspacer serve` now prints `/m#token=…` links instead of `/m?token=…`.
-- `workspacer serve` refuses to listen on a non-loopback address over plain
-  HTTP unless you pass `--allow-insecure-remote`. Tailscale addresses and
+- The phone and browser clients and the TUI no longer put a credential in a
+  URL. The phone and browser clients authenticate the bus with their session
+  cookie, and the TUI sends an `Authorization` header. Old `?token=` links
+  still work by default: they are redirected to a clean URL, given a session
+  cookie, and logged as a warning that never includes the token. Set
+  `remote.legacyTokenLinks: reject` to refuse them. Plugin webviews and
+  sidecars still carry their own plugin token in a URL, and the agents' MCP
+  facade still accepts `?t=` on loopback; `docs/remote-sharing-security.md` §5
+  lists these.
+- `workspacer serve` no longer prints the host token in a URL. Its Mobile and
+  Remote lines are the bare page addresses, followed by two single-use
+  full-control pairing links (`/m#pair=…`, `/remote#pair=…`) that each work
+  once within ten minutes. The JSON banner's `mobileUrl` and `remoteUrl` are
+  those links, and it adds `mobilePageUrl`, `remotePageUrl` and
+  `pairingExpires`. The host token itself is still printed on its own line.
+- A phone added to the Home Screen keeps its own sign-in, separate from the
+  browser. The `/m` and `/m-next` pairing screens say to paste a fresh link
+  there, and Settings → Remote says so too. An expired pairing link disappears
+  from Settings → Remote when it expires.
+- `workspacer serve` and the low-level `wks-hub` refuse to listen on a
+  non-loopback address over plain HTTP unless you pass
+  `--allow-insecure-remote`. Addresses in `100.64.0.0/10` (the CGNAT range,
+  which includes every Tailscale address), Tailscale's IPv6 range and
   `tailscale serve` (which fronts a loopback hub) are unaffected. The Fly
   deployments pass the flag, because they are reached only through the Fly
   proxy or WireGuard.
-- `/auth/pair` refuses a pairing attempt after ten failures in a minute.
+- `/auth/pair` refuses a client's pairing attempts after ten failures in a
+  minute, counted per client address (behind Tailscale Serve, per forwarded
+  address), with a ceiling of 200 failures a minute for all clients together.
+- A browser's session cookie is accepted only from a page of exactly this
+  hub's origin, scheme included: on HTTPS, an `http://` page of the same host
+  and port is refused.
 - The `remote` config section can be changed only on the host. A `config.save`
   sent over the bus drops it.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native

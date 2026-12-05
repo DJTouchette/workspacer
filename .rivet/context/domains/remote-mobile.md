@@ -58,8 +58,17 @@ Browsers never hold a long-lived token any more (`server/session.rs`,
   an HttpOnly `SameSite=Strict` cookie, `__Host-wks-session` (Secure) over
   HTTPS or `wks-session` over plain HTTP.
 - `/bus` takes that cookie only with an `Origin` equal to the request's
-  `Host` (`session::same_origin`), stricter than `policy.rs`, because another
-  localhost port is the same site. A cookie holding the host token or a
+  origin (`session::same_origin`): host and port from `Host`, scheme from the
+  request (`session::request_https`: our TLS listener or
+  `X-Forwarded-Proto: https`), never from the Origin itself. Stricter than
+  `policy.rs`, because another localhost port is the same site.
+- `/auth/pair` failures are limited per client (`session::peer_key`: the
+  socket address, or the last `X-Forwarded-For` hop behind a loopback proxy
+  such as Tailscale Serve) under a global ceiling. `GET /auth/pair` answers
+  503 without clearing the cookie when the store cannot be read.
+- `serve` prints single-use operator `#pair=` links, never the host token in
+  a URL. iOS Home Screen apps have their own cookie jar, so the gates accept
+  a pasted link or bare code. A cookie holding the host token or a
   non-session record is refused.
 - Old `?token=` links: page routes answer 303 to the clean URL and (with
   `remote.legacyTokenLinks: accept`, the default) set a session cookie that

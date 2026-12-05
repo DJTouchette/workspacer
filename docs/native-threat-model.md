@@ -60,7 +60,8 @@ Serve, set up from Settings → Remote, which proxies to the loopback port.
   header with the host token or a scoped token from `config/tokens.json`
   (`view`, `triage`, `operator`), or, from a browser, a device session cookie
   (`server/session.rs`). A cookie is accepted only with an `Origin` naming
-  exactly the `Host` the request went to, and only for a hashed, unexpired
+  exactly the origin the request went to (the `Host`, and the request's own
+  scheme), and only for a hashed, unexpired
   device session, never the host token. A `token` query parameter is still
   accepted for old links with a logged warning, unless
   `remote.legacyTokenLinks: reject`. An empty credential is refused.

@@ -78,14 +78,15 @@ token.
 
 ## 2. What enabling remote sharing does
 
-Toggling sharing on (UI: Remote control → Start sharing, persisted to
-`<config>/remote-share-enabled`; or `WORKSPACER_REMOTE_SHARE=1` to force it on)
-restarts the hub with three changes:
+Turning sharing on in the native app (Settings → Remote) runs
+`tailscale serve --bg <port>`: the hub stays bound to loopback, and Tailscale
+publishes it over HTTPS at `https://<node>.<tailnet>.ts.net`, reachable only
+from your tailnet. A standalone `workspacer serve --host <address>` binds
+another address directly instead, subject to the plain-HTTP rule in §3. Either
+way, sharing means:
 
-- **Binds `0.0.0.0:7895`** instead of loopback, so other hosts can reach it.
-  You can pin the bind to a specific interface with
-  `WORKSPACER_REMOTE_ADDR=host:port` (e.g. your tailnet IP) to avoid listening
-  on your whole LAN.
+- **Other devices can reach the hub**: through Tailscale Serve, or on the
+  address `serve` was told to bind.
 - **Requires a credential on `/bus`** and on the sensitive routes: a bearer
   header for native and command-line clients, a device session cookie for
   browsers (below).
@@ -117,15 +118,26 @@ used to put the token in the URL. It now uses a cookie instead:
    `SameSite=Strict`, `Path=/`, `Secure` with the `__Host-` prefix whenever the
    page came over HTTPS. The session lives 30 days and slides forward with use.
 4. `/bus` accepts that cookie **only** with an `Origin` header naming exactly
-   the host the request was sent to. `SameSite=Strict` alone is not enough:
-   another port on the same machine (`localhost:5173`) is the same "site".
-   Only a device session is accepted from a cookie, never the host token or a
-   long-lived scoped token.
+   the origin the request was sent to: the same host and port as `Host`, and
+   the same scheme as the request. The request is HTTPS on the hub's own TLS
+   listener or behind a proxy that sends `X-Forwarded-Proto: https`
+   (Tailscale Serve and the Fly proxy do), so an `http://` page of the same
+   host and port is refused there. `Origin: null` and a missing `Origin` are
+   refused. `SameSite=Strict` alone is not enough: another port on the same
+   machine (`localhost:5173`) is the same "site". Only a device session is
+   accepted from a cookie, never the host token or a long-lived scoped token.
 
-`/auth/pair` refuses a browser request from another origin, refuses after ten
-failed attempts in a minute (`429` with `Retry-After`), never echoes a secret,
-and answers `Cache-Control: no-store`. `GET /auth/pair` tells a page whether
-its own cookie is a live session.
+`/auth/pair` refuses a browser request from another origin, never echoes a
+secret, and answers `Cache-Control: no-store`. It refuses a client after ten
+failed attempts in a minute (`429` with `Retry-After`). Clients are counted
+by address; behind a proxy on the same machine, such as Tailscale Serve, by
+the address the proxy appends to `X-Forwarded-For`. A ceiling of 200 failures
+a minute applies to all clients together. `GET /auth/pair` tells a page
+whether its own cookie is a live session; if the token store cannot be read
+at that moment it answers `503` and leaves the cookie alone.
+
+A TLS-terminating proxy of your own in front of `serve --allow-insecure-remote`
+must send `X-Forwarded-Proto: https`, or browsers' cookies are refused.
 
 Every device session is listed (with a non-secret id and its expiry) and
 revocable in Settings → Remote → Paired devices, `remote.tokensList` /
@@ -182,8 +194,12 @@ ship, and a self-signed certificate is one every phone warns about.
 
 **Plain HTTP off this machine is refused.** `serve` will not start on a
 non-loopback address without TLS unless you pass `--allow-insecure-remote`.
-Tailnet addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) are exempt because
-WireGuard already encrypts them. The Fly deployments pass the flag because
+Addresses in `100.64.0.0/10` and `fd7a:115c:a1e0::/48` are exempt, because on
+a tailnet WireGuard already encrypts them. `100.64.0.0/10` is the shared CGNAT
+range (RFC 6598): it includes every Tailscale address, but some carriers and
+VPNs use it too, and on such a network the exemption covers more than your
+tailnet. The low-level `wks-hub` binary, which has no TLS, applies the same
+refusal. The Fly deployments pass the flag because
 their machines are reached only through the Fly proxy (TLS) or WireGuard.
 Refusing, rather than warning, is deliberate: a warning scrolls past, and the
 cost of the mistake is every credential and transcript in cleartext.
@@ -202,10 +218,13 @@ cost of the mistake is every credential and transcript in cleartext.
 - **Strength & storage.** A random token stored at `<config>/remote-token`
   with `0o600` permissions, created once and reused. The native app, TUI and
   CLI present it as a bearer header.
-- **It no longer goes in links.** Pairing links carry a one-time code; the
-  `serve` banner prints the phone and remote URLs with the token in the
-  fragment (`/m#token=…`), which the page trades for a session cookie and
-  wipes. The banner still prints the token itself on the terminal, as before.
+- **It no longer goes in links.** Pairing links carry a one-time code. The
+  `serve` banner prints the bare `/m` and `/remote` addresses and two
+  single-use, full-control pairing links (`/m#pair=…`, `/remote#pair=…`), each
+  working once within ten minutes. Even a fragment lands in browser history
+  (and history sync) before a page can strip it, so the host token is in no
+  printed URL. The banner still prints the token itself on its own line, for
+  the native app and the CLI, as before.
 - **Rotation.** Delete `<config>/remote-token` and restart; every client that
   held the old token must be given the new one. Device sessions are separate
   credentials and keep working until they expire or are revoked.
@@ -218,17 +237,25 @@ What this hardening fixed, and what it did not:
 
 **Fixed**
 
-- **Credentials in URLs.** Pairing links carry a single-use, ten-minute code in
-  the fragment; browsers hold an HttpOnly cookie, never a token in a URL,
-  history entry, `Referer` or access log. The native app and TUI send headers.
+- **Credentials in the phone and browser clients' URLs.** Pairing links, and
+  the `serve` banner's links, carry a single-use, ten-minute code in the
+  fragment. The phone and browser clients hold an HttpOnly cookie, not a token
+  in a URL, history entry, `Referer` or access log. The native app and TUI
+  send headers. This is not true of every URL yet: plugin tokens, the MCP
+  facade's `?t=` and old `?token=` links (while accepted) remain, below.
 - **Long-lived shared links.** Device sessions are per device, hashed at rest,
   expire after 30 days without use, and are listed and revocable one by one.
 - **The default share is no longer full control.** A new link defaults to
   **triage** (see §6); full control has to be chosen and the native app warns
   before minting one. Existing links keep the scope they were created with.
-- **Guessing.** `/auth/pair` locks out after ten failures a minute.
+- **Guessing.** `/auth/pair` locks a client out after ten failures a minute,
+  without locking out other clients, under a global ceiling.
 - **Cross-site use of the cookie.** `SameSite=Strict` plus a strict
-  same-origin check on `/bus` and `/auth/pair`.
+  same-origin check, scheme included, on `/bus` and `/auth/pair`.
+- **Unbounded session records.** Minting a device session prunes sessions that
+  can never authenticate again (expired, or their link revoked or expired). A
+  prefetch or subresource request for an old `?token=` link is redirected
+  without minting one.
 - **Plain HTTP off the machine.** `serve` refuses it without TLS or an explicit
   flag, and can terminate TLS itself.
 
@@ -247,8 +274,11 @@ What this hardening fixed, and what it did not:
 - **The MCP facade's `?t=`** URL form is kept for Codex sessions, whose MCP
   configuration is a URL. The facade listens on loopback only and the token is
   per session, but it can appear in a local process list.
-- **`/remote` and the `serve` banner still accept or show the host token**
-  for the owner's own use; the banner prints it on the terminal.
+- **The `serve` banner prints the host token** on its own line (not in a
+  URL) for the native app and the CLI, and `/remote` accepts it as a bearer
+  header.
+- **A Home Screen app on iPhone keeps its own cookies.** Pairing in Safari
+  does not pair the installed app; open the app and paste a fresh link.
 - **Login CSRF on old links.** A page that knows a valid old link could make a
   browser follow it and so pair that browser to that link's scope. It cannot
   read anything back, and the link must already be valid for this hub.
