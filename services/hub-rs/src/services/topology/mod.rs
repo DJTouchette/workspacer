@@ -94,11 +94,21 @@ pub(crate) async fn install(
         Some(directory) => remote_dispatch::paired::target(directory)?,
         None => None,
     };
-    federation_peers.extend(host.federation_peers.iter().cloned());
+    // Peers configured outside the peers file: kept across every reload.
+    let mut extra_peers = host.federation_peers.clone();
     if let Some(target) = &paired_target {
-        federation_peers.push(target.peer.clone());
+        extra_peers.push(target.peer.clone());
     }
+    federation_peers.extend(extra_peers.iter().cloned());
     let federation = crate::federation::Manager::start(handle.clone(), federation_peers)?;
+    if let Some(file) = &host.peers_file {
+        crate::federation::config::install(
+            registrar,
+            file.clone(),
+            extra_peers,
+            federation.reloader(),
+        );
+    }
     if let Some(queue) = &services.work_queue {
         queue.attach_federation(federation.routes());
     }

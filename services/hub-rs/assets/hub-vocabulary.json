@@ -189,7 +189,10 @@
     "tickets.mine",
     "tickets.search",
     "tickets.get",
-    "tickets.attachment"
+    "tickets.attachment",
+    "federation.peerConfig",
+    "federation.addPeer",
+    "federation.removePeer"
   ],
   "routes": [
     {
