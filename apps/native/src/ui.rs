@@ -30,7 +30,7 @@ use tokens::{alpha, control, icon_size, radius, scale};
 use conversation::{island, plan, tools, transcript};
 use sessions::{
     async_questions, background_tasks, children, cleanup, kept, message_queue, session_tools,
-    terminal,
+    terminal, turn_changes,
 };
 use shell::{bus_commands, features, portrait, settings, theme_editor};
 use topology::remote;
@@ -624,6 +624,8 @@ pub struct Workspace {
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
     tools: session_tools::ToolsUi,
+    /// Turn checkpoints placed in the chat, and their open panel.
+    turn_changes: turn_changes::TurnChangesUi,
     pr: pull_request::PrUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
@@ -1025,6 +1027,7 @@ impl Workspace {
             main,
             extras,
             tools,
+            turn_changes: Default::default(),
             pr,
             tickets: Default::default(),
             refs: Default::default(),
@@ -1232,6 +1235,7 @@ impl Workspace {
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
         self.sync_message_action(&view, cx);
+        self.sync_turn_changes(&view, cx);
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);
         self.arm_cache_clock(&view, cx);
@@ -1842,6 +1846,17 @@ impl Workspace {
         let fresh = !self.new_session;
         if fresh {
             self.launch_details_open = false;
+            // Auto's preview is read again for each New Agent, and whether
+            // the hub routes at all is read with it.
+            self.extras.auto_route_key.clear();
+            if self.view.shell.connected && !self.view.loading("hub-settings") {
+                self.command(
+                    Command::Request(wks_native::requests::ContextRequest::Shell(
+                        wks_native::requests::ShellRequest::HubSettings { set: None },
+                    )),
+                    cx,
+                );
+            }
             self.choose_provider(self.settings.default_provider.clone(), window, cx);
             self.permission = self.settings.default_access(&self.provider);
             self.model_choice.clear();
@@ -1919,21 +1934,31 @@ impl Workspace {
             self.open_project_picker(window, cx);
             return;
         }
+        // "Auto (routing)" sends no model, window or effort, only the role the
+        // hub routes (`routing.autoSelect`).
+        let auto = self.model_choice == launch::AUTO_MODEL && self.auto_route_offered();
         let request = NewSession {
             provider: self.provider.clone(),
             cwd: self.projects.cwd.clone(),
             label: self.label.read(cx).value().to_string(),
             model: if self.model_choice == "__custom" {
                 self.model.read(cx).value().to_string()
+            } else if self.model_choice == launch::AUTO_MODEL {
+                String::new()
             } else {
                 self.model_choice.clone()
             },
-            context_window: self.context_window,
+            context_window: if auto { None } else { self.context_window },
             permission: self.permission,
-            effort: self.effort.clone(),
+            effort: if auto {
+                String::new()
+            } else {
+                self.effort.clone()
+            },
             message: self.prompt.read(cx).value().to_string(),
             resume_session_id: self.extras.resume.clone(),
             worktree: self.worktree_requested(),
+            role: auto.then(|| wks_native::launch::AUTO_ROLE.to_owned()),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {
             self.spawn_error = "Enter a custom model or choose Provider default.".into();
@@ -2139,6 +2164,7 @@ impl Workspace {
         if self.new_session {
             self.sync_launch_menus(window, cx);
         }
+        self.sync_auto_route(window, cx);
         let portrait = self.portrait(window);
         // A tall window's conversation is about as wide as the window (the
         // sidebar is a rail), so it is narrow by the room the conversation

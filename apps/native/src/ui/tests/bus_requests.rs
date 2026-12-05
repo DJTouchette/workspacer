@@ -184,7 +184,7 @@ fn spawn_dialog_bus_request_only_prefills_and_decision_actions_are_refused(
             assert!(this.ui_bus.notice.contains("scoped controls"));
         })
     });
-    while let Ok(command) = commands.try_recv() {
+    while let Ok(command) = commands.try_effect() {
         assert!(matches!(command, Command::ConsumeUiRequest(_)) || project_read(&command));
     }
 }
@@ -259,17 +259,17 @@ fn focus_bus_request_preserves_pinned_window_and_reviews_keep_explicit_cwd(
         })
     });
     assert!(matches!(
-        commands.try_recv().unwrap(),
+        commands.try_effect().unwrap(),
         Command::ConsumeUiRequest(1)
     ));
     assert!(matches!(
-        commands.try_recv().unwrap(),
+        commands.try_effect().unwrap(),
         Command::ConsumeUiRequest(2)
     ));
     assert!(
-        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::Changes{cwd})) if cwd=="/different/project")
+        matches!(commands.try_effect().unwrap(),Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::Changes{cwd})) if cwd=="/different/project")
     );
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]

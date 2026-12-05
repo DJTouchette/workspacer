@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::sessions::{
     attachments::Thumbnails,
     background_tasks::TaskChunk,
+    checkpoints::{CheckpointList, RestorePlan, TurnDiff},
     history::HistoryList,
     session::Session,
     session_controls::Rewind,
@@ -73,6 +74,12 @@ pub struct SessionsState {
     pub task_stop: Slot<Done, SessionsRequest>,
     /// A rewind of files to a message, or its preview.
     pub rewind: Slot<Rewind, SessionsRequest>,
+    /// The selected session's recorded turn checkpoints.
+    pub checkpoints: Slot<CheckpointList, SessionsRequest>,
+    /// One recorded turn's files and patch; its request names the turn.
+    pub turn_diff: Slot<TurnDiff, SessionsRequest>,
+    /// A restore to before a turn (or its Undo), previewed or applied.
+    pub restore_checkpoint: Slot<RestorePlan, SessionsRequest>,
     /// The composer's attachment thumbnails.
     pub previews: Slot<Thumbnails, SessionsRequest>,
     // The shared archive/open/seen sets: status only, since `apply` folds
@@ -136,6 +143,9 @@ crate::typed_slots!(SessionsState {
     "task-output" => task_output,
     "task-stop" => task_stop,
     "rewind-files" => rewind,
+    "checkpoints" => checkpoints,
+    "turn-diff" => turn_diff,
+    "restore-checkpoint" => restore_checkpoint,
     "previews" => previews,
     "archive" => archive_read,
     "archive-set" => archive_set,

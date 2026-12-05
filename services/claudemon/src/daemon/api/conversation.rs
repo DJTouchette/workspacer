@@ -234,6 +234,8 @@ pub(super) async fn forget_session(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
+    // The folder its checkpoint refs live in, read before the row goes.
+    let live_cwd = store.get(&id).and_then(|state| state.cwd);
     let resident = match store.forget_stopped(&id) {
         crate::session::store::Forget::Removed => true,
         crate::session::store::Forget::NotResident => false,
@@ -246,17 +248,34 @@ pub(super) async fn forget_session(
         }
     };
     let owned = id.clone();
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool)> {
-        let Some(row) = db.forget_history(&owned)? else {
-            return Ok((false, false));
-        };
-        let removed = row
-            .copy
-            .as_ref()
-            .is_some_and(|record| crate::store::history::remove_copy(&db, record));
-        Ok((true, removed))
-    })
-    .await;
+    let result =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool, Option<String>)> {
+            let Some(row) = db.forget_history(&owned)? else {
+                return Ok((false, false, None));
+            };
+            let removed = row
+                .copy
+                .as_ref()
+                .is_some_and(|record| crate::store::history::remove_copy(&db, record));
+            Ok((true, removed, Some(row.cwd)))
+        })
+        .await;
+    // Forgetting a session drops its turn checkpoints too.
+    let cwd = live_cwd.or_else(|| match &result {
+        Ok(Ok((_, _, cwd))) => cwd.clone(),
+        _ => None,
+    });
+    if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
+        let store = store.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            let _ = store
+                .checkpoints()
+                .prune_at(&store, std::path::Path::new(&cwd), &id, true)
+                .await;
+        });
+    }
+    let result = result.map(|r| r.map(|(row, copy, _)| (row, copy)));
     match result {
         Ok(Ok((had_row, copy_removed))) if had_row || resident => Json(json!({
             "ok": true,

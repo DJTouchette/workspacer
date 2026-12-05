@@ -81,6 +81,26 @@
       "server": "claudemon-api"
     },
     {
+      "method": "GET",
+      "pattern": "/sessions/:id/checkpoints",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "GET",
+      "pattern": "/sessions/:id/checkpoints/:turn/diff",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/sessions/:id/checkpoints/prune",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/sessions/:id/checkpoints/restore",
+      "server": "claudemon-api"
+    },
+    {
       "method": "POST",
       "pattern": "/sessions/:id/compact",
       "server": "claudemon-api"

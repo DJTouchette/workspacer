@@ -683,7 +683,8 @@ mod tests {
     }
 
     /// The next command that is not a read (project registry, catalog,
-    /// installed agents) the window issues on its own.
+    /// installed agents, the selected session's turn checkpoints) the window
+    /// issues on its own.
     fn next_effect(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Command> {
         std::iter::from_fn(|| commands.try_recv().ok()).find(|c| {
             !matches!(
@@ -698,6 +699,9 @@ mod tests {
                             | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
                             | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
                             | ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { .. })
+                            | ContextRequest::Sessions(
+                                wks_native::requests::SessionsRequest::Checkpoints { .. }
+                            )
                     )
             )
         })

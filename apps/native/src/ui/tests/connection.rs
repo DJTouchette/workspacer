@@ -40,7 +40,7 @@ fn loading_and_empty_states_follow_the_real_request_state(cx: &mut TestAppContex
     visual.run_until_parked();
     assert!(visual.debug_bounds("state-no-sessions").is_some());
     assert!(visual.debug_bounds("welcome-setup").is_some());
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -88,17 +88,17 @@ fn connection_pause_banner_requires_a_click_and_keeps_scrollback(cx: &mut TestAp
     assert!(visual.debug_bounds("last-transcript-row").is_some());
     assert!(visual.debug_bounds("connection-banner").is_some());
     workspace.read_with(&visual, |this, _| assert!(!this.connection_copy().animated));
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     let wake = visual.debug_bounds("wake-workspace").unwrap();
     visual.simulate_click(wake.center(), gpui::Modifiers::default());
     assert!(matches!(
-        commands.try_recv().unwrap(),
+        commands.try_effect().unwrap(),
         Command::ResumePowerPause(42)
     ));
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_str(), "Offline draft")
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -116,13 +116,13 @@ fn power_pause_waits_for_an_explicit_connection_control(cx: &mut TestAppContext)
             assert!(this.view.shell.power_paused);
         })
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.simulate_keystrokes("ctrl-r");
     assert!(matches!(
-        commands.try_recv().unwrap(),
+        commands.try_effect().unwrap(),
         Command::ResumePowerPause(42)
     ));
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 // GPUI never clears `debug_bounds` between frames (vendor/gpui Frame::

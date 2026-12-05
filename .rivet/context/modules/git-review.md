@@ -31,6 +31,11 @@ Key invariants:
 - Renderer status types remain backward-compatible with older hosts.
 - Remote view/triage/operator method policy remains separate from repo paths.
 
+Turn diffs are a separate read: the engine's turn checkpoints
+(`sessions.turnDiff`, see the session-lifecycle doc) diff two snapshots of a
+session's own work tree, never the caller's choice of repository; native
+renders them with the review pane's `diff_row`.
+
 Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.
@@ -64,8 +69,11 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   plus `--worktree` when `extensions.worktreeConfig` is on) has a
   `git::connection_key` (`http.*` including URL-scoped, `url.*`,
   `remote.*.proxy`, `include.*`/`includeIf.*`, `push.recurseSubmodules`,
-  `submodule.*`, every `credential.*` but `*.helper`, e.g.
-  `credential.protectProtocol=false`) or cannot be read: those let
+  every `credential.*` but `*.helper`, e.g. `credential.protectProtocol=false`,
+  and so also a repo-local `credential.useHttpPath`, common for Azure
+  DevOps) or cannot be read. Not `submodule.*`: `git submodule add`/`init`
+  always write `submodule.<name>.url`/`.active`, and `--recurse-submodules=no`
+  alone stops a submodule push. Those keys let
   a repository send a helper's credential for github.com to its own server
   (`http.curloptResolve` + `http.sslVerify=false`, a proxy, a CA file), and
   a URL-scoped `http.<url>.sslVerify` beats any `-c` override. An auth

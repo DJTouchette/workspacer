@@ -671,6 +671,16 @@ Captured during a real Codex round trip through an isolated backend:
   the agent read it immediately: Claude sets background work aside, Codex is
   interrupted and takes it as the next turn. The hint line under the composer
   names the keys. Idle, every key is an ordinary send and Tab keeps its job.
+- **Turn checkpoints.** Under each finished turn that changed files in a git
+  work tree, **Changes in this turn · N files +a −d** opens the turn's files
+  and diff, from the snapshots the engine took when the turn started and
+  ended. For a provider without a rewind of its own, **Restore files to
+  before this turn** first shows what would be put back, removed or
+  recreated (and warns about files edited again later), then restores on
+  confirm and offers **Undo**. It waits while the agent works. Claude stream
+  sessions keep **Rewind files to here** and Codex **Undo from here**. The
+  list is read when the session is selected, when its turn ends and again
+  two seconds later.
 - **Slash commands.** Typing `/` at the start of the composer opens a menu of
   the session's commands: Claude's own commands and skills (from its `init`),
   Codex's skills (`skills/list`; they insert Codex's `$name` mention). Typing

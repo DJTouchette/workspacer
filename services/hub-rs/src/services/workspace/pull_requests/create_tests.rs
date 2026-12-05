@@ -956,8 +956,11 @@ async fn publishing_never_pushes_a_submodule() {
         ],
     );
     commit(&repos.work, "uses-sub.txt", "Add the submodule");
-    // A submodule commit its remote lacks, recorded in the branch.
+    // A submodule commit its remote lacks, recorded in the branch, on a
+    // branch of the same name: a recursing push would carry the refspec
+    // into the submodule and succeed there.
     let sub = repos.work.join("sub");
+    git(&sub, &["checkout", "-q", "-b", BRANCH]);
     commit(&sub, "lib.rs", "Unpushed submodule work");
     git(&repos.work, &["add", "sub"]);
     commit(&repos.work, "bump.txt", "Bump the submodule");
@@ -971,6 +974,11 @@ async fn publishing_never_pushes_a_submodule() {
         rev(&sub_remote, "refs/heads/main"),
         sub_before,
         "the submodule's remote is untouched"
+    );
+    assert_eq!(
+        rev(&sub_remote, &format!("refs/heads/{BRANCH}")),
+        None,
+        "the submodule's branch was not pushed"
     );
     assert_eq!(
         rev(
@@ -996,8 +1004,6 @@ fn connection_keys_are_the_ones_that_route_or_trust() {
         "include.path",
         "includeif.gitdir:/x/.path",
         "push.recursesubmodules",
-        "submodule.sub.url",
-        "submodule.recurse",
         "credential.protectprotocol",
         "credential.usehttppath",
         "credential.https://github.com.username",
@@ -1011,6 +1017,10 @@ fn connection_keys_are_the_ones_that_route_or_trust() {
         "branch.main.remote",
         "credential.helper",
         "credential.https://github.com.helper",
+        // Written by every `git submodule add` / `init`; the push never
+        // recurses into submodules.
+        "submodule.sub.url",
+        "submodule.sub.active",
         "push.default",
         "core.bare",
         "user.email",

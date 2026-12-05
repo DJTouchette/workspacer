@@ -211,7 +211,7 @@ const GUIDE: &str = "[Library source](../src/lib.rs:3)\n\n# Guide\n\n\
 /// makes for its own pictures (which no key or click asked for).
 fn next_command(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Command> {
     loop {
-        match commands.try_recv().ok()? {
+        match commands.try_effect().ok()? {
             Command::Request(ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::DocumentImages { .. },
             )) => continue,

@@ -28,16 +28,42 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Git Credential Manager), never one named in the repository's own config,
   and none at all when the repository's own config changes how git connects
   or handles credentials (`http.*`, `url.*`, `remote.<name>.proxy`,
-  `credential.*` other than helpers, submodule settings, or an include): the
-  push then
-  runs without saved credentials, and if it fails to sign in the error
-  names the setting to remove. Review refuses to open the pull request if
+  `credential.*` other than helpers, `push.recurseSubmodules`, or an
+  include): the push then runs without saved credentials, and if it fails to
+  sign in the error names the setting to remove. That includes a
+  repository-local `credential.useHttpPath`, common with Azure DevOps; move
+  it to your global config to keep using the saved credential. Review refuses to open the pull request if
   another branch was checked out after the form was filled in.
 - The New session form has an "Isolated worktree" switch for projects that
   are git repositories: the agent works on a branch of its own in a separate
   folder, leaving the project folder as it is. The choice is remembered per
   project, and the notice after launch names the branch, or says why the
   agent runs in the project folder instead.
+- New agents that declare a work role or capability and name no model are
+  now routed by the hub's limit-aware routing (`routing.autoSelect`, on by
+  default). The hub picks the model and effort, keeps the provider you named
+  (or the default provider unless `routing.crossProvider` is on), logs one
+  decision joined to the spawn, and reports it as `routing.auto` on the spawn
+  result. An explicit model, a resume, a workflow step, the Fleet Manager,
+  jobs and the work queue are not routed. A selected profile counts only
+  where the launch would apply it, so a Codex profile with no provider named
+  never moves a spawn. An effort the routed provider does not offer, or one
+  above the directory ceiling, gives way to the routed effort, and routing
+  never proposes an effort step the ceiling would remove. `routing.auto`
+  reports what actually launched. A spawn waits at most 2 seconds for
+  usage, then routes on the last reading if it is under 5 minutes old, or
+  with capacity unknown otherwise.
+  New Agent's model menu has an "Auto (routing)" choice for direct local
+  launches with a live preview of the route; the Usage window has a "Routing
+  mode" row; Settings → Providers has "Route new agents automatically" and
+  "Routing may change provider".
+- Routing now acts on `difficulty`, `risk` and `decisionDensity` through a
+  `signal_floors:` table that only raises the capability (ceilings still cap
+  it), accepts an explicit `capability` in the `routing.select` and
+  `routing.preview` bus methods (the MCP `select_model` and `routing_preview`
+  tools still take a role), and passes over providers whose CLI the host
+  cannot find. At spawn time the signals reach routing only through a bus
+  `launch.spawn`; `spawn_agent` does not carry them.
 - Phones and browsers pair with a single-use pairing link that works for ten
   minutes (Settings → Remote, or `workspacer token pair --scope triage --url
   https://<node>`). The code travels in the link's `#` fragment, so it never
@@ -51,6 +77,28 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   prints the certificate's SHA-256 fingerprint. The same port still answers
   plain HTTP from this machine, so the TUI and plugins are unaffected.
 - Settings → Remote says whether the share path is encrypted.
+- Turn checkpoints, for every provider. When an agent's turn starts and when
+  it ends, Workspacer snapshots the session's git work tree into refs under
+  `refs/workspacer/checkpoints/`, without touching your index, HEAD, branch
+  or stash. Under each turn that changed files the chat shows "Changes in
+  this turn · N files +a −d", which opens the turn's files and diff. For
+  providers without a rewind of their own, "Restore files to before this
+  turn" previews what would change, warns when files were edited again
+  later, applies only if nothing changed since the preview, and can be
+  undone (Undo previews too, and asks first when files changed since the
+  restore). Ignored files, submodules and anything outside the repository
+  are never touched: a file that was ignored before the turn is neither
+  shown as added nor deleted, even if the turn edits `.gitignore`. No git
+  hook runs during a capture or restore; clean and smudge filters (Git LFS)
+  do. When two sessions work in the same folder at once, each turn also
+  holds the other session's changes. Settings live under
+  `sessions.checkpoints` (`enabled`, `maxPerSession`, `maxFiles`,
+  `maxMegabytes`, `timeoutSeconds`); a turn over the size or time budget, in
+  a folder that is not a git work tree, or during a merge or rebase is not
+  recorded, and a notice says so when that keeps happening. Hiding or
+  forgetting a session trims or drops its refs. New bus
+  methods: `sessions.checkpoints`, `sessions.turnDiff` and
+  `sessions.restoreCheckpoint`.
 - Settings → Remote → Phone notifications lists the phones subscribed to
   notifications with their push service, access level, last delivery and the
   reason deliveries fail, and sends a test notification to one of them.
@@ -224,9 +272,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   uses only the helpers from your global and system git config, never one
   the repository's own config names, and none when the repository's own
   config changes how git connects or handles credentials (`http.*`,
-  `url.*`, `remote.<name>.proxy`, `credential.*` other than helpers,
-  `push.recurseSubmodules`, `submodule.*`, or an include), since those could
-  send the credential to another server.
+  `url.*`, `remote.<name>.proxy`, `credential.*` other than helpers such as
+  a repository-local `credential.useHttpPath`, `push.recurseSubmodules`, or
+  an include), since those could send the credential to another server.
   The sign-in error then names the setting. A push that has no credential
   fails at once instead of waiting on a prompt or a sign-in window.
 - Phone notifications are delivered more reliably. The hub keeps a

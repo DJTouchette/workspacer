@@ -1,0 +1,844 @@
+//! Turn checkpoints in the chat: under each finished turn that changed files,
+//! the badge "Changes in this turn · N files +a −d". It opens an inline panel
+//! with the turn's files and diff (from the engine's git snapshots, for every
+//! provider) and, where the provider has no rewind of its own, "Restore files
+//! to before this turn": a preview first, a warning when later edits would
+//! be lost too, a confirm (refused by the engine if the files changed since
+//! the preview), and Undo. Undo previews too: it goes straight through when
+//! nothing changed since the restore, and otherwise shows what would be lost
+//! and asks. Undo is withdrawn once the agent's next turn starts. Claude
+//! stream keeps "Rewind files to here" and Codex "Undo from here" instead.
+use super::*;
+use crate::ui::workspace::review;
+use std::collections::BTreeMap;
+use wks_native::kernel::methods;
+use wks_native::{
+    conversation::diff,
+    requests::SessionsRequest,
+    sessions::checkpoints::{
+        CheckpointTurn, RestoreTarget, Segment, place, segments, undo_in_error,
+    },
+    sessions::session_controls::{GoBack, refusal},
+};
+
+/// Diff lines shown inline; the Changes screen has the rest.
+pub(in crate::ui) const MAX_INLINE_ROWS: usize = 400;
+/// Files listed above the diff.
+const MAX_LISTED_FILES: usize = 50;
+/// The second read after a turn ends: the engine records the end once the
+/// session has been quiet for a moment.
+pub(in crate::ui) const REREAD_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What decides the height of the rows that carry turn checkpoints.
+type Fingerprint = (
+    Vec<(usize, Vec<u64>)>,
+    Option<(String, u64)>,
+    Option<(u64, bool)>,
+    Option<(u64, bool)>,
+    bool,
+);
+
+/// The session is inside a turn (an approval or a question included), so
+/// the engine would refuse a restore.
+fn mid_turn(session: &wks_native::sessions::session::Session) -> bool {
+    !session.at_rest() && !session.stopped()
+}
+
+/// The same restore call: session, target, preview and confirmed tree.
+fn same_restore(a: &SessionsRequest, b: &SessionsRequest) -> bool {
+    matches!((a, b), (
+        SessionsRequest::RestoreCheckpoint { session: s1, target: t1, preview: p1, confirms: c1 },
+        SessionsRequest::RestoreCheckpoint { session: s2, target: t2, preview: p2, confirms: c2 },
+    ) if s1 == s2 && t1 == t2 && p1 == p2 && c1 == c2)
+}
+
+/// The engine's refusal of a confirm whose preview is out of date.
+fn stale_preview(error: &str) -> bool {
+    error.contains("since the preview")
+}
+
+/// What the chat keeps between frames for turn checkpoints.
+#[derive(Default)]
+pub(in crate::ui) struct TurnChangesUi {
+    /// Recorded turns by the transcript row they are shown under.
+    pub placed: BTreeMap<usize, Vec<CheckpointTurn>>,
+    /// What `placed` was computed from: session, list answer, transcript
+    /// revision and length.
+    placed_from: Option<(String, u64, u64, usize)>,
+    /// The open panel: (session, turn).
+    pub open: Option<(String, u64)>,
+    /// The panel's last restore call (preview, apply or Undo).
+    pub asked: Option<SessionsRequest>,
+    /// The open turn's parsed diff, by `turn_diff` answer number.
+    parsed: Option<(u64, Arc<diff::Diff>)>,
+    /// The delayed second read after a turn ends.
+    reread: Option<Task<()>>,
+    /// The agent started a turn since the last restore: its Undo is gone.
+    pub undo_withdrawn: bool,
+}
+
+impl Workspace {
+    /// Read the selected session's checkpoints when it is selected, when the
+    /// connection comes up, and when its turn ends (then once more a moment
+    /// later); place them on the transcript; close a panel that no longer
+    /// applies. Runs before `next` becomes the view.
+    pub(in crate::ui) fn sync_turn_changes(&mut self, next: &View, cx: &mut Context<Self>) {
+        let selected = next.sessions.selected.clone();
+        let changed_selection = selected != self.view.sessions.selected;
+        let connected = next.shell.connected && !self.view.shell.connected;
+        let turn_ended = !changed_selection
+            && selected.as_ref().is_some_and(|id| {
+                let was = self.view.sessions.roster.iter().find(|s| &s.id == id);
+                let now = next.sessions.roster.iter().find(|s| &s.id == id);
+                // Mid-turn (an approval or question included) before; at
+                // its prompt, or stopped, now.
+                was.is_some_and(|s| !s.at_rest() && !s.stopped())
+                    && now.is_some_and(|s| s.at_rest() || s.stopped())
+            });
+        let turn_started = !changed_selection
+            && selected.as_ref().is_some_and(|id| {
+                let was = self.view.sessions.roster.iter().find(|s| &s.id == id);
+                let now = next.sessions.roster.iter().find(|s| &s.id == id);
+                was.is_some_and(|s| s.at_rest() || s.stopped()) && now.is_some_and(mid_turn)
+            });
+        if turn_started {
+            self.turn_changes.undo_withdrawn = true;
+        }
+        let readable = next.shell.connected
+            && next.may_call(methods::SESSIONS_CHECKPOINTS)
+            && next.sessions.child.is_none();
+        if let Some(id) = selected.as_ref().filter(|_| readable)
+            && (changed_selection || connected || turn_ended)
+        {
+            let session = id.to_string();
+            self.request(
+                SessionsRequest::Checkpoints {
+                    session: session.clone(),
+                },
+                cx,
+            );
+            self.turn_changes.reread = turn_ended.then(|| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(REREAD_AFTER).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.view.is_selected(&session) && this.view.shell.connected {
+                            this.request(
+                                SessionsRequest::Checkpoints {
+                                    session: session.clone(),
+                                },
+                                cx,
+                            );
+                        }
+                    });
+                })
+            });
+        }
+        if changed_selection {
+            self.turn_changes.reread = None;
+            self.turn_changes.open = None;
+            self.turn_changes.asked = None;
+        }
+
+        // Place the list on the transcript it describes.
+        let list = next.sessions.checkpoints.ready().filter(|list| {
+            selected
+                .as_ref()
+                .is_some_and(|id| id.as_str() == list.session)
+        });
+        let rows = &next.conversation.transcript.rows;
+        let from = list.map(|_| {
+            (
+                selected.as_ref().map(|s| s.to_string()).unwrap_or_default(),
+                next.sessions.checkpoints.number,
+                next.conversation.transcript.revision,
+                rows.len(),
+            )
+        });
+        let before = self.turn_changes_fingerprint(&self.view);
+        if from != self.turn_changes.placed_from {
+            self.turn_changes.placed = match list {
+                Some(list) if next.sessions.child.is_none() => {
+                    let marks: Vec<(bool, Option<i64>)> = rows
+                        .iter()
+                        .map(|row| {
+                            (
+                                row.role == "You",
+                                row.timestamp_ms.or_else(|| {
+                                    row.timestamp.as_deref().and_then(timing::parse_timestamp)
+                                }),
+                            )
+                        })
+                        .collect();
+                    let spans: Vec<Segment> = segments(&marks, |m| m.0, |m| m.1);
+                    place(&list.turns, &spans)
+                        .into_iter()
+                        .map(|(ix, turns)| {
+                            let turns = turns
+                                .into_iter()
+                                .filter_map(|n| list.turn(n).cloned())
+                                .collect();
+                            (ix, turns)
+                        })
+                        .collect()
+                }
+                _ => BTreeMap::new(),
+            };
+            self.turn_changes.placed_from = from;
+        }
+        // A panel whose turn is no longer shown closes.
+        if let Some((session, turn)) = &self.turn_changes.open
+            && (!next.is_selected(session)
+                || !self
+                    .turn_changes
+                    .placed
+                    .values()
+                    .flatten()
+                    .any(|t| t.turn == *turn))
+        {
+            self.turn_changes.open = None;
+            self.turn_changes.asked = None;
+        }
+        // The open turn's diff, parsed once per answer.
+        if let Some(state) = next.sessions.turn_diff.ready_shared()
+            && self.turn_changes.parsed.as_ref().map(|(n, _)| *n)
+                != Some(next.sessions.turn_diff.number)
+        {
+            self.turn_changes.parsed = Some((
+                next.sessions.turn_diff.number,
+                Arc::new(diff::parse(&state.patch)),
+            ));
+        }
+        self.undo_when_nothing_changed(next, cx);
+        if before != self.turn_changes_fingerprint(next) {
+            self.remeasure_for(next, cx);
+        }
+    }
+
+    /// An Undo previews first. When its preview finds nothing changed since
+    /// the restore (no `outsideChanges`), it goes ahead at once with that
+    /// preview's tree; otherwise the panel shows what would be lost.
+    fn undo_when_nothing_changed(&mut self, next: &View, cx: &mut Context<Self>) {
+        let Some(asked) = self.turn_changes.asked.clone() else {
+            return;
+        };
+        let SessionsRequest::RestoreCheckpoint {
+            session,
+            target: target @ RestoreTarget::Undo(_),
+            preview: true,
+            ..
+        } = &asked
+        else {
+            return;
+        };
+        let slot = &next.sessions.restore_checkpoint;
+        let answered = slot
+            .status()
+            .is_some_and(|s| same_restore(s.request, &asked) && !s.loading && s.error.is_none());
+        let working = next
+            .sessions
+            .roster
+            .iter()
+            .find(|s| &s.id == session)
+            .is_none_or(mid_turn);
+        let Some(plan) = slot.ready().filter(|_| answered) else {
+            return;
+        };
+        if self.turn_changes.undo_withdrawn
+            || working
+            || plan.applied
+            || plan.count() == 0
+            || !plan.outside_changes.is_empty()
+            || !next.shell.connected
+        {
+            return;
+        }
+        let Some(tree) = plan.preview_tree.clone() else {
+            return;
+        };
+        let request = SessionsRequest::RestoreCheckpoint {
+            session: session.clone(),
+            target: target.clone(),
+            preview: false,
+            confirms: Some(tree),
+        };
+        self.turn_changes.asked = Some(request.clone());
+        self.request(request, cx);
+    }
+
+    /// What decides the height of rows carrying turn checkpoints.
+    fn turn_changes_fingerprint(&self, view: &View) -> Fingerprint {
+        let status = |s: Option<wks_native::requests::Status<'_, SessionsRequest>>| {
+            s.map(|s| (s.number, s.loading))
+        };
+        (
+            self.turn_changes
+                .placed
+                .iter()
+                .map(|(ix, turns)| (*ix, turns.iter().map(|t| t.turn).collect::<Vec<_>>()))
+                .collect::<Vec<_>>(),
+            self.turn_changes.open.clone(),
+            status(view.sessions.turn_diff.status()),
+            status(view.sessions.restore_checkpoint.status()),
+            view.sessions
+                .roster
+                .iter()
+                .find(|s| Some(&s.id) == view.sessions.selected.as_ref())
+                .is_some_and(mid_turn),
+        )
+    }
+
+    /// Row heights are cached; rows whose panel changes are measured again.
+    fn remeasure_for(&mut self, next: &View, cx: &mut Context<Self>) {
+        let old = self.view.conversation.transcript.rows.len();
+        let count = next.conversation.transcript.rows.len();
+        let anchor = self.scroll_anchor();
+        self.list.splice(0..old, count);
+        self.list.scroll_to(anchor);
+        cx.notify();
+    }
+
+    fn remeasure_turn_changes(&mut self, cx: &mut Context<Self>) {
+        let count = self.view.conversation.transcript.rows.len();
+        let anchor = self.scroll_anchor();
+        self.list.splice(0..count, count);
+        self.list.scroll_to(anchor);
+        cx.notify();
+    }
+
+    fn toggle_turn_changes(&mut self, turn: u64, cx: &mut Context<Self>) {
+        let Some(session) = self.view.sessions.selected.as_ref().map(|s| s.to_string()) else {
+            return;
+        };
+        let open = Some((session.clone(), turn));
+        if self.turn_changes.open == open {
+            self.turn_changes.open = None;
+        } else {
+            self.turn_changes.open = open;
+            self.request(SessionsRequest::TurnDiff { session, turn }, cx);
+        }
+        self.turn_changes.asked = None;
+        self.remeasure_turn_changes(cx);
+    }
+
+    fn ask_restore(
+        &mut self,
+        target: RestoreTarget,
+        preview: bool,
+        confirms: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((session, _)) = self.turn_changes.open.clone() else {
+            return;
+        };
+        if matches!(target, RestoreTarget::Turn(_)) {
+            self.turn_changes.undo_withdrawn = false;
+        }
+        let request = SessionsRequest::RestoreCheckpoint {
+            session,
+            target,
+            preview,
+            confirms,
+        };
+        self.turn_changes.asked = Some(request.clone());
+        self.request(request, cx);
+        self.remeasure_turn_changes(cx);
+    }
+
+    /// Restore is offered where the provider has no rewind of its own, the
+    /// connection may call it, and the session is not working.
+    fn restore_offered(&self) -> bool {
+        self.selected_session().is_some_and(|s| {
+            GoBack::of(&s.provider, &s.transport).is_none()
+                && self.view.may_call(methods::SESSIONS_RESTORE_CHECKPOINT)
+        })
+    }
+
+    /// The badges (and the open panel) under transcript row `ix`.
+    pub(in crate::ui) fn render_turn_changes(
+        &self,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self.view.sessions.child.is_some() {
+            return None;
+        }
+        let turns = self.turn_changes.placed.get(&ix)?;
+        let p = self.palette();
+        let session = self.view.sessions.selected.as_ref()?.to_string();
+        let mut out = div()
+            .debug_selector(|| "turn-changes".into())
+            .mt_2()
+            .flex()
+            .flex_col()
+            .gap_2();
+        for turn in turns {
+            let open = self.turn_changes.open.as_ref() == Some(&(session.clone(), turn.turn));
+            let number = turn.turn;
+            let enabled = self.view.shell.connected;
+            let badge = chrome::interactive_control(
+                div().id(SharedString::from(format!("turn-changes-badge-{number}"))),
+                p,
+                enabled,
+            )
+            .debug_selector(move || format!("turn-changes-badge-{number}"))
+            .px_2()
+            .py_1()
+            .rounded(px(p.control_radius))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(scale::META))
+            .text_color(rgb(if enabled { p.muted } else { p.disabled }))
+            .bg(chrome::tonal(p, alpha::SUBTLE))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(chrome::tonal(p, alpha::HOVER)).text_color(rgb(p.text)))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_turn_changes(number, cx)),
+                    )
+            })
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(icon_size::SM)),
+            )
+            .child(turn.badge());
+            // Its own row, so the badge keeps its width.
+            out = out.child(div().flex().child(badge));
+            if open {
+                out = out.child(self.render_turn_panel(&session, turn, cx));
+            }
+        }
+        Some(out)
+    }
+
+    fn render_turn_panel(
+        &self,
+        session: &str,
+        turn: &CheckpointTurn,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let line = |text: String, tone: chrome::Tone| chrome::notice_line(text, tone, p);
+        let mut panel = div()
+            .debug_selector(|| "turn-changes-panel".into())
+            .w_full()
+            .p_3()
+            .rounded(px(p.control_radius))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(scale::META));
+        if turn.head_moved {
+            panel = panel.child(
+                line(
+                    "HEAD moved during this turn (a commit or a checkout). This shows how the files changed, not the commits."
+                        .into(),
+                    chrome::Tone::Warning,
+                )
+                .debug_selector(|| "turn-changes-head-moved".into()),
+            );
+        }
+        let slot = &self.view.sessions.turn_diff;
+        let mine = slot.status().is_some_and(|s| {
+            matches!(s.request, SessionsRequest::TurnDiff { session: s1, turn: t }
+                if s1 == session && *t == turn.turn)
+        });
+        panel = match (mine, slot.status()) {
+            (true, Some(s)) if s.loading => {
+                panel.child(line("Reading the diff…".into(), chrome::Tone::Loading))
+            }
+            (true, Some(s)) if s.error.is_some() => panel.child(line(
+                refusal(s.error.unwrap_or_default()),
+                chrome::Tone::Error,
+            )),
+            (true, _) => match slot.ready() {
+                Some(diff) => panel.child(self.render_turn_diff(diff, p)),
+                None => panel,
+            },
+            _ => panel.child(line("Reading the diff…".into(), chrome::Tone::Loading)),
+        };
+        if self.restore_offered() {
+            panel = panel.child(self.render_turn_restore(session, turn, cx));
+        }
+        panel
+    }
+
+    fn render_turn_diff(
+        &self,
+        turn: &wks_native::sessions::checkpoints::TurnDiff,
+        p: Palette,
+    ) -> Div {
+        let more = turn.files.len().saturating_sub(MAX_LISTED_FILES);
+        let files = div()
+            .debug_selector(|| "turn-changes-files".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(turn.files.iter().take(MAX_LISTED_FILES).map(|file| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .font_family(mono_font())
+                    .text_size(px(scale::CAPTION))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .flex_shrink_0()
+                            .text_color(rgb(p.muted))
+                            .child(file.letter()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(p.text))
+                            .child(match &file.old_path {
+                                Some(old) => format!("{old} → {}", file.path),
+                                None => file.path.clone(),
+                            }),
+                    )
+                    .child(div().text_color(rgb(p.success)).child(if file.binary {
+                        "binary".to_owned()
+                    } else {
+                        format!("+{}", file.insertions)
+                    }))
+                    .when(!file.binary, |d| {
+                        d.child(
+                            div()
+                                .text_color(rgb(p.error))
+                                .child(format!("−{}", file.deletions)),
+                        )
+                    })
+            }))
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child(format!("and {more} more")),
+                )
+            });
+        let parsed = self
+            .turn_changes
+            .parsed
+            .as_ref()
+            .filter(|(n, _)| *n == self.view.sessions.turn_diff.number)
+            .map(|(_, d)| d.clone());
+        let rows = parsed.as_ref().map_or(0, |d| d.rows.len());
+        let shown = rows.min(MAX_INLINE_ROWS);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(files)
+            .when_some(parsed.filter(|d| !d.rows.is_empty()), |d, parsed| {
+                d.child(
+                    div()
+                        .id("turn-changes-diff")
+                        .debug_selector(|| "turn-changes-diff".into())
+                        .w_full()
+                        .overflow_x_scroll()
+                        .rounded(px(p.control_radius))
+                        .bg(rgb(p.code_block))
+                        .font_family(mono_font())
+                        .text_size(px(scale::META))
+                        .child(
+                            div().flex().flex_col().children(
+                                parsed.rows[..shown]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(ix, row)| review::diff_row(row, &[], ix, p)),
+                            ),
+                        ),
+                )
+            })
+            .when(rows > shown || turn.truncated, |d| {
+                d.child(chrome::notice_line(
+                    format!(
+                        "Showing the first {shown} diff lines. The Changes screen shows the work tree as it is now."
+                    ),
+                    chrome::Tone::Info,
+                    p,
+                ))
+            })
+    }
+
+    fn render_turn_restore(
+        &self,
+        session: &str,
+        turn: &CheckpointTurn,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let enabled = self.view.shell.connected && !self.view.shell.busy;
+        let working = self.selected_session().is_some_and(mid_turn)
+            || self
+                .view
+                .sessions
+                .checkpoints
+                .ready()
+                .is_some_and(|l| l.session == session && l.working);
+        let line = |text: String, tone: chrome::Tone| {
+            chrome::notice_line(text, tone, p).debug_selector(|| "turn-restore-status".into())
+        };
+        let number = turn.turn;
+        let start = self
+            .button(
+                "turn-restore",
+                "Restore files to before this turn",
+                enabled && !working,
+            )
+            .debug_selector(|| "turn-restore".into())
+            .when(enabled && !working, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.ask_restore(RestoreTarget::Turn(number), true, None, cx)
+                }))
+            });
+        let section = div()
+            .debug_selector(|| "turn-restore-section".into())
+            .pt_2()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .flex_col()
+            .gap_2();
+        let close = || {
+            self.button("turn-restore-close", "Close", true)
+                .debug_selector(|| "turn-restore-close".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.turn_changes.asked = None;
+                    this.remeasure_turn_changes(cx);
+                }))
+        };
+        // Undo previews first (and goes straight on when nothing changed
+        // since the restore); gone once the agent's next turn has started.
+        let withdrawn = self.turn_changes.undo_withdrawn;
+        let undo_button = |id: String| {
+            self.button("turn-restore-undo", "Undo", enabled && !working)
+                .debug_selector(|| "turn-restore-undo".into())
+                .when(enabled && !working, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask_restore(RestoreTarget::Undo(id.clone()), true, None, cx)
+                    }))
+                })
+        };
+        let Some(asked) = self.turn_changes.asked.as_ref().filter(|asked| {
+            matches!(asked, SessionsRequest::RestoreCheckpoint { session: s, target, .. }
+            if s == session && match target {
+                RestoreTarget::Turn(t) => *t == number,
+                RestoreTarget::Undo(_) => true,
+            })
+        }) else {
+            return section
+                .when(working, |d| {
+                    d.child(line(
+                        "Restoring waits until the agent's turn is finished.".into(),
+                        chrome::Tone::Info,
+                    ))
+                })
+                .child(div().flex().justify_end().child(start));
+        };
+        let SessionsRequest::RestoreCheckpoint {
+            target, preview, ..
+        } = asked
+        else {
+            return section;
+        };
+        let undoing = matches!(target, RestoreTarget::Undo(_));
+        let again_target = target.clone();
+        let check_again = || {
+            let target = again_target.clone();
+            self.button("turn-restore-again", "Check again", enabled && !working)
+                .debug_selector(|| "turn-restore-again".into())
+                .when(enabled && !working, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask_restore(target.clone(), true, None, cx)
+                    }))
+                })
+        };
+        let slot = &self.view.sessions.restore_checkpoint;
+        let state = slot
+            .status()
+            .filter(|s| same_restore(s.request, asked))
+            .map(|s| (s.loading, s.error.map(str::to_owned)));
+        match state {
+            None | Some((true, _)) => section.child(line(
+                match (undoing, preview) {
+                    (true, true) => "Checking what Undo would change…".into(),
+                    (true, false) => "Undoing the restore…".into(),
+                    (false, true) => "Checking what would change…".into(),
+                    (false, false) => "Restoring files…".into(),
+                },
+                chrome::Tone::Loading,
+            )),
+            Some((false, Some(error))) => {
+                let undo = undo_in_error(&error).filter(|_| !withdrawn);
+                let again = !*preview && stale_preview(&error);
+                section
+                    .child(line(refusal(&error), chrome::Tone::Error))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(close())
+                            .when(again, |d| d.child(check_again()))
+                            .when_some(undo, |d, id| d.child(undo_button(id))),
+                    )
+            }
+            Some((false, None)) => {
+                let Some(plan) = slot.ready() else {
+                    return section;
+                };
+                if plan.applied {
+                    let text = if undoing {
+                        "Restore undone: the files are back as they were.".to_owned()
+                    } else {
+                        format!("Files restored to before this turn. {}", plan.summary())
+                    };
+                    return section
+                        .child(line(text, chrome::Tone::Success))
+                        .children(plan.skipped.iter().take(8).map(|(path, reason)| {
+                            line(
+                                format!("Left alone: {path} ({reason})"),
+                                chrome::Tone::Warning,
+                            )
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(close())
+                                .when_some(plan.undo.clone().filter(|_| !withdrawn), |d, id| {
+                                    d.child(undo_button(id))
+                                }),
+                        );
+                }
+                // An Undo with nothing changed since the restore goes on by
+                // itself (`undo_when_nothing_changed`).
+                if undoing
+                    && plan.count() > 0
+                    && plan.outside_changes.is_empty()
+                    && plan.preview_tree.is_some()
+                    && !withdrawn
+                    && !working
+                {
+                    return section
+                        .child(line("Undoing the restore…".into(), chrome::Tone::Loading));
+                }
+                let can = plan.count() > 0
+                    && enabled
+                    && !working
+                    && plan.preview_tree.is_some()
+                    && !(undoing && withdrawn);
+                let tree = plan.preview_tree.clone();
+                let listed: Vec<String> = plan
+                    .restore
+                    .iter()
+                    .map(|f| format!("restore  {f}"))
+                    .chain(plan.delete.iter().map(|f| format!("remove   {f}")))
+                    .chain(plan.recreate.iter().map(|f| format!("recreate {f}")))
+                    .collect();
+                let more = listed.len().saturating_sub(8);
+                let target = target.clone();
+                section
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text))
+                            .child(if undoing {
+                                "Undo the restore?"
+                            } else {
+                                "Restore files to before this turn?"
+                            }),
+                    )
+                    .child(line(plan.summary(), chrome::Tone::Info))
+                    .children(listed.into_iter().take(8).map(|text| {
+                        div()
+                            .pl(px(19.))
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(text)
+                    }))
+                    .when(more > 0, |d| {
+                        d.child(
+                            div()
+                                .pl(px(19.))
+                                .text_color(rgb(p.muted))
+                                .child(format!("and {more} more")),
+                        )
+                    })
+                    .when(!plan.outside_changes.is_empty(), |d| {
+                        d.child(
+                            chrome::notice_line(
+                                {
+                                    let names = plan
+                                        .outside_changes
+                                        .iter()
+                                        .take(5)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    if undoing {
+                                        format!(
+                                            "Changed since the restore: {names}. Undoing loses those edits."
+                                        )
+                                    } else {
+                                        format!(
+                                            "Changed again after this turn: {names}. Restoring loses those later edits too."
+                                        )
+                                    }
+                                },
+                                chrome::Tone::Warning,
+                                p,
+                            )
+                            .debug_selector(|| "turn-restore-outside".into()),
+                        )
+                    })
+                    .children(plan.skipped.iter().take(5).map(|(path, reason)| {
+                        line(format!("Left alone: {path} ({reason})"), chrome::Tone::Info)
+                    }))
+                    .child(div().text_color(rgb(p.muted)).child(
+                        "Only files are restored; the conversation stays as it is. A snapshot is taken first, so this can be undone.",
+                    ))
+                    .when(undoing && withdrawn, |d| {
+                        d.child(line(
+                            "The agent has worked since; this Undo is no longer offered.".into(),
+                            chrome::Tone::Info,
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(close())
+                            .child(
+                                self.danger_button(
+                                    "turn-restore-confirm",
+                                    if undoing { "Undo restore" } else { "Restore files" },
+                                    can,
+                                )
+                                .debug_selector(|| "turn-restore-confirm".into())
+                                .when(can, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_restore(target.clone(), false, tree.clone(), cx)
+                                    }))
+                                }),
+                            ),
+                    )
+            }
+        }
+    }
+}

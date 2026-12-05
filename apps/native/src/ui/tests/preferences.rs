@@ -18,7 +18,7 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
             this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+    let read = std::iter::from_fn(|| commands.try_effect().ok()).any(|c| {
         matches!(
             c,
             Command::Request(ContextRequest::Shell(ShellRequest::ChildAccess {
@@ -56,7 +56,7 @@ fn child_agent_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestApp
         gpui::Modifiers::none(),
     );
     visual.run_until_parked();
-    let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let set = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Shell(ShellRequest::ChildAccess { set })) => Some(set),
         _ => None,
     });
@@ -96,7 +96,7 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
             this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+    let read = std::iter::from_fn(|| commands.try_effect().ok()).any(|c| {
         matches!(
             c,
             Command::Request(ContextRequest::Shell(ShellRequest::JobAccess { set: None }))
@@ -128,7 +128,7 @@ fn job_full_access_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContext)
         gpui::Modifiers::none(),
     );
     visual.run_until_parked();
-    let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let set = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Shell(ShellRequest::JobAccess { set })) => Some(set),
         _ => None,
     });
@@ -167,7 +167,7 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
             this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+    let read = std::iter::from_fn(|| commands.try_effect().ok()).any(|c| {
         matches!(
             c,
             Command::Request(ContextRequest::Shell(ShellRequest::ExternalMcp {
@@ -206,7 +206,7 @@ fn external_mcp_skip_is_a_hub_setting_toggled_from_agents(cx: &mut TestAppContex
         gpui::Modifiers::none(),
     );
     visual.run_until_parked();
-    let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let set = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Shell(ShellRequest::ExternalMcp { set })) => Some(set),
         _ => None,
     });
@@ -246,7 +246,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
             this.settings_section = settings::SettingsSection::Workspace;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+    let read = std::iter::from_fn(|| commands.try_effect().ok()).any(|c| {
         matches!(
             c,
             Command::Request(ContextRequest::Sessions(SessionsRequest::TerminalShell {
@@ -304,7 +304,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     visual.simulate_click(wsl.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        !std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(ContextRequest::Sessions(SessionsRequest::TerminalShell {
                 set: Some(_)
@@ -314,7 +314,7 @@ fn default_terminal_shell_is_a_hub_setting_picked_from_its_hosts_shells(cx: &mut
     let git = visual.debug_bounds("terminal-shell-3").unwrap();
     visual.simulate_click(git.center(), gpui::Modifiers::none());
     visual.run_until_parked();
-    let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let set = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Sessions(SessionsRequest::TerminalShell {
             set: Some(path),
         })) => Some(path),
@@ -368,7 +368,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let opened: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    let opened: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok()).collect();
     assert!(opened.iter().any(|c| matches!(
         c,
         Command::Request(ContextRequest::Sessions(SessionsRequest::Titles {
@@ -433,7 +433,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     let pin = visual.debug_bounds("title-provider-2").unwrap();
     visual.simulate_click(pin.center(), gpui::Modifiers::none());
     visual.run_until_parked();
-    let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    let sent: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok()).collect();
     assert!(sent.iter().any(|c| matches!(c, Command::Request(ContextRequest::Sessions(SessionsRequest::Titles { set: Some(TitleChange::Provider(p)) })) if p == "codex")));
     // Switch to the Codex tab to pick Codex's title model from its live catalog.
     let codex_tab = visual.debug_bounds("agents-tab-codex").unwrap();
@@ -451,7 +451,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
     // the catalog model.
     visual.simulate_keystrokes("enter up enter");
     visual.run_until_parked();
-    let picked = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let picked = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Sessions(SessionsRequest::Titles {
             set: Some(change),
         })) => Some(change),
@@ -475,7 +475,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
         gpui::Modifiers::none(),
     );
     visual.run_until_parked();
-    let off = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let off = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Sessions(SessionsRequest::Titles {
             set: Some(change),
         })) => Some(change),
@@ -574,7 +574,7 @@ fn settings_shortcuts_update_defaults_without_touching_sessions(cx: &mut TestApp
         assert_eq!(this.settings.default_provider, Provider::Codex);
         assert!(!this.settings.vim_navigation);
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.simulate_keystrokes("escape g p");
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.screen, Screen::Conversation)
@@ -734,7 +734,7 @@ fn available_update_shows_a_pill_and_installs_from_about(cx: &mut TestAppContext
     let install = visual.debug_bounds("install-update").unwrap();
     visual.simulate_click(install.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    let requested = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let requested = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Shell(
             wks_native::requests::ShellRequest::DownloadUpdate { asset },
         )) => Some(asset),
@@ -1127,7 +1127,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     });
     visual.run_until_parked();
     let sent = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
-        std::iter::from_fn(|| commands.try_recv().ok())
+        std::iter::from_fn(|| commands.try_effect().ok())
             .filter_map(|c| match c {
                 Command::Request(request) => Some(request),
                 _ => None,
@@ -1565,7 +1565,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
             this.settings_section = settings::SettingsSection::Providers;
         })
     });
-    let read = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+    let read = std::iter::from_fn(|| commands.try_effect().ok()).any(|c| {
         matches!(
             c,
             Command::Request(ContextRequest::Launch(LaunchRequest::ProviderClis {
@@ -1628,7 +1628,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     let _ = effects(&mut commands);
     click(&mut visual, "binary-path-clear-codex");
     visual.run_until_parked();
-    let set = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let set = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Launch(LaunchRequest::ProviderClis {
             set: Some(set),
         })) => Some(set),
@@ -1639,7 +1639,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "harness-update-codex");
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        !std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(ContextRequest::Launch(
                 LaunchRequest::ProviderCliUpdate { .. }
@@ -1667,7 +1667,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     click(&mut visual, "binary-path-save-claude");
     visual.run_until_parked();
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        !std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(ContextRequest::Launch(LaunchRequest::ProviderClis {
                 set: Some(_)
@@ -1683,7 +1683,7 @@ fn harness_binary_path_and_update_live_in_each_harness_tab(cx: &mut TestAppConte
     // Update runs only on the click, for that harness.
     click(&mut visual, "harness-update-claude");
     visual.run_until_parked();
-    let update = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let update = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Launch(LaunchRequest::ProviderCliUpdate { provider })) => {
             Some(provider)
         }
@@ -1774,4 +1774,159 @@ fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext
         save.left() >= field.right() || save.top() >= field.bottom(),
         "Save sits beside the field or wraps below it"
     );
+}
+
+#[gpui::test]
+fn usage_modal_reads_and_saves_the_routing_mode(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, LaunchRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1100.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.open_usage(cx);
+        })
+    });
+    visual.run_until_parked();
+    let opened = effects(&mut commands);
+    assert!(opened.iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Launch(LaunchRequest::RoutingMode {
+            set: None
+        }))
+    )));
+    assert!(visual.debug_bounds("usage-routing-mode").is_some());
+    // While it loads, the pills take no picks.
+    click(&mut visual, "routing-mode-2");
+    assert!(effects(&mut commands).is_empty());
+    let read = ContextRequest::Launch(LaunchRequest::RoutingMode { set: None });
+    request_state(
+        &workspace,
+        &mut visual,
+        read.clone(),
+        1,
+        serde_json::json!({"configurable":true,"revision":"r1",
+            "effective":{"modes":{"global":"auto"}}}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        let mode = this
+            .view
+            .launch
+            .routing_mode
+            .ready()
+            .expect("a parsed mode");
+        assert_eq!(mode.mode, "auto");
+        assert!(mode.configurable);
+    });
+    click(&mut visual, "routing-mode-2");
+    let saved = effects(&mut commands);
+    assert!(
+        saved.iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Launch(LaunchRequest::RoutingMode { set: Some(mode) }))
+                if mode == "conserve"
+        )),
+        "choosing Conserve saves it"
+    );
+    // A write is never superseded by a later read or write.
+    use wks_native::requests::Policy;
+    assert!(
+        LaunchRequest::RoutingMode {
+            set: Some("normal".into())
+        }
+        .never_superseded()
+    );
+    assert!(!LaunchRequest::RoutingMode { set: None }.never_superseded());
+    // A connection that may not configure routing sees the mode read only.
+    request_state(
+        &workspace,
+        &mut visual,
+        read,
+        2,
+        serde_json::json!({"configurable":false,"revision":"r2",
+            "effective":{"modes":{"global":"spend_down"}}}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        let mode = this
+            .view
+            .launch
+            .routing_mode
+            .ready()
+            .expect("a parsed mode");
+        assert_eq!(mode.mode, "spend_down");
+        assert!(!mode.configurable);
+    });
+    click(&mut visual, "routing-mode-1");
+    assert!(effects(&mut commands).is_empty());
+}
+
+#[gpui::test]
+fn providers_settings_switch_automatic_routing_and_cross_provider(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, ShellRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Providers;
+        })
+    });
+    visual.simulate_resize(size(px(1000.), px(2400.)));
+    visual.run_until_parked();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Shell(ShellRequest::HubSettings { set: None }),
+        1,
+        wks_native::shell::hub_settings::hub_settings(&serde_json::json!({})),
+    );
+    if let Some(tab) = visual.debug_bounds("agents-tab-general") {
+        visual.simulate_click(tab.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+    workspace.read_with(&visual, |this, _| {
+        let hub = this
+            .extras
+            .hub_settings
+            .as_deref()
+            .expect("hub settings read");
+        assert!(hub.route_automatically, "routing.autoSelect defaults on");
+        assert!(
+            !hub.route_across_providers,
+            "routing.crossProvider defaults off"
+        );
+    });
+    effects(&mut commands);
+    for (selector, pointer, value) in [
+        ("auto-route-switch", "/routing/autoSelect", false),
+        ("cross-provider-switch", "/routing/crossProvider", true),
+    ] {
+        let switch = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on screen"));
+        visual.simulate_click(
+            gpui::point(switch.left() + px(12.), switch.center().y),
+            gpui::Modifiers::none(),
+        );
+        visual.run_until_parked();
+        let sent = effects(&mut commands);
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                Command::Request(ContextRequest::Shell(ShellRequest::HubSettings { set: Some(change) }))
+                    if change.pointer == pointer && change.value == value
+            )),
+            "{selector} saves {pointer}"
+        );
+        // Let the save settle before the next switch.
+        request_state(
+            &workspace,
+            &mut visual,
+            ContextRequest::Shell(ShellRequest::HubSettings { set: None }),
+            if value { 3 } else { 2 },
+            wks_native::shell::hub_settings::hub_settings(&serde_json::json!({})),
+        );
+    }
 }

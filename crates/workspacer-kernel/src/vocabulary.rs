@@ -156,6 +156,9 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_REVERT,
     methods::SESSIONS_REVIEW,
     methods::SESSIONS_REWIND_FILES,
+    methods::SESSIONS_CHECKPOINTS,
+    methods::SESSIONS_TURN_DIFF,
+    methods::SESSIONS_RESTORE_CHECKPOINT,
     methods::LAYOUT_PRESETS_SAVE,
     methods::SESSIONS_SEND_MESSAGE,
     methods::SESSIONS_FOR_DIRECTORY,
@@ -550,6 +553,12 @@ pub mod methods {
     pub const SESSIONS_REVIEW: &str = "sessions.review";
     /// `sessions.rewindFiles`
     pub const SESSIONS_REWIND_FILES: &str = "sessions.rewindFiles";
+    /// `sessions.checkpoints`
+    pub const SESSIONS_CHECKPOINTS: &str = "sessions.checkpoints";
+    /// `sessions.turnDiff`
+    pub const SESSIONS_TURN_DIFF: &str = "sessions.turnDiff";
+    /// `sessions.restoreCheckpoint`
+    pub const SESSIONS_RESTORE_CHECKPOINT: &str = "sessions.restoreCheckpoint";
     /// `layoutPresets.save`
     pub const LAYOUT_PRESETS_SAVE: &str = "layoutPresets.save";
     /// `sessions.sendMessage`

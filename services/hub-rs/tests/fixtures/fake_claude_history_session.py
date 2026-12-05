@@ -3,11 +3,14 @@
 # Code 2.1.299: user frames are replayed (`isReplay`) with their uuid, a turn
 # streams thinking then text, `/compact` brackets a `compact_boundary`, and
 # `rewind_files` answers a dry run with a result and a real one with the CLI's
-# no-checkpoint error. Every user frame and the spawn argv/env are recorded.
+# no-checkpoint error. `write <name>` writes that file in the cwd (for the
+# turn checkpoint checks). Every user frame and the spawn argv/env are
+# recorded.
 import json
 import os
 from pathlib import Path
 import sys
+import time
 
 root = Path(os.environ["WKS_HISTORY_FIXTURE"])
 args = sys.argv[1:]
@@ -74,6 +77,11 @@ for line in sys.stdin:
     else:
         prompt = "\n".join(block.get("text", "") for block in content if block.get("type") == "text")
     record({"message": prompt, "uuid": frame.get("uuid")})
+    if prompt.startswith("write "):
+        # An agent edit for the turn checkpoint checks, a moment into the
+        # turn (after the engine's start snapshot).
+        time.sleep(0.6)
+        (Path(os.getcwd()) / prompt.split()[1]).write_text("written by the agent\n")
     chain({"type": "user", "uuid": frame.get("uuid"), "message": {"role": "user", "content": prompt}})
     if not prompt.startswith("/compact"):
         chain({"type": "assistant", "uuid": "a-" + frame.get("uuid"),

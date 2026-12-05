@@ -404,9 +404,11 @@ impl Transcript {
     /// Fold a `sinceSeq` read onto the rows held: a linked machine's poll,
     /// where no push feed exists. The daemon returns the items whose last
     /// update is after `since` (the cursor this transcript holds), and it
-    /// folds streamed assistant text and reasoning into its newest item, so
-    /// the first item returned may be the newest row grown rather than a new
-    /// one: it then takes that row's place instead of adding a row.
+    /// folds streamed assistant text and reasoning into its newest item
+    /// whatever the session's transport, so the first item returned may be
+    /// the newest row grown rather than a new one: it then takes that row's
+    /// place instead of adding a row, even when that row was clipped to the
+    /// row budget.
     ///
     /// False, leaving the transcript as it was, when the read cannot be
     /// folded: the cursor moved meanwhile, the daemon's counter went back
@@ -427,7 +429,7 @@ impl Transcript {
         }
         let holding = self.window_first_seq.is_some();
         for (ix, item) in page.items.into_iter().enumerate() {
-            if ix == 0 && streaming && self.grow_tail(&item) {
+            if ix == 0 && self.grow_tail(&item) {
                 if holding && let Some(last) = self.raw.last_mut() {
                     *last = item;
                 }
@@ -448,8 +450,11 @@ impl Transcript {
     }
 
     /// Whether `item` is the newest row grown by fragments the daemon folded
-    /// into it (assistant text, or the same reasoning block); its text then
-    /// replaces the row's, which keeps its key.
+    /// into it (assistant text, or the same reasoning block: the daemon
+    /// matches `item_id` exactly, an empty one included); its text then
+    /// replaces the row's, which keeps its key. A row clipped to its newest
+    /// [`MAX_ROW_BYTES`] cannot be matched by prefix, and only the newest
+    /// item grows, so a clipped newest row of the same kind is that item.
     fn grow_tail(&mut self, item: &Item) -> bool {
         let Some((role, text)) = item.clone().display() else {
             return false;
@@ -461,7 +466,7 @@ impl Transcript {
         let same = last.role == role
             && match role {
                 "Assistant" => true,
-                "Thinking" => !item_id.is_empty() && last.item_id == item_id,
+                "Thinking" => last.item_id == item_id,
                 _ => false,
             };
         if !same || !(last.truncated || text.starts_with(&last.text)) {
@@ -997,6 +1002,60 @@ mod tests {
             transcript.bytes,
             transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
         );
+    }
+
+    /// The daemon folds fragments whatever the transport, so a session
+    /// that does not stream here still grows its newest row in place.
+    #[test]
+    fn a_since_poll_grows_the_trailing_item_without_a_stream_transport() {
+        let mut transcript = Transcript::default();
+        transcript.snapshot_page(since(3, vec![assistant("do")]), None, false);
+        let key = transcript.rows[0].key;
+        assert!(transcript.fold_since(since(5, vec![assistant("done")]), 3, 200, false));
+        assert_eq!(texts(&transcript), ["done"]);
+        assert_eq!(transcript.rows[0].key, key);
+    }
+
+    /// A newest row clipped to the row budget comes back whole and longer:
+    /// it is updated in place, keeping the new end, never repeated.
+    #[test]
+    fn a_since_poll_updates_a_clipped_trailing_row_in_place() {
+        let long = "a".repeat(MAX_ROW_BYTES + 1000);
+        let mut transcript = polled(10, &long);
+        let rows = transcript.rows.len();
+        let key = transcript.rows.back().unwrap().key;
+        assert!(transcript.rows.back().unwrap().truncated);
+        let grown = format!("{long} and the end");
+        assert!(transcript.fold_since(since(14, vec![assistant(&grown)]), 10, 200, true));
+        assert_eq!(transcript.rows.len(), rows);
+        let last = transcript.rows.back().unwrap();
+        assert_eq!(last.key, key);
+        assert!(last.truncated);
+        assert!(last.text.ends_with(" and the end"));
+        assert!(last.text.len() <= MAX_ROW_BYTES);
+        assert_eq!(
+            transcript.bytes,
+            transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
+        );
+    }
+
+    /// Reasoning without an `item_id` is folded by the daemon all the same
+    /// (it matches ids exactly), so it grows the previous reasoning row.
+    #[test]
+    fn a_since_poll_grows_reasoning_without_an_item_id() {
+        let think = |text: &str| -> Item {
+            serde_json::from_value(json!({"kind":"reasoning","text":text})).unwrap()
+        };
+        let mut transcript = Transcript::default();
+        transcript.snapshot_page(since(2, vec![think("Let me")]), None, true);
+        assert!(transcript.fold_since(since(4, vec![think("Let me look")]), 2, 200, true));
+        assert_eq!(texts(&transcript), ["Let me look"]);
+        // A reasoning block with its own id stays its own row.
+        let other: Item =
+            serde_json::from_value(json!({"kind":"reasoning","item_id":"r2","text":"Next"}))
+                .unwrap();
+        assert!(transcript.fold_since(since(5, vec![other]), 4, 200, true));
+        assert_eq!(texts(&transcript), ["Let me look", "Next"]);
     }
 
     /// A read that cannot be folded leaves the rows held, older pages

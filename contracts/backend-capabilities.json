@@ -194,7 +194,10 @@
     "sessions.transcript",
     "terminals.create",
     "terminals.open",
-    "ui.asset"
+    "ui.asset",
+    "sessions.checkpoints",
+    "sessions.turnDiff",
+    "sessions.restoreCheckpoint"
   ],
   "catalog": [
     "brain.info",
@@ -504,6 +507,18 @@
     "usage.refresh": {
       "authority": "launch.providers",
       "reason": "Rust usage refresh: no params. Has the hub's own daemon re-read every configured Claude login's plan usage now, by running the installed claude CLI with daemon-chosen argv and one get_usage control request (no prompt, no model call), then returns the same projection as usage.report. Presses within ten seconds share one refresh. No caller path, argv, account or provider value reaches a process; not offered to the view or triage tiers."
+    },
+    "sessions.checkpoints": {
+      "authority": "git.diff",
+      "reason": "Rust turn checkpoint list: sessionId is validated as one segment and must name a session the engine knows; the engine resolves the work tree from that session's own cwd (never a caller path) and reads only its refs under refs/workspacer/checkpoints/<session> with fixed read-only git commands, returning turn numbers, times and file/line counts. Comparable to git.diff reading the same repository. Nothing is written."
+    },
+    "sessions.turnDiff": {
+      "authority": "git.diff",
+      "reason": "Rust turn checkpoint diff: sessionId as for sessions.checkpoints plus a non-negative integer turn selecting one of that session's own recorded turns; the engine runs fixed read-only git diff-tree commands (no external diff, no textconv) between the turn's two snapshots in the session's own work tree and returns the changed files and a patch capped at 1 MiB. The same file contents git.diff discloses. Nothing is written."
+    },
+    "sessions.restoreCheckpoint": {
+      "authority": "sessions.rewindFiles",
+      "reason": "Rust turn checkpoint restore: like sessions.rewindFiles, it puts a session's files back to how they were at an earlier point of that session's own work, for every provider. sessionId is validated as one segment; turn (a non-negative integer) or undo (a digits-only restore id) selects one of that session's own snapshots; preview (default true) only reports. Applying is refused while the session works, takes a safety snapshot first (returned as undo), and writes only paths git recorded inside the session's own work tree: never ignored files, submodules, .git, paths below a symbolic link or nested repository, or anything outside the work tree. No caller path, argv or provider value."
     }
   },
   "renamedMethods": {

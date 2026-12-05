@@ -474,6 +474,24 @@ impl Workspace {
             .iter()
             .filter_map(|s| context_notice(s).map(|n| n.key))
             .collect();
+        // Turn checkpoints that keep being skipped for this chat: said
+        // once (dismissible), so the feature does not go quietly off.
+        let checkpoints = self
+            .view
+            .sessions
+            .checkpoints
+            .ready()
+            .filter(|list| {
+                self.view.sessions.child.is_none()
+                    && self
+                        .view
+                        .sessions
+                        .selected
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == list.session)
+            })
+            .and_then(|list| list.stalled_notice())
+            .unwrap_or_default();
         // A dismissal hides one text in one slot; once the slot moves on,
         // the same words later are news again.
         self.extras
@@ -483,6 +501,7 @@ impl Workspace {
                 "feature" => *text == feature,
                 "omitted" => text == omitted,
                 "context" => bands.contains(text),
+                "checkpoints" => *text == checkpoints,
                 _ => false,
             });
         let shown = |slot: &str, text: &str| {
@@ -602,6 +621,27 @@ impl Workspace {
                 dismissible: true,
             };
             rows.push((notice, row));
+        }
+        if shown("checkpoints", &checkpoints) {
+            let row = self.island_notice(
+                "checkpoints",
+                checkpoints.clone(),
+                Tone::Warning,
+                None,
+                Some(checkpoints.clone()),
+                compact,
+                cx,
+            );
+            rows.push((
+                Notice {
+                    slot: "checkpoints",
+                    key: checkpoints.clone(),
+                    text: checkpoints,
+                    tone: Tone::Warning,
+                    dismissible: true,
+                },
+                row,
+            ));
         }
         // Codex on Windows without its sandbox: say so, with the fix.
         if let Some(sandbox) = self

@@ -1,7 +1,7 @@
 //! The Sessions context's requests: history, the hub's shared
 //! archive/open/seen sets, attachments, background tasks and the session
 //! settings the hub keeps (titles, the terminal shell).
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -9,6 +9,10 @@ use crate::kernel::methods;
 use crate::requests::{FollowUp, Policy, Reply, Settled};
 use crate::sessions::attachments::{
     AttachmentSource, MAX_ATTACHMENT_BYTES, normalize_clipboard, thumbnail, validate_attachment,
+};
+use crate::sessions::checkpoints::{
+    CheckpointList, RestorePlan, RestoreTarget, TurnDiff, valid_restore_id, valid_session_id,
+    valid_tree_id,
 };
 use crate::sessions::history::HistoryList;
 use crate::sessions::history::{HISTORY_PAGE, history_page};
@@ -89,6 +93,30 @@ pub enum Request {
         message: String,
         preview: bool,
     },
+    /// The session's recorded turn checkpoints (`sessions.checkpoints`):
+    /// which turns changed files, with their counts. Read on selecting the
+    /// session, when its turn ends, and once more shortly after.
+    Checkpoints {
+        session: String,
+    },
+    /// What one recorded turn changed (`sessions.turnDiff`): its files and
+    /// patch.
+    TurnDiff {
+        session: String,
+        turn: u64,
+    },
+    /// Put the session's files back to before a recorded turn, or undo such
+    /// a restore (`sessions.restoreCheckpoint`). `preview` only reports what
+    /// would change; applying names the preview's `previewTree` in
+    /// `confirms`, and the engine refuses it if the files changed since.
+    /// Never superseded, a preview included: the answer it shows is the one
+    /// the confirm acts on.
+    RestoreCheckpoint {
+        session: String,
+        target: crate::sessions::checkpoints::RestoreTarget,
+        preview: bool,
+        confirms: Option<String>,
+    },
     /// One read of a background task's log (`sessions.taskOutput`): from
     /// `offset` when following, else the tail. The daemon resolves the file
     /// from the task id; no path is ever sent.
@@ -147,6 +175,9 @@ impl Policy for Request {
             Self::SetArchive { .. } => "archive-set",
             Self::EndSession { .. } => "session-end",
             Self::RewindFiles { .. } => "rewind-files",
+            Self::Checkpoints { .. } => "checkpoints",
+            Self::TurnDiff { .. } => "turn-diff",
+            Self::RestoreCheckpoint { .. } => "restore-checkpoint",
             Self::TaskOutput { .. } => "task-output",
             Self::TaskStop { .. } => "task-stop",
             Self::Upload { .. } => "upload",
@@ -168,6 +199,7 @@ impl Policy for Request {
                 | Self::TaskStop { .. }
                 | Self::Upload { .. }
                 | Self::RewindFiles { preview: false, .. }
+                | Self::RestoreCheckpoint { .. }
         )
     }
 
@@ -177,6 +209,9 @@ impl Policy for Request {
             Self::Unseen => Some(methods::SESSION_SEEN_GET),
             Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
             Self::RewindFiles { .. } => Some(methods::SESSIONS_REWIND_FILES),
+            Self::Checkpoints { .. } => Some(methods::SESSIONS_CHECKPOINTS),
+            Self::TurnDiff { .. } => Some(methods::SESSIONS_TURN_DIFF),
+            Self::RestoreCheckpoint { .. } => Some(methods::SESSIONS_RESTORE_CHECKPOINT),
             Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
             Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
@@ -313,6 +348,73 @@ impl Request {
                         json!({"sessionId":session,"userMessageId":message,"preview":preview}),
                     )
                     .await
+            }
+            Self::Checkpoints { session } => {
+                ensure!(
+                    valid_session_id(session),
+                    "This session cannot have checkpoints."
+                );
+                let value = backend
+                    .call(methods::SESSIONS_CHECKPOINTS, json!({"sessionId": session}))
+                    .await?;
+                ensure!(
+                    CheckpointList::parse(&value).is_some_and(|list| list.session == *session),
+                    "The checkpoints belong to another session"
+                );
+                Ok(value)
+            }
+            Self::TurnDiff { session, turn } => {
+                ensure!(
+                    valid_session_id(session),
+                    "This session cannot have checkpoints."
+                );
+                let value = backend
+                    .call(
+                        methods::SESSIONS_TURN_DIFF,
+                        json!({"sessionId": session, "turn": turn}),
+                    )
+                    .await?;
+                ensure!(
+                    TurnDiff::parse(&value)
+                        .is_some_and(|diff| diff.session == *session && diff.turn == *turn),
+                    "The diff belongs to another turn"
+                );
+                Ok(value)
+            }
+            Self::RestoreCheckpoint {
+                session,
+                target,
+                preview,
+                confirms,
+            } => {
+                ensure!(
+                    valid_session_id(session),
+                    "This session cannot have checkpoints."
+                );
+                let mut params = json!({"sessionId": session, "preview": preview});
+                match confirms {
+                    Some(tree) if !*preview => {
+                        ensure!(valid_tree_id(tree), "Preview the restore again.");
+                        params["previewTree"] = json!(tree);
+                    }
+                    None if !*preview => bail!("Preview the restore first."),
+                    _ => {}
+                }
+                match target {
+                    RestoreTarget::Turn(turn) => params["turn"] = json!(turn),
+                    RestoreTarget::Undo(id) => {
+                        ensure!(valid_restore_id(id), "That restore cannot be undone.");
+                        params["undo"] = json!(id);
+                    }
+                }
+                let value = backend
+                    .call(methods::SESSIONS_RESTORE_CHECKPOINT, params)
+                    .await?;
+                ensure!(
+                    RestorePlan::parse(&value).is_some_and(|plan| plan.applied != *preview),
+                    "The hub returned an unexpected restore answer."
+                );
+                Ok(value)
             }
             Self::TaskOutput {
                 session,
@@ -548,6 +650,32 @@ fn unseen_document(value: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_requests_name_their_methods_and_restores_are_never_superseded() {
+        let list = Request::Checkpoints {
+            session: "s1".into(),
+        };
+        assert_eq!(list.key(), "checkpoints");
+        assert_eq!(list.method(), Some("sessions.checkpoints"));
+        assert!(!list.never_superseded());
+        let diff = Request::TurnDiff {
+            session: "s1".into(),
+            turn: 2,
+        };
+        assert_eq!(diff.method(), Some("sessions.turnDiff"));
+        for preview in [true, false] {
+            let restore = Request::RestoreCheckpoint {
+                session: "s1".into(),
+                target: RestoreTarget::Turn(2),
+                preview,
+                confirms: (!preview).then(|| "a".repeat(40)),
+            };
+            assert_eq!(restore.key(), "restore-checkpoint");
+            assert_eq!(restore.method(), Some("sessions.restoreCheckpoint"));
+            assert!(restore.never_superseded(), "preview: {preview}");
+        }
+    }
 
     #[test]
     fn ending_a_session_is_the_hubs_signal_and_never_superseded_by_another() {

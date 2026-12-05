@@ -23,6 +23,9 @@ pub struct NewSession {
     /// own (`launch.spawn {worktree: true}`); the hub falls back to `cwd`
     /// itself, and says why, when it cannot make one.
     pub worktree: bool,
+    /// The work role, when the launch asks the hub to route it ("Auto
+    /// (routing)": no model, so the hub chooses one).
+    pub role: Option<String>,
 }
 
 impl NewSession {
@@ -48,6 +51,18 @@ impl NewSession {
         } else if self.worktree {
             // A resume continues where the session already runs.
             params["worktree"] = json!(true);
+        }
+        if let Some(role) = self
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            anyhow::ensure!(
+                self.model.trim().is_empty() && self.context_window.is_none(),
+                "A routed launch names no model"
+            );
+            params["role"] = json!(role);
         }
         if let Some(window) = self.context_window {
             anyhow::ensure!(

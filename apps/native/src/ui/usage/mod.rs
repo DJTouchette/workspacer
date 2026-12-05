@@ -5,6 +5,7 @@ pub(super) mod cache;
 use super::*;
 use gpui::{AnyView, deferred};
 use wks_native::kernel::Provider;
+use wks_native::requests::{ContextRequest, LaunchRequest};
 use wks_native::usage::accounts::{self as usage, Account, Window as UsageWindow};
 
 fn color(window: &UsageWindow, p: Palette) -> u32 {
@@ -402,11 +403,112 @@ impl Workspace {
                     }))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.usage_open = true;
                     this.command(Command::RefreshUsage, cx);
-                    cx.notify();
+                    this.open_usage(cx);
                 })),
         )
+    }
+
+    /// Open the detail modal and read the hub's routing mode for its
+    /// "Routing mode" row.
+    pub(super) fn open_usage(&mut self, cx: &mut Context<Self>) {
+        self.usage_open = true;
+        self.command(
+            Command::Request(ContextRequest::Launch(LaunchRequest::RoutingMode {
+                set: None,
+            })),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The hub's global routing mode as pills (`routing.preferences`); read
+    /// only while it loads, when this connection may not change the policy,
+    /// or when it could not be read.
+    fn render_routing_mode(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+        let slot = &self.view.launch.routing_mode;
+        let current = slot.value.as_deref().cloned();
+        let selected = current
+            .as_ref()
+            .map_or("auto", |m| m.mode.as_str())
+            .to_owned();
+        let saving = matches!(
+            slot.status(),
+            Some(s) if s.loading && matches!(s.request, LaunchRequest::RoutingMode { set: Some(_) })
+        );
+        let enabled = !slot.is_loading() && current.as_ref().is_some_and(|m| m.configurable);
+        let options = wks_native::launch::ROUTING_MODES
+            .iter()
+            .map(|mode| {
+                let label = mode.replace('_', " ");
+                let label = label[..1].to_uppercase() + &label[1..];
+                (mode.to_string(), label)
+            })
+            .collect();
+        let note = if let Some(error) = slot.failure() {
+            Some((format!("Routing mode: {error}"), chrome::Tone::Warning))
+        } else if saving {
+            Some(("Saving the routing mode…".to_owned(), chrome::Tone::Info))
+        } else if current.as_ref().is_some_and(|m| !m.configurable) {
+            Some((
+                "This connection cannot change the hub's routing policy.".to_owned(),
+                chrome::Tone::Info,
+            ))
+        } else {
+            None
+        };
+        div()
+            .debug_selector(|| "usage-routing-mode".into())
+            .px_5()
+            .py_3()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(scale::BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Routing mode"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(scale::CAPTION))
+                                    .text_color(rgb(p.muted))
+                                    .child("How routed agents spend these windows"),
+                            ),
+                    )
+                    .child(self.segmented_enabled(
+                        "routing-mode",
+                        options,
+                        selected,
+                        enabled,
+                        |this, mode: String, _, cx| {
+                            this.command(
+                                Command::Request(ContextRequest::Launch(
+                                    LaunchRequest::RoutingMode { set: Some(mode) },
+                                )),
+                                cx,
+                            );
+                        },
+                        cx,
+                    )),
+            )
+            .when_some(note, |d, (note, tone)| {
+                d.child(chrome::notice_line(note, tone, p))
+            })
     }
 
     /// Detail modal over the whole window. Backdrop click, ✕ and Esc close it.
@@ -480,6 +582,7 @@ impl Workspace {
                             })),
                     ),
             )
+            .child(self.render_routing_mode(cx))
             .children(accounts.iter().map(|account| {
                 div()
                     .px_5()

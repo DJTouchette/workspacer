@@ -147,6 +147,9 @@
     "sessions.revert",
     "sessions.review",
     "sessions.rewindFiles",
+    "sessions.checkpoints",
+    "sessions.turnDiff",
+    "sessions.restoreCheckpoint",
     "layoutPresets.save",
     "sessions.sendMessage",
     "sessions.forDirectory",
@@ -322,6 +325,42 @@
       "Reason": "summarizes the session's conversation now: claudemon hands it to that session's live driver, which sends the CLI's own /compact user message (Claude stream) or codex's thread/compact/start. sessions.compact is FULL-tier on the bus; the only caller value besides the session is optional focus text for the summary, never a path, argv or policy value",
       "Twin": "sessions.compact",
       "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints",
+      "Disposition": "loopback-confined",
+      "Reason": "lists a session's turn checkpoints: per-turn file counts, line counts and times read from its own git refs, plus recent capture skips. sessions.checkpoints is FULL-tier on the bus; the caller names a session only, never a path",
+      "Twin": "sessions.checkpoints",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints/:turn/diff",
+      "Disposition": "loopback-confined",
+      "Reason": "one recorded turn's changed files and unified patch (capped at 1 MiB), read with git from the session's own work tree and refs. sessions.turnDiff is FULL-tier on the bus; the caller names a session and a turn number only",
+      "Twin": "sessions.turnDiff",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints/restore",
+      "Disposition": "loopback-confined",
+      "Reason": "previews, or applies, putting a session's work tree back to how it was before one of its recorded turns (or undoing such a restore) after taking a safety snapshot; applying names the previewTree its preview returned and is refused if the files changed since; refused while the session works. Ignored files, submodules, .git and paths below links or outside the work tree are never touched. sessions.restoreCheckpoint is FULL-tier on the bus with sessions.rewindFiles as its authority; the caller names a session and a turn number or restore id only, never a path",
+      "Twin": "sessions.restoreCheckpoint",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints/prune",
+      "Disposition": "loopback-confined",
+      "Reason": "trims a session's turn checkpoint refs to the configured bound, or (all) drops them. The hub calls it when a session is hidden (sessionArchive.set/setMany, sessionOpen.cleanup) and the daemon itself when a session is forgotten; it deletes only refs under refs/workspacer/checkpoints/<session>, never a file",
+      "Twin": "",
+      "TwinKind": "",
       "Gate": ""
     },
     {

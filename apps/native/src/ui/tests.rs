@@ -52,6 +52,7 @@ mod tables;
 mod task_list;
 mod tickets;
 mod title;
+mod turn_changes;
 mod viewer;
 mod window;
 
@@ -87,7 +88,8 @@ pub(super) fn fixture(
     (workspace.unwrap(), visual, commands, updates)
 }
 
-/// Reads the launch form and project list issue on their own; none of
+/// Reads the launch form and project list issue on their own (including
+/// whether the hub routes new agents, and Auto's route preview); none of
 /// them launches, selects or writes anything.
 fn project_read(command: &Command) -> bool {
     use wks_native::requests::ContextRequest;
@@ -100,13 +102,46 @@ fn project_read(command: &Command) -> bool {
                     | ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
                     | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
                     | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
+                    | ContextRequest::Shell(ShellRequest::HubSettings { set: None })
+                    | ContextRequest::Launch(LaunchRequest::RoutingPreview { .. })
             )
     )
 }
 
+/// The turn checkpoint list a selected session reads on its own (when it
+/// is selected, the connection comes up, or its turn ends); it changes
+/// nothing.
+fn checkpoints_read(command: &Command) -> bool {
+    use wks_native::requests::{ContextRequest, SessionsRequest};
+    matches!(
+        command,
+        Command::Request(ContextRequest::Sessions(
+            SessionsRequest::Checkpoints { .. }
+        ))
+    )
+}
+
+/// `try_recv` on the command channel, past the checkpoint list reads
+/// (`checkpoints_read`): every selection and connection makes one, and
+/// they change nothing.
+trait TryEffect {
+    fn try_effect(&mut self) -> Result<Command, tokio::sync::mpsc::error::TryRecvError>;
+}
+
+impl TryEffect for tokio::sync::mpsc::Receiver<Command> {
+    fn try_effect(&mut self) -> Result<Command, tokio::sync::mpsc::error::TryRecvError> {
+        loop {
+            let command = self.try_recv()?;
+            if !checkpoints_read(&command) {
+                return Ok(command);
+            }
+        }
+    }
+}
+
 /// The next command that is not one of those reads.
 fn next_effect(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Option<Command> {
-    std::iter::from_fn(|| commands.try_recv().ok()).find(|c| !project_read(c))
+    std::iter::from_fn(|| commands.try_effect().ok()).find(|c| !project_read(c))
 }
 
 fn state(id: &str) -> View {
@@ -232,7 +267,7 @@ fn bounds_of(visual: &mut VisualTestContext, selector: &str) -> gpui::Bounds<gpu
 /// Every effect that is not a passive read, for "archive sent only an
 /// archive" checks.
 fn archive_effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
-    std::iter::from_fn(|| commands.try_recv().ok())
+    std::iter::from_fn(|| commands.try_effect().ok())
         .filter(|c| {
             !project_read(c)
                 && !matches!(
@@ -325,9 +360,10 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
     visual.run_until_parked();
 }
 
-/// Commands, without the terminal resizes painting produces.
+/// The commands sent, without the terminal resizes painting produces and
+/// the checkpoint list reads (`checkpoints_read`).
 fn effects(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
-    std::iter::from_fn(|| commands.try_recv().ok())
+    std::iter::from_fn(|| commands.try_effect().ok())
         .filter(|c| {
             !matches!(
                 c,

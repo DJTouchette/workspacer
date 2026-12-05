@@ -1,6 +1,54 @@
 use serde_json::json;
 use workspacer_hub::services::workspace::git::{call, format_action_error, numstat, porcelain};
 
+/// A branch push never carries the turn checkpoint refs under
+/// `refs/workspacer/` to the remote: they are outside `refs/heads`.
+#[tokio::test]
+async fn a_branch_push_never_publishes_checkpoint_refs() {
+    if isolated("a_branch_push_never_publishes_checkpoint_refs") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    std::fs::write(root.join("tracked.txt"), "one\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "base"]);
+    let head = fixture_git(root, &["rev-parse", "HEAD"]);
+    fixture_git(
+        root,
+        &[
+            "update-ref",
+            "refs/workspacer/checkpoints/s1/1/start",
+            &head,
+        ],
+    );
+    let remote = tempfile::tempdir().unwrap();
+    let template = tempfile::tempdir().unwrap();
+    fixture_git(
+        root,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--template",
+            template.path().to_str().unwrap(),
+            remote.path().to_str().unwrap(),
+        ],
+    );
+    fixture_git(
+        root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    let cwd = root.to_str().unwrap();
+    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    std::fs::write(root.join("tracked.txt"), "two\n").unwrap();
+    fixture_git(root, &["commit", "--quiet", "-am", "two"]);
+    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    let remote_refs = fixture_git(remote.path(), &["for-each-ref", "--format=%(refname)"]);
+    assert!(remote_refs.contains("refs/heads/"), "{remote_refs}");
+    assert!(!remote_refs.contains("refs/workspacer"), "{remote_refs}");
+}
+
 fn isolated(test: &str) -> bool {
     if std::env::var_os("WKS_GIT_FIXTURE_CHILD").is_some() {
         return false;

@@ -268,9 +268,22 @@
     "minAvailableMemoryMb": 1024,
     "minFreeDiskMb": 2048
   },
+  "routing": {
+    "autoSelect": true,
+    "crossProvider": false
+  },
   "remote": {
     "legacyTokenLinks": "accept",
     "tlsCert": "",
     "tlsKey": ""
+  },
+  "sessions": {
+    "checkpoints": {
+      "enabled": true,
+      "maxPerSession": 50,
+      "maxFiles": 20000,
+      "maxMegabytes": 100,
+      "timeoutSeconds": 5
+    }
   }
 }

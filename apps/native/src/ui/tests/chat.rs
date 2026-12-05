@@ -198,7 +198,7 @@ fn bare_paths_in_chat_text_and_code_open_as_files(cx: &mut TestAppContext) {
             gpui::Modifiers::default(),
         );
         visual.run_until_parked();
-        let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+        let previews: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok())
             .filter_map(|command| match command {
                 Command::Request(wks_native::requests::ContextRequest::Workspace(
                     wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
@@ -250,7 +250,7 @@ fn a_streaming_message_links_its_latest_text(cx: &mut TestAppContext) {
         gpui::Modifiers::default(),
     );
     visual.run_until_parked();
-    let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+    let previews: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok())
         .filter_map(|command| match command {
             Command::Request(wks_native::requests::ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
@@ -300,7 +300,7 @@ fn locations_in_tool_output_open_in_the_tool_working_directory(cx: &mut TestAppC
         gpui::Modifiers::default(),
     );
     visual.run_until_parked();
-    let previews: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+    let previews: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok())
         .filter_map(|command| match command {
             Command::Request(wks_native::requests::ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::FilePreview { target, .. },
@@ -379,7 +379,7 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     assert!(menu_open(&mut visual), "right-click opens the menu");
     assert!(visual.debug_bounds("link-menu").is_some());
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        !std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(wks_native::requests::ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::FilePreview { .. }
@@ -416,7 +416,7 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     visual.simulate_click(open.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(wks_native::requests::ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::FilePreview { .. }
@@ -455,7 +455,7 @@ fn hovering_a_path_names_it_and_right_click_offers_a_menu(cx: &mut TestAppContex
     visual.run_until_parked();
     assert!(!menu_open(&mut visual), "clicking away closes it");
     assert!(
-        !std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        !std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(wks_native::requests::ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::FilePreview { .. }
@@ -532,7 +532,7 @@ fn commit_hashes_open_changes_and_references_open_the_linked_repository(cx: &mut
         assert_eq!(this.review.commit.as_deref(), Some("9a1b2c3"));
     });
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(wks_native::requests::ContextRequest::Workspace(wks_native::requests::WorkspaceRequest::CommitDiff { ref hash, .. }))
                 if hash == "9a1b2c3"
@@ -576,7 +576,7 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
     visual.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(
-        commands.try_recv().is_err(),
+        commands.try_effect().is_err(),
         "selecting a link must not open it"
     );
     visual.simulate_click(
@@ -584,7 +584,7 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
         gpui::Modifiers::default(),
     );
     visual.run_until_parked();
-    let request = commands.try_recv().expect("file click issues a request");
+    let request = commands.try_effect().expect("file click issues a request");
     let Command::Request(wks_native::requests::ContextRequest::Workspace(
         wks_native::requests::WorkspaceRequest::FilePreview { session, target },
     )) = request
@@ -643,7 +643,7 @@ fn markdown_file_link_requests_preview_and_shows_the_result(cx: &mut TestAppCont
         assert!(value.contains("typed"));
         assert!(pane.dirty());
     });
-    assert!(commands.try_recv().is_err(), "typing sent nothing");
+    assert!(commands.try_effect().is_err(), "typing sent nothing");
     // Restoring the loaded text leaves nothing unsaved.
     visual.update(|window, cx| {
         let editor = pane.read(cx).editor().unwrap().clone();
@@ -730,7 +730,7 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
         platform.opened_url().is_some()
     });
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
-    assert!(commands.try_recv().is_err(), "web links never read files");
+    assert!(commands.try_effect().is_err(), "web links never read files");
     let notice = workspace.clone();
     click_until(&mut visual, None, "markdown-inline-live:a:1-0", |visual| {
         notice.read_with(visual, |this, _| !this.extras.notice.is_empty())
@@ -742,11 +742,11 @@ fn chat_links_route_web_refused_and_image_targets(cx: &mut TestAppContext) {
         )
     });
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     // The image is a label, not a client-side load, and opens the viewer.
     let mut request = None;
     click_until(&mut visual, None, "markdown-inline-live:a:2-0", |_| {
-        request = commands.try_recv().ok();
+        request = commands.try_effect().ok();
         request.is_some()
     });
     let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
@@ -923,10 +923,10 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         Some("https://example.com/docs?a=1&b=%222%22"),
         "the web destination survives sanitizing and both HTML parses (then URL-normalized)"
     );
-    assert!(commands.try_recv().is_err(), "web links never read files");
+    assert!(commands.try_effect().is_err(), "web links never read files");
     let mut request = None;
     click_until(&mut visual, Some(px(8.)), "html-card-live:a:1-0", |_| {
-        request = commands.try_recv().ok();
+        request = commands.try_effect().ok();
         request.is_some()
     });
     let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
@@ -940,7 +940,7 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
     assert_eq!(target.line, Some(150));
     let mut request = None;
     click_until(&mut visual, Some(px(8.)), "html-card-live:a:2-0", |_| {
-        request = commands.try_recv().ok();
+        request = commands.try_effect().ok();
         request.is_some()
     });
     let Some(Command::Request(wks_native::requests::ContextRequest::Workspace(
@@ -975,7 +975,7 @@ fn html_card_links_route_from_raw_fence_through_sanitizer(cx: &mut TestAppContex
         cx.opened_url().as_deref(),
         Some("https://example.com/docs?a=1&b=%222%22")
     );
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     workspace.read_with(&visual, |this, _| assert!(this.extras.notice.is_empty()));
 }
 
@@ -1065,7 +1065,7 @@ fn consecutive_tools_group_expand_and_keep_draft(cx: &mut TestAppContext) {
         assert_eq!(this.composer.read(cx).value().as_ref(), "keep my draft");
         assert_eq!(this.tool_expansion.get("call:call-0"), Some(&true));
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -1217,7 +1217,7 @@ fn tool_cards_expand_without_sending_and_code_languages_are_highlighted(cx: &mut
             .height
             > collapsed.size.height
     );
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     let toggle = visual.debug_bounds("tool-toggle-0").unwrap();
     visual.simulate_click(toggle.center(), gpui::Modifiers::default());
     visual.run_until_parked();

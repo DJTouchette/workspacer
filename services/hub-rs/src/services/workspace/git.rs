@@ -196,13 +196,17 @@ enum Withheld {
 /// helper's credential for a trusted host could be sent somewhere else (a
 /// `curloptResolve` to a local server with `sslVerify` off), so
 /// [`run_remote`] does not add the helpers back. Names are as `git config
-/// --name-only` prints them: section and key lower-case. Also submodule
-/// settings (a submodule's push reads its own config, which is not checked
-/// here, and inherits the `-c` helpers; [`publish_args`] never recurses, but
-/// the helpers are not handed out either), and every `credential.*` key but
-/// the helpers themselves (cleared by [`GIT_NO_EXEC`]):
-/// `credential.protectProtocol=false`, for one, turns off git's guard
-/// against a carriage return smuggled into a credential request.
+/// --name-only` prints them: section and key lower-case. Also
+/// `push.recurseSubmodules` (a submodule's push reads its own config, which
+/// is not checked here, and inherits the `-c` helpers; [`publish_args`]
+/// never recurses, which is what stops that, and this is a second line),
+/// and every `credential.*` key but the helpers themselves (cleared by
+/// [`GIT_NO_EXEC`]): `credential.protectProtocol=false`, for one, turns off
+/// git's guard against a carriage return smuggled into a credential
+/// request. A repository-local `credential.useHttpPath` (common for Azure
+/// DevOps) therefore withholds the helpers too, and the error names it.
+/// `submodule.*` is not a key: `git submodule add` / `init` always write
+/// `submodule.<name>.url` and `.active`, and the push never recurses.
 pub(crate) fn connection_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     key.starts_with("http.")
@@ -211,7 +215,6 @@ pub(crate) fn connection_key(key: &str) -> bool {
         || key.starts_with("includeif.")
         || (key.starts_with("remote.") && key.ends_with(".proxy"))
         || key == "push.recursesubmodules"
-        || key.starts_with("submodule.")
         || (key.starts_with("credential.") && !key.ends_with(".helper"))
 }
 
