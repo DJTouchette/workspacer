@@ -96,6 +96,12 @@ pub struct Options {
     /// None starts an entirely in-memory hub: no listener or token required.
     pub listen: Option<SocketAddr>,
     pub mcp_listen: Option<SocketAddr>,
+    /// TLS for `listen` (see `server::tls`). `None`: plain HTTP, as when a
+    /// TLS-terminating proxy such as Tailscale Serve sits in front.
+    pub tls: Option<crate::server::tls::Identity>,
+    /// What `listen` does with a credential in a `?token=` URL. `None` reads
+    /// `remote.legacyTokenLinks` from `config_dir`'s config.yaml at start.
+    pub legacy_token_links: Option<crate::server::LegacyLinks>,
     pub token: String,
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
@@ -166,6 +172,8 @@ impl Default for Options {
             test_after_services: None,
             listen: None,
             mcp_listen: None,
+            tls: None,
+            legacy_token_links: None,
             token: String::new(),
             mcp_untokened: None,
             mcp_static_token: None,

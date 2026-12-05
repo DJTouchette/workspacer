@@ -3,7 +3,10 @@
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
-const USER_VERSION: i32 = 8;
+/// The newest schema this build reads and writes. Public so the native
+/// updater can record which format a kept version understands before it
+/// offers to roll back to it.
+pub const USER_VERSION: i32 = 8;
 
 pub fn migrate(conn: &Connection) -> Result<()> {
     let current: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;

@@ -1,14 +1,43 @@
 //! Native self-update: follow the channel the build came from (a nightly
 //! install tracks the rolling `nightly` prerelease, a stable one the latest
-//! release), compare versions, and on Windows download the per-user NSIS
-//! installer, verify it, and hand off to a helper that installs after this
-//! process exits and relaunches it. The helper confirms it is running before
-//! the app quits, checks the installer's exit code and installed version, and
-//! records each step in `state_dir()` for the next launch to report.
+//! release), compare versions, download and verify the update, and install
+//! it when the app quits.
+//!
+//! - Windows: the per-user NSIS installer, handed to a helper
+//!   (`update_helper.ps1`) that installs after this process exits and
+//!   relaunches it. The helper confirms it is running before the app quits,
+//!   checks the installer's signer, exit code and installed version, and
+//!   records each step in `state_dir()` for the next launch to report.
+//! - macOS and Linux: the release package is checked against its SHA-256,
+//!   staged beside the install (`stage`), and swapped in on quit (`swap`,
+//!   `relaunch`), with the previous version kept for a rollback (`trial`).
+//!   Only installs that can replace themselves do (`kind`); a package
+//!   manager's copy is left to the package manager.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::{cmp::Ordering, path::PathBuf};
+
+pub mod kind;
+#[cfg(unix)]
+pub mod relaunch;
+#[cfg(unix)]
+pub mod stage;
+#[cfg(unix)]
+pub mod swap;
+#[cfg(unix)]
+pub mod trial;
+
+#[cfg(unix)]
+pub use trial::RollbackOffer;
+/// What About offers for rolling back (macOS and Linux only).
+#[cfg(not(unix))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollbackOffer {
+    pub version: String,
+    pub previous: PathBuf,
+    pub blocked: Option<String>,
+}
 
 pub const RELEASES_URL: &str = "https://github.com/DJTouchette/workspacer/releases";
 const REPO_API: &str = "https://api.github.com/repos/DJTouchette/workspacer/releases";
@@ -20,6 +49,21 @@ const INSTALLER_PREFIXES: [&str; 2] =
 const INSTALLER_SUFFIX: &str = "-x64.exe";
 /// Installers are ~30 MB; refuse anything absurd before writing it to disk.
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+/// macOS and Linux packages are larger (the AppImage carries the whole app).
+#[cfg_attr(not(unix), allow(dead_code))]
+const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
+/// A `.sha256` file is one line; never read more than this of one.
+pub const MAX_SIDECAR_BYTES: usize = 4 * 1024;
+/// Downloads for macOS and Linux, under `state_dir()`.
+pub const DOWNLOADS: &str = "downloads";
+/// Present in `DOWNLOADS` (with the owner's pid) while an update is being
+/// downloaded and staged; housekeeping then leaves the folder alone.
+pub const PREPARING: &str = "PREPARING";
+/// How long the Windows helper may spend checking the installer's
+/// signature before a `verifying` state counts as stuck.
+pub const VERIFY_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long the window of a version on trial must stay up to be healthy.
+pub const HEALTHY_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -121,6 +165,13 @@ pub fn installer_asset(release: &Value) -> Option<Value> {
 /// This platform's package in a release: the `.dmg` on macOS, the `.tar.gz`
 /// on Linux, for this CPU. `os`/`arch` are `std::env::consts` values.
 pub fn package_asset(release: &Value, os: &str, arch: &str) -> Option<Value> {
+    package_asset_for(release, os, arch, false)
+}
+
+/// As `package_asset`; `appimage` picks the Linux AppImage instead of the
+/// archive. Carries the size, GitHub's SHA-256 digest when it has one, and
+/// the `.sha256` file published beside the package.
+pub fn package_asset_for(release: &Value, os: &str, arch: &str, appimage: bool) -> Option<Value> {
     let arch = match arch {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -128,10 +179,12 @@ pub fn package_asset(release: &Value, os: &str, arch: &str) -> Option<Value> {
     };
     let (prefix, suffix) = match os {
         "macos" => ("Workspacer-", format!("-macos-{arch}.dmg")),
+        "linux" if appimage => ("Workspacer-", format!("-linux-{arch}.AppImage")),
         "linux" => ("workspacer-", format!("-linux-{arch}.tar.gz")),
         _ => return None,
     };
-    release["assets"].as_array()?.iter().find_map(|asset| {
+    let assets = release["assets"].as_array()?;
+    assets.iter().find_map(|asset| {
         let name = asset["name"].as_str()?;
         let version = name.strip_prefix(prefix)?.strip_suffix(&suffix)?;
         compare(version, version)?;
@@ -139,7 +192,20 @@ pub fn package_asset(release: &Value, os: &str, arch: &str) -> Option<Value> {
         let url = asset["browser_download_url"]
             .as_str()
             .filter(|url| url.starts_with(RELEASE_DOWNLOADS))?;
-        Some(json!({"name": name, "version": version, "url": url}))
+        let sidecar = format!("{name}.sha256");
+        let sha256_url = assets
+            .iter()
+            .find(|a| a["name"].as_str() == Some(sidecar.as_str()))
+            .and_then(|a| a["browser_download_url"].as_str())
+            .filter(|url| url.starts_with(RELEASE_DOWNLOADS));
+        Some(json!({
+            "name": name,
+            "version": version,
+            "url": url,
+            "size": asset["size"],
+            "sha256": asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")),
+            "sha256_url": sha256_url,
+        }))
     })
 }
 
@@ -157,14 +223,39 @@ fn any_package_version(release: &Value) -> Option<String> {
     .and_then(|asset| asset["version"].as_str().map(str::to_owned))
 }
 
-/// What the Settings → About card shows.
+/// What the Settings → About card shows, for an install of unknown kind
+/// (only Windows installs itself).
 pub fn check_result(installed: &str, release: &Value) -> Value {
+    let kind = if cfg!(target_os = "windows") {
+        kind::InstallKind::WindowsInstaller
+    } else {
+        kind::InstallKind::Manual {
+            reason: String::new(),
+        }
+    };
+    check_result_with(installed, release, &kind, None)
+}
+
+/// What the Settings → About card shows for an install of `kind`, where a
+/// rollback left `skipped` behind.
+pub fn check_result_with(
+    installed: &str,
+    release: &Value,
+    kind: &kind::InstallKind,
+    skipped: Option<&str>,
+) -> Value {
+    use kind::InstallKind;
     let channel = Channel::of(installed);
     let asset = installer_asset(release);
-    let package = package_asset(release, std::env::consts::OS, std::env::consts::ARCH);
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let appimage = matches!(kind, InstallKind::AppImage { .. });
+    let package = package_asset_for(release, os, arch, appimage);
+    // The archive names the version even for an AppImage install.
+    let named = package_asset(release, os, arch).or_else(|| package.clone());
     // This platform's own package names the version; the Windows installer
     // and the other platforms' packages stand in when it is missing.
-    let latest = package
+    let latest = named
         .as_ref()
         .filter(|_| !cfg!(target_os = "windows"))
         .or(asset.as_ref())
@@ -176,20 +267,53 @@ pub fn check_result(installed: &str, release: &Value) -> Value {
                 .filter(|t| *t != "nightly")
                 .map(|t| t.trim_start_matches('v').to_owned())
         });
+    // A version rolled back on this device is not offered again; a newer
+    // one is.
+    let skipped = skipped.filter(|s| latest.as_deref() == Some(*s));
     let newer = latest
         .as_deref()
         .and_then(|latest| compare(latest, installed))
-        .map(|o| o == Ordering::Greater);
+        .map(|o| o == Ordering::Greater && skipped.is_none());
+    let checksum = package
+        .as_ref()
+        .is_some_and(|p| p["sha256"].is_string() || p["sha256_url"].is_string());
+    let same_version = package
+        .as_ref()
+        .is_some_and(|p| p["version"].as_str() == latest.as_deref());
+    let self_updating = matches!(
+        kind,
+        InstallKind::Archive { .. } | InstallKind::AppImage { .. } | InstallKind::MacApp { .. }
+    );
+    let (installable, install_asset) = match kind {
+        InstallKind::WindowsInstaller => (asset.is_some(), asset.clone()),
+        _ if self_updating && cfg!(unix) && checksum && same_version => (true, package.clone()),
+        _ => (false, asset.clone()),
+    };
+    let manual_reason = match kind {
+        InstallKind::Manual { reason } if !reason.is_empty() => Some(reason.clone()),
+        _ if self_updating && !installable && package.is_some() && !checksum => Some(
+            "This release publishes no checksum for this package, so Workspacer does not install it itself."
+                .to_owned(),
+        ),
+        _ => None,
+    };
     json!({
         "channel": channel.label(),
         "installed": installed,
         "latest": latest,
         // null: the installed build is not a release version (development).
         "update_available": newer,
-        "installable": cfg!(target_os = "windows") && asset.is_some(),
-        "asset": asset,
+        "installable": installable,
+        "asset": install_asset,
+        "install": kind.label(),
+        "package_hint": match kind {
+            InstallKind::PackageManager { hint } => Some(hint.clone()),
+            _ => None,
+        },
+        "manual_reason": manual_reason,
+        "skipped": skipped,
         // Where the platform's package downloads from when the app cannot
-        // install it itself (macOS and Linux).
+        // install it itself.
         "download_url": package.as_ref().map(|p| p["url"].clone()),
         "release_url": release["html_url"],
     })
@@ -214,12 +338,78 @@ pub async fn check(installed: &str) -> Result<Value> {
         response.content_length().unwrap_or(0) <= 4 * 1024 * 1024,
         "Release response too large"
     );
-    Ok(check_result(installed, &response.json().await?))
+    let release: Value = response.json().await?;
+    #[cfg(unix)]
+    let skipped = trial::skipped(&state_dir()?);
+    #[cfg(not(unix))]
+    let skipped: Option<String> = None;
+    let kind = tokio::task::spawn_blocking(kind::current).await?;
+    Ok(check_result_with(
+        installed,
+        &release,
+        &kind,
+        skipped.as_deref(),
+    ))
+}
+
+/// `bytes` random bytes as hex, for folder names and nonces.
+pub fn random_hex(bytes: usize) -> Result<String> {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::getrandom(&mut buffer).map_err(|e| anyhow::anyhow!("No randomness: {e}"))?;
+    Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Download and verify the update an `Updates` result's `asset` names.
+///
+/// Windows: the installer, into a new randomly named folder in the user's
+/// temporary folder. macOS and Linux: the package, checked against its
+/// SHA-256 and staged beside the install; the result is the staged path.
+pub async fn download(asset: &Value) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        download_package(asset).await
+    }
+    #[cfg(not(unix))]
+    {
+        download_installer(asset).await
+    }
+}
+
+/// Stream `url` into a new file at `path`, refusing more than `size` bytes;
+/// returns the SHA-256 of what was written.
+async fn fetch_into(url: &str, path: &std::path::Path, size: u64, what: &str) -> Result<String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("Could not create {}", path.display()))?;
+    let mut response = client()?.get(url).send().await?.error_for_status()?;
+    let mut hasher = sha2::Sha256::new();
+    let mut written = 0u64;
+    while let Some(chunk) = response.chunk().await? {
+        written += chunk.len() as u64;
+        if written > size {
+            bail!("{what} is larger than published");
+        }
+        hasher.update(&chunk);
+        std::io::Write::write_all(&mut file, &chunk)?;
+    }
+    file.sync_all()?;
+    drop(file);
+    ensure!(written == size, "{what} download was incomplete");
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Download the installer into a fresh temp directory, enforcing the
 /// published size and, when GitHub provides it, the SHA-256 digest.
-pub async fn download(asset: &Value) -> Result<PathBuf> {
+#[cfg_attr(unix, allow(dead_code))]
+async fn download_installer(asset: &Value) -> Result<PathBuf> {
     let name = asset["name"].as_str().context("Installer has no name")?;
     ensure!(
         INSTALLER_PREFIXES.iter().any(|p| name.starts_with(p))
@@ -237,38 +427,239 @@ pub async fn download(asset: &Value) -> Result<PathBuf> {
         size > 0 && size <= MAX_INSTALLER_BYTES,
         "Installer size is out of range"
     );
-    let dir = std::env::temp_dir().join(format!(
-        "workspacer-native-update-{}",
-        chrono::Utc::now().timestamp_millis()
-    ));
-    std::fs::create_dir_all(&dir)?;
+    // A new, unpredictable folder in the per-user temporary folder, created
+    // here and nowhere else.
+    let dir = std::env::temp_dir().join(format!("workspacer-native-update-{}", random_hex(16)?));
+    std::fs::create_dir(&dir).context("Could not create the download folder")?;
     let path = dir.join(name);
-    let mut response = client()?.get(url).send().await?.error_for_status()?;
-    let mut file = std::fs::File::create(&path)?;
-    let mut hasher = sha2::Sha256::new();
-    let mut written = 0u64;
-    while let Some(chunk) = response.chunk().await? {
-        written += chunk.len() as u64;
-        if written > size {
-            bail!("Installer is larger than published");
-        }
-        hasher.update(&chunk);
-        std::io::Write::write_all(&mut file, &chunk)?;
-    }
-    drop(file);
-    ensure!(written == size, "Installer download was incomplete");
+    let actual = fetch_into(url, &path, size, "Installer").await?;
     if let Some(expected) = asset["sha256"].as_str() {
-        let actual: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
         ensure!(
             actual.eq_ignore_ascii_case(expected),
             "Installer checksum mismatch"
         );
     }
     Ok(path)
+}
+
+/// Where a package's SHA-256 comes from: GitHub's asset digest, else the
+/// `.sha256` file published beside it. A package with neither is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checksum {
+    Digest(String),
+    Sidecar(String),
+}
+
+pub fn required_checksum(asset: &Value) -> Result<Checksum> {
+    if let Some(digest) = asset["sha256"].as_str() {
+        ensure!(is_sha256(digest), "The release's checksum is malformed");
+        return Ok(Checksum::Digest(digest.to_ascii_lowercase()));
+    }
+    match asset["sha256_url"].as_str() {
+        Some(url) if url.starts_with(RELEASE_DOWNLOADS) => Ok(Checksum::Sidecar(url.to_owned())),
+        Some(_) => bail!("The checksum is not hosted on the Workspacer release page"),
+        None => bail!(
+            "This release publishes no SHA-256 for this package, so Workspacer will not install it. Download it from the release page instead."
+        ),
+    }
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Add a chunk of a `.sha256` file to `buffer`, refusing more than
+/// `MAX_SIDECAR_BYTES` in all, whatever the server said it would send.
+pub fn take_sidecar_chunk(buffer: &mut Vec<u8>, chunk: &[u8]) -> Result<()> {
+    ensure!(
+        buffer.len() + chunk.len() <= MAX_SIDECAR_BYTES,
+        "The checksum file is larger than {MAX_SIDECAR_BYTES} bytes"
+    );
+    buffer.extend_from_slice(chunk);
+    Ok(())
+}
+
+/// The checksum in a `sha256sum` line (`<hex>  <name>` or `<hex> *<name>`),
+/// which must name `name` when it names a file at all.
+pub fn parse_sidecar(text: &str, name: &str) -> Result<String> {
+    let line = text.lines().next().unwrap_or_default();
+    let mut words = line.split_whitespace();
+    let digest = words.next().unwrap_or_default();
+    ensure!(is_sha256(digest), "The checksum file is malformed");
+    if let Some(file) = words.next() {
+        let file = file.trim_start_matches('*');
+        ensure!(
+            file.rsplit('/').next() == Some(name),
+            "The checksum file is for {file}, not {name}"
+        );
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+async fn fetch_sidecar(url: &str, name: &str) -> Result<String> {
+    let mut response = client()?.get(url).send().await?.error_for_status()?;
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        take_sidecar_chunk(&mut buffer, &chunk)?;
+    }
+    parse_sidecar(&String::from_utf8_lossy(&buffer), name)
+}
+
+/// The exact file name of this platform's package at `version`.
+#[cfg(unix)]
+fn package_name(version: &str, kind: &kind::InstallKind) -> Option<String> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    match kind {
+        kind::InstallKind::Archive { .. } => {
+            Some(format!("workspacer-{version}-linux-{arch}.tar.gz"))
+        }
+        kind::InstallKind::AppImage { .. } => {
+            Some(format!("Workspacer-{version}-linux-{arch}.AppImage"))
+        }
+        kind::InstallKind::MacApp { .. } => Some(format!("Workspacer-{version}-macos-{arch}.dmg")),
+        _ => None,
+    }
+}
+
+/// An update being downloaded and staged by this process: the `PREPARING`
+/// marker (with this pid) keeps housekeeping, here or in another launch,
+/// away from the downloads folder and the staged copy until it is dropped.
+#[cfg(unix)]
+pub(crate) struct Preparing {
+    marker: PathBuf,
+}
+
+#[cfg(unix)]
+static PREPARING_HERE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(unix)]
+impl Preparing {
+    /// Create `downloads/` (0700) under `dir` and mark it.
+    pub(crate) fn start(dir: &std::path::Path) -> Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let downloads = dir.join(DOWNLOADS);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&downloads)
+            .context("Could not create the downloads folder")?;
+        std::fs::set_permissions(&downloads, std::fs::Permissions::from_mode(0o700))?;
+        let marker = downloads.join(PREPARING);
+        std::fs::write(&marker, std::process::id().to_string())?;
+        PREPARING_HERE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Self { marker })
+    }
+
+    /// A new folder no one else could have predicted or created.
+    pub(crate) fn folder(&self) -> Result<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt;
+        let downloads = self.marker.parent().context("No downloads folder")?;
+        let folder = downloads.join(random_hex(16)?);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .context("Could not create a download folder")?;
+        Ok(folder)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        if PREPARING_HERE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            let _ = std::fs::remove_file(&self.marker);
+        }
+    }
+}
+
+/// Whether this process is preparing an update right now.
+#[cfg(unix)]
+pub fn preparing_here() -> bool {
+    PREPARING_HERE.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Whether a live process (this one included) marked `downloads` as in use.
+#[cfg(unix)]
+pub fn preparing_elsewhere(downloads: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(downloads.join(PREPARING)) else {
+        return false;
+    };
+    let Ok(pid) = text.trim().parse::<libc::pid_t>() else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    pid > 0
+        && unsafe {
+            libc::kill(pid, 0) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+}
+
+/// Download this platform's package, verify its size and SHA-256, and stage
+/// it beside the install.
+#[cfg(unix)]
+async fn download_package(asset: &Value) -> Result<PathBuf> {
+    let kind = tokio::task::spawn_blocking(kind::current).await?;
+    let state = state_dir()?;
+    swap::ensure_no_journal(&state)?;
+    if kind.target().is_none() {
+        match kind {
+            kind::InstallKind::PackageManager { hint } => bail!("{hint}"),
+            kind::InstallKind::Manual { reason } => bail!("{reason}"),
+            _ => bail!("This install cannot update itself"),
+        }
+    }
+    let name = asset["name"]
+        .as_str()
+        .context("The update has no name")?
+        .to_owned();
+    let version = asset["version"]
+        .as_str()
+        .context("The update has no version")?
+        .to_owned();
+    compare(&version, &version).context("The update has no valid version")?;
+    ensure!(
+        package_name(&version, &kind).as_deref() == Some(name.as_str()),
+        "Unexpected package name"
+    );
+    let url = asset["url"].as_str().context("The update has no URL")?;
+    ensure!(
+        url.starts_with(RELEASE_DOWNLOADS),
+        "The update is not hosted on the Workspacer release page"
+    );
+    let size = asset["size"].as_u64().context("The update has no size")?;
+    ensure!(
+        size > 0 && size <= MAX_PACKAGE_BYTES,
+        "The update's size is out of range"
+    );
+    let expected = match required_checksum(asset)? {
+        Checksum::Digest(digest) => digest,
+        Checksum::Sidecar(url) => fetch_sidecar(&url, &name).await?,
+    };
+    let preparing = Preparing::start(&state)?;
+    let folder = preparing.folder()?;
+    let path = folder.join(&name);
+    let result = async {
+        let actual = fetch_into(url, &path, size, "The update").await?;
+        ensure!(
+            actual.eq_ignore_ascii_case(&expected),
+            "The update's checksum does not match the release"
+        );
+        let staged = tokio::task::spawn_blocking(move || {
+            stage::stage(&state, &kind, &path, &expected, &version, &name)
+        })
+        .await??;
+        Ok(staged)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&folder);
+    drop(preparing);
+    result
 }
 
 /// Where the helper records its progress and log: outside the install folder
@@ -282,7 +673,7 @@ pub fn state_dir() -> Result<PathBuf> {
     Ok(root.join("updates"))
 }
 
-const STATE_FILE: &str = "last-update.json";
+pub(crate) const STATE_FILE: &str = "last-update.json";
 const SEEN_FILE: &str = "last-update.seen.json";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const PLAN_FILE: &str = "last-update-plan.json";
@@ -357,6 +748,9 @@ pub struct InstallerHelper {
     pub state_dir: PathBuf,
     pub powershell: PathBuf,
     pub timeouts: Timeouts,
+    /// macOS and Linux: put the kept previous version back (`installer` is
+    /// its path) instead of installing an update.
+    pub rollback: bool,
 }
 
 impl InstallerHelper {
@@ -382,6 +776,7 @@ impl InstallerHelper {
             powershell: PathBuf::from(system_root)
                 .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
             timeouts: Timeouts::default(),
+            rollback: false,
         })
     }
 
@@ -486,16 +881,47 @@ impl std::error::Error for MissingInstaller {}
 /// must not terminate the detached helper when the app exits.
 pub struct ReadyHelper {
     probe: Box<dyn FnMut() -> Result<bool> + Send>,
+    /// Withdraws the handoff where that is possible (macOS and Linux).
+    cancel: Option<Box<dyn FnOnce() + Send>>,
 }
 impl ReadyHelper {
     pub fn is_waiting(&mut self) -> Result<bool> {
         (self.probe)()
     }
 
+    /// A handoff that can be withdrawn before the app quits.
+    pub fn with_cancel(
+        probe: impl FnMut() -> Result<bool> + Send + 'static,
+        cancel: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        Self {
+            probe: Box::new(probe),
+            cancel: Some(Box::new(cancel)),
+        }
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    /// Withdraw the handoff: nothing installs when the app later quits.
+    /// Returns whether there was anything to withdraw (the Windows helper
+    /// cannot be: it installs whenever the app closes).
+    pub fn cancel(&mut self) -> bool {
+        match self.cancel.take() {
+            Some(cancel) => {
+                cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
     #[cfg(feature = "ui-tests")]
     pub fn for_test(probe: impl FnMut() -> Result<bool> + Send + 'static) -> Self {
         Self {
             probe: Box::new(probe),
+            cancel: None,
         }
     }
 }
@@ -678,6 +1104,7 @@ fn start_helper(handoff: &InstallerHelper) -> Result<ReadyHelper> {
                                 && read_state(&state_file, &nonce)
                                     .is_some_and(|s| s["state"] == "waiting"))
                         }),
+                        cancel: None,
                     });
                 }
                 Some("failed") => bail!("The installer helper failed: {}", detail(state)),
@@ -700,11 +1127,15 @@ fn start_helper(handoff: &InstallerHelper) -> Result<ReadyHelper> {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(unix)]
+    {
+        relaunch::arm(handoff)
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
     {
         let _ = handoff;
         bail!(
-            "In-app install is available on Windows; download this platform's build from the release page"
+            "In-app install is not available here; download this platform's build from the release page"
         )
     }
 }
@@ -721,6 +1152,11 @@ pub fn take_outcome(state_dir: &std::path::Path) -> Option<Value> {
         Some("waiting") => {
             age > chrono::TimeDelta::from_std(limit.app_exit + limit.ready)
                 .unwrap_or(chrono::TimeDelta::MAX)
+        }
+        // The helper checks the installer's signature here; a state that
+        // stays longer was left by a helper that stopped.
+        Some("verifying") => {
+            age > chrono::TimeDelta::from_std(VERIFY_GRACE).unwrap_or(chrono::TimeDelta::MAX)
         }
         Some("installing") => {
             age > chrono::TimeDelta::from_std(limit.install + limit.siblings)
@@ -757,6 +1193,14 @@ pub struct UpdateCheck {
     pub download_url: Option<String>,
     /// The installer asset a `DownloadUpdate` fetches, as the check found it.
     pub asset: Value,
+    /// How this copy was installed (`kind::InstallKind::label`).
+    pub install: String,
+    /// A package manager's copy: how to update it.
+    pub package_hint: Option<String>,
+    /// Why this copy does not install the update itself.
+    pub manual_reason: Option<String>,
+    /// The latest version, rolled back on this device and not offered.
+    pub skipped: Option<String>,
 }
 
 /// A downloaded, verified installer (`ShellRequest::DownloadUpdate`).
@@ -782,6 +1226,129 @@ pub fn outcome_notice(outcome: &Value) -> String {
             }
         }
     }
+}
+
+/// Sentences for About from launch-time update work (a recovered swap).
+static LAUNCH_NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn launch_notice(notice: String) {
+    tracing::warn!("{notice}");
+    LAUNCH_NOTICES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(notice);
+}
+
+/// What launch-time update work has to say, once.
+pub fn take_launch_notices() -> Vec<String> {
+    std::mem::take(&mut *LAUNCH_NOTICES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// First thing at launch, before anything reads the install: finish or undo
+/// a swap an earlier run left half-done (macOS and Linux).
+pub fn recover_at_launch() {
+    #[cfg(unix)]
+    {
+        let Ok(dir) = state_dir() else {
+            return;
+        };
+        match trial::recover(&dir) {
+            Ok(Some(notice)) => launch_notice(notice),
+            Ok(None) => {}
+            Err(error) => launch_notice(format!("{error:#}")),
+        }
+    }
+}
+
+/// Once this process owns its data folder (`database` is the session
+/// database it opens, if any): count this start of a version on trial.
+/// `Some(exe)` means the version on trial was rolled back and `exe` (the
+/// kept version) must be started instead of this one.
+pub fn launch(database: Option<PathBuf>) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        if let Some(database) = &database {
+            trial::set_database(database.clone());
+        }
+        let dir = state_dir().ok()?;
+        let launch = trial::on_launch(
+            &dir,
+            &installed_version(),
+            database.as_deref(),
+            std::process::id(),
+            swap::Steps::default(),
+        );
+        // Clearing what earlier updates left can wait for a quiet thread.
+        let _ = std::thread::Builder::new()
+            .name("wks-update-housekeeping".into())
+            .spawn(move || {
+                trial::housekeeping(
+                    &dir,
+                    &kind::current(),
+                    preparing_here() || relaunch::is_armed(),
+                )
+            });
+        match launch {
+            trial::Launch::RolledBack { exe } => Some(exe),
+            trial::Launch::Continue => None,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = database;
+        None
+    }
+}
+
+/// The main window is up: a start of a version on trial becomes healthy
+/// when it stays up `trial::HEALTHY_AFTER` (`mark_healthy`) or quits
+/// normally (`after_quit`).
+pub fn window_came_up() {
+    #[cfg(unix)]
+    trial::window_came_up();
+}
+
+/// The window has stayed up long enough.
+pub fn mark_healthy() {
+    #[cfg(unix)]
+    if let Ok(dir) = state_dir() {
+        trial::mark_healthy(&dir, &installed_version(), std::process::id());
+    }
+}
+
+/// The quit hook, after the engine has stopped: a normal quit after the
+/// window came up is healthy, and an armed update or rollback is swapped in.
+pub fn after_quit() {
+    #[cfg(unix)]
+    {
+        if trial::window_is_up() {
+            mark_healthy();
+        }
+        if let Some(Err(error)) = relaunch::perform_armed() {
+            tracing::error!("update not installed: {error:#}");
+            eprintln!("Update not installed: {error:#}");
+        }
+    }
+}
+
+/// The kept version About offers to roll back to (macOS and Linux).
+pub fn rollback_offer() -> Option<RollbackOffer> {
+    #[cfg(unix)]
+    {
+        trial::rollback_offer(&state_dir().ok()?, &installed_version())
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// A rollback (or a refused one) since the last launch, reported once.
+pub fn take_trial_notice() -> Option<String> {
+    #[cfg(unix)]
+    {
+        trial::take_notice(&state_dir().ok()?)
+    }
+    #[cfg(not(unix))]
+    None
 }
 
 /// The installer records the release independently of Cargo's crate version.
@@ -1030,6 +1597,7 @@ mod tests {
             state_dir: r"C:\Users\o’neil\AppData\Local\Workspacer Native Rust Preview\updates".into(),
             powershell: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
             timeouts: Timeouts::default(),
+            rollback: false,
         };
         let plan = handoff.plan("n1").unwrap();
         // Path splitting follows the build host; values are what was given.
@@ -1101,9 +1669,235 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn the_helper_checks_signatures_while_verifying_and_a_stuck_check_fails() {
+        let verifying = HELPER_SCRIPT.find("Set-State 'verifying'").unwrap();
+        let installing = HELPER_SCRIPT.find("Set-State 'installing'").unwrap();
+        let checked = HELPER_SCRIPT.find("if (-not (Test-Signature))").unwrap();
+        assert!(verifying < checked && checked < installing);
+        assert!(HELPER_SCRIPT.contains("exit 9"));
+        assert!(HELPER_SCRIPT.contains(
+            "if ($current.Status -eq 'NotSigned') {\n        $script:signature = 'unsigned'"
+        ));
+        assert!(HELPER_SCRIPT.contains("$script:signature = 'invalid build'"));
+        assert!(HELPER_SCRIPT.contains("if (-not ($sameSubject -and $sameIssuer)) {\n        $script:signature = 'other signer'"));
+        // The issuer's organization, not the exact intermediate, must match.
+        assert!(HELPER_SCRIPT.contains("$sameIssuer = $issuer -ne '' -and [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)"));
+        assert!(
+            HELPER_SCRIPT.contains("$issuer = Get-IssuerOrganization $current.SignerCertificate")
+        );
+        assert!(
+            HELPER_SCRIPT
+                .contains("$signerIssuer = Get-IssuerOrganization $offered.SignerCertificate")
+        );
+        assert!(HELPER_SCRIPT.contains("IssuerName.Format($true)"));
+        assert!(!HELPER_SCRIPT.contains("SignerCertificate.Issuer\n"));
+        assert!(!HELPER_SCRIPT.contains("[string]$current.SignerCertificate.Issuer"));
+        assert!(HELPER_SCRIPT.contains("$script:signature = 'unsigned'"));
+        assert!(HELPER_SCRIPT.contains("$offered.Status -ne 'Valid'"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "wks-update-verify-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |age: i64| {
+            let time = chrono::Utc::now() - chrono::TimeDelta::seconds(age);
+            std::fs::write(
+                dir.join(STATE_FILE),
+                json!({"state": "verifying", "detail": "", "expected": "1.2.3", "time": time.to_rfc3339()})
+                    .to_string(),
+            )
+            .unwrap();
+        };
+        write(30);
+        assert!(take_outcome(&dir).is_none(), "within the grace");
+        write(VERIFY_GRACE.as_secs() as i64 + 5);
+        let stuck = take_outcome(&dir).unwrap();
+        assert_eq!(stuck["state"], "failed");
+        assert!(stuck["detail"].as_str().unwrap().contains("verifying"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn linux_release() -> Value {
+        let base = "https://github.com/DJTouchette/workspacer/releases/download/v0.171.0";
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            _ => "x64",
+        };
+        let archive = format!("workspacer-0.171.0-linux-{arch}.tar.gz");
+        let image = format!("Workspacer-0.171.0-linux-{arch}.AppImage");
+        let dmg = format!("Workspacer-0.171.0-macos-{arch}.dmg");
+        json!({
+            "tag_name": "v0.171.0",
+            "html_url": "https://github.com/DJTouchette/workspacer/releases/tag/v0.171.0",
+            "assets": [
+                {"name": archive, "size": 10, "digest": "sha256:".to_owned() + &"a".repeat(64),
+                 "browser_download_url": format!("{base}/{archive}")},
+                {"name": image, "size": 20,
+                 "browser_download_url": format!("{base}/{image}")},
+                {"name": format!("{image}.sha256"), "size": 90,
+                 "browser_download_url": format!("{base}/{image}.sha256")},
+                {"name": dmg, "size": 30,
+                 "browser_download_url": format!("{base}/{dmg}")},
+            ]
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn self_updating_installs_get_their_own_package_with_a_checksum() {
+        use kind::InstallKind;
+        let release = linux_release();
+        let archive = InstallKind::Archive {
+            target: "/home/u/.local/lib/workspacer-native".into(),
+        };
+        let result = check_result_with("0.170.1", &release, &archive, None);
+        assert_eq!(result["installable"], true);
+        assert_eq!(result["install"], "archive");
+        assert!(
+            result["asset"]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with(".tar.gz")
+        );
+        assert_eq!(result["asset"]["sha256"], "a".repeat(64));
+        // An AppImage gets the AppImage, checked by its .sha256 file.
+        let image = InstallKind::AppImage {
+            target: "/home/u/Apps/Workspacer.AppImage".into(),
+        };
+        let result = check_result_with("0.170.1", &release, &image, None);
+        assert_eq!(result["installable"], true);
+        assert!(
+            result["asset"]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with(".AppImage")
+        );
+        assert!(result["asset"]["sha256"].is_null());
+        assert!(
+            result["asset"]["sha256_url"]
+                .as_str()
+                .unwrap()
+                .ends_with(".AppImage.sha256")
+        );
+        assert_eq!(result["latest"], "0.171.0");
+        // A package manager's copy never installs itself and says how.
+        let aur = InstallKind::PackageManager {
+            hint: kind::AUR_HINT.into(),
+        };
+        let result = check_result_with("0.170.1", &release, &aur, None);
+        assert_eq!(result["installable"], false);
+        assert_eq!(result["update_available"], true);
+        assert_eq!(result["package_hint"], "yay -Syu workspacer-bin");
+        // A version rolled back here is not offered again.
+        let result = check_result_with("0.170.1", &release, &archive, Some("0.171.0"));
+        assert_eq!(result["update_available"], false);
+        assert_eq!(result["skipped"], "0.171.0");
+        let result = check_result_with("0.170.1", &release, &archive, Some("0.170.5"));
+        assert_eq!(
+            result["update_available"], true,
+            "only that version is skipped"
+        );
+        assert!(result["skipped"].is_null());
+    }
+
+    #[test]
+    fn a_package_without_a_checksum_is_refused() {
+        let base = "https://github.com/DJTouchette/workspacer/releases/download/v1";
+        let none = json!({"name": "x", "url": format!("{base}/x")});
+        let error = required_checksum(&none).unwrap_err().to_string();
+        assert!(error.contains("no SHA-256"), "{error}");
+        let digest = json!({"sha256": "A".repeat(64)});
+        assert_eq!(
+            required_checksum(&digest).unwrap(),
+            Checksum::Digest("a".repeat(64))
+        );
+        assert!(required_checksum(&json!({"sha256": "abc"})).is_err());
+        let sidecar = json!({"sha256_url": format!("{base}/x.sha256")});
+        assert_eq!(
+            required_checksum(&sidecar).unwrap(),
+            Checksum::Sidecar(format!("{base}/x.sha256"))
+        );
+        let elsewhere = json!({"sha256_url": "https://example.invalid/x.sha256"});
+        assert!(required_checksum(&elsewhere).is_err());
+        // With no checksum anywhere, the release check does not offer it.
+        #[cfg(target_os = "linux")]
+        {
+            let mut release = linux_release();
+            release["assets"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|a| !a["name"].as_str().unwrap().ends_with(".sha256"));
+            let image = kind::InstallKind::AppImage {
+                target: "/home/u/Workspacer.AppImage".into(),
+            };
+            let result = check_result_with("0.170.1", &release, &image, None);
+            assert_eq!(result["installable"], false);
+            assert!(
+                result["manual_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no checksum")
+            );
+        }
+    }
+
+    #[test]
+    fn the_sidecar_is_capped_on_the_bytes_read_and_must_name_the_package() {
+        let mut buffer = Vec::new();
+        // However many chunks it arrives in, whatever Content-Length said.
+        for _ in 0..4 {
+            take_sidecar_chunk(&mut buffer, &[b'a'; 1024]).unwrap();
+        }
+        assert!(take_sidecar_chunk(&mut buffer, b"a").is_err());
+        assert_eq!(buffer.len(), MAX_SIDECAR_BYTES);
+        let digest = "b".repeat(64);
+        let name = "Workspacer-0.171.0-linux-x64.AppImage";
+        assert_eq!(
+            parse_sidecar(&format!("{digest}  {name}\n"), name).unwrap(),
+            digest
+        );
+        assert_eq!(
+            parse_sidecar(&format!("{digest} *{name}"), name).unwrap(),
+            digest
+        );
+        assert_eq!(parse_sidecar(&digest, name).unwrap(), digest);
+        assert!(parse_sidecar(&format!("{digest}  other.AppImage"), name).is_err());
+        assert!(parse_sidecar("not a checksum", name).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn downloads_go_into_new_private_folders_marked_while_preparing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-update-downloads-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let preparing = Preparing::start(&dir).unwrap();
+        let downloads = dir.join(DOWNLOADS);
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&downloads), 0o700);
+        assert!(preparing_here());
+        assert!(preparing_elsewhere(&downloads), "a live process marked it");
+        let a = preparing.folder().unwrap();
+        let b = preparing.folder().unwrap();
+        assert_ne!(a, b);
+        assert_eq!(mode(&a), 0o700);
+        assert!(a.starts_with(&downloads));
+        drop(preparing);
+        assert!(!preparing_here());
+        assert!(!downloads.join(PREPARING).exists());
+        assert!(!preparing_elsewhere(&downloads));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg(not(target_os = "windows"))]
     #[test]
-    fn other_platforms_never_start_a_helper() {
+    fn other_platforms_never_start_a_powershell_helper() {
         let handoff = InstallerHelper {
             pid: 1,
             installer: "/nonexistent/setup.exe".into(),
@@ -1114,9 +1908,11 @@ mod tests {
             state_dir: "/nonexistent/updates".into(),
             powershell: "/nonexistent/powershell".into(),
             timeouts: Timeouts::default(),
+            rollback: false,
         };
-        let error = hand_off(&handoff).err().unwrap().to_string();
-        assert!(error.contains("available on Windows"));
+        // Not installed by install.sh, as an AppImage or as a writable app:
+        // nothing is armed and nothing is written.
+        assert!(hand_off(&handoff).is_err());
         assert!(!std::path::Path::new("/nonexistent/updates").exists());
     }
 }

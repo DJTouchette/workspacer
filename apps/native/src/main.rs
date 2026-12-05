@@ -105,6 +105,8 @@ fn stop_backend_on_quit(owner: Rc<RefCell<BackendLifetime>>, cx: &gpui::App) {
         // the returned future only 100ms, so join during this synchronous hook
         // after termination is committed, never during ordinary UI rendering.
         owner.borrow_mut().stop();
+        // With the engine stopped, an armed update or rollback is swapped in.
+        wks_native::shell::updates::after_quit();
         std::future::ready(())
     })
     .detach();
@@ -312,6 +314,17 @@ fn login_shell_path() -> Option<String> {
 }
 
 fn main() -> Result<()> {
+    // The update watcher is this executable started by an updating app
+    // (see `shell::updates::relaunch`); it never becomes the app.
+    #[cfg(unix)]
+    if let Some(plan) = std::env::var_os(wks_native::shell::updates::relaunch::WATCH_ENV) {
+        std::process::exit(wks_native::shell::updates::relaunch::watch_main(
+            std::path::Path::new(&plan),
+        ));
+    }
+    // Before anything reads the install: finish or undo a swap a crash
+    // interrupted.
+    wks_native::shell::updates::recover_at_launch();
     #[cfg(windows)]
     restore_ctrl_c();
     #[cfg(target_os = "macos")]
@@ -487,6 +500,19 @@ fn main() -> Result<()> {
     };
     #[cfg(not(feature = "rust-hub"))]
     let raise_requests: Option<async_channel::Receiver<()>> = None;
+    // This process owns its data folder now: count a start of a version on
+    // trial, and start the kept version instead when this one was rolled
+    // back.
+    #[cfg(feature = "rust-hub")]
+    let database = match &mode {
+        Mode::Rust(options) => Some(options.database.clone()),
+        _ => None,
+    };
+    #[cfg(not(feature = "rust-hub"))]
+    let database: Option<PathBuf> = None;
+    if let Some(kept) = wks_native::shell::updates::launch(database) {
+        restart_as(&kept)?;
+    }
     let host = EmbeddedBackend::start(mode)?;
     let controller = host.controller();
     let backend = Rc::new(RefCell::new(BackendLifetime {
@@ -587,7 +613,30 @@ fn main() -> Result<()> {
     });
     let mut backend = backend.borrow_mut();
     backend.stop();
+    wks_native::shell::updates::after_quit();
     backend.stopped.take().unwrap_or(Ok(()))
+}
+
+/// Replace this process with `exe` (the kept version after a rollback),
+/// with the same arguments, without the AppImage runtime's variables.
+#[cfg(unix)]
+fn restart_as(exe: &std::path::Path) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let error = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
+        .exec();
+    eprintln!(
+        "Could not start the kept version {}: {error}",
+        exe.display()
+    );
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restart_as(_: &std::path::Path) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(all(test, feature = "ui-tests"))]

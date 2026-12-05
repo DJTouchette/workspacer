@@ -185,6 +185,19 @@ mod tests {
         let Command::Serve(serve) = &args.command else {
             panic!()
         };
+        // Every interface, in the clear: refused unless asked for by name.
+        assert!(crate::cli::plan_serve(&args, serve).is_err());
+        let args = CommandLine::try_parse_compatible_from([
+            "workspacer",
+            "serve",
+            "-host=",
+            "--hub-only",
+            "--allow-insecure-remote",
+        ])
+        .unwrap();
+        let Command::Serve(serve) = &args.command else {
+            panic!()
+        };
         assert!(
             crate::cli::plan_serve(&args, serve)
                 .unwrap()

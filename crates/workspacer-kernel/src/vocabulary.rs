@@ -103,6 +103,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::QUEUE_SUBMIT,
     methods::QUEUE_TARGETS,
     methods::REMOTE_PAIRING_INFO,
+    methods::REMOTE_PAIRING_CODE,
     methods::REMOTE_SET_SHARING,
     methods::REMOTE_TAILSCALE_INFO,
     methods::REMOTE_TAILSCALE_SERVE,
@@ -441,6 +442,8 @@ pub mod methods {
     pub const QUEUE_TARGETS: &str = "queue.targets";
     /// `remote.pairingInfo`
     pub const REMOTE_PAIRING_INFO: &str = "remote.pairingInfo";
+    /// `remote.pairingCode`
+    pub const REMOTE_PAIRING_CODE: &str = "remote.pairingCode";
     /// `remote.setSharing`
     pub const REMOTE_SET_SHARING: &str = "remote.setSharing";
     /// `remote.tailscaleInfo`

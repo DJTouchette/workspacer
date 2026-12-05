@@ -1,19 +1,19 @@
 //! Browser assets contain no credentials. Only the remote entry page requires
 //! operator authority; mobile startup and static library code are public.
+//! `/auth/pair` turns a pairing code into a device session cookie (see
+//! `session.rs`); a page URL still carrying `?token=` is moved to its clean
+//! URL before anything is served.
+use super::session::{self, Auth, Tls};
 use axum::{
-    Router,
-    extract::{Path, Query, RawQuery, State},
-    http::{HeaderMap, StatusCode, header},
+    Extension, Router,
+    extract::{Path, RawQuery, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
-use std::collections::BTreeMap;
 #[path = "m_next_assets.rs"]
 mod m_next_assets;
-#[derive(Clone)]
-struct Web {
-    auth: super::Credentials,
-}
+type Web = Auth;
 /// What each /m-next file is served with, worked out once for the whole
 /// table: its ETag and, for text, a gzip copy.
 struct Prepared {
@@ -91,21 +91,72 @@ fn asset(body: &'static [u8], mime: &str, cache: &str) -> Response {
     response
         .headers_mut()
         .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    if mime.starts_with("text/html") {
+        // A page URL is never sent on as a Referer, whatever it carried.
+        response
+            .headers_mut()
+            .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    }
     response
 }
 async fn remote(
     State(state): State<Web>,
+    tls: Option<Extension<Tls>>,
     headers: HeaderMap,
-    Query(query): Query<BTreeMap<String, String>>,
+    RawQuery(query): RawQuery,
 ) -> Response {
-    if !state.auth.operator(
+    if let Some(moved) = session::legacy_link(
+        &state,
+        "/remote",
+        "/remote",
+        query.as_deref(),
         &headers,
-        query.get("token").map(String::as_str).unwrap_or(""),
-    ) {
-        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        tls.is_some(),
+    )
+    .await
+    {
+        return moved;
+    }
+    if !state.operator(&headers, tls.is_some()) {
+        // Not (yet) an operator in this browser: the small pairing page,
+        // which redeems a `#pair=` code or `#token=` from the address bar
+        // and comes back here. Still a 401 for anything but a person.
+        let mut page = asset(
+            include_bytes!("../../assets/web/pair.html"),
+            "text/html; charset=utf-8",
+            "no-store",
+        );
+        *page.status_mut() = StatusCode::UNAUTHORIZED;
+        return page;
     }
     asset(
         include_bytes!("../../assets/web/remote.html"),
+        "text/html; charset=utf-8",
+        "no-cache",
+    )
+}
+/// `/m`, the phone client's shell. Public: an installed app launches it with
+/// no credential in hand and the page authenticates the bus by cookie.
+async fn mobile(
+    State(state): State<Web>,
+    tls: Option<Extension<Tls>>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if let Some(moved) = session::legacy_link(
+        &state,
+        "/m",
+        "/m",
+        query.as_deref(),
+        &headers,
+        tls.is_some(),
+    )
+    .await
+    {
+        return moved;
+    }
+    asset(
+        include_bytes!("../../assets/web/mobile.html"),
         "text/html; charset=utf-8",
         "no-cache",
     )
@@ -138,7 +189,24 @@ fn mime(path: &str) -> &'static str {
 }
 /// `/m-next` without its slash: the client's relative module and asset URLs
 /// (and its service worker's scope) are rooted at `/m-next/`.
-async fn m_next_redirect(RawQuery(query): RawQuery) -> Response {
+async fn m_next_redirect(
+    State(state): State<Web>,
+    tls: Option<Extension<Tls>>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if let Some(moved) = session::legacy_link(
+        &state,
+        "/m-next",
+        "/m-next/",
+        query.as_deref(),
+        &headers,
+        tls.is_some(),
+    )
+    .await
+    {
+        return moved;
+    }
     let location = format!(
         "/m-next/{}",
         query.map(|q| format!("?{q}")).unwrap_or_default()
@@ -198,6 +266,9 @@ fn m_next(path: &str, headers: &HeaderMap) -> Response {
         out.insert(header::VARY, "accept-encoding".parse().unwrap());
     }
     if path == "index.html" && reply.status() == StatusCode::OK {
+        reply
+            .headers_mut()
+            .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
         // Agent-authored HTML (response cards) is sanitized before it is
         // inserted; this is the second wall. Wake URLs are any https origin.
         reply.headers_mut().insert(
@@ -220,26 +291,37 @@ fn m_next_mime(path: &str) -> &'static str {
     }
 }
 
-pub(crate) fn router(auth: super::Credentials) -> anyhow::Result<Router> {
-    let state = Web { auth };
+/// `/m-next/`, the native-aligned phone client's shell; public like `/m`.
+async fn m_next_index(
+    State(state): State<Web>,
+    tls: Option<Extension<Tls>>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if let Some(moved) = session::legacy_link(
+        &state,
+        "/m-next/",
+        "/m-next/",
+        query.as_deref(),
+        &headers,
+        tls.is_some(),
+    )
+    .await
+    {
+        return moved;
+    }
+    m_next("index.html", &headers)
+}
+
+pub(crate) fn router(auth: Auth) -> anyhow::Result<Router> {
+    let state = auth;
     let mut router =
         Router::new()
             .route("/remote", get(remote))
-            .route(
-                "/m",
-                get(|| async {
-                    asset(
-                        include_bytes!("../../assets/web/mobile.html"),
-                        "text/html; charset=utf-8",
-                        "no-cache",
-                    )
-                }),
-            )
+            .route("/m", get(mobile))
+            .route("/auth/pair", get(session::status).post(session::pair))
             .route("/m-next", get(m_next_redirect))
-            .route(
-                "/m-next/",
-                get(|headers: HeaderMap| async move { m_next("index.html", &headers) }),
-            )
+            .route("/m-next/", get(m_next_index))
             .route(
                 "/m-next/*path",
                 get(|Path(path): Path<String>, headers: HeaderMap| async move {

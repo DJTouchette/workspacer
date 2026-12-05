@@ -41,8 +41,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       try {
         const fresh = await fetch(req);
-        const c = await caches.open(CACHE);
-        c.put('/m', fresh.clone());
+        // Only a real shell: an old ?token= link answers with a redirect
+        // to the clean URL, which must not become the offline copy.
+        if (fresh.ok) (await caches.open(CACHE)).put('/m', fresh.clone());
         return fresh;
       } catch {
         return (await caches.match('/m')) || Response.error();

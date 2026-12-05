@@ -822,8 +822,88 @@
 
   // ══ state ═════════════════════════════════════════════════════════════════
   const qs = new URLSearchParams(location.search);
-  let token = qs.get('token') || localStorage.getItem('hubToken') || '';
-  if (token) localStorage.setItem('hubToken', token);
+  // Auth. This phone's credential is a hub device session in an HttpOnly,
+  // SameSite=Strict cookie no script can read; the bus handshake carries it.
+  // A pairing link brings a one-time code in the fragment (#pair=); an old
+  // link or an older copy of this page a long-lived token (#token=, ?token=,
+  // localStorage). Each is traded ONCE at POST /auth/pair, after it has been
+  // wiped from the address bar, history and storage. `token` is now only the
+  // "paired" marker the code below checks: optimistic until the hub answers.
+  let token = 'session';
+  let authMisses = 0;
+  const PAIR_CODE = /^[A-Za-z0-9_-]{24}$/;
+  const arrivedWith = (() => {
+    const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const stored = localStorage.getItem('hubToken');
+    // A token kept in storage by an older copy of this page stays there
+    // until the hub has answered for it (see authenticate), so a hub that is
+    // briefly unreachable does not lose this phone its pairing.
+    const found = fragment.get('pair') ? { code: fragment.get('pair') }
+      : fragment.get('token') ? { token: fragment.get('token') }
+      : qs.get('token') ? { token: qs.get('token') }
+      : stored ? { token: stored, stored: true } : null;
+    if (location.hash || qs.has('token')) {
+      qs.delete('token');
+      const rest = qs.toString();
+      history.replaceState(null, '', location.pathname + (rest ? '?' + rest : ''));
+    }
+    return found;
+  })();
+  /** A pasted pairing link, `#pair=` code, bare code, or (old) token. */
+  function credentialFrom(text) {
+    text = (text || '').trim();
+    if (!text) return null;
+    if (/^https?:\/\//i.test(text)) {
+      try {
+        const url = new URL(text);
+        const fragment = new URLSearchParams(url.hash.replace(/^#/, ''));
+        const query = new URLSearchParams(url.search);
+        if (fragment.get('pair')) return { code: fragment.get('pair') };
+        if (fragment.get('token')) return { token: fragment.get('token') };
+        if (query.get('token')) return { token: query.get('token') };
+      } catch {}
+      return null;
+    }
+    return PAIR_CODE.test(text) ? { code: text } : { token: text };
+  }
+  /** Trade a code or old token for this phone's session cookie. */
+  async function pairDevice(credential) {
+    const init = { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' } };
+    if (credential.code) init.body = JSON.stringify({ code: credential.code });
+    else { init.headers.authorization = 'Bearer ' + credential.token; init.body = '{}'; }
+    const fail = (message, status) => Object.assign(new Error(message), { status });
+    let response;
+    try { response = await fetch('/auth/pair', init); }
+    catch { throw fail('Workspacer is not reachable; try again', 0); }
+    if (response.status === 429) throw fail(`Too many failed attempts; try again in ${response.headers.get('retry-after') || 60}s`, 429);
+    if (!response.ok) throw fail((await response.text()) || 'pairing failed', response.status);
+    return response.json();
+  }
+  /** Is this phone paired? true / false, or null when the hub is unreachable
+   *  or cannot tell (its store is briefly unavailable). */
+  async function pairedNow() {
+    try {
+      const response = await fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) return null;
+      const state = await response.json();
+      return !!(state.paired || state.open);
+    } catch { return null; }
+  }
+  async function authenticate() {
+    if (arrivedWith) {
+      try {
+        await pairDevice(arrivedWith);
+        if (arrivedWith.stored) localStorage.removeItem('hubToken');
+        token = 'session'; return;
+      } catch (e) {
+        // Forget an old stored token only once the hub has refused it.
+        if (arrivedWith.stored && e.status === 401) localStorage.removeItem('hubToken');
+        if (!arrivedWith.stored) toast(errText(e));
+      }
+    }
+    const paired = await pairedNow();
+    token = paired === false ? '' : 'session';
+  }
   let pendingAgent = qs.get('agent') || '';
 
   /** Live snapshots keyed by sessionId — the one source every screen renders from. */
@@ -1091,7 +1171,7 @@
   const errText = (e) => String((e && e.message) || e || 'failed').replace(/^Error:\s*/, '');
   function wsURL() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${location.host}/bus?token=${encodeURIComponent(token)}`;
+    return `${proto}//${location.host}/bus`;
   }
 
   // ══ snapshot plumbing ═════════════════════════════════════════════════════
@@ -4559,15 +4639,17 @@
     hdr.classList.remove('has-back');
     titleEl.textContent = 'Workspacer'; titleMetaEl.textContent = ''; subEl.textContent = '';
     main.innerHTML = `<div class="body"><div class="gate">
-      <h2>Connect</h2>
-      <p>Paste your workspacer remote token.</p>
-      <input id="tok" placeholder="token" autocomplete="off" />
-      <button id="tokGo">Connect</button>
+      <h2>Pair this phone</h2>
+      <p>Open a pairing link from workspacer (Settings → Remote), or paste the link or its code.</p>
+      <p>Installed on your Home Screen? Copy a fresh link on your computer and paste it here: the app keeps its own sign-in.</p>
+      <input id="tok" type="password" placeholder="pairing link or code" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <button id="tokGo">Pair</button>
     </div></div>`;
-    $('tokGo').onclick = () => {
-      const v = ($('tok').value || '').trim();
-      if (!v) return;
-      token = v; localStorage.setItem('hubToken', v); connect();
+    $('tokGo').onclick = async () => {
+      const credential = credentialFrom($('tok').value);
+      if (!credential) { toast('That is not a pairing link or code'); return; }
+      try { await pairDevice(credential); } catch (e) { toast(errText(e)); return; }
+      token = 'session'; backoff = 500; attempt = 0; connect(); render();
     };
     $('tok').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('tokGo').click(); });
   }
@@ -4790,7 +4872,7 @@
     }, budget);
     sock.onopen = () => {
       clearTimeout(watchdog);
-      backoff = 500; attempt = 0; lastActivity = Date.now(); connected = true;
+      backoff = 500; attempt = 0; authMisses = 0; lastActivity = Date.now(); connected = true;
       reportInteraction(true);
       sock.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'] }));
       // Everything else waits for `hello` — see onDiscover. Firing the optional
@@ -4895,6 +4977,16 @@
         token = ''; localStorage.removeItem('hubToken');
         scope = { name: '', methods: [] };
         render(); return;
+      }
+      // An expired or revoked session is refused at the handshake, which a
+      // browser reports like a network drop: every few misses, ask the hub.
+      if (++authMisses % 3 === 0) {
+        pairedNow().then((paired) => {
+          if (paired !== false) return;
+          token = ''; scope = { name: '', methods: [] };
+          if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+          render();
+        });
       }
       scheduleReconnect();
     };
@@ -5151,7 +5243,7 @@
 
   renderChrome();
   render();
-  connect();
+  authenticate().then(() => { render(); connect(); });
 })();
 </script>
 </body>

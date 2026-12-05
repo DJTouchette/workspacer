@@ -195,6 +195,11 @@ pub(in crate::ui) struct Extras {
     pub update_helper_ready: Option<wks_native::shell::updates::ReadyHelper>,
     /// Hand-off progress, failures and the last update's outcome.
     pub update_notice: String,
+    /// The kept previous version About offers to roll back to (macOS and
+    /// Linux), read at launch.
+    pub update_rollback: Option<wks_native::shell::updates::RollbackOffer>,
+    /// The handoff in progress is a rollback, not an update.
+    pub update_rolling_back: bool,
     /// Starts the installer helper (tests substitute a recorder).
     pub update_starter: std::sync::Arc<dyn UpdateStarter>,
     /// The session's model, context window and effort when Change model
@@ -401,6 +406,8 @@ impl Extras {
             update_handing_off: false,
             update_helper_ready: None,
             update_notice: String::new(),
+            update_rollback: None,
+            update_rolling_back: false,
             update_starter: std::sync::Arc::new(wks_native::shell::updates::hand_off),
             model_base: None,
             child_access: None,
