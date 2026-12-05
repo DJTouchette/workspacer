@@ -10,8 +10,12 @@
 //
 // The shell is versioned; bump CACHE to ship a new one.
 
-const CACHE = 'wks-m-v19';
+const CACHE = 'wks-m-v20';
 const SHELL = ['/m', '/icon-192.png'];
+// The hub's VAPID key, saved by the page (see ensurePush in mobile.html) so a
+// `pushsubscriptionchange` without an old subscription can still subscribe.
+const PUSH_KEY_CACHE = 'wks-push';
+const PUSH_KEY_URL = '/__wks-push-key';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -20,7 +24,9 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
+    // Only /m's own old shells: /m-next's caches and the push key share
+    // this origin and are not ours to delete.
+    for (const key of await caches.keys()) if (key.startsWith('wks-m-v') && key !== CACHE) await caches.delete(key);
     await self.clients.claim();
   })());
 });
@@ -45,30 +51,86 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// A push arrived from the hub: { title, body, sessionId }. Show it.
+// A push from the hub: { title, body, sessionId, kind, at, id }.
+//
+// Every push MUST show a notification (iOS revokes the subscription of a
+// worker that stays silent), so each path below ends in showNotification,
+// with a plain fallback if the rich one throws. Repeats for one session share
+// a tag; a push older than the one on screen (a delayed retry) re-shows the
+// newer one rather than replacing it, and a duplicate of the one on screen
+// (an ambiguous retry the service delivered twice) does not alert again.
 self.addEventListener('push', (event) => {
   let data = {};
-  try { data = event.data ? event.data.json() : {}; } catch (_) {}
-  const title = data.title || 'Workspacer';
-  event.waitUntil(self.registration.showNotification(title, {
+  try { data = (event.data && event.data.json()) || {}; } catch (_) { /* not JSON */ }
+  if (typeof data !== 'object') data = {};
+  event.waitUntil(showPush(data));
+});
+
+async function showPush(data) {
+  const tag = data.sessionId || 'workspacer';
+  const at = typeof data.at === 'number' ? data.at : Date.now();
+  let title = data.title || 'Workspacer';
+  let options = {
     body: data.body || 'A worker needs you',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    tag: data.sessionId || 'workspacer',   // collapse repeats for the same agent
+    tag,
     renotify: true,
-    data: { sessionId: data.sessionId || '' },
-  }));
+    timestamp: at,
+    requireInteraction: data.kind === 'needs',
+    data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '' },
+  };
+  try {
+    const shown = (await self.registration.getNotifications({ tag }))[0];
+    const prev = shown && shown.data;
+    if (prev && typeof prev.at === 'number' && prev.at > at) {
+      title = shown.title;
+      options = { ...options, body: shown.body, timestamp: prev.at, requireInteraction: prev.kind === 'needs', data: prev, renotify: false, silent: true };
+    } else if (prev && data.id && prev.id === data.id) {
+      options = { ...options, renotify: false, silent: true };
+    }
+  } catch (_) { /* getNotifications unsupported: show as sent */ }
+  try {
+    await self.registration.showNotification(title, options);
+  } catch (_) {
+    await self.registration.showNotification(title, { body: options.body, tag, data: options.data });
+  }
+}
+
+// The push service replaced or expired the subscription. Subscribe again with
+// the same key when we can, then ask open pages to send the new one to the hub
+// (the worker has no hub connection of its own); a page that opens later sends
+// it on connect.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const old = event.oldSubscription;
+      let key = old && old.options && old.options.applicationServerKey;
+      if (!key) {
+        const saved = await (await caches.open(PUSH_KEY_CACHE)).match(PUSH_KEY_URL);
+        if (saved) key = await saved.text();
+      }
+      if (key && !(await self.registration.pushManager.getSubscription())) {
+        await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      }
+    } catch (_) { /* the page re-subscribes on its next connect */ }
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of wins) c.postMessage({ type: 'push-resubscribe' });
+  })());
 });
 
 // Tapping the notification focuses an open /m (deep-linking to the agent via a
-// postMessage) or opens a fresh one at /m?agent=<id>.
+// postMessage) or opens a fresh one at /m?agent=<id>. Only /m itself: an
+// /m-next window has its own worker and its own deep link.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const sid = (event.notification.data && event.notification.data.sessionId) || '';
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of wins) {
-      if (c.url.includes('/m')) { try { await c.focus(); } catch (_) {} c.postMessage({ type: 'open-agent', sessionId: sid }); return; }
+      let path = '';
+      try { path = new URL(c.url).pathname; } catch (_) { /* opaque */ }
+      if (path === '/m' || path === '/m/') { try { await c.focus(); } catch (_) {} c.postMessage({ type: 'open-agent', sessionId: sid }); return; }
     }
     await self.clients.openWindow(sid ? '/m?agent=' + encodeURIComponent(sid) : '/m');
   })());
