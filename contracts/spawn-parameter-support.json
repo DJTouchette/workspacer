@@ -93,6 +93,19 @@
       }
     },
     {
+      "name": "decisionDensity",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "A routing signal for automatic limit-aware routing: copied into the routing request, where a configured signal floor can only raise the routed capability. Applies only to a spawn routing selects; grants no authority and does not bypass the routing ceiling.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::auto_routing::route|\"decisionDensity\",",
+          "services::launch::auto_routing::route|request[key] = json!(value);"
+        ]
+      }
+    },
+    {
       "name": "decisionId",
       "rust": {
         "observed": true,
@@ -102,6 +115,19 @@
         "evidence": [
           "services::launch::spawn_plan::resolve|for key in [\"role\", \"capability\", \"decisionId\"]",
           "services::launch::spawn_plan::resolve|metadata[\"routing\"] = routing;"
+        ]
+      }
+    },
+    {
+      "name": "difficulty",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "A routing signal for automatic limit-aware routing: copied into the routing request, where a configured signal floor can only raise the routed capability. Applies only to a spawn routing selects; grants no authority and does not bypass the routing ceiling.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::auto_routing::route|\"difficulty\",",
+          "services::launch::auto_routing::route|request[key] = json!(value);"
         ]
       }
     },
@@ -442,6 +468,19 @@
       }
     },
     {
+      "name": "risk",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "A routing signal for automatic limit-aware routing: copied into the routing request, where a configured signal floor can only raise the routed capability. Applies only to a spawn routing selects; grants no authority and does not bypass the routing ceiling.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::auto_routing::route|\"risk\",",
+          "services::launch::auto_routing::route|request[key] = json!(value);"
+        ]
+      }
+    },
+    {
       "name": "role",
       "rust": {
         "observed": true,
@@ -538,6 +577,19 @@
         "evidenceKind": "implementation",
         "evidence": [
           "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|dispatch_templates::render(text(item, \"body\"), &params[\"templateParams\"], \"\", \"\")?;"
+        ]
+      }
+    },
+    {
+      "name": "ticketId",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Attribution only: copied into the automatic routing request and recorded on its decision event. Grants no authority.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::auto_routing::route|\"ticketId\",",
+          "services::launch::auto_routing::route|request[key] = json!(value);"
         ]
       }
     },

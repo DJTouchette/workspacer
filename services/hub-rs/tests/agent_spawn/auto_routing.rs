@@ -240,7 +240,7 @@ async fn critical_risk_raises_the_capability_floor() {
     );
     let (receipt, plan) = spawn(&fixture, json!({"role":"scout","risk":"critical"})).await;
     assert_eq!(receipt["routing"]["auto"]["capability"], "frontier_max");
-    assert_eq!(plan.request["effort"], "xhigh");
+    assert_eq!(plan.request["effort"], "xhigh", "{receipt}");
     fixture.coordinator.close().await;
 }
 
@@ -329,4 +329,223 @@ async fn spawn_agent_routes_a_role_keeps_an_explicit_model_and_the_default_provi
     assert_eq!(model(&plan), "haiku");
     hub.shutdown().unwrap();
     fixture.coordinator.close().await;
+}
+
+#[tokio::test]
+async fn a_caller_effort_off_the_routed_providers_ladder_gives_way_to_the_route() {
+    // crossProvider lets the implementer land on Codex, whose ladder has no max.
+    let fixture = fixture(None, &["claude", "codex"], cross());
+    let (receipt, plan) = spawn(&fixture, json!({"role":"implementer","effort":"max"})).await;
+    assert_eq!(plan.provider, "codex");
+    assert_eq!(plan.request["effort"], "high");
+    let auto = &receipt["routing"]["auto"];
+    assert_eq!(auto["effort"], "high");
+    assert_eq!(auto["effortClampedFrom"], "max");
+    // An effort the routed ladder has is kept. (Above the row, the routing
+    // ceiling's escalation scrub still applies, as it does to any spawn.)
+    let (receipt, plan) = spawn(&fixture, json!({"role":"implementer","effort":"high"})).await;
+    assert_eq!(plan.provider, "codex");
+    assert_eq!(plan.request["effort"], "high", "{receipt}");
+    assert!(
+        receipt["routing"]["auto"]
+            .get("effortClampedFrom")
+            .is_none()
+    );
+    fixture.coordinator.close().await;
+}
+
+fn profiles(fixture: &Fixture, profiles: Value) {
+    std::fs::write(
+        fixture.dir.path().join("config/claude-profiles.json"),
+        serde_json::to_vec(&json!({ "profiles": profiles })).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_profile_moves_the_route_only_where_the_launch_plan_applies_it() {
+    // With no provider named the plan ignores a Codex profile; routing must
+    // agree, whether it is on or off.
+    for config in [json!({}), json!({"routing":{"autoSelect":false}})] {
+        let fixture = fixture(None, &["claude", "codex"], config.clone());
+        profiles(
+            &fixture,
+            json!([{"id":"codex-work","name":"Work","provider":"codex"},
+                   {"id":"claude-work","name":"Claude work"}]),
+        );
+        let (receipt, plan) =
+            spawn(&fixture, json!({"role":"scout","profileId":"codex-work"})).await;
+        assert_eq!(plan.provider, "claude", "{config}: {receipt}");
+        assert!(
+            plan.metadata["settings"]["profileId"].is_null(),
+            "{config}: the plan ignored the Codex profile"
+        );
+        let routed = config["routing"]["autoSelect"] != false;
+        if routed {
+            assert_eq!(receipt["routing"]["auto"]["constraint"], "default provider");
+            assert_eq!(model(&plan), "sonnet");
+        }
+        // A Claude profile the plan applies keeps the route on Claude.
+        let (receipt, plan) =
+            spawn(&fixture, json!({"role":"scout","profileId":"claude-work"})).await;
+        assert_eq!(plan.provider, "claude");
+        assert_eq!(plan.metadata["settings"]["profileId"], "claude-work");
+        if routed {
+            assert_eq!(receipt["routing"]["auto"]["constraint"], "profile provider");
+        }
+        // Named Codex, the Codex profile applies and the route stays on Codex.
+        let (receipt, plan) = spawn(
+            &fixture,
+            json!({"role":"scout","provider":"codex","profileId":"codex-work"}),
+        )
+        .await;
+        assert_eq!(plan.provider, "codex");
+        assert_eq!(plan.metadata["settings"]["profileId"], "codex-work");
+        if routed {
+            assert_eq!(receipt["routing"]["auto"]["constraint"], "caller provider");
+        }
+        fixture.coordinator.close().await;
+    }
+}
+
+#[tokio::test]
+async fn resumes_workflow_steps_managers_and_profile_models_are_not_routed() {
+    let fixture = fixture(None, &["claude", "codex"], cross());
+    // A resume keeps its session's model.
+    let (first, _) = spawn(&fixture, json!({"provider":"claude"})).await;
+    let id = first["sessionId"].as_str().unwrap().to_owned();
+    let generation = fixture.coordinator.lifecycle.records()[&id]
+        .generation
+        .clone();
+    // The fake engine lists every launched plan as live.
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&id, &generation)
+        .await
+        .unwrap();
+    let (receipt, plan) = spawn(&fixture, json!({"role":"implementer","resumeSessionId":id})).await;
+    assert_eq!(
+        receipt["routing"]["auto"]["skipped"],
+        "a resume keeps its session's model"
+    );
+    assert_eq!(plan.provider, "claude");
+    // A workflow step launches its own pinned selection.
+    // (Workflow admission itself requires the step's model.)
+    let step = fixture.workflow_params();
+    let receipt = fixture.coordinator.spawn_sanitized(step).await.unwrap();
+    assert_eq!(
+        receipt["routing"]["auto"]["skipped"],
+        "a workflow step launches its own pinned selection"
+    );
+    // The Fleet Manager launches with agents.managerProvider/managerModels.
+    let (receipt, _) = spawn(&fixture, json!({"role":"implementer","manager":true})).await;
+    assert_eq!(
+        receipt["routing"]["auto"]["skipped"],
+        "the Fleet Manager launches with agents.managerProvider and managerModels"
+    );
+    // A Claude profile pinning --model keeps that model.
+    profiles(
+        &fixture,
+        json!([{"id":"pinned","name":"Pinned","extraArgs":["--model","haiku"]}]),
+    );
+    let (receipt, plan) = spawn(&fixture, json!({"role":"implementer","profileId":"pinned"})).await;
+    assert_eq!(
+        receipt["routing"]["auto"]["skipped"],
+        "the selected profile pins --model"
+    );
+    assert_eq!(model(&plan), "haiku");
+    assert!(
+        rows(&fixture, "decision").is_empty(),
+        "nothing above was routed"
+    );
+    fixture.coordinator.close().await;
+}
+
+fn caller(token: &str, federated: bool) -> workspacer_hub::Caller {
+    workspacer_hub::Caller {
+        call_id: 1,
+        activity_seq: 0,
+        connection_id: 1,
+        federated,
+        authenticated_host: false,
+        trusted: false,
+        scope: "operator".into(),
+        plugin_id: String::new(),
+        token_id: token.into(),
+        relay_scope: None,
+    }
+}
+
+#[tokio::test]
+async fn a_fork_keeps_its_sources_selection() {
+    let fixture = fixture(None, &["claude", "codex"], json!({}));
+    let (source, source_plan) = spawn(&fixture, json!({"role":"implementer"})).await;
+    assert_eq!(source["routing"]["auto"]["applied"], true);
+    let id = source["sessionId"].as_str().unwrap();
+    let receipt = fixture
+        .coordinator
+        .fork_for(caller("fork-owner", false), json!({"sessionId":id}))
+        .await
+        .unwrap();
+    assert!(receipt["routing"]["auto"].is_null(), "{receipt}");
+    let plan = fixture.fake.plans.lock().unwrap().last().unwrap().clone();
+    assert_eq!(plan.request["fork"], true);
+    assert_eq!(plan.provider, source_plan.provider);
+    assert_eq!(model(&plan), model(&source_plan));
+    assert_eq!(
+        rows(&fixture, "decision").len(),
+        1,
+        "only the source routed"
+    );
+    fixture.coordinator.close().await;
+}
+
+#[tokio::test]
+async fn a_remote_execution_keeps_its_leased_selection() {
+    use workspacer_hub::services::topology::remote_dispatch::Receiver;
+    let mut fixture = fixture(None, &["claude", "codex"], cross());
+    fixture.project =
+        workspacer_hub::services::platform::paths::canonicalize(Path::new(&fixture.project))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let receiver = Receiver::open(
+        fixture.dir.path().join("remote"),
+        hub.handle(),
+        Arc::new(super::RemoteExecution {
+            coordinator: fixture.coordinator.clone(),
+            cwd: fixture.project.clone(),
+        }),
+    )
+    .unwrap();
+    let caller = caller("paired-fingerprint", true);
+    let origin =
+        json!({"protocol":2,"dispatchId":"abcdefghijklmnop","ownerKey":"paired-fingerprint"});
+    receiver
+        .prepare(
+            caller.clone(),
+            json!({"remoteOrigin":origin,"cwd":fixture.project,"provider":"claude"}),
+        )
+        .await
+        .unwrap();
+    let receipt = receiver
+        .spawn(
+            caller,
+            json!({"remoteOrigin":origin,"cwd":fixture.project,"provider":"claude",
+                "message":"remote work","role":"implementer"}),
+        )
+        .await
+        .unwrap();
+    assert!(receipt["routing"]["auto"].is_null(), "{receipt}");
+    assert!(rows(&fixture, "decision").is_empty());
+    let plan = fixture.fake.plans.lock().unwrap()[0].clone();
+    assert_eq!(plan.provider, "claude");
+    assert_eq!(plan.metadata["routing"]["role"], "implementer");
+    receiver.close().await;
+    fixture.coordinator.close().await;
+    hub.shutdown().unwrap();
 }

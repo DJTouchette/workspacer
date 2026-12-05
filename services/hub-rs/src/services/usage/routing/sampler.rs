@@ -438,6 +438,34 @@ impl UsageSampler {
             .map_err(|_| anyhow::anyhow!("usage report did not arrive within the 3-second caller budget; shared fetch remains open for a later reader"))?
             .map_err(anyhow::Error::msg)
     }
+    /// A spawn's reading: [`Self::report`] if it answers within `wait`, else
+    /// the last reading this sampler holds whatever its age. The second value
+    /// says why the reading is not a fresh one; `None` for the report means
+    /// there is none at all and capacity is unknown. A spawn never waits out
+    /// the full fetch deadline: the shared fetch stays open and fills the
+    /// cache for the next reader.
+    pub(crate) async fn report_for_spawn(
+        &self,
+        max_age: Duration,
+        wait: Duration,
+    ) -> (Option<Value>, Option<String>) {
+        let why = match tokio::time::timeout(wait, self.report(max_age)).await {
+            Ok(Ok(report)) => return (Some(report), None),
+            Ok(Err(error)) => format!("usage unavailable: {error}"),
+            Err(_) => format!("usage report did not arrive within {} ms", wait.as_millis()),
+        };
+        let cached = self.cache.lock().unwrap().report.clone();
+        match cached {
+            Some((at, report)) => (
+                Some(report),
+                Some(format!(
+                    "{why}; using the last usage reading, {} s old",
+                    at.elapsed().as_secs()
+                )),
+            ),
+            None => (None, Some(format!("{why}; capacity remains unknown"))),
+        }
+    }
 }
 pub(crate) fn install(
     registrar: &mut crate::Registrar,

@@ -102,6 +102,32 @@ after mode shifts and before ceilings; an explicit capability skips the role's
 mode shifts. There is one effort ladder per provider (`routing::effort_ladder`)
 shared by mode steps, `min_effort` clamping and spawn effort clamping.
 
+Non-obvious rules, learned while fixing review findings:
+
+- The facade's `routable()` must mirror the coordinator's skips. A paired
+  (`executionTarget`), remote (`remoteCwd`/`targetHub`), resume, workflow-step
+  or manager spawn is never routed, so the facade fills its model defaults for
+  those; dropping them there launched paired spawns with no model.
+- A profile counts only where `spawn_plan::resolve` applies it (Claude profile
+  to a Claude launch, other profiles only to their own provider). With no
+  provider named the plan starts Claude, so a Codex profile is ignored by both,
+  and the outcome must not depend on `autoSelect`.
+- A caller effort off the routed provider's ladder (`max` on Codex) gives way to
+  the routed effort, with `effortClampedFrom`. The routing ceiling's escalation
+  scrub runs after this and can still lower it (an `xhigh` on the Codex
+  frontier row arrives as `high` with `escalationScrubbed:["effort"]`).
+- A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
+  `Sampler::report_for_spawn`, then uses the cached reading, else routes with
+  capacity unknown and says so in `reason`.
+- The capability-source guard traces every `launch.spawn` root read, including
+  the routing request keys. New roots need `contracts/spawn-parameter-keys.json`
+  (key, reservation, alias case, count in `policy.rs`) and a
+  `spawn-parameter-support.json` case. Write `params[...] = ...`; a
+  `Value::insert` on the spawn params is an unresolved receiver to the tracer.
+- The MCP `select_model`/`routing_preview` schemas require `role` and have no
+  `capability`; `spawn_agent` has no signal fields. Only the bus methods and a
+  bus `launch.spawn` take them.
+
 ## Wire and caller responsibilities
 
 `role` expresses the work role and participates in selection/freshness.

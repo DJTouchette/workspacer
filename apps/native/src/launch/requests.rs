@@ -182,18 +182,7 @@ impl Request {
                         json!({"baseRevision":view["revision"],"patch":{"modes":{"global":mode}}}),
                     )
                     .await?;
-                match saved["status"].as_str() {
-                    Some("applied") => Ok(saved["view"].clone()),
-                    Some("conflict") => {
-                        anyhow::bail!("The routing policy changed meanwhile; try again")
-                    }
-                    _ => anyhow::bail!(
-                        "The hub did not save the routing mode: {}",
-                        saved["validation"]["issues"][0]["detail"]
-                            .as_str()
-                            .unwrap_or("invalid policy")
-                    ),
-                }
+                routing_mode_saved(&saved)
             }
             Self::RoutingPreview { provider, cwd, .. } => {
                 let mut params = json!({"role":crate::launch::AUTO_ROLE,"provider":provider});
@@ -203,6 +192,21 @@ impl Request {
                 backend.call(methods::ROUTING_PREVIEW, params).await
             }
         }
+    }
+}
+
+/// The routing mode `routing.preferences.save` answered: its new view, or why
+/// nothing was saved (a revision conflict asks for a retry).
+fn routing_mode_saved(saved: &Value) -> Result<Value> {
+    match saved["status"].as_str() {
+        Some("applied") => Ok(saved["view"].clone()),
+        Some("conflict") => anyhow::bail!("The routing policy changed meanwhile; try again"),
+        _ => anyhow::bail!(
+            "The hub did not save the routing mode: {}",
+            saved["validation"]["issues"][0]["detail"]
+                .as_str()
+                .unwrap_or("invalid policy")
+        ),
     }
 }
 
@@ -219,5 +223,33 @@ pub fn apply(request: &Request, settled: &Settled<'_>) -> Option<FollowUp> {
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::routing_mode_saved;
+    use serde_json::json;
+
+    #[test]
+    fn a_routing_mode_save_conflict_asks_for_a_retry() {
+        let view = json!({"revision":"r2","modes":{"global":"conserve"}});
+        assert_eq!(
+            routing_mode_saved(&json!({"status":"applied","view":view})).unwrap(),
+            view
+        );
+        let conflict =
+            routing_mode_saved(&json!({"status":"conflict","current":{"revision":"r3"}}))
+                .unwrap_err()
+                .to_string();
+        assert_eq!(conflict, "The routing policy changed meanwhile; try again");
+        let invalid = routing_mode_saved(&json!({"status":"invalid",
+            "validation":{"issues":[{"detail":"modes.global is not a mode"}]}}))
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            invalid,
+            "The hub did not save the routing mode: modes.global is not a mode"
+        );
     }
 }

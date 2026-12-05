@@ -6,15 +6,18 @@
 //! MCP facade leaves such spawns' model fields empty for this reason.
 //!
 //! Never routed: a caller `model`, `modelIdentity`, `contextWindow` or
-//! `exactModel`; a selected profile that pins `--model`; a resume, a workflow
-//! step, a Fleet Manager launch, a remote or forked launch (the coordinator
-//! does not call this for those), a provider outside the routing matrix, or
-//! `routing.autoSelect: false`.
+//! `exactModel`; a selected profile the launch plan applies that pins
+//! `--model`; a resume, a workflow step, a Fleet Manager launch, a remote or
+//! forked launch (the coordinator does not call this for those), a provider
+//! outside the routing matrix, or `routing.autoSelect: false`.
 //!
-//! Routing never silently changes the provider: a caller's provider, or the
-//! selected profile's, keeps the decision on that provider; library MCP
-//! servers keep it on Claude; with no provider named it stays on the default
-//! provider unless `routing.crossProvider` is on.
+//! Routing never silently changes the provider: a caller's provider keeps the
+//! decision on that provider; a profile the launch plan applies keeps it on
+//! the profile's provider; library MCP servers keep it on Claude; otherwise
+//! it stays on the default provider unless `routing.crossProvider` is on.
+//! A profile is judged exactly as `spawn_plan::resolve` judges it, so a
+//! non-Claude profile with no provider named (which the plan ignores) never
+//! moves the spawn, whether or not routing is on.
 use crate::{
     model_selection::normalize_model_input,
     services::{
@@ -27,6 +30,28 @@ use serde_json::{Value, json};
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("").trim()
+}
+
+/// The provider the launch plan starts when routing changes nothing: the
+/// caller's, else the default provider.
+fn planned_provider(params: &Value) -> String {
+    match text(params, "provider").to_ascii_lowercase() {
+        named if named.is_empty() => spawn_plan::DEFAULT_PROVIDER.to_owned(),
+        named => named,
+    }
+}
+
+/// The selected profile when the launch plan would apply it to `provider`
+/// (the `spawn_plan::resolve` rule: a Claude profile has no provider, any
+/// other must name the launch's provider).
+fn applied<'a>(profile: Option<&'a Profile>, provider: &str) -> Option<&'a Profile> {
+    profile.filter(|p| {
+        if provider == "claude" {
+            p.provider.is_empty()
+        } else {
+            p.provider.eq_ignore_ascii_case(provider)
+        }
+    })
 }
 
 /// Why this spawn keeps the caller's selection, or `None` to route it.
@@ -52,10 +77,40 @@ fn skipped(params: &Value, config: &Value, profile: Option<&Profile>) -> Option<
     if params["exactModel"] == true {
         return Some("the caller asked for an exact model");
     }
-    if profile.is_some_and(|p| spawn_plan::profile_model(&p.extra_args).is_some()) {
+    // The plan applies a profile's --model only to a Claude launch.
+    let provider = planned_provider(params);
+    if provider == "claude"
+        && applied(profile, &provider)
+            .is_some_and(|p| spawn_plan::profile_model(&p.extra_args).is_some())
+    {
         return Some("the selected profile pins --model");
     }
     None
+}
+
+/// The effort a routed spawn runs at, and the caller's effort when it was
+/// changed. A caller's explicit effort survives, raised to the row's floor;
+/// one the routed provider's ladder does not have (Claude's `max` on Codex)
+/// gives way to the routed effort. Mode effort steps apply only when the
+/// caller pinned no effort.
+fn routed_effort(provider: &str, caller: &str, decision: &Value) -> (String, Option<String>) {
+    let floor = text(decision, "minEffort");
+    let routed = match text(decision, "effort") {
+        "" => floor,
+        routed => routed,
+    };
+    if caller.is_empty() {
+        return (routed.to_owned(), None);
+    }
+    let effort = if !routing::effort_ladder(provider).is_empty()
+        && routing::effort_rung(provider, caller).is_none()
+    {
+        routed.to_owned()
+    } else {
+        routing::clamp_effort(provider, caller, floor)
+    };
+    let clamped = (effort != caller).then(|| caller.to_owned());
+    (effort, clamped)
 }
 
 /// Route `params` in place. `None` when the spawn declares no role or
@@ -77,9 +132,11 @@ pub(super) async fn route(
         .as_array()
         .is_some_and(|items| !items.is_empty());
     let named = text(params, "provider").to_ascii_lowercase();
+    let profile = applied(profile, &planned_provider(params));
     let (pin, constraint) = if !named.is_empty() {
         (named, "caller provider")
     } else if let Some(profile) = profile {
+        // With no provider named only a Claude profile applies.
         let provider = if profile.provider.is_empty() {
             "claude".to_owned()
         } else {
@@ -131,37 +188,29 @@ pub(super) async fn route(
     if decision["eligible"] != true || model.is_empty() {
         return Some(receipt);
     }
-    // A caller's explicit effort survives, raised to the row's floor; mode
-    // effort steps apply only when the caller pinned no effort.
     let caller_effort = text(params, "effort").to_owned();
-    let floor = text(&decision, "minEffort");
-    let effort = match (caller_effort.as_str(), text(&decision, "effort")) {
-        ("", "") => floor.to_owned(),
-        ("", routed) => routed.to_owned(),
-        (caller, _) => routing::clamp_effort(&provider, caller, floor),
-    };
-    let map = params.as_object_mut()?;
-    map.insert("provider".into(), json!(provider));
-    map.insert("model".into(), json!(model));
-    map.insert("capability".into(), decision["capability"].clone());
-    if effort.is_empty() {
-        map.remove("effort");
-    } else {
-        map.insert("effort".into(), json!(effort));
+    let (effort, clamped) = routed_effort(&provider, &caller_effort, &decision);
+    params["provider"] = json!(provider);
+    params["model"] = json!(model);
+    params["capability"] = decision["capability"].clone();
+    // Empty only when the caller sent none and the row names none: the
+    // caller's absent effort stays absent.
+    if !effort.is_empty() {
+        params["effort"] = json!(effort);
     }
     // Auto keeps the configured Claude window that "Provider default" gets.
     if provider == "claude"
         && let Some(window) = config["claude"]["contextWindow"].as_u64()
         && normalize_model_input("claude", Some(&model), None, Some(window)).is_ok()
     {
-        map.insert("contextWindow".into(), json!(window));
+        params["contextWindow"] = json!(window);
     }
     receipt["applied"] = json!(true);
     receipt["provider"] = json!(provider);
     receipt["model"] = json!(model);
     receipt["effort"] = json!(effort);
-    if caller_effort != effort && !caller_effort.is_empty() {
-        receipt["effortClampedFrom"] = json!(caller_effort);
+    if let Some(caller) = clamped {
+        receipt["effortClampedFrom"] = json!(caller);
     }
     Some(receipt)
 }

@@ -49,14 +49,26 @@ fn needs_config(params: &Value) -> bool {
 /// fields stay empty here, because the host treats only caller-sent model
 /// fields as pins; the launch plan fills the same configured defaults when
 /// routing does not apply.
+///
+/// Mirrors what the host never routes (`launch::auto_routing`): a peer hub, a
+/// paired or remote execution (`executionTarget`, `remoteCwd`), a resume, a
+/// workflow step and a Fleet Manager launch keep the facade defaults. Forks
+/// are their own method (`launch.fork`) and never reach this.
 fn routable(method: &str, params: &Value) -> bool {
     let named = |key: &str| params[key].as_str().is_some_and(|v| !v.trim().is_empty());
+    let set = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
     !method.starts_with("hub:")
         && (named("role") || named("capability"))
         && !named("model")
         && !named("modelIdentity")
         && params.get("contextWindow").is_none()
         && params["exactModel"] != true
+        && !set("executionTarget")
+        && !set("remoteCwd")
+        && !set("targetHub")
+        && !named("resumeSessionId")
+        && !named("workflowStepId")
+        && params["manager"] != true
 }
 // Resolve the facade defaults BEFORE forwarding so central routing sees the
 // effective selection, even when the execution provider lives on another node.
@@ -304,9 +316,36 @@ mod tests {
             ("launch.spawn", json!({"role":"scout","exactModel":true})),
             ("hub:peer/launch.spawn", json!({"role":"implementer"})),
             ("launch.spawn", json!({"provider":"codex"})),
+            // What the host never routes keeps the origin's defaults too.
+            (
+                "launch.spawn",
+                json!({"role":"implementer","executionTarget":"paired","remoteCwd":"/srv/api"}),
+            ),
+            (
+                "launch.spawn",
+                json!({"role":"implementer","remoteCwd":"/srv/api"}),
+            ),
+            (
+                "launch.spawn",
+                json!({"role":"implementer","targetHub":"peer"}),
+            ),
+            (
+                "launch.spawn",
+                json!({"role":"implementer","resumeSessionId":"earlier"}),
+            ),
+            (
+                "launch.spawn",
+                json!({"role":"reviewer","workflowStepId":"review"}),
+            ),
+            ("launch.spawn", json!({"role":"implementer","manager":true})),
         ] {
             assert!(!routable(method, &params), "{method} {params}");
         }
+        // A paired spawn_agent still gets the configured default model.
+        let mut paired =
+            json!({"role":"implementer","executionTarget":"paired","remoteCwd":"/srv/api"});
+        resolve_defaults(&mut paired, &config, routable("launch.spawn", &paired)).unwrap();
+        assert!(paired["model"].is_string(), "{paired}");
     }
     #[test]
     fn session_parent_is_authoritative_and_untracked_requests_cannot_smuggle_links() {

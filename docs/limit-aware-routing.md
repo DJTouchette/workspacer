@@ -83,14 +83,28 @@ a **local, non-fork** `launch.spawn` that declares a `role` or `capability` and
 pins no model. It is the same `select()` as `routing.select`, run through
 `RoutingService::auto_select` (`routing/auto.rs`) over the sampler's usage
 report (an answer up to 60 seconds old is reused) and the host's provider
-readiness.
+readiness. The caller's `difficulty`, `risk`, `decisionDensity`, `profileId`
+and `ticketId` go into the decision request too.
+
+**Usage wait.** A spawn waits at most 2 seconds for the usage report
+(`SPAWN_USAGE_WAIT`; the shared fetch itself keeps running and fills the cache
+for later callers). When the report does not arrive in time, or the fetch
+fails, the spawn routes on the last cached reading if there is one, and
+otherwise routes with capacity unknown, as `routing.select` does when usage is
+unavailable. Either way the decision's `reason` says so. This matches the
+existing rule that a routing problem never blocks a launch.
 
 Only what the caller sent counts as a pin. The MCP facade's own model defaults
-are not filled for a `spawn_agent` call that names a role or capability with no
-model, so the host sees the spawn unpinned. A spawn is **never** routed when:
+are not filled for a local `spawn_agent` call that names a role or capability
+with no model, so the host sees the spawn unpinned. The facade still fills its
+defaults for a spawn routing would skip anyway: a paired (`executionTarget`),
+remote (`remoteCwd`, `targetHub`), resumed, workflow-step or manager spawn.
+A spawn is **never** routed when:
 
 - it names `model`, `modelIdentity` or any `contextWindow`, or sets `exactModel`;
-- its selected profile pins `--model` in its extra arguments;
+- the launch plan applies its selected profile and that profile pins `--model`
+  in its extra arguments (the plan applies a profile's `--model` only to a
+  Claude launch);
 - it resumes a session, is a workflow step (`workflowStepId`) or launches the
   Fleet Manager (`manager: true`);
 - it is a remote (peer) or forked launch;
@@ -98,10 +112,18 @@ model, so the host sees the spawn unpinned. A spawn is **never** routed when:
 
 **Routing never silently changes the provider.** In order: a provider the caller
 named keeps the decision on that provider; else the selected profile's provider
-does; else library MCP servers (`mcpItemIds`) keep it on Claude; else it stays
+does, when the launch plan applies that profile; else library MCP servers (`mcpItemIds`) keep it on Claude; else it stays
 on the default provider (`claude`) unless `routing.crossProvider` (default
 `false`) is on, when the matrix may choose any provider. Copilot, OpenCode,
 Antigravity and ACP agents are outside the matrix and are never routed.
+
+A profile is judged exactly as the launch plan (`spawn_plan::resolve`) judges
+it: a Claude profile (no `provider`) applies to a Claude launch, any other
+profile only to a launch on its own provider. With no provider named the plan
+starts the default provider, so a Codex profile is ignored there, and routing
+ignores it too, whether `routing.autoSelect` is on or off. Only with
+`routing.crossProvider` on can the matrix itself choose that provider; the
+profile then applies to the routed launch as the plan would apply it.
 
 **Readiness.** A provider whose CLI the host cannot find (the `launch.providers`
 rule, `models::check_all`) is not ready, and Pi is never ready. Unready
@@ -112,7 +134,11 @@ ineligible. `routing.preview` and `routing.select` see the same readiness.
 **Effort.** One ladder per provider (`effort_ladder` in `routing.rs`) serves
 mode effort steps, the `min_effort` floor and the spawn. A caller's explicit
 effort is kept and only raised to the row's `min_effort`; mode effort steps
-apply only when the caller pinned no effort. When the route lands on Claude the
+apply only when the caller pinned no effort. A caller's effort that the routed
+provider's ladder does not have (Claude's `max` when `crossProvider` lands the
+spawn on Codex) gives way to the routed effort, and `effortClampedFrom` names
+what the caller sent. The routing ceiling's escalation scrub still applies to
+the result, as it does to any spawn. When the route lands on Claude the
 configured `claude.contextWindow` is kept, as "Provider default" gets it.
 
 **The record.** Each routed spawn writes exactly one `kind:"decision"` row with
@@ -434,9 +460,18 @@ floor. Risk levels are `low`,
 `critical`. A level the table does not name is ignored and named in the reasons.
 Validation rejects a `signal_floors` that is not a mapping.
 
-An explicit `capability` (a `select_model`/`routing.preview` request may name
-one instead of a role) is the starting point: the role's mode shifts are skipped
-for it, while signals, ceilings, fallover and effort stepping still apply.
+An explicit `capability` is the starting point: the role's mode shifts are
+skipped for it, while signals, ceilings, fallover and effort stepping still
+apply. Only the bus methods `routing.select` and `routing.preview` (and a
+`launch.spawn` routed automatically) accept a capability instead of a role; the
+MCP tools `select_model` and `routing_preview` still require `role` and have no
+`capability` field.
+
+Where the signals reach a decision: `routing.select`/`routing.preview` and
+their MCP tools take all three, and so does a bus `launch.spawn` routed
+automatically. The MCP `spawn_agent` tool has no `difficulty`, `risk` or
+`decisionDensity` field, so spawn-time signal floors are reachable only by
+calling `launch.spawn` directly.
 
 ## The window-currency rule
 

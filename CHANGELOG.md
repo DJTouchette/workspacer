@@ -16,14 +16,22 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   (or the default provider unless `routing.crossProvider` is on), logs one
   decision joined to the spawn, and reports it as `routing.auto` on the spawn
   result. An explicit model, a resume, a workflow step, the Fleet Manager,
-  jobs and the work queue are not routed. New Agent's model menu has an
-  "Auto (routing)" choice for direct local launches with a live preview of
-  the route; the Usage window has a "Routing mode" row; Settings → Providers
-  has "Route new agents automatically" and "Routing may change provider".
+  jobs and the work queue are not routed. A selected profile counts only
+  where the launch would apply it, so a Codex profile with no provider named
+  never moves a spawn. An effort the routed provider does not offer gives way
+  to the routed effort. A spawn waits at most 2 seconds for usage, then
+  routes on the last reading, or with capacity unknown when there is none.
+  New Agent's model menu has an "Auto (routing)" choice for direct local
+  launches with a live preview of the route; the Usage window has a "Routing
+  mode" row; Settings → Providers has "Route new agents automatically" and
+  "Routing may change provider".
 - Routing now acts on `difficulty`, `risk` and `decisionDensity` through a
   `signal_floors:` table that only raises the capability (ceilings still cap
-  it), accepts an explicit `capability` in `routing.select` and
-  `routing.preview`, and passes over providers whose CLI the host cannot find.
+  it), accepts an explicit `capability` in the `routing.select` and
+  `routing.preview` bus methods (the MCP `select_model` and `routing_preview`
+  tools still take a role), and passes over providers whose CLI the host
+  cannot find. At spawn time the signals reach routing only through a bus
+  `launch.spawn`; `spawn_agent` does not carry them.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`

@@ -14,22 +14,31 @@ use super::*;
 /// How old a usage observation a spawn may reuse. A spawn never waits on a
 /// fresh provider probe when a recent answer exists.
 const SPAWN_USAGE_AGE: Duration = Duration::from_secs(60);
+/// How long a spawn waits for a usage reading it has to fetch. Past it the
+/// last reading is used whatever its age, and with none the route is chosen
+/// with capacity unknown (as for any unavailable reading); either way a
+/// reason says so. A launch is never held for the full fetch deadline.
+const SPAWN_USAGE_WAIT: Duration = Duration::from_secs(2);
 
 impl RoutingService {
     /// Select a route for a spawn. `ready` is the `launch.providers`
     /// readiness map (`{provider: bool}`) for the config the spawn launches
     /// with. Never fails: a policy error is an ineligible decision.
     pub async fn auto_select(&self, request: Value, ready: Value) -> Value {
+        self.auto_select_within(request, ready, SPAWN_USAGE_WAIT)
+            .await
+    }
+    pub(super) async fn auto_select_within(
+        &self,
+        request: Value,
+        ready: Value,
+        wait: Duration,
+    ) -> Value {
         let (report, warning) = match self.sampler.get() {
-            Some(sampler) => match sampler.report(SPAWN_USAGE_AGE).await {
-                Ok(report) => (report, None),
-                Err(error) => (
-                    json!({"providers":[]}),
-                    Some(format!(
-                        "usage unavailable: {error}; capacity remains unknown"
-                    )),
-                ),
-            },
+            Some(sampler) => {
+                let (report, warning) = sampler.report_for_spawn(SPAWN_USAGE_AGE, wait).await;
+                (report.unwrap_or_else(|| json!({"providers":[]})), warning)
+            }
             None => (
                 json!({"providers":[]}),
                 Some(
