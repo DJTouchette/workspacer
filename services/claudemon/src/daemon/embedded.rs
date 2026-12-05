@@ -221,6 +221,19 @@ impl EmbeddedClient {
             .map(|store| store.set_idle_shutdown_source(source))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// Where turn checkpoints read `sessions.checkpoints.*`: asked at every
+    /// capture, so a config edit applies to the next turn.
+    pub fn set_checkpoint_settings_source(
+        &self,
+        source: crate::session::checkpoints::CheckpointSettingsSource,
+    ) -> Result<()> {
+        self.store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.checkpoints().set_settings_source(source))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
     /// High-frequency status lines are distinct from durable hook events.
     pub fn subscribe_status_lines(
         &self,

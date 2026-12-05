@@ -3,6 +3,7 @@
 //! contract and the HTTP route registry scan it); the handlers live in one
 //! submodule per resource.
 
+mod checkpoints;
 mod controls;
 mod conversation;
 mod handoff;
@@ -15,6 +16,7 @@ mod streams;
 mod tasks;
 mod usage_routes;
 
+use checkpoints::*;
 use controls::*;
 use conversation::*;
 use handoff::*;
@@ -315,6 +317,17 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id/compact", post(post_compact))
         .route("/sessions/:id/rewind-files", post(post_rewind_files))
         .route("/sessions/:id/revert", post(post_revert))
+        // Turn checkpoints (see session::checkpoints).
+        .route("/sessions/:id/checkpoints", get(get_checkpoints))
+        .route("/sessions/:id/checkpoints/:turn/diff", get(get_turn_diff))
+        .route(
+            "/sessions/:id/checkpoints/restore",
+            post(post_restore_checkpoint),
+        )
+        .route(
+            "/sessions/:id/checkpoints/prune",
+            post(post_prune_checkpoints),
+        )
         .route("/sessions/:id/handoff", post(post_handoff))
         // Codex app-server extras (see daemon::codex_extras_api).
         .route(
