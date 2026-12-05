@@ -141,6 +141,19 @@ Non-obvious rules, learned while fixing review findings:
   (`requested_selection`, the legacy model with its marker) against the
   ceiling before keeping it. Matrices with no window-spelled rows are
   unaffected.
+- Filtering to the exact spelling alone under-ranks it. With only
+  `opus[1m] high` listed, `opus[1m] max` fell back to that row (3) and
+  ignored `opus max` (4). So `named_rank` ranks the own-spelling rows by
+  `effort_rank`, and takes the max with every spelling's rows in two cases:
+  - the effort is not named by the own rows (the ladder sees every spelling);
+  - the request is a window spelling (never below plain at the same effort).
+  Only a plain spelling at an effort its own rows name is ranked by them
+  alone, which keeps `opus high` at 3 when `opus[1m] high` is 4.
+- `sanitize` decides a `model` change by `spelling()`, not by `params["model"]`.
+  `{model: opus, contextWindow: 1M}` replaced by `opus` would otherwise report
+  only `capability`. `sanitize` itself drops `modelIdentity`/`contextWindow` on
+  a model/provider change (and reports them), because
+  `remote_dispatch/origin.rs` audits raw params, not the resolved plan.
 - A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
   `Sampler::report_for_spawn`, then uses a cached reading younger than
   `SPAWN_READING_LIMIT` (5 min), else routes with capacity unknown and says so

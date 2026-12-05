@@ -115,3 +115,78 @@ async fn paired_gate_uses_host_owned_local_project_and_preserves_remote_executio
     );
     hub.shutdown().unwrap();
 }
+#[tokio::test]
+async fn origin_audit_of_raw_params_drops_an_escalated_window() {
+    // A policy that lists opus[1m] at frontier_max, above the shipped
+    // frontier ceiling, while plain opus high stays frontier.
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("routing.yaml"),
+        "profiles:\n  mixed:\n    frontier_max: {provider: claude, model: 'opus[1m]', effort: high}\n",
+    )
+    .unwrap();
+    let routing =
+        Arc::new(crate::services::usage::routing::RoutingService::open(config.clone()).unwrap());
+    let caller = Caller {
+        call_id: 1,
+        activity_seq: 1,
+        connection_id: 1,
+        authenticated_host: true,
+        trusted: true,
+        scope: "operator".into(),
+        plugin_id: String::new(),
+        token_id: "caller-fingerprint".into(),
+        federated: false,
+        relay_scope: None,
+    };
+    // The raw legacy form: plain opus with the window beside it. The safe
+    // row's model text equals the request's, but its spelling does not.
+    let raw = json!({"provider":"claude","model":"opus","contextWindow":1_000_000,"effort":"high"});
+    for form in [
+        raw.clone(),
+        json!({"provider":"claude","modelIdentity":"opus","contextWindow":1_000_000,"effort":"high"}),
+    ] {
+        let mut params = form.clone();
+        let scrubbed = routing
+            .begin_origin_spawn_audit(&caller)
+            .check(&mut params)
+            .unwrap();
+        for field in ["model", "contextWindow"] {
+            assert!(scrubbed.iter().any(|f| f == field), "{form}: {scrubbed:?}");
+        }
+        assert_eq!(params["model"], "opus", "{form}");
+        assert!(
+            params.get("contextWindow").is_none() && params.get("modelIdentity").is_none(),
+            "{params}"
+        );
+    }
+    // Forwarded to a peer, the request carries neither the window nor 1M.
+    let hub = crate::Hub::start(crate::Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let link = Arc::new(Echo(Mutex::new(vec![])));
+    let origin = Origin::open_with_routing(
+        root.path().join("journal"),
+        hub.handle(),
+        link.clone(),
+        Arc::new(NoDelivery),
+        Some(routing),
+    )
+    .unwrap();
+    let remote = root.path().join("remote-execution");
+    std::fs::create_dir(&remote).unwrap();
+    let mut raw = raw;
+    raw["cwd"] = json!(remote);
+    let sent = origin
+        .forward_sanitized(&caller, "peer", raw)
+        .await
+        .unwrap();
+    assert_eq!(sent["model"], "opus");
+    assert!(sent.get("contextWindow").is_none(), "{sent}");
+    let scrubbed = sent["escalationScrubbed"].as_array().unwrap();
+    for field in ["model", "contextWindow"] {
+        assert!(scrubbed.iter().any(|f| f == field), "{sent}");
+    }
+    hub.shutdown().unwrap();
+}

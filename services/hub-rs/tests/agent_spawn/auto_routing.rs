@@ -803,5 +803,78 @@ async fn a_window_spelling_listed_above_the_ceiling_is_replaced_with_its_window(
     assert_eq!(model(&plan), "opus");
     assert_eq!(plan.request["effort"], "high");
     assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    // The legacy form, plain opus with the window beside it, is opus[1m].
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"opus","contextWindow":1_000_000,"effort":"high"}),
+    )
+    .await;
+    assert_eq!(model(&plan), "opus");
+    assert!(plan.request["context_window"].is_null(), "{receipt}");
+    fixture.coordinator.close().await;
+}
+
+/// Launches `params` and asserts it runs as opus at high with the 1M window,
+/// the effort scrubbed at the ceiling or, for a routed role, clamped by
+/// routing before launch.
+async fn assert_clamped_to_windowed_high(fixture: &Fixture, params: Value) {
+    let (receipt, plan) = spawn(fixture, params.clone()).await;
+    assert_eq!(plan.provider, "claude", "{params}: {receipt}");
+    assert_eq!(model(&plan), "opus", "{params}: {receipt}");
+    assert_eq!(plan.request["effort"], "high", "{params}: {receipt}");
+    assert_eq!(
+        plan.request["context_window"], 1_000_000,
+        "{params}: {receipt}"
+    );
+    let scrubbed = plan.metadata["escalationScrubbed"].as_array();
+    assert!(
+        scrubbed.is_some_and(|s| s.iter().any(|f| f == "effort"))
+            || receipt["routing"]["auto"]["effortClampedFrom"] == params["effort"],
+        "{params}: {receipt}"
+    );
+}
+
+#[tokio::test]
+async fn a_window_spelling_above_its_own_rows_meets_opus_at_max() {
+    // Policy C: the frontier Claude alternative is opus[1m] at high; opus at
+    // max stays frontier_max, above the shipped frontier ceiling.
+    let fixture = fixture(
+        Some(
+            "profiles:\n  mixed:\n    frontier:\n      alternatives: [{provider: claude, model: 'opus[1m]', effort: high}]\n"
+                .into(),
+        ),
+        &["claude", "codex"],
+        json!({}),
+    );
+    for params in [
+        json!({"provider":"claude","effort":"max"}),
+        json!({"provider":"claude","effort":"xhigh"}),
+        json!({"provider":"claude","model":"opus[1m]","effort":"max"}),
+        json!({"provider":"claude","role":"implementer","effort":"max"}),
+    ] {
+        assert_clamped_to_windowed_high(&fixture, params).await;
+    }
+    fixture.coordinator.close().await;
+}
+
+#[tokio::test]
+async fn a_window_spelling_never_ranks_below_opus_at_the_same_effort() {
+    // Policy D: balanced lists opus[1m] at high, frontier_max lists opus at
+    // high, and the ceiling is balanced.
+    let fixture = fixture(
+        Some(
+            "ceilings:\n  default: {max_capability: balanced}\nprofiles:\n  mixed:\n    balanced:\n      alternatives: [{provider: claude, model: 'opus[1m]', effort: high}]\n    frontier_max:\n      alternatives: [{provider: claude, model: opus, effort: high}]\n"
+                .into(),
+        ),
+        &["claude", "codex"],
+        json!({}),
+    );
+    for params in [
+        json!({"provider":"claude","model":"opus[1m]","effort":"max"}),
+        json!({"provider":"claude","effort":"max"}),
+    ] {
+        // The balanced replacement is the policy's own opus[1m] high row.
+        assert_clamped_to_windowed_high(&fixture, params).await;
+    }
     fixture.coordinator.close().await;
 }
