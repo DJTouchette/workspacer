@@ -38,6 +38,7 @@ fn cli_preserves_flag_order_and_requires_explicit_database_for_alternate_ports()
         panic!()
     };
     assert_eq!(plan_serve(&args, serve).unwrap().api_port, 9001);
+    assert!(plan_serve(&args, serve).unwrap().tls.is_none());
     let args = CommandLine::try_parse_from([
         "workspacer-rust",
         "jobs",
@@ -57,6 +58,87 @@ fn cli_preserves_flag_order_and_requires_explicit_database_for_alternate_ports()
             "service"
         ])
         .is_err()
+    );
+}
+fn serve_plan(argv: &[&str]) -> anyhow::Result<workspacer_hub::cli::ServePlan> {
+    let mut full = vec!["workspacer-rust", "serve", "--hub-only"];
+    full.extend_from_slice(argv);
+    let args = CommandLine::try_parse_from(full)?;
+    let Command::Serve(serve) = &args.command else {
+        panic!()
+    };
+    plan_serve(&args, serve)
+}
+#[test]
+fn plain_http_off_this_machine_is_refused_unless_encrypted_or_explicitly_allowed() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().to_str().unwrap();
+    // This machine and the tailnet (WireGuard-encrypted) need nothing.
+    for host in ["127.0.0.1", "localhost", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"] {
+        assert!(
+            serve_plan(&["--host", host, "--config-dir", config]).is_ok(),
+            "{host}"
+        );
+    }
+    // Every interface, a LAN address or a public one: refused, and the
+    // refusal says what to do instead.
+    for host in ["0.0.0.0", "::", "192.168.1.20", "100.128.0.1", "8.8.8.8"] {
+        let error = serve_plan(&["--host", host, "--config-dir", config])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("refusing to serve plain HTTP"), "{host}: {error}");
+        assert!(error.contains("--allow-insecure-remote"), "{error}");
+        assert!(error.contains("--tls-cert"), "{error}");
+    }
+    let allowed = serve_plan(&[
+        "--host",
+        "0.0.0.0",
+        "--config-dir",
+        config,
+        "--allow-insecure-remote",
+    ])
+    .unwrap();
+    assert!(allowed.listen.ip().is_unspecified());
+    assert!(allowed.tls.is_none());
+    // TLS lifts the refusal; the two TLS flags only travel together.
+    let tls = serve_plan(&[
+        "--host",
+        "0.0.0.0",
+        "--config-dir",
+        config,
+        "--tls-cert",
+        "/certs/hub.pem",
+        "--tls-key",
+        "/certs/hub.key",
+    ])
+    .unwrap();
+    assert_eq!(
+        tls.tls,
+        Some(("/certs/hub.pem".into(), "/certs/hub.key".into()))
+    );
+    assert!(serve_plan(&["--tls-cert", "/certs/hub.pem", "--config-dir", config]).is_err());
+    assert!(serve_plan(&["--tls-key", "/certs/hub.key", "--config-dir", config]).is_err());
+    // The config keys stand in for the flags, also only as a pair.
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "remote:\n  tlsCert: /etc/hub/cert.pem\n  tlsKey: /etc/hub/key.pem\n",
+    )
+    .unwrap();
+    let configured = serve_plan(&["--host", "0.0.0.0", "--config-dir", config]).unwrap();
+    assert_eq!(
+        configured.tls,
+        Some(("/etc/hub/cert.pem".into(), "/etc/hub/key.pem".into()))
+    );
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "remote:\n  tlsCert: /etc/hub/cert.pem\n  tlsKey: ''\n",
+    )
+    .unwrap();
+    assert!(
+        serve_plan(&["--config-dir", config])
+            .unwrap_err()
+            .to_string()
+            .contains("must be set together")
     );
 }
 #[test]

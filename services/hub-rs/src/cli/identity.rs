@@ -106,19 +106,49 @@ pub(super) fn token(
             }
         }
         TokenCommand::List => {
-            let rows:Vec<_>=auth::load(&path)?.into_iter().map(|record|json!({"prefix":record.token.chars().take(8).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"facadeAuthority":record.facade_authority})).collect();
+            let now = chrono::Utc::now();
+            // A paired-device session stores only a hash, so its id (a
+            // prefix of that hash) is what `token revoke` takes for it.
+            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority})).collect();
             if args.json {
                 print_json(out, &json!(rows))?
             } else {
                 for row in rows {
+                    let reference = match row["prefix"].as_str().unwrap() {
+                        "" => row["id"].as_str().unwrap(),
+                        prefix => prefix,
+                    };
+                    let expires = match row["expires"].as_str().unwrap() {
+                        "" => String::new(),
+                        at => format!("  expires {at}"),
+                    };
                     writeln!(
                         out,
-                        "{}  {}  {}",
-                        row["prefix"].as_str().unwrap(),
+                        "{}  {}  {}{}",
+                        reference,
                         row["scope"].as_str().unwrap(),
-                        row["label"].as_str().unwrap()
+                        row["label"].as_str().unwrap(),
+                        expires
                     )?
                 }
+            }
+        }
+        TokenCommand::Pair { scope, url } => {
+            let scope = Scope::parse(scope)?;
+            let (code, expires) = crate::pairing::mint(&path, scope)?;
+            // The code rides in the fragment: never sent to a server, proxy
+            // or access log, and the page strips it once it has paired.
+            let link = url
+                .as_deref()
+                .map(|base| format!("{}/m#pair={code}", base.trim_end_matches('/')));
+            if args.json {
+                print_json(
+                    out,
+                    &json!({"code":code,"scope":scope.name(),"expires":expires,"link":link}),
+                )?
+            } else {
+                writeln!(out, "{}", link.as_deref().unwrap_or(&code))?;
+                writeln!(out, "single use, {} access, expires {expires}", scope.name())?;
             }
         }
         TokenCommand::Revoke { reference } => {

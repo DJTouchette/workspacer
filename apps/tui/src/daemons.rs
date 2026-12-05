@@ -231,11 +231,16 @@ fn bus_auth_rejected(addr: &str, path: &str, token: Option<&str>) -> bool {
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let target = match token {
-        Some(t) if !t.is_empty() => format!("{path}?token={t}"),
-        _ => path.to_string(),
+    // The token travels in a header, never the URL (see `bus::dial_request`).
+    let authorization = match token {
+        Some(t) if !t.is_empty() && !t.contains(['\r', '\n']) => {
+            format!("Authorization: Bearer {t}\r\n")
+        }
+        _ => String::new(),
     };
-    let req = format!("GET {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{authorization}Connection: close\r\n\r\n"
+    );
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
@@ -425,6 +430,27 @@ mod tests {
             "ws://127.0.0.1:1/bus",
             Some("tok")
         ));
+    }
+
+    #[test]
+    fn auth_probe_sends_the_token_as_a_header_never_in_the_url() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = vec![0u8; 1024];
+            let n = stream.read(&mut request).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        assert!(bus_auth_rejected(&addr, "/bus", Some("secret-token")));
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /bus HTTP/1.1\r\n"), "{request}");
+        assert!(request.contains("\r\nAuthorization: Bearer secret-token\r\n"));
+        assert!(!request.contains("token="), "{request}");
     }
 
     #[test]

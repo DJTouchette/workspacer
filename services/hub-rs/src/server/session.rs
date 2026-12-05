@@ -1,0 +1,533 @@
+//! Browser credentials: paired-device session cookies, the `/auth/pair`
+//! exchange, and the deprecated `?token=` links.
+//!
+//! A browser cannot set headers on a WebSocket handshake, so the phone and
+//! browser clients authenticate `/bus` with an HttpOnly, `SameSite=Strict`
+//! cookie holding a device session secret (hashed at rest, expiring, see
+//! [`crate::auth::new_session`]). Because a cookie is ambient authority, every
+//! request that authenticates by cookie must also prove it came from this
+//! origin: `Origin` present and naming exactly the `Host` it was sent to.
+//! `SameSite=Strict` alone does not, since another port on the same host
+//! (`localhost:5173`) is the same site. Native, TUI, CLI, federation and
+//! worker clients keep `Authorization: Bearer` and never use the cookie.
+use crate::auth::{self, Record, Scope};
+use axum::{
+    Extension, Json,
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+/// Cookie names: `__Host-` (Secure, `Path=/`, no Domain) whenever the page
+/// was reached over HTTPS, the plain name only for plain HTTP.
+pub(crate) const SECURE_COOKIE: &str = "__Host-wks-session";
+pub(crate) const COOKIE: &str = "wks-session";
+
+/// What a hub does with a credential carried in a `?token=` URL query (the
+/// links and clients from before pairing codes). Config key
+/// `remote.legacyTokenLinks`; read when the hub starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegacyLinks {
+    /// Accept it, log a warning (without the credential), and move a page
+    /// that carried one to its clean URL with a device session cookie.
+    #[default]
+    Accept,
+    /// Ignore it: the request is treated as carrying no credential.
+    Reject,
+}
+impl std::str::FromStr for LegacyLinks {
+    type Err = anyhow::Error;
+    fn from_str(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim() {
+            "accept" => Ok(Self::Accept),
+            "reject" => Ok(Self::Reject),
+            _ => anyhow::bail!("remote.legacyTokenLinks must be accept or reject"),
+        }
+    }
+}
+impl LegacyLinks {
+    /// `remote.legacyTokenLinks` from `<config>/config.yaml`; the default
+    /// (accept) when unset. An unreadable value refuses: fail closed.
+    pub fn configured(config_dir: Option<&Path>) -> Self {
+        let Some(raw) = config_dir.and_then(|dir| std::fs::read_to_string(dir.join("config.yaml")).ok())
+        else {
+            return Self::default();
+        };
+        let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+            return Self::default();
+        };
+        match value.get("remote").and_then(|r| r.get("legacyTokenLinks")) {
+            None | Some(serde_yaml::Value::Null) => Self::default(),
+            Some(value) => value
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| {
+                    log("hub: remote.legacyTokenLinks is not accept or reject; refusing ?token= links".into());
+                    Self::Reject
+                }),
+        }
+    }
+}
+
+/// Marks a request that arrived over the hub's own TLS listener.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tls;
+
+/// Everything a route needs to authenticate a caller.
+#[derive(Clone)]
+pub(crate) struct Auth {
+    pub token: String,
+    pub scoped_tokens: Option<PathBuf>,
+    pub legacy: LegacyLinks,
+    pub limiter: Arc<crate::pairing::Limiter>,
+}
+
+/// Where a request's credential came from.
+pub(crate) enum Source<'a> {
+    Header(&'a str),
+    Query(&'a str),
+    Cookie(String),
+    Missing,
+}
+
+/// The `Authorization` header's bearer: `Some("")` for a header that is not
+/// a bearer (which then authenticates nothing), `None` without a header.
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .filter(|h| !h.as_bytes().is_empty())
+        .map(|h| {
+            h.to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .unwrap_or("")
+        })
+}
+
+/// A header wins over a query token, which wins over the cookie.
+pub(crate) fn source<'a>(headers: &'a HeaderMap, query: &'a str) -> Source<'a> {
+    if let Some(token) = bearer(headers) {
+        return Source::Header(token);
+    }
+    if !query.is_empty() {
+        return Source::Query(query);
+    }
+    match cookie(headers) {
+        Some(secret) => Source::Cookie(secret),
+        None => Source::Missing,
+    }
+}
+
+/// The session cookie's value, preferring the `__Host-` name.
+pub(crate) fn cookie(headers: &HeaderMap) -> Option<String> {
+    let mut plain = None;
+    for value in headers.get_all(header::COOKIE) {
+        let Ok(value) = value.to_str() else { continue };
+        for part in value.split(';') {
+            let Some((name, secret)) = part.trim().split_once('=') else {
+                continue;
+            };
+            let secret = secret.trim();
+            let valid = !secret.is_empty()
+                && secret.len() <= 128
+                && secret
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !valid {
+                continue;
+            }
+            if name == SECURE_COOKIE {
+                return Some(secret.to_owned());
+            }
+            if name == COOKIE {
+                plain = Some(secret.to_owned());
+            }
+        }
+    }
+    plain
+}
+
+/// Whether the browser reached this page over HTTPS: our own TLS listener, a
+/// TLS-terminating proxy that says so (Tailscale Serve sets
+/// `X-Forwarded-Proto`), or an `https:` page origin.
+pub(crate) fn secure(headers: &HeaderMap, tls: bool) -> bool {
+    tls || headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+        || headers
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("https://"))
+}
+
+/// The `Set-Cookie` value carrying a device session secret.
+pub(crate) fn set_cookie(secret: &str, secure: bool) -> HeaderValue {
+    let max_age = auth::SESSION_TTL.as_secs();
+    let value = if secure {
+        format!("{SECURE_COOKIE}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict")
+    } else {
+        format!("{COOKIE}={secret}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict")
+    };
+    HeaderValue::from_str(&value).expect("cookie secret is base64url")
+}
+
+fn clear_cookie(secure: bool) -> HeaderValue {
+    HeaderValue::from_static(if secure {
+        "__Host-wks-session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+    } else {
+        "wks-session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+    })
+}
+
+fn default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    }
+}
+
+/// The strict check every cookie-authenticated request must pass: an
+/// `Origin` is present and names exactly the authority the request was sent
+/// to (scheme-default ports compared as equal). Not the looser socket policy,
+/// which lets any loopback origin through for local tools.
+pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| url::Url::parse(raw).ok())
+    else {
+        return false;
+    };
+    let Some(scheme_port) = default_port(origin.scheme()) else {
+        return false;
+    };
+    if !origin.username().is_empty()
+        || origin.password().is_some()
+        || !matches!(origin.path(), "" | "/")
+        || origin.query().is_some()
+    {
+        return false;
+    }
+    let Some(origin_host) = origin.host_str() else {
+        return false;
+    };
+    let origin_port = origin.port().unwrap_or(scheme_port);
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.parse::<axum::http::uri::Authority>().ok())
+    else {
+        return false;
+    };
+    let host_port = host.port_u16().unwrap_or(scheme_port);
+    host.host().eq_ignore_ascii_case(origin_host) && host_port == origin_port
+}
+
+/// Every diagnostic this module writes goes through here, so tests can prove
+/// none of them carries a credential.
+pub(crate) fn log(line: String) {
+    #[cfg(test)]
+    LOGGED.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
+    eprintln!("{line}");
+}
+#[cfg(test)]
+pub(crate) static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Warn (at most once a minute per surface) that a `?token=` URL was seen.
+/// Names the surface only: never the credential or the request URI.
+pub(crate) fn warn_legacy(surface: &'static str, accepted: bool) {
+    static LAST: Mutex<BTreeMap<(&'static str, bool), Instant>> = Mutex::new(BTreeMap::new());
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if last
+            .get(&(surface, accepted))
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+        {
+            return;
+        }
+        last.insert((surface, accepted), now);
+    }
+    log(if accepted {
+        format!(
+            "hub: accepted a credential sent in a ?token= URL on {surface}. Such links leak into browser history, logs and Referer headers and are deprecated: pair the device again with a pairing link (Settings → Remote, or `workspacer token pair`), or set remote.legacyTokenLinks: reject to refuse them"
+        )
+    } else {
+        format!(
+            "hub: ignored a credential sent in a ?token= URL on {surface} (remote.legacyTokenLinks: reject); pair the device with a pairing link"
+        )
+    })
+}
+
+impl Auth {
+    fn store(&self) -> Option<auth::Store> {
+        self.scoped_tokens
+            .as_ref()
+            .map(|path| auth::Store { path: path.clone() })
+    }
+    fn is_host(&self, token: &str) -> bool {
+        !self.token.is_empty() && auth::credential_eq(&self.token, token)
+    }
+    /// The live device session a cookie secret names. Never the host token
+    /// or an ordinary scoped token: only a hashed, expiring session record.
+    pub(crate) fn session(&self, secret: &str) -> Option<Record> {
+        if secret.is_empty() || self.is_host(secret) {
+            return None;
+        }
+        self.store()?.lookup(secret).filter(Record::is_session)
+    }
+    /// Operator authority for an HTTP page: the host token or an operator
+    /// record as a bearer, or an operator device session cookie sent from
+    /// this origin. A hub with no token admits everyone, as before.
+    pub(crate) fn operator(&self, headers: &HeaderMap) -> bool {
+        if self.token.is_empty() {
+            return true;
+        }
+        match source(headers, "") {
+            Source::Header(token) => {
+                self.is_host(token)
+                    || self
+                        .store()
+                        .and_then(|store| store.lookup(token))
+                        .is_some_and(|r| r.scope() == Some(Scope::Operator))
+            }
+            Source::Cookie(secret) => {
+                same_origin(headers)
+                    && self
+                        .session(&secret)
+                        .is_some_and(|r| r.scope() == Some(Scope::Operator))
+            }
+            Source::Query(_) | Source::Missing => false,
+        }
+    }
+    /// Trade a long-lived bearer (a legacy link's token, or one a page kept
+    /// in storage) for a device session: the host token buys an operator
+    /// session; a pairing or other remote-user record buys a session of its
+    /// own scope that dies with it. Worker and provider credentials buy
+    /// nothing. A session secret answers itself.
+    pub(crate) fn exchange(&self, token: &str) -> anyhow::Result<Option<(String, Record)>> {
+        let Some(path) = self.scoped_tokens.as_ref() else {
+            return Ok(None);
+        };
+        if token.is_empty() {
+            return Ok(None);
+        }
+        if self.is_host(token) {
+            return auth::mint_session(path, Scope::Operator, "").map(Some);
+        }
+        let Some(record) = (auth::Store { path: path.clone() }).lookup(token) else {
+            return Ok(None);
+        };
+        let scope = match record.scope() {
+            Some(scope @ (Scope::View | Scope::Triage | Scope::Operator)) => scope,
+            _ => return Ok(None),
+        };
+        if record.is_session() {
+            return Ok(Some((token.to_owned(), record)));
+        }
+        let service = record.facade_authority
+            || !record.provides().is_empty()
+            || record.label.starts_with("session:")
+            || record
+                .metadata
+                .get("role")
+                .is_some_and(|role| !role.is_null() && role != "");
+        if service {
+            // A service credential (a node's, a facade caller's, an agent
+            // session's) is not a user's link; trading it would mint a browser
+            // credential nobody paired.
+            return Ok(None);
+        }
+        auth::mint_session(path, scope, &record.id()).map(Some)
+    }
+    /// Whether this browser already holds a live session bought with
+    /// `token`, so a reopened legacy link need not mint another.
+    fn holds_session_from(&self, headers: &HeaderMap, token: &str) -> bool {
+        let Some(session) = cookie(headers).and_then(|secret| self.session(&secret)) else {
+            return false;
+        };
+        if self.is_host(token) {
+            return session.parent.is_empty() && session.scope() == Some(Scope::Operator);
+        }
+        !session.parent.is_empty() && auth::credential_eq(&session.parent, &auth::fingerprint(token))
+    }
+}
+
+fn no_store(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    response
+}
+
+fn paired(record: &Record) -> serde_json::Value {
+    json!({"paired":true,"scope":record.scope,"expires":record.expires})
+}
+
+/// `GET /auth/pair`: is this browser paired? Answers from the cookie alone,
+/// slides a live session's expiry and re-issues the cookie with a fresh
+/// lifetime; clears a cookie that no longer authenticates.
+pub(crate) async fn status(
+    State(auth): State<Auth>,
+    tls: Option<Extension<Tls>>,
+    headers: HeaderMap,
+) -> Response {
+    let secure = secure(&headers, tls.is_some());
+    let Some(secret) = cookie(&headers) else {
+        return no_store(Json(json!({"paired":false})).into_response());
+    };
+    let refreshed = match (auth.session(&secret), auth.scoped_tokens.clone()) {
+        (Some(_), Some(path)) => {
+            let secret = secret.clone();
+            tokio::task::spawn_blocking(move || auth::refresh_session(&path, &secret))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+        }
+        _ => None,
+    };
+    let mut response = match &refreshed {
+        Some(record) => Json(paired(record)).into_response(),
+        None => Json(json!({"paired":false})).into_response(),
+    };
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        match refreshed {
+            Some(_) => set_cookie(&secret, secure),
+            None => clear_cookie(secure),
+        },
+    );
+    no_store(response)
+}
+
+/// `POST /auth/pair`: redeem `{"code"}` (a pairing link's fragment), or trade
+/// an `Authorization: Bearer` long-lived token a page still holds, for a
+/// device session cookie. A browser's request must come from this origin.
+pub(crate) async fn pair(
+    State(auth): State<Auth>,
+    tls: Option<Extension<Tls>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) && !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
+    if let Err(wait) = auth.limiter.check() {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed pairing attempts; try again shortly",
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(wait));
+        return no_store(response);
+    }
+    let Some(path) = auth.scoped_tokens.clone() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "pairing is not available on this hub")
+            .into_response();
+    };
+    let bearer = bearer(&headers).map(str::to_owned);
+    let code = if bearer.is_none() {
+        let Ok(body) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            return (StatusCode::BAD_REQUEST, "expected {\"code\": \"…\"}").into_response();
+        };
+        match body.get("code").and_then(serde_json::Value::as_str) {
+            Some(code) if !code.trim().is_empty() => code.trim().to_owned(),
+            _ => return (StatusCode::BAD_REQUEST, "expected {\"code\": \"…\"}").into_response(),
+        }
+    } else {
+        String::new()
+    };
+    let exchanged = {
+        let auth = auth.clone();
+        tokio::task::spawn_blocking(move || match bearer {
+            Some(token) => auth.exchange(&token),
+            None => crate::pairing::pair(&path, &code),
+        })
+        .await
+    };
+    let (secret, record) = match exchanged {
+        Ok(Ok(Some(pair))) => pair,
+        Ok(Ok(None)) => {
+            auth.limiter.fail();
+            return no_store(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    "this pairing code is not valid: it may have expired or been used; create a new pairing link",
+                )
+                    .into_response(),
+            );
+        }
+        _ => {
+            return (StatusCode::SERVICE_UNAVAILABLE, "pairing store unavailable").into_response();
+        }
+    };
+    let mut response = Json(paired(&record)).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        set_cookie(&secret, secure(&headers, tls.is_some())),
+    );
+    no_store(response)
+}
+
+/// A page request whose URL carries `?token=`: move the browser to the same
+/// URL without it (other parameters kept). With legacy links accepted, a
+/// token that authenticates is first traded for a device session cookie.
+/// `None` when the URL carries no token.
+pub(crate) async fn legacy_link(
+    auth: &Auth,
+    surface: &'static str,
+    path: &str,
+    query: Option<&str>,
+    headers: &HeaderMap,
+    tls: bool,
+) -> Option<Response> {
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query?.as_bytes())
+        .into_owned()
+        .collect();
+    let token = pairs
+        .iter()
+        .find(|(k, v)| k == "token" && !v.is_empty())
+        .map(|(_, v)| v.clone())?;
+    let rest: Vec<_> = pairs.iter().filter(|(k, _)| k != "token").collect();
+    let mut location = path.to_owned();
+    if !rest.is_empty() {
+        let mut encoded = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in rest {
+            encoded.append_pair(k, v);
+        }
+        location.push('?');
+        location.push_str(&encoded.finish());
+    }
+    let mut response = (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, HeaderValue::from_str(&location).ok()?)],
+    )
+        .into_response();
+    let accepted = auth.legacy == LegacyLinks::Accept;
+    warn_legacy(surface, accepted);
+    if accepted && !auth.holds_session_from(headers, &token) {
+        let exchange = {
+            let auth = auth.clone();
+            tokio::task::spawn_blocking(move || auth.exchange(&token)).await
+        };
+        if let Ok(Ok(Some((secret, _)))) = exchange {
+            response
+                .headers_mut()
+                .insert(header::SET_COOKIE, set_cookie(&secret, secure(headers, tls)));
+        }
+    }
+    Some(no_store(response))
+}

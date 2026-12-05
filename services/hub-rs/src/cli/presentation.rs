@@ -7,13 +7,23 @@ pub(super) fn banner(
     mcp: Option<SocketAddr>,
     token: &str,
     worker: bool,
+    tls: Option<&str>,
 ) -> Value {
-    let query = url::form_urlencoded::Serializer::new(String::new())
+    // The credential rides in the fragment, which browsers never send to a
+    // server, proxy or access log; the page trades it for a session cookie
+    // and strips it from the address bar.
+    let fragment = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("token", token)
         .finish();
+    let (http, ws) = if tls.is_some() { ("https", "wss") } else { ("http", "ws") };
     // A hub-only control plane owns no engine, so it names none.
     let daemon = (!plan.hub_only).then(|| format!("http://127.0.0.1:{}", plan.api_port));
-    json!({"service":"workspacer-rust","hubUrl":format!("http://{address}"),"busUrl":format!("ws://{address}/bus"),"mobileUrl":format!("http://{address}/m?{query}"),"remoteUrl":format!("http://{address}/remote?{query}"),"claudemonUrl":daemon,"mcpUrl":mcp.map(|address|format!("http://{address}/mcp")),"token":token,"database":(!plan.hub_only).then_some(&plan.database),"mode":if plan.hub_only{"hub-only"}else if worker{"worker"}else{"standalone"}})
+    let mut value = json!({"service":"workspacer-rust","hubUrl":format!("{http}://{address}"),"busUrl":format!("{ws}://{address}/bus"),"mobileUrl":format!("{http}://{address}/m#{fragment}"),"remoteUrl":format!("{http}://{address}/remote#{fragment}"),"claudemonUrl":daemon,"mcpUrl":mcp.map(|address|format!("http://{address}/mcp")),"token":token,"database":(!plan.hub_only).then_some(&plan.database),"mode":if plan.hub_only{"hub-only"}else if worker{"worker"}else{"standalone"}});
+    // Only when present: legacy consumers decode this object as strings.
+    if let Some(fingerprint) = tls {
+        value["tlsFingerprint"] = fingerprint.into();
+    }
+    value
 }
 pub(super) fn print_banner(banner: &Value, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, "Workspacer ready")?;
@@ -24,6 +34,7 @@ pub(super) fn print_banner(banner: &Value, out: &mut dyn Write) -> std::io::Resu
         ("Mobile", "mobileUrl"),
         ("Claudemon", "claudemonUrl"),
         ("MCP", "mcpUrl"),
+        ("TLS certificate SHA-256", "tlsFingerprint"),
         ("Pairing credential", "token"),
     ] {
         if let Some(value) = banner[key].as_str() {
@@ -57,9 +68,10 @@ mod tests {
             api_port: 7891,
             hook_port: 7890,
             mcp: Some("127.0.0.1:7897".parse().unwrap()),
+            tls: None,
         };
         let token = "spaces & plus+ slash/ question?🦀";
-        let value = banner(&plan, address, plan.mcp, token, false);
+        let value = banner(&plan, address, plan.mcp, token, false, None);
         // Legacy consumers decode the default ready object as string values.
         let flat: std::collections::BTreeMap<String, String> =
             serde_json::from_value(value.clone()).unwrap();
@@ -76,11 +88,20 @@ mod tests {
 
         for key in ["remoteUrl", "mobileUrl"] {
             let url = url::Url::parse(value[key].as_str().unwrap()).unwrap();
+            // Never in the query: a server, proxy or access log would see it.
+            assert_eq!(url.query(), None, "{key}");
             assert_eq!(
-                url.query_pairs().collect::<Vec<_>>(),
+                url::form_urlencoded::parse(url.fragment().unwrap().as_bytes())
+                    .collect::<Vec<_>>(),
                 vec![("token".into(), token.into())]
             );
         }
+        assert!(value.get("tlsFingerprint").is_none());
+        let secure = banner(&plan, address, plan.mcp, token, false, Some("AB:CD"));
+        assert_eq!(secure["hubUrl"], "https://[::1]:7895");
+        assert_eq!(secure["busUrl"], "wss://[::1]:7895/bus");
+        assert!(secure["mobileUrl"].as_str().unwrap().starts_with("https://[::1]:7895/m#"));
+        assert_eq!(secure["tlsFingerprint"], "AB:CD");
         let mut out = vec![];
         print_banner(&value, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
