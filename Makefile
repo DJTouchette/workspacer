@@ -98,8 +98,16 @@ package-native-macos:
 ## package-native-windows: Workspacer-Setup-<version>-x64.exe
 ##             (apps/native/target/package/). Windows x64 only; needs NSIS and
 ##             NATIVE_CRT_DIR (see apps/native/scripts/package-windows.mjs).
-package-native-windows: build-native build-rust-backend
+package-native-windows: build-native build-rust-backend build-shim-windows
 	node $(NATIVE)/scripts/package-windows.mjs
+
+## build-shim-windows: wks-shim.exe beside wks-native.exe, where the Windows
+##             payload takes it from. Built in its own directory so its .cargo
+##             config (static C runtime) applies.
+.PHONY: build-shim-windows
+build-shim-windows:
+	cd crates/workspacer-shim && cargo build --locked --release
+	node -e "require('fs').copyFileSync('crates/workspacer-shim/target/release/wks-shim.exe', '$(NATIVE)/target/release/wks-shim.exe')"
 
 ## check-version: VERSION must hold a single release version.
 check-version:
