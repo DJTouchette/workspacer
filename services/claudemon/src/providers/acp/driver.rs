@@ -88,9 +88,15 @@ pub trait Preset: Send + Sync + 'static {
     fn pinned_channels(&self) -> Option<Channels> {
         None
     }
-    /// How long the agent may take to start its session.
+    /// How long `initialize` and `session/new` may take.
     fn handshake_timeout(&self) -> Duration {
         HANDSHAKE_TIMEOUT
+    }
+    /// How long a `session/load` or `session/resume` may go without a
+    /// line from the agent: a load replays the whole history, so it is
+    /// measured by progress, not by its total length.
+    fn load_idle_timeout(&self) -> Duration {
+        LOAD_IDLE_TIMEOUT
     }
     /// `_meta` for `session/new`, if the agent takes any.
     fn session_new_meta(&self) -> Option<Value> {
@@ -167,9 +173,14 @@ pub trait Preset: Send + Sync + 'static {
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// How long an exit report waits for the agent's last stderr.
 const STDERR_GRACE: Duration = Duration::from_millis(500);
-/// How long `initialize` and `session/new` (or `load`/`resume`) may take
-/// together before the session fails instead of hanging.
+/// How long `initialize` and `session/new` may take together before the
+/// session fails instead of hanging. A load is timed by
+/// [`LOAD_IDLE_TIMEOUT`] instead.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long a `session/load` or `session/resume` may go without a line
+/// from the agent before the session fails. Every line, a replayed history
+/// update included, starts the clock again.
+pub const LOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest JSON-RPC line read from an agent; a longer one is dropped.
 const MAX_STDOUT_LINE: usize = 8 * 1024 * 1024;
 /// Stderr lines are cut to this, for the log and the exit report.
@@ -543,6 +554,11 @@ impl<P: Preset> Driver<P> {
 
     /// The previous engine's journal is replayed: restore the approval
     /// handling it recorded, and answer what it would have answered itself.
+    ///
+    /// With nothing recorded (the record is missing, unreadable, could not
+    /// be written, or predates this release) the handling falls back to
+    /// asking: never to the launch's, which the user may have changed since
+    /// and which the replay re-derives from the journal.
     async fn finish_replay(&mut self, out: &mut Out) {
         self.journal_replay = false;
         if let Some(live) = self.restored.live.take() {
@@ -553,6 +569,28 @@ impl<P: Preset> Driver<P> {
                     .store
                     .set_observed_permission_mode(&self.session_id, &live.canonical),
             }
+        } else {
+            self.yolo_live.store(false, Ordering::Relaxed);
+            let canonical = match self.modes.current.clone() {
+                Some(mode) => {
+                    self.observe_mode(&mode);
+                    self.preset.observed_mode(&mode, false, &self.modes)
+                }
+                None => {
+                    self.store
+                        .set_observed_permission_mode(&self.session_id, "default");
+                    "default".to_owned()
+                }
+            };
+            self.set_permission(&ModeTarget {
+                canonical,
+                acp_mode: self.modes.current.clone(),
+                yolo: false,
+            });
+            tracing::warn!(session = %self.session_id, "ACP: no approval handling recorded for a reattached session; asking");
+            self.apply(vec![AgentUpdate::Notice(
+                "Workspacer restarted and could not restore how this session's approvals were handled, so it asks before each tool call. Choose another access level to change that.".to_owned(),
+            )]);
         }
         if self.yolo() && self.approve_parked(out).await {
             self.resolve_card();
@@ -1771,9 +1809,11 @@ async fn drive<P: Preset>(
     let mut stdout_lines = BoundedLines::new(BufReader::new(io.stdout), MAX_STDOUT_LINE);
     // A fresh agent must start its session in time; a reattached one did.
     let handshake = preset.handshake_timeout();
-    let handshake_deadline = tokio::time::Instant::now() + handshake;
+    let load_idle = preset.load_idle_timeout();
+    let mut handshake_deadline = tokio::time::Instant::now() + handshake;
     let mut handshake_pending = live_stdin.is_none();
-    let mut timed_out = false;
+    // `Some(loading)` once the session failed to start in time.
+    let mut timed_out: Option<bool> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let ticks = preset.ticks();
@@ -1808,7 +1848,19 @@ async fn drive<P: Preset>(
             incoming = next_incoming(&mut replay, &mut stdout_lines) => {
                 match incoming? {
                     None => break,
-                    Some(Incoming::Received(line)) => d.on_line(&mut out, &line).await?,
+                    Some(Incoming::Received(line)) => {
+                        let was_loading = d.loading.is_some();
+                        d.on_line(&mut out, &line).await?;
+                        // A load is timed by its progress; once it is
+                        // answered, what is left of the start is timed anew.
+                        if handshake_pending && live {
+                            if d.loading.is_some() {
+                                handshake_deadline = tokio::time::Instant::now() + load_idle;
+                            } else if was_loading {
+                                handshake_deadline = tokio::time::Instant::now() + handshake;
+                            }
+                        }
+                    }
                     Some(Incoming::Sent(bytes)) => {
                         if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
                             d.replay_sent(&value, &mut sent_keys);
@@ -1859,7 +1911,7 @@ async fn drive<P: Preset>(
             }
 
             _ = tokio::time::sleep_until(handshake_deadline), if handshake_pending && !d.ready => {
-                timed_out = true;
+                timed_out = Some(d.loading.is_some());
                 break;
             }
 
@@ -1907,12 +1959,18 @@ async fn drive<P: Preset>(
     } else {
         format!("{teardown:?}: {tail}")
     };
-    if timed_out {
+    if let Some(loading) = timed_out {
         let said = if tail.is_empty() {
             String::new()
         } else {
             format!("; its last output: {tail}")
         };
+        if loading {
+            anyhow::bail!(
+                "{label} sent nothing for {} seconds while loading the earlier session, so it was stopped{said}",
+                load_idle.as_secs_f64()
+            );
+        }
         anyhow::bail!(
             "{label} did not start its session within {} seconds, so it was stopped{said}",
             handshake.as_secs_f64()

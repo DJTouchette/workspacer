@@ -20,8 +20,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it). Only the hub owner reads `env` values: `config.get` and `get_config`
   show anyone else each key as `<redacted>`, and saving that placeholder back
   keeps the stored value. An agent that does not start its session within
-  45 seconds is stopped with an error that shows its last output. In the
-  native app an ACP agent starts in "Ask to approve". See
+  45 seconds is stopped with an error that shows its last output; a resume
+  that loads the history is stopped only after 2 minutes with nothing from
+  the agent. In the native app an ACP agent starts in "Ask to approve". See
   `docs/acp-agents.md`.
 - Phones and browsers pair with a single-use pairing link that works for ten
   minutes (Settings → Remote, or `workspacer token pair --scope triage --url
@@ -203,7 +204,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   approve" keeps asking after Workspacer restarts and picks the agent up
   again; before, it could go back to approving everything if it had been
   launched with full access. "Ask" chosen while the agent is still switching
-  to its launch mode now reaches the agent too.
+  to its launch mode now reaches the agent too. When the record of the
+  approval handling is missing or unreadable, a reattached session asks
+  before each tool call and says so, instead of returning to the launch's
+  full access. The record is now readable by your user only, written to disk
+  before it replaces the old one, and a record cut short keeps its session
+  id, so a resume still works.
+- An Antigravity resume that replays a long history is no longer stopped
+  after 45 seconds: a load is stopped only when the agent sends nothing for
+  2 minutes.
 - Approving an ACP permission request picks the agent's one-time option
   only. An agent that offers none is answered "cancelled" with a notice, not
   with an "always allow" option or whichever option came first.

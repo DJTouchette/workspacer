@@ -80,10 +80,13 @@ resolves it through the hub, never from the request.
   The agent reads and writes files itself. An agent that leaves out
   `protocolVersion` is treated as version 1. An agent that answers with any
   other version ends the session with an error that names that version.
-- `initialize` and `session/new` (or `session/load`) must be answered within
-  45 seconds in all. An agent that has not started its session by then is
-  stopped, and the session shows an error with the agent's name and its last
-  stderr output (for example a login prompt it is waiting on).
+- `initialize` and `session/new` must be answered within 45 seconds in all.
+  An agent that has not started its session by then is stopped, and the
+  session shows an error with the agent's name and its last stderr output
+  (for example a login prompt it is waiting on). A `session/load` or
+  `session/resume` replays the whole history, so it has no overall limit: it
+  is stopped, with the same kind of error, only when the agent sends nothing
+  for 2 minutes.
 - `session/new` with the Workspacer MCP tools (`workspacer`, plus
   `workspacer_ask` for questions) as `{name, type: "http", url, headers: []}`
   entries, but only when the agent advertises `mcpCapabilities.http`. If it
@@ -123,6 +126,12 @@ access chosen for Claude or Codex. Workspacer records the approval handling
 in force (and a mode switch on its way to the agent) in the session's
 `~/.workspacer/acp-sessions/` file, so after Workspacer restarts and picks a
 running agent up again, a session switched to "Ask to approve" keeps asking.
+If that record is missing, unreadable or was never written (for example by
+an older release), the session asks before each tool call, shows a notice
+saying so, and does not fall back to the launch's access level. The record
+is readable by your user only (`0600`, in a `0700` directory). If it was cut
+short, Workspacer keeps the agent session id it can still read, so a resume
+still finds the session.
 
 ## Resume
 

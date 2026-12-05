@@ -894,6 +894,19 @@ temp dir under `CARGO_TARGET_TMPDIR`).
   request during the replay, and restores the recorded handling in
   `finish_replay`; a replayed `set_mode` takes its yolo from the recorded
   pending switch, never from `run.yolo`.
+- No recorded handling (`restored.live` is `None`: the sidecar is missing,
+  corrupt, was never written, or predates the `permission` key) means Ask in
+  `finish_replay`, recorded for the next engine, with a notice. The replay
+  itself re-derives yolo from the journal (the bootstrap's
+  `target.yolo || run.yolo`), so without this override a lost record reattached
+  in the launch's Full access. Tests: `agent_shim_reattach.rs`
+  `a_deleted_approval_record_reattaches_asking`,
+  `a_cut_short_approval_record_reattaches_asking`.
+- Sidecar writes (`sidecar.rs::update`): `0700` dir, `0600` temp file,
+  `sync_all` before the rename, `tracing::warn!` on every failure. An
+  unparseable record is salvaged (`salvage_string` for `acp_session_id` and
+  the `agent` stamp, never `permission`), so a write after a crash keeps resume
+  working.
 - `wanted_mode` is the mode the latest `set_mode` asks for: a user switch
   compares with it, so Ask chosen while the launch's own switch is unanswered
   still goes on the wire, and the late launch answer does not repaint the mode
@@ -901,8 +914,11 @@ temp dir under `CARGO_TARGET_TMPDIR`).
 - `Preset::checks_protocol_version`, `resume_method` and `pinned_channels`
   keep Antigravity as its own client drove it (no version check, always
   `session/load`, always `set_config_option` for model and `thought_level`).
-- `initialize` + `session/new`/`load` share a deadline
-  (`Preset::handshake_timeout`, 45 s; `SpawnConfig::handshake_timeout_ms` for
-  tests). Agent lines go through `BoundedLines` (8 MiB stdout, 4 KiB stderr).
+- `initialize` + `session/new` share a deadline
+  (`Preset::handshake_timeout`, 45 s). While `Driver::loading` is set
+  (`session/load`/`resume` in flight) the deadline is an idle clock instead:
+  every agent line resets it to `Preset::load_idle_timeout` (120 s), and the
+  load's answer restarts the 45 s for what is left of the start.
+  `SpawnConfig::handshake_timeout_ms` overrides both, for tests. Agent lines go through `BoundedLines` (8 MiB stdout, 4 KiB stderr).
   `session/update` naming another ACP session is ignored. Approve picks
   `allow_once` only, else `cancelled` with a notice.

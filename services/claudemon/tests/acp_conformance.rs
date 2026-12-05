@@ -51,6 +51,17 @@ while IFS= read -r line; do
       else
         sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
         update '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old question"}}'
+        # A long history: LOAD_STEPS more updates, LOAD_GAP seconds apart.
+        n=0
+        while [ "$n" -lt "${LOAD_STEPS:-0}" ]; do
+          sleep "$LOAD_GAP"
+          n=$((n+1))
+          say "old step $n"
+        done
+        if [ -n "$LOAD_HANG" ]; then
+          echo "stuck reading the history" >&2
+          while :; do sleep 1; done
+        fi
         say "old answer"
         reply "$id" "{\"loaded\":true$EXTRA}"
       fi ;;
@@ -603,6 +614,57 @@ async fn an_agent_that_never_starts_its_session_fails_in_time_with_its_output() 
     fx.pane_has("Fake Agent did not start its session within 0.7 seconds")
         .await;
     fx.pane_has("waiting for a login that never comes").await;
+    assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
+}
+
+/// A load replays the whole history: it may take far longer than the
+/// start's deadline while it keeps sending, and only silence stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_load_that_keeps_sending_is_not_cut_off() {
+    let sid = "acp-load-long";
+    write_sidecar(sid, "acp-long");
+    let fx = start(
+        sid,
+        &[
+            ("CAPS", r#"{"loadSession":true}"#),
+            ("LOAD_STEPS", "8"),
+            ("LOAD_GAP", "0.3"),
+        ],
+        |cfg| {
+            cfg.resume = Some(sid.into());
+            cfg.handshake_timeout_ms = Some(1000);
+        },
+    );
+    // 2.4 s of history against a 1 s deadline.
+    fx.pane_has("old step 8").await;
+    fx.pane_has("old answer").await;
+    fx.send("next").await;
+    fx.pane_has("echo: next").await;
+    assert!(fx.store.is_managed(&fx.sid));
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_that_goes_silent_fails_with_its_output() {
+    let sid = "acp-load-hang";
+    write_sidecar(sid, "acp-hang");
+    let fx = start(
+        sid,
+        &[
+            ("CAPS", r#"{"loadSession":true}"#),
+            ("LOAD_STEPS", "3"),
+            ("LOAD_GAP", "0.3"),
+            ("LOAD_HANG", "1"),
+        ],
+        |cfg| {
+            cfg.resume = Some(sid.into());
+            cfg.handshake_timeout_ms = Some(700);
+        },
+    );
+    fx.pane_has("old step 3").await;
+    fx.pane_has("Fake Agent sent nothing for 0.7 seconds while loading the earlier session")
+        .await;
+    fx.pane_has("stuck reading the history").await;
     assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
 }
 

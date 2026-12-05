@@ -124,10 +124,30 @@ impl Sidecar {
     }
 
     /// The session's record, if it is this sidecar's (stamped with its agent).
+    ///
+    /// A record that is not valid JSON (cut short by a crash, say) still
+    /// yields its session id and agent stamp when they can be read, so a
+    /// resume keeps working and a later write keeps them; the approval
+    /// handling in it is not trusted, so it reads as never recorded.
     fn read(&self, session_id: &str) -> Option<Map<String, Value>> {
-        let text = std::fs::read_to_string(self.path(session_id)?).ok()?;
-        let Value::Object(body) = serde_json::from_str::<Value>(&text).ok()? else {
-            return None;
+        let path = self.path(session_id)?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        let body = match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(body)) => body,
+            _ => {
+                let mut body = Map::new();
+                for key in ["acp_session_id", "agent"] {
+                    if let Some(value) = salvage_string(&text, key) {
+                        body.insert(key.into(), json!(value));
+                    }
+                }
+                tracing::warn!(
+                    path = %path.display(),
+                    kept = ?body.keys().collect::<Vec<_>>(),
+                    "ACP session record is unreadable; keeping what could be read of it"
+                );
+                body
+            }
         };
         if let Some(agent) = &self.agent {
             if body.get("agent").and_then(Value::as_str) != Some(agent.as_str()) {
@@ -137,14 +157,17 @@ impl Sidecar {
         Some(body)
     }
 
-    /// Change the session's record in place, written atomically. A record
-    /// stamped with another agent is replaced, never merged into.
+    /// Change the session's record in place, written atomically and
+    /// readable by the user alone. A record stamped with another agent is
+    /// replaced, never merged into. A record that cannot be written is
+    /// logged; the engine that reattaches then asks before each tool call.
     fn update(&self, session_id: &str, change: impl FnOnce(&mut Map<String, Value>)) {
         let Some(path) = self.path(session_id) else {
             return;
         };
         let Some(dir) = path.parent() else { return };
-        if std::fs::create_dir_all(dir).is_err() {
+        if let Err(err) = create_private_dir(dir) {
+            tracing::warn!(dir = %dir.display(), %err, "cannot create the ACP session record directory");
             return;
         }
         let mut body = self.read(session_id).unwrap_or_default();
@@ -153,10 +176,20 @@ impl Sidecar {
             body.insert("agent".into(), json!(agent));
         }
         let tmp = dir.join(format!("{session_id}.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, Value::Object(body).to_string()).is_ok()
-            && std::fs::rename(&tmp, &path).is_err()
-        {
+        if let Err(err) = write_private(&tmp, Value::Object(body).to_string().as_bytes()) {
+            tracing::warn!(path = %tmp.display(), %err, "cannot write the ACP session record");
             let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        if let Err(err) = std::fs::rename(&tmp, &path) {
+            tracing::warn!(path = %path.display(), %err, "cannot replace the ACP session record");
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        // The rename itself survives a crash once the directory is synced.
+        #[cfg(unix)]
+        if let Ok(dir) = std::fs::File::open(dir) {
+            let _ = dir.sync_all();
         }
     }
 
@@ -169,6 +202,58 @@ impl Sidecar {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     }
+}
+
+/// The directory (and its parents) for session records; on Unix the
+/// directory itself is the user's alone.
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        builder.mode(0o700);
+        builder.create(dir)?;
+        // An earlier release created it with the default mode.
+        let mode = std::fs::metadata(dir)?.permissions().mode();
+        if mode & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    builder.create(dir)
+}
+
+/// Write `bytes` to a new file at `path` (on Unix readable by the user
+/// alone) and flush it to disk.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// The string value of `"key"` in text that is not valid JSON, when it
+/// is still there whole: a plain string, no escapes, not empty.
+fn salvage_string(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let at = text.find(&needle)? + needle.len();
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find(['"', '\\'])?;
+    if !rest[end..].starts_with('"') {
+        return None;
+    }
+    let value = rest[..end].trim();
+    (!value.is_empty() && !value.chars().any(char::is_control)).then(|| value.to_owned())
 }
 
 fn target_json(target: &ModeTarget) -> Value {
@@ -256,6 +341,78 @@ mod tests {
             "their session id is not inherited"
         );
         assert_eq!(theirs.lookup("s-2"), None);
+    }
+
+    #[test]
+    fn a_cut_short_record_keeps_its_session_id_and_restores_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".workspacer/acp-sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("s-4.json"),
+            r#"{"acp_session_id": "acp-4","agent":"fake","permission":{"modeId":null,"yo"#,
+        )
+        .unwrap();
+        let car = under(Sidecar::agent("fake"), home.path());
+        assert_eq!(car.lookup("s-4").as_deref(), Some("acp-4"));
+        assert_eq!(car.permission("s-4"), PermissionState::default());
+        car.record_permission("s-4", &target(None, false, "default"));
+        assert_eq!(
+            car.lookup("s-4").as_deref(),
+            Some("acp-4"),
+            "a write keeps it"
+        );
+        assert_eq!(
+            car.permission("s-4").live,
+            Some(target(None, false, "default"))
+        );
+        // Another agent's cut-short record is still not ours.
+        std::fs::write(
+            dir.join("s-5.json"),
+            r#"{"acp_session_id":"x","agent":"other","#,
+        )
+        .unwrap();
+        assert_eq!(car.lookup("s-5"), None);
+        // Nothing to keep: the write starts over.
+        std::fs::write(dir.join("s-6.json"), "\0\0\0").unwrap();
+        assert_eq!(car.lookup("s-6"), None);
+        car.record("s-6", "acp-6");
+        assert_eq!(car.lookup("s-6").as_deref(), Some("acp-6"));
+    }
+
+    #[test]
+    fn salvage_reads_only_a_whole_plain_string() {
+        assert_eq!(salvage_string(r#"{"k" : "v","#, "k").as_deref(), Some("v"));
+        assert_eq!(
+            salvage_string(r#"{"k":"v"#, "k"),
+            None,
+            "cut inside the value"
+        );
+        assert_eq!(salvage_string(r#"{"k":"a\"b"}"#, "k"), None, "escapes");
+        assert_eq!(salvage_string(r#"{"k":""}"#, "k"), None);
+        assert_eq!(salvage_string(r#"{"k":1}"#, "k"), None);
+        assert_eq!(salvage_string(r#"{"j":"v"}"#, "k"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn records_are_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".workspacer/acp-sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let car = under(Sidecar::agent("fake"), home.path());
+        car.record("s-7", "acp-7");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("s-7.json")), 0o600);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 
     #[test]

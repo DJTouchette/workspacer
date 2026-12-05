@@ -144,8 +144,10 @@ pub struct SpawnConfig {
     pub resume: Option<String>,
     pub yolo: bool,
     pub facade: Facade,
-    /// How long `initialize` and `session/new` (or `load`) may take, in
-    /// milliseconds; `None` is [`super::acp::driver::HANDSHAKE_TIMEOUT`].
+    /// How long `initialize` and `session/new` may take, and how long a
+    /// `session/load` may go without a line, in milliseconds; `None` is
+    /// [`super::acp::driver::HANDSHAKE_TIMEOUT`] and
+    /// [`super::acp::driver::LOAD_IDLE_TIMEOUT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handshake_timeout_ms: Option<u64>,
 }
@@ -245,6 +247,13 @@ impl Preset for AgentPreset {
             .handshake_timeout_ms
             .map(std::time::Duration::from_millis)
             .unwrap_or(super::acp::driver::HANDSHAKE_TIMEOUT)
+    }
+
+    fn load_idle_timeout(&self) -> std::time::Duration {
+        self.cfg
+            .handshake_timeout_ms
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(super::acp::driver::LOAD_IDLE_TIMEOUT)
     }
 
     fn mcp_servers(&self, caps: &AgentCaps) -> Value {
