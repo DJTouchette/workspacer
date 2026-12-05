@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
 const HOST_TOKEN: &str = "owner-key-0123456789";
+const PLUGIN_TOKEN: &str = "plugin-key-0123456789";
 
 struct Running {
     hub: Hub,
@@ -23,6 +24,7 @@ impl Running {
         let mut options = Options::default();
         options.token = HOST_TOKEN.into();
         options.scoped_tokens = Some(tokens.clone());
+        let options = options.plugin_token(PLUGIN_TOKEN, "probe", vec![]);
         let hub = Hub::start(options).unwrap();
         hub.ready().await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -408,6 +410,10 @@ async fn legacy_token_links_move_to_a_clean_url_and_obey_the_flag() {
     assert!(moved.headers().get("set-cookie").is_none());
     let bus = format!("ws://127.0.0.1:{}/bus?token={HOST_TOKEN}", running.port);
     assert_eq!(dial(&bus, &[]).await, Err(401));
+    // A plugin sidecar or webview dials with its own process token in the
+    // query. It was never in a link, so the flag does not refuse it.
+    let bus = format!("ws://127.0.0.1:{}/bus?token={PLUGIN_TOKEN}", running.port);
+    assert!(dial(&bus, &[]).await.is_ok(), "a plugin's query token still dials");
     // A header is not a URL: native and TUI are unaffected by the flag.
     let bus = format!("ws://127.0.0.1:{}/bus", running.port);
     assert_eq!(
@@ -417,7 +423,7 @@ async fn legacy_token_links_move_to_a_clean_url_and_obey_the_flag() {
     let logged = session::LOGGED.lock().unwrap().join("\n");
     assert!(logged.contains("?token="), "the deprecation is logged");
     drop(logged);
-    assert_never_logged(&[HOST_TOKEN, &view.token]);
+    assert_never_logged(&[HOST_TOKEN, &view.token, PLUGIN_TOKEN]);
     running.stop().await;
 }
 

@@ -42,9 +42,13 @@ struct Credential {
     hub_protocol: String,
 }
 
-/// The bearer a header or (deprecated) query token presented. A query token
-/// counts only while legacy links are accepted, and is logged without its
-/// value either way. Cookies are not read here: see [`bus`].
+/// The bearer a header or query token presented. A query token that is a
+/// user's credential (the host token or a `tokens.json` record: what old
+/// pairing links carried) counts only while legacy links are accepted, and
+/// is logged without its value either way. Any other query token (a plugin
+/// sidecar's or webview's own token, which lives in this machine's process
+/// environment or the app's webview, never in a link) passes as before.
+/// Cookies are not read here: see [`bus`].
 fn presented(
     state: &ServerState,
     headers: &HeaderMap,
@@ -53,7 +57,7 @@ fn presented(
 ) -> String {
     match session::source(headers, &query.token) {
         Source::Header(token) => token.to_owned(),
-        Source::Query(token) => {
+        Source::Query(token) if state.auth.user_credential(token) => {
             let accepted = state.auth.legacy == LegacyLinks::Accept;
             session::warn_legacy(surface, accepted);
             if accepted {
@@ -62,6 +66,7 @@ fn presented(
                 String::new()
             }
         }
+        Source::Query(token) => token.to_owned(),
         Source::Cookie(_) | Source::Missing => String::new(),
     }
 }

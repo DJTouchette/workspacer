@@ -241,7 +241,9 @@ What this hardening fixed, and what it did not:
 - **Plugin webviews and sidecars** still carry their plugin token in a URL
   (`?busToken=` / `?token=`). Those tokens are per plugin, revocable, and the
   URLs stay on this machine or inside the app's webview, but they are visible
-  in that process's URL.
+  in that process's URL. `remote.legacyTokenLinks` applies only to the host
+  token and `tokens.json` records in a `?token=`, so `reject` does not break
+  plugins, and a plugin's query token is not logged as a legacy link.
 - **The MCP facade's `?t=`** URL form is kept for Codex sessions, whose MCP
   configuration is a URL. The facade listens on loopback only and the token is
   per session, but it can appear in a local process list.

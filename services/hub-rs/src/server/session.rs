@@ -293,6 +293,13 @@ impl Auth {
     fn is_host(&self, token: &str) -> bool {
         !self.token.is_empty() && auth::credential_eq(&self.token, token)
     }
+    /// The host token or a record in the token store: the credentials a
+    /// person was handed, as opposed to a plugin's own process token.
+    pub(crate) fn user_credential(&self, token: &str) -> bool {
+        !token.is_empty()
+            && (self.is_host(token)
+                || self.store().is_some_and(|store| store.lookup(token).is_some()))
+    }
     /// The live device session a cookie secret names. Never the host token
     /// or an ordinary scoped token: only a hashed, expiring session record.
     pub(crate) fn session(&self, secret: &str) -> Option<Record> {
