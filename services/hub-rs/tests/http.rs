@@ -31,7 +31,10 @@ async fn health_hides_topology_and_websocket_checks_credentials_host_and_origin(
     assert_eq!(
         private["methodNames"],
         json!([
+            "federation.addPeer",
+            "federation.peerConfig",
             "federation.peers",
+            "federation.removePeer",
             "federation.resumePeer",
             "files.upload",
             "fixture.echo",

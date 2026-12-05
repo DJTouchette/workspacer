@@ -101,14 +101,12 @@ pub(crate) async fn install(
     }
     federation_peers.extend(extra_peers.iter().cloned());
     let federation = crate::federation::Manager::start(handle.clone(), federation_peers)?;
-    if let Some(file) = &host.peers_file {
-        crate::federation::config::install(
-            registrar,
-            file.clone(),
-            extra_peers,
-            federation.reloader(),
-        );
-    }
+    crate::federation::config::install(
+        registrar,
+        host.peers_file.clone(),
+        extra_peers,
+        federation.reloader(),
+    );
     if let Some(queue) = &services.work_queue {
         queue.attach_federation(federation.routes());
     }

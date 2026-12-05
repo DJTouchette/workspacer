@@ -169,7 +169,9 @@ pub(crate) fn require_owner(caller: &crate::Caller, what: &str) -> Result<()> {
 /// The editor's state: the file, the peers configured elsewhere (options and
 /// a paired worker, which the file may not shadow), and the running links.
 struct Editor {
-    file: PathBuf,
+    /// `None`: the hub runs without a peers file (its links come from its
+    /// options only), so there is nothing to edit.
+    file: Option<PathBuf>,
     extras: Vec<Peer>,
     reloader: Reloader,
     /// One read-change-write at a time.
@@ -177,9 +179,15 @@ struct Editor {
 }
 
 impl Editor {
+    fn file(&self) -> Result<&Path> {
+        self.file.as_deref().ok_or_else(|| {
+            anyhow!("this hub runs without a peers file; its linked machines come from how it was started")
+        })
+    }
+
     fn document(&self) -> Result<Value> {
-        let rows = read_rows(&self.file)?;
-        let directory = directory(&self.file);
+        let rows = read_rows(self.file()?)?;
+        let directory = directory(self.file()?);
         let live: HashMap<String, PeerInfo> = self
             .reloader
             .peers()
@@ -227,7 +235,7 @@ impl Editor {
     /// Apply the file as it now is. A failure leaves the file saved and the
     /// running links as they were: the caller says to restart.
     fn reload(&self) -> Result<()> {
-        let mut peers = super::load_peers(&self.file)?;
+        let mut peers = super::load_peers(self.file()?)?;
         peers.extend(self.extras.iter().cloned());
         self.reloader.replace(peers)
     }
@@ -265,7 +273,7 @@ impl Editor {
             Some(Value::Bool(dispatch)) => *dispatch,
             Some(_) => bail!("dispatch must be true or false"),
         };
-        let token = read_token_file(&directory(&self.file), &file)?;
+        let token = read_token_file(&directory(self.file()?), &file)?;
         let peer = Peer {
             name: name.clone(),
             url: url.clone(),
@@ -274,14 +282,14 @@ impl Editor {
         };
         peer.validate()?;
         let _write = self.write.lock().await;
-        let mut rows = read_rows(&self.file)?;
+        let mut rows = read_rows(self.file()?)?;
         let taken = rows
             .iter()
             .any(|row| row["name"].as_str().map(str::trim) == Some(name.as_str()))
             || self.extras.iter().any(|other| other.name == name);
         ensure!(!taken, "a peer named {name} already exists");
         rows.push(json!({"name": name, "url": url, "tokenFile": file, "dispatch": dispatch}));
-        write_rows(&self.file, &rows)?;
+        write_rows(self.file()?, &rows)?;
         self.saved()
     }
 
@@ -295,7 +303,7 @@ impl Editor {
             .ok_or_else(|| anyhow!("name is required"))?
             .to_owned();
         let _write = self.write.lock().await;
-        let mut rows = read_rows(&self.file)?;
+        let mut rows = read_rows(self.file()?)?;
         let before = rows.len();
         rows.retain(|row| row["name"].as_str().map(str::trim) != Some(name.as_str()));
         if rows.len() == before {
@@ -304,7 +312,7 @@ impl Editor {
             }
             bail!("no peer named {name}");
         }
-        write_rows(&self.file, &rows)?;
+        write_rows(self.file()?, &rows)?;
         self.saved()
     }
 }
@@ -320,11 +328,12 @@ fn known(params: &Value, keys: &[&str]) -> Result<()> {
 }
 
 /// `federation.peerConfig`, `federation.addPeer` and `federation.removePeer`
-/// for the peers file `file`. `extras` are the peers configured elsewhere,
+/// for the peers file `file` (registered without one too, refusing: the
+/// methods are part of every hub's vocabulary). `extras` are the peers configured elsewhere,
 /// kept across every reload.
 pub(crate) fn install(
     registrar: &mut crate::Registrar,
-    file: PathBuf,
+    file: Option<PathBuf>,
     extras: Vec<Peer>,
     reloader: Reloader,
 ) {
@@ -365,7 +374,10 @@ mod tests {
 
     #[test]
     fn urls_accept_bus_and_shared_addresses_and_refuse_credentials() {
-        assert_eq!(normalize_url("ws://box:7000/bus").unwrap(), "ws://box:7000/bus");
+        assert_eq!(
+            normalize_url("ws://box:7000/bus").unwrap(),
+            "ws://box:7000/bus"
+        );
         assert_eq!(
             normalize_url(" https://box.tailnet.ts.net ").unwrap(),
             "wss://box.tailnet.ts.net/bus"
@@ -447,6 +459,27 @@ mod tests {
         assert!(read_rows(&file).is_err());
     }
 
+    /// A hub started without a peers file still answers the editor's
+    /// methods (they are in every hub's vocabulary), refusing to edit.
+    #[tokio::test]
+    async fn a_hub_without_a_peers_file_refuses_to_edit_peers() {
+        use crate::{Hub, Options, client::Client};
+        let hub = Hub::start(Options::default()).unwrap();
+        hub.ready().await.unwrap();
+        let owner = Client::connect(&hub.handle()).await.unwrap();
+        for (method, params) in [
+            ("federation.peerConfig", json!({})),
+            (
+                "federation.addPeer",
+                json!({"name":"worker","url":"ws://box/bus","tokenFile":"worker.token"}),
+            ),
+            ("federation.removePeer", json!({"name":"worker"})),
+        ] {
+            let error = owner.call(method, params).await.unwrap_err().to_string();
+            assert!(error.contains("without a peers file"), "{method}: {error}");
+        }
+    }
+
     /// The editor end to end: only the owner's own connection may use it
     /// (never a scoped operator, nor a peer hub's link calling in); a saved
     /// peer links without a restart; the file is private and holds no token.
@@ -473,8 +506,8 @@ mod tests {
         }
         // The other machine: its own peers file, so it serves the editor too.
         let remote_dir = tempfile::tempdir().unwrap();
-        let mut options = Options::default()
-            .handler("config.get", |_, _| async { Ok(json!({"ready":true})) });
+        let mut options =
+            Options::default().handler("config.get", |_, _| async { Ok(json!({"ready":true})) });
         options.listen = Some("127.0.0.1:0".parse().unwrap());
         options.token = "peer-owner-credential".into();
         options.peers_file = Some(remote_dir.path().join("peers.json"));
@@ -509,7 +542,8 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let add = json!({"name":"worker","url":format!("http://{address}"),"tokenFile":"worker.token"});
+        let add =
+            json!({"name":"worker","url":format!("http://{address}"),"tokenFile":"worker.token"});
 
         // A scoped operator holds a broad tier but is not the owner.
         for (method, params) in [
@@ -518,7 +552,10 @@ mod tests {
             ("federation.removePeer", json!({"name":"paired"})),
         ] {
             let error = scoped.call(method, params).await.unwrap_err().to_string();
-            assert!(error.contains("requires the server owner"), "{method}: {error}");
+            assert!(
+                error.contains("requires the server owner"),
+                "{method}: {error}"
+            );
         }
         assert!(!file.exists(), "a refused write left a peers file");
 
@@ -585,7 +622,10 @@ mod tests {
                 .unwrap()["ready"],
             true
         );
-        let document = owner.call("federation.peerConfig", json!({})).await.unwrap();
+        let document = owner
+            .call("federation.peerConfig", json!({}))
+            .await
+            .unwrap();
         assert_eq!(document["peers"][0]["connected"], true, "{document}");
 
         // The link this hub opened is a peer caller on the other machine: it
