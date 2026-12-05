@@ -188,7 +188,8 @@
           "link_pull_request",
           "reply_pull_request",
           "resolve_pull_request_thread",
-          "comment_pull_request"
+          "comment_pull_request",
+          "create_pull_request"
         ]
       }
     ],

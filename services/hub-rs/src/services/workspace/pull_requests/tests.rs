@@ -6,18 +6,18 @@ use std::sync::{Arc, Mutex};
 use workspacer_kernel::ProjectPath;
 
 #[derive(Clone, Debug)]
-struct Seen {
-    method: String,
-    path: String,
-    query: String,
-    auth: String,
-    body: Value,
+pub(super) struct Seen {
+    pub(super) method: String,
+    pub(super) path: String,
+    pub(super) query: String,
+    pub(super) auth: String,
+    pub(super) body: Value,
 }
 
-type Reply = Arc<dyn Fn(&Seen) -> (u16, Value) + Send + Sync>;
+pub(super) type Reply = Arc<dyn Fn(&Seen) -> (u16, Value) + Send + Sync>;
 
 /// A server that records every request and answers with `reply`.
-async fn fake(reply: Reply) -> (Service, Arc<Mutex<Vec<Seen>>>) {
+pub(super) async fn fake(reply: Reply) -> (Service, Arc<Mutex<Vec<Seen>>>) {
     let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
     let log = seen.clone();
     let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
@@ -51,7 +51,7 @@ async fn fake(reply: Reply) -> (Service, Arc<Mutex<Vec<Seen>>>) {
     (Service::for_tests(&base, Arc::new(Links::memory())), seen)
 }
 
-fn query_text(seen: &Seen) -> &str {
+pub(super) fn query_text(seen: &Seen) -> &str {
     seen.body["query"].as_str().unwrap_or_default()
 }
 
@@ -102,7 +102,7 @@ async fn github_pull_request_states_and_branch_lookup() {
     let (service, seen) = fake(Arc::new(|request| {
         let node = json!({"id": "PR_1", "number": 4, "title": "Add PR links",
             "url": "https://github.com/o/r/pull/4", "state": "OPEN", "isDraft": true,
-            "headRefName": "feature/pr", "baseRefName": "main", "author": {"login": "dj"}});
+            "headRefName": "feature/pr", "baseRefName": "main", "author": {"login": "dj"}, "isCrossRepository": false});
         if query_text(request).contains("pullRequests(") {
             (
                 200,
@@ -298,7 +298,7 @@ fn the_deepest_project_owns_a_directory() {
     );
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) {
+pub(super) fn git(dir: &std::path::Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .current_dir(dir)
         .args(args)

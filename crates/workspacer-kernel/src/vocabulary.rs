@@ -185,6 +185,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_LINK_PULL_REQUEST,
     methods::PR_REPLY,
     methods::PR_RESOLVE,
+    methods::PR_CREATE,
+    methods::PR_DRAFT,
     methods::SESSIONS_UNLINK_PULL_REQUEST,
     methods::USAGE_REFRESH,
     methods::PR_DETECT,
@@ -602,6 +604,10 @@ pub mod methods {
     pub const PR_REPLY: &str = "pr.reply";
     /// `pr.resolve`
     pub const PR_RESOLVE: &str = "pr.resolve";
+    /// `pr.create`
+    pub const PR_CREATE: &str = "pr.create";
+    /// `pr.draft`
+    pub const PR_DRAFT: &str = "pr.draft";
     /// `sessions.unlinkPullRequest`
     pub const SESSIONS_UNLINK_PULL_REQUEST: &str = "sessions.unlinkPullRequest";
     /// `usage.refresh`

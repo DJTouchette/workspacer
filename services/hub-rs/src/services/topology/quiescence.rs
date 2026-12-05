@@ -522,6 +522,12 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
                 Some(Value::Bool(check)) => Ok(!check),
                 _ => Err(()),
             },
+            // A mechanical draft only reads git; a generated one runs a model.
+            "pr.draft" => match activity_field(params, "generate")? {
+                None | Some(Value::Null) => Ok(true),
+                Some(Value::Bool(generate)) => Ok(!generate),
+                _ => Err(()),
+            },
             _ => {
                 let op = activity_string(activity_field(params, "op")?)?;
                 // A `request` field must still read unambiguously.
@@ -540,7 +546,10 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             }
         }
     };
-    if matches!(method, "launch.providerReadiness" | "workflows.request") {
+    if matches!(
+        method,
+        "launch.providerReadiness" | "workflows.request" | "pr.draft"
+    ) {
         return parameter_read().unwrap_or(false);
     }
     matches!(

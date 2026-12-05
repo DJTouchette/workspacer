@@ -152,6 +152,8 @@
     "pr.providers",
     "pr.reply",
     "pr.resolve",
+    "pr.draft",
+    "pr.create",
     "sessions.pullRequest",
     "usage.refresh",
     "pr.threads",
@@ -477,6 +479,14 @@
     "pr.resolve": {
       "authority": "git.push",
       "reason": "Rust pull-request thread resolve/unresolve: an external state change as the signed-in user, comparable to git.push. url is parsed, threadId selects a thread on that pull request and resolved is a strict boolean. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote."
+    },
+    "pr.draft": {
+      "authority": "git.status",
+      "reason": "Rust pull-request draft for the checked-out branch: cwd is canonicalized as for pr.detect and git runs only fixed read-only commands there (symbolic-ref, rev-parse, rev-list, log, diff --stat) over hub-built refs; base is checked as a branch name (no leading - / ., no .., @{, whitespace, control characters or ~^:?*[\\) and only placed inside refs/remotes/<remote>/<base> or refs/heads/<base>. The default branch may be read from the provider as the signed-in user, with credentials sent only to the detected remote's host. generate:true additionally asks the automatic-title harness and model (agents.autoTitle, only when enabled) to write the text, with a 60 second deadline; it is refused unless the caller may call pr.create. Nothing is written locally or remotely."
+    },
+    "pr.create": {
+      "authority": "git.push",
+      "reason": "Rust pull-request create for the checked-out branch: an external write as the signed-in user, comparable to git.push. cwd is canonicalized as for pr.detect; a detached HEAD, the default branch, a branch that is its own base, or one with no commits its base lacks is refused before anything is pushed or sent. When the remote lacks commits, exactly that one branch is pushed to the remote pr.detect chose with hub-built argv `git push [-u] <remote> refs/heads/<branch>:refs/heads/<branch>` (never forced, never a bare push, so push.default and the branch's upstream cannot widen it; -u only when the upstream is not <remote>/<branch>). base is checked as a branch name and only placed inside hub-built refs. title is one line of at most 256 characters and body inert text of at most 64 KiB (4000 characters on Azure DevOps), sent as GraphQL variables or JSON values. An open pull request for the same-repository branch is returned instead of creating another. With sessionId, the session is linked through sessions.linkPullRequest's checks. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the detected remote's host."
     },
     "sessions.linkPullRequest": {
       "authority": "sessions.rename",

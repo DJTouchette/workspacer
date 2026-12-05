@@ -6,7 +6,9 @@ use super::handlers::{Target, session};
 use crate::protocol::Event;
 use crate::runtime::params::lenient;
 use crate::services::workspace::pull_requests::{
+    Service as PullRequests,
     links::{Link, Source},
+    model::PullRequest,
     remote::Kind,
 };
 use anyhow::{Result, anyhow, bail};
@@ -68,16 +70,62 @@ impl Sessions {
         Ok(json!({"ok": true}))
     }
 
+    /// The checks every link makes: a local, known session, and a link an
+    /// agent asks for never replaces one the user chose. `Err(refusal)` is
+    /// the `{ok: false, …}` answer.
+    fn admit_link(
+        &self,
+        id: &Option<SessionId>,
+        source: Source,
+        url: &str,
+    ) -> Result<std::result::Result<(Arc<PullRequests>, String, Option<Link>), Value>> {
+        let (service, id) = self.pull_request_session(id)?;
+        let service = service.clone();
+        let existing = service.links.get(&id);
+        if !self.rows.read().unwrap().contains_key(id.as_str()) {
+            bail!("unknown session");
+        }
+        // The agent may link or move a link, but never undo a person's choice.
+        if source != Source::User
+            && let Some(existing) = &existing
+            && existing.source == Source::User
+            && existing.url.as_deref() != Some(url)
+        {
+            return Ok(Err(json!({
+                "ok": false,
+                "error": "the user chose this session's pull request; ask them to change it",
+                "pullRequest": existing.wire(),
+            })));
+        }
+        Ok(Ok((service, id, existing)))
+    }
+
+    /// Store `link` for `id`, carrying over what was already known about
+    /// the same pull request, and republish the session.
+    async fn store_link(
+        &self,
+        service: &PullRequests,
+        id: &str,
+        mut link: Link,
+        existing: Option<Link>,
+    ) -> Result<Option<Value>> {
+        if let Some(existing) = existing
+            && existing.url == link.url
+        {
+            link.seen = existing.seen;
+            link.unresolved = existing.unresolved;
+        }
+        let wire = link.wire();
+        service.links.set(id, link)?;
+        self.pull_request_changed(id).await;
+        Ok(wire)
+    }
+
     /// `sessions.linkPullRequest`.
     pub(super) async fn link_pull_request(
         self: Arc<Self>,
         params: LinkPullRequest,
     ) -> Result<Value> {
-        let (service, id) = self.pull_request_session(&params.session_id)?;
-        let existing = service.links.get(&id);
-        if !self.rows.read().unwrap().contains_key(id.as_str()) {
-            bail!("unknown session");
-        }
         let source = match params.source.as_deref() {
             None => Source::User,
             Some(wire) => match Source::from_wire(wire) {
@@ -85,6 +133,7 @@ impl Sessions {
                 _ => bail!("source must be 'user' or 'agent'"),
             },
         };
+        let (service, _) = self.pull_request_session(&params.session_id)?;
         let hint = params.provider.as_deref().and_then(Kind::from_id);
         let url = params
             .url
@@ -93,34 +142,39 @@ impl Sessions {
             .filter(|u| !u.is_empty())
             .ok_or_else(|| anyhow!("url is required"))?;
         let pr = service.parse(url, hint)?;
-        // The agent may link or move a link, but never undo a person's choice.
-        if source != Source::User
-            && let Some(existing) = &existing
-            && existing.source == Source::User
-            && existing.url.as_deref() != Some(pr.url().as_str())
-        {
-            return Ok(json!({
-                "ok": false,
-                "error": "the user chose this session's pull request; ask them to change it",
-                "pullRequest": existing.wire(),
-            }));
-        }
+        let (service, id, existing) =
+            match self.admit_link(&params.session_id, source, &pr.url())? {
+                Ok(admitted) => admitted,
+                Err(refusal) => return Ok(refusal),
+            };
         // Linking works offline; details fill in once the provider answers.
         let (details, warning) = match service.pull_request(&pr).await {
             Ok(details) => (Some(details), None),
             Err(error) => (None, Some(error.to_string())),
         };
-        let mut link = Link::new(pr.url(), source, details);
-        if let Some(existing) = existing
-            && existing.url == link.url
-        {
-            link.seen = existing.seen;
-            link.unresolved = existing.unresolved;
-        }
-        let wire = link.wire();
-        service.links.set(&id, link)?;
-        self.pull_request_changed(&id).await;
+        let link = Link::new(pr.url(), source, details);
+        let wire = self.store_link(&service, &id, link, existing).await?;
         Ok(json!({"ok": true, "pullRequest": wire, "warning": warning}))
+    }
+
+    /// Link `session` to the pull request `pr.create` just opened (or found
+    /// open for the branch), with `sessions.linkPullRequest`'s checks: an
+    /// unknown or remote session is refused, and an agent's link never
+    /// replaces one the user chose. The details are already known.
+    pub(crate) async fn link_opened_pull_request(
+        &self,
+        session: String,
+        pull_request: PullRequest,
+        source: Source,
+    ) -> Result<Value> {
+        let id = Some(SessionId::new(session.as_str()));
+        let (service, id, existing) = match self.admit_link(&id, source, &pull_request.url)? {
+            Ok(admitted) => admitted,
+            Err(refusal) => return Ok(refusal),
+        };
+        let link = Link::new(pull_request.url.clone(), source, Some(pull_request));
+        let wire = self.store_link(&service, &id, link, existing).await?;
+        Ok(json!({"ok": true, "pullRequest": wire}))
     }
 
     pub(super) async fn pull_request_changed(&self, id: &str) {

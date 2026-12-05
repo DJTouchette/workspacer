@@ -456,8 +456,14 @@ async fn status(params: Repo) -> Result<Value> {
     };
     let (upstream, ahead, behind) = branch_header(header);
     let branch = header_branch(header);
+    // HEAD's commit: a client that keys work on the branch's tip (Review's
+    // pull request draft) notices a new commit even when the file list and
+    // the ahead count look the same. None before the first commit.
+    let head = read(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .await?
+        .filter(|hash| !hash.is_empty());
     Ok(
-        json!({"branch":branch,"files":porcelain(body),"upstream":upstream,"ahead":ahead,"behind":behind,"root":root}),
+        json!({"branch":branch,"files":porcelain(body),"upstream":upstream,"ahead":ahead,"behind":behind,"root":root,"head":head}),
     )
 }
 
@@ -643,6 +649,38 @@ async fn pull(params: Repo) -> Result<Value> {
 async fn push(params: Repo) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
     act(&root, args(&["-c", "push.autoSetupRemote=true", "push"])).await
+}
+
+/// The argv that publishes exactly `branch` to `remote`, never forced: an
+/// explicit `refs/heads/<branch>:refs/heads/<branch>` refspec, so neither
+/// `push.default` (`matching`, `upstream`, ...) nor `remote.<name>.push` nor
+/// an upstream tracking another branch can widen or redirect what is pushed.
+/// `-u` records `<remote>/<branch>` as the upstream. Both names must already
+/// be checked (`pull_requests::create::check_name`): neither may start with
+/// `-`, and the refspec is built here, never taken from a caller.
+pub(crate) fn publish_args(remote: &str, branch: &str, set_upstream: bool) -> Vec<String> {
+    let mut argv = args(&["push"]);
+    if set_upstream {
+        argv.push("-u".into());
+    }
+    argv.push(remote.to_owned());
+    argv.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
+    argv
+}
+
+/// Publish `branch` to `remote` (see [`publish_args`]) from the repository
+/// holding `cwd`.
+pub(crate) async fn publish_branch(
+    cwd: &Path,
+    remote: &str,
+    branch: &str,
+    set_upstream: bool,
+) -> Result<Value> {
+    if remote.is_empty() || branch.is_empty() || remote.starts_with('-') || branch.starts_with('-')
+    {
+        bail!("refusing to push a name that reads as an option");
+    }
+    act(cwd, publish_args(remote, branch, set_upstream)).await
 }
 
 /// Run one changing git command, with a readable error when it fails.

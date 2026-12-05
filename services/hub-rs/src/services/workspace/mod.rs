@@ -33,12 +33,14 @@ type Task = tokio::task::JoinHandle<anyhow::Result<()>>;
 pub(crate) fn open_pull_requests(
     directory: &Path,
     config: Arc<Config>,
+    writer: Option<Arc<dyn pull_requests::create::DraftWriter>>,
 ) -> Arc<pull_requests::Service> {
     Arc::new(pull_requests::Service::new(
         config,
         Arc::new(pull_requests::links::Links::open(
             directory.join("pr-links.json"),
         )),
+        writer,
     ))
 }
 
