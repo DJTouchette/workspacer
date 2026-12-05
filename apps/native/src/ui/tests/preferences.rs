@@ -1003,17 +1003,18 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     assert!(visual.debug_bounds("pairing-new").is_some());
 
     // Full control is never one click: the first asks, with a warning.
-    visual.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            this.remote.scope = "operator";
-            cx.notify();
-        })
-    });
+    let operator = visual.debug_bounds("pairing-scope-2").unwrap();
+    visual.simulate_click(operator.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(
-        visual.debug_bounds("pairing-qr").is_none(),
-        "the triage code is not shown as operator"
-    );
+    workspace.read_with(&visual, |this, _| assert_eq!(this.remote.scope, "operator"));
+    // (debug bounds outlive the frame that drew them, so ask the view.)
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.remote_code("triage").is_some());
+        assert!(
+            this.remote_code("operator").is_none(),
+            "the triage code is not shown as operator"
+        );
+    });
     let create = visual.debug_bounds("pairing-create").unwrap();
     visual.simulate_click(create.center(), gpui::Modifiers::default());
     visual.run_until_parked();

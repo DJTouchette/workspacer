@@ -53,8 +53,9 @@ impl Workspace {
         }
     }
 
-    /// The pairing code the last change minted, while it can still be used.
-    fn remote_code(&self, scope: &str) -> Option<PairingCode> {
+    /// The pairing code the last change minted for `scope`, while it can
+    /// still be used.
+    pub(in crate::ui) fn remote_code(&self, scope: &str) -> Option<PairingCode> {
         self.view
             .topology
             .remote_action
