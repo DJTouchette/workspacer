@@ -229,9 +229,13 @@ pub(crate) struct ControllerLoop {
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeSet<String>,
     pub(crate) conversation_pending: bool,
-    /// The read in flight is a linked machine's poll: only its newest page,
-    /// folded onto the transcript held rather than replacing it.
-    pub(crate) conversation_merge: bool,
+    /// The read in flight is a linked machine's poll from this cursor: only
+    /// what changed after it, folded onto the transcript held.
+    pub(crate) conversation_since: Option<u64>,
+    /// The open linked-machine session was busy at the last tick.
+    pub(crate) remote_was_busy: bool,
+    /// The next linked-machine read takes the window whole.
+    pub(crate) remote_resync: bool,
     /// The (epoch, selection) an older-page read is in flight for.
     pub(crate) older_read: Option<(u64, u64)>,
     /// False once a hub answered a `beforeSeq` read without the echo: it has
@@ -309,7 +313,9 @@ impl ControllerLoop {
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeSet::new(),
             conversation_pending: false,
-            conversation_merge: false,
+            conversation_since: None,
+            remote_was_busy: false,
+            remote_resync: false,
             older_read: None,
             cursor_paging: true,
             conversation_limit: CONVERSATION_PAGE,
@@ -575,6 +581,15 @@ impl ControllerLoop {
         self.keep_terminals_alive();
         // Ready suppresses fast polling. A slow reconciliation also repairs
         // a provider restart behind an otherwise healthy hub.
+        if let Some(busy) = self.remote_busy()
+            && std::mem::replace(&mut self.remote_was_busy, busy)
+            && !busy
+            && self.remote_pace() != Some(Duration::MAX)
+        {
+            // A turn just ended: read the window whole once, so what a poll
+            // from the cursor cannot see (a log rebuilt past it) heals.
+            self.remote_resync = true;
+        }
         let pace = if let Some(pace) = self.remote_pace() {
             pace
         } else if self.push_ready {
@@ -587,7 +602,7 @@ impl ControllerLoop {
             if self.child_running() && self.last_child.elapsed() >= Duration::from_secs(2) {
                 self.fetch_child();
             }
-        } else if self.last_conversation.elapsed() >= pace {
+        } else if self.remote_resync || self.last_conversation.elapsed() >= pace {
             self.fetch_conversation();
         }
     }
@@ -601,11 +616,19 @@ impl ControllerLoop {
         let host = crate::topology::federation::host_of(id.as_str())?;
         Some(if !self.view.topology.peers.reachable(host) {
             Duration::MAX
-        } else if self.sessions.get(id).is_some_and(|session| session.busy()) {
+        } else if self.remote_busy() == Some(true) {
             Duration::from_secs(2)
         } else {
             Duration::from_secs(15)
         })
+    }
+
+    /// Whether the open linked-machine session works or holds a card;
+    /// `None` for a local selection.
+    fn remote_busy(&self) -> Option<bool> {
+        let id = self.view.sessions.selected.as_ref()?;
+        crate::topology::federation::host_of(id.as_str())?;
+        Some(self.sessions.get(id).is_some_and(|session| session.busy()))
     }
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
@@ -723,6 +746,8 @@ impl ControllerLoop {
             && self.view.conversation.transcript.rows.is_empty();
         self.view.conversation.loading_older = false;
         self.conversation_pending = false;
+        self.remote_was_busy = false;
+        self.remote_resync = false;
         self.push_ready = false;
         self.buffered.clear();
         self.subscribe().await;

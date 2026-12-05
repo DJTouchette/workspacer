@@ -217,26 +217,33 @@ impl ControllerLoop {
         let backend = self.backend.clone();
         let epoch = self.epoch;
         let selection = self.selection;
-        // A linked machine's poll reads only the newest page and folds it
-        // onto the rows held; the first read, and a wider one for older
-        // pages, reads the whole window.
-        self.conversation_merge = crate::topology::federation::host_of(id.as_str()).is_some()
+        // A linked machine's poll asks only for what changed after the
+        // cursor held, and folds it on. The first read, a wider one for
+        // older pages, and a resync read the whole window.
+        let resync = std::mem::take(&mut self.remote_resync);
+        self.conversation_since = if crate::topology::federation::host_of(id.as_str()).is_some()
+            && !resync
             && !self.view.conversation.loading
             && !self.view.conversation.loading_older
-            && self.view.conversation.transcript.seq.is_some();
+        {
+            self.view.conversation.transcript.seq
+        } else {
+            None
+        };
+        let since = self.conversation_since;
         // Reconciliation and gap repairs re-read the same window, never the
         // whole retained log.
-        let limit = Some(if self.conversation_merge {
-            CONVERSATION_PAGE
-        } else {
-            self.conversation_limit
-        });
+        let limit = self.conversation_limit;
         self.push_in_flight(Box::pin(async move {
-            Completion::Conversation(
-                epoch,
-                selection,
-                backend.conversation(id.as_str(), limit).await,
-            )
+            let result = match since {
+                Some(since) => {
+                    backend
+                        .conversation_since(id.as_str(), since, CONVERSATION_PAGE)
+                        .await
+                }
+                None => backend.conversation(id.as_str(), Some(limit)).await,
+            };
+            Completion::Conversation(epoch, selection, result)
         }));
     }
 
@@ -411,6 +418,7 @@ impl ControllerLoop {
 
     pub(crate) fn conversation_read(&mut self, result: Result<Value>) -> bool {
         self.conversation_pending = false;
+        let since = self.conversation_since.take();
         self.log_first_reply("conversation", self.last_conversation);
         self.view.conversation.loading = false;
         self.view.conversation.loading_older = false;
@@ -436,10 +444,18 @@ impl ControllerLoop {
                     return false;
                 }
                 let streaming = self.streaming();
-                let merge = std::mem::take(&mut self.conversation_merge);
                 let transcript = &mut self.view.conversation.transcript;
-                if !merge || !transcript.merge_page(&snapshot, streaming) {
-                    transcript.snapshot_page(snapshot, window_first_seq, streaming);
+                match since {
+                    Some(since) => {
+                        if !transcript.fold_since(snapshot, since, CONVERSATION_PAGE, streaming) {
+                            // It does not join the rows held: read the
+                            // window whole, older pages included.
+                            self.remote_resync = true;
+                            self.fetch_conversation();
+                            return true;
+                        }
+                    }
+                    None => transcript.snapshot_page(snapshot, window_first_seq, streaming),
                 }
                 if self
                     .view

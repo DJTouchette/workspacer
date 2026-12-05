@@ -448,6 +448,18 @@ impl Backend {
         self.hub.call(methods::SESSIONS_CONVERSATION, params).await
     }
 
+    /// The items updated after sequence `since` (the newest `limit` of
+    /// them): a poll where no push feed exists. Coalesced fragments advance
+    /// their item's sequence, so the newest item held comes back grown.
+    pub async fn conversation_since(&self, id: &str, since: u64, limit: usize) -> Result<Value> {
+        self.hub
+            .call(
+                methods::SESSIONS_CONVERSATION,
+                json!({"sessionId":id,"sinceSeq":since,"limit":limit}),
+            )
+            .await
+    }
+
     /// The `limit` items just older than sequence `before` (the first item of
     /// the window held). A hub or daemon that knows the cursor echoes it as
     /// `before`; one that does not answers with its newest page.

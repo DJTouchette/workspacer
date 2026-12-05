@@ -401,24 +401,80 @@ impl Transcript {
         true
     }
 
-    /// The newest page of a log this transcript already holds a prefix of
-    /// (a poll where no push feed exists): its unseen tail is folded on as
-    /// one delta would be, so the older rows on screen stay. False when the
-    /// page does not join the rows held (more than a page went by, or the
-    /// counters restarted); the caller then takes the page in their place.
-    pub fn merge_page(&mut self, page: &ConversationSnapshot, streaming: bool) -> bool {
-        let Some(seq) = self.seq else {
-            return false;
-        };
-        if page.seq < seq {
+    /// Fold a `sinceSeq` read onto the rows held: a linked machine's poll,
+    /// where no push feed exists. The daemon returns the items whose last
+    /// update is after `since` (the cursor this transcript holds), and it
+    /// folds streamed assistant text and reasoning into its newest item, so
+    /// the first item returned may be the newest row grown rather than a new
+    /// one: it then takes that row's place instead of adding a row.
+    ///
+    /// False, leaving the transcript as it was, when the read cannot be
+    /// folded: the cursor moved meanwhile, the daemon's counter went back
+    /// (its log restarted), or `limit` items came back, so older unseen ones
+    /// may be missing. The caller then reads the window whole.
+    pub fn fold_since(
+        &mut self,
+        page: ConversationSnapshot,
+        since: u64,
+        limit: usize,
+        streaming: bool,
+    ) -> bool {
+        if self.seq != Some(since) || page.seq < since || page.items.len() >= limit {
             return false;
         }
-        let delta = Delta {
-            seq: page.seq,
-            items: page.items.clone(),
-            ..Delta::default()
+        if page.seq == since {
+            return page.items.is_empty();
+        }
+        let holding = self.window_first_seq.is_some();
+        for (ix, item) in page.items.into_iter().enumerate() {
+            if ix == 0 && streaming && self.grow_tail(&item) {
+                if holding && let Some(last) = self.raw.last_mut() {
+                    *last = item;
+                }
+                continue;
+            }
+            if holding {
+                self.raw.push(item.clone());
+            }
+            self.push(item, streaming);
+        }
+        if holding && self.trimmed {
+            self.raw = Vec::new();
+            self.window_first_seq = None;
+        }
+        self.seq = Some(page.seq);
+        self.revision += 1;
+        true
+    }
+
+    /// Whether `item` is the newest row grown by fragments the daemon folded
+    /// into it (assistant text, or the same reasoning block); its text then
+    /// replaces the row's, which keeps its key.
+    fn grow_tail(&mut self, item: &Item) -> bool {
+        let Some((role, text)) = item.clone().display() else {
+            return false;
         };
-        self.delta(delta, streaming) != Fold::Gap
+        let item_id = crate::conversation::presentation::head(&item.item_id, 256);
+        let Some(last) = self.rows.back_mut() else {
+            return false;
+        };
+        let same = last.role == role
+            && match role {
+                "Assistant" => true,
+                "Thinking" => !item_id.is_empty() && last.item_id == item_id,
+                _ => false,
+            };
+        if !same || !(last.truncated || text.starts_with(&last.text)) {
+            return false;
+        }
+        self.bytes -= last.bytes();
+        let last = Arc::make_mut(last);
+        let mut text = text;
+        last.truncated = !self.history && truncate(&mut text, MAX_ROW_BYTES);
+        last.text = text;
+        self.bytes += last.bytes();
+        self.enforce_bounds();
+        true
     }
 
     pub fn delta(&mut self, delta: Delta, streaming: bool) -> Fold {
@@ -861,6 +917,101 @@ mod tests {
             transcript.bytes,
             transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
         );
+    }
+
+    /// A held transcript of eight tool rows and a reply streamed as
+    /// fragments the daemon folded into one item.
+    fn polled(seq: u64, reply: &str) -> Transcript {
+        let mut items: Vec<Item> = (0..8)
+            .map(|i| {
+                serde_json::from_value(
+                    json!({"kind":"tool_use","id":format!("t{i}"),"name":"Read"}),
+                )
+                .unwrap()
+            })
+            .collect();
+        items.push(assistant(reply));
+        let mut transcript = Transcript::default();
+        transcript.snapshot_page(
+            ConversationSnapshot {
+                seq,
+                first_seq: 1,
+                items,
+            },
+            None,
+            true,
+        );
+        transcript
+    }
+
+    fn texts(transcript: &Transcript) -> Vec<String> {
+        transcript.rows.iter().map(|r| r.text.clone()).collect()
+    }
+
+    fn since(seq: u64, items: Vec<Item>) -> ConversationSnapshot {
+        ConversationSnapshot {
+            seq,
+            first_seq: 1,
+            items,
+        }
+    }
+
+    /// Sequence numbers count fragments, not items: a poll from the held
+    /// cursor gets only what changed after it, and nothing held repeats.
+    #[test]
+    fn a_since_poll_folds_coalesced_fragments_without_repeating_rows() {
+        // "done" arrived as 4 fragments: 8 tools + 4 = seq 12.
+        let mut transcript = polled(12, "done");
+        let tool: Item =
+            serde_json::from_value(json!({"kind":"tool_use","id":"x","name":"Bash"})).unwrap();
+        // Then tool x (13) and "finished" in 3 fragments (14..16).
+        assert!(transcript.fold_since(since(16, vec![tool, assistant("finished")]), 12, 200, true));
+        let rows = texts(&transcript);
+        assert_eq!(rows.len(), 11);
+        assert_eq!(rows[8..], ["done", "Bash", "finished"]);
+        assert_eq!(transcript.seq, Some(16));
+        // Caught up: nothing changes.
+        let revision = transcript.revision;
+        assert!(transcript.fold_since(since(16, vec![]), 16, 200, true));
+        assert_eq!(transcript.revision, revision);
+    }
+
+    /// The newest item grown by more fragments replaces its row, keeping
+    /// its key; so does the same reasoning block.
+    #[test]
+    fn a_since_poll_grows_the_trailing_item_in_place() {
+        let mut transcript = polled(10, "do");
+        let key = transcript.rows.back().unwrap().key;
+        assert!(transcript.fold_since(since(12, vec![assistant("done")]), 10, 200, true));
+        assert_eq!(texts(&transcript).len(), 9);
+        let last = transcript.rows.back().unwrap();
+        assert_eq!((last.text.as_str(), last.key), ("done", key));
+
+        let think = |text: &str| -> Item {
+            serde_json::from_value(json!({"kind":"reasoning","item_id":"r1","text":text})).unwrap()
+        };
+        assert!(transcript.fold_since(since(13, vec![think("Let me")]), 12, 200, true));
+        assert!(transcript.fold_since(since(15, vec![think("Let me look")]), 13, 200, true));
+        assert_eq!(texts(&transcript)[9..], ["Let me look"]);
+        assert_eq!(
+            transcript.bytes,
+            transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
+        );
+    }
+
+    /// A read that cannot be folded leaves the rows held, older pages
+    /// included, for the caller to re-read the window: more than a page went
+    /// by, the counter went back, or the cursor moved.
+    #[test]
+    fn a_since_poll_that_does_not_join_changes_nothing() {
+        let mut transcript = polled(12, "done");
+        let before = texts(&transcript);
+        let page: Vec<Item> = (0..3).map(|i| assistant(&format!("p{i}"))).collect();
+        assert!(!transcript.fold_since(since(400, page.clone()), 12, 3, true));
+        assert!(!transcript.fold_since(since(5, vec![]), 12, 200, true));
+        assert!(!transcript.fold_since(since(20, page), 11, 200, true));
+        assert_eq!(texts(&transcript), before);
+        assert_eq!(transcript.seq, Some(12));
     }
 
     fn assistant(text: &str) -> Item {

@@ -112,12 +112,15 @@ pub fn resolve_token_file(directory: &Path, raw: &str) -> Result<PathBuf> {
     );
     ensure!(path.is_file(), "the token file is not a file");
     // Checked on the resolved path, so a link to a store is refused too.
+    // Case-insensitive: on a case-insensitive file system `Peers.JSON` is
+    // the same file.
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let store = name.starts_with('.')
-        || OWN_FILES.contains(&name)
+        || OWN_FILES.contains(&name.as_str())
         || name
             .rsplit_once('.')
             .is_some_and(|(_, extension)| STORE_EXTENSIONS.contains(&extension));
@@ -450,6 +453,8 @@ mod tests {
         // when they hold one visible line, or are reached through a link.
         for own in [
             "remote-token",
+            "Remote-Token",
+            "Peers.JSON",
             "peers.json",
             "tokens.json",
             "pairing-codes.json",
@@ -481,6 +486,8 @@ mod tests {
             "store.json".into(),
             "empty.token".into(),
             "remote-token".into(),
+            "Remote-Token".into(),
+            "Peers.JSON".into(),
             "peers.json".into(),
             "tokens.json".into(),
             "pairing-codes.json".into(),

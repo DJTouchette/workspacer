@@ -76,9 +76,9 @@ holding `peers.json`, it must canonicalize to a file inside that directory
 that is not one of the hub's own files there (`remote-token`,
 `hub-trusted-hosts`, `hub-port`, `peers.json`, `tokens.json`,
 `pairing-codes.json` and the other stores, dotfiles, and `.json`, `.jsonl`,
-`.yaml`, `.yml`, `.db`, `.sqlite` or `.lock` files, also through a link). The
-file holds one line of visible ASCII of at most 4096 bytes. Peer names are at
-most 128 characters.
+`.yaml`, `.yml`, `.db`, `.sqlite` or `.lock` files, in any letter case, also
+through a link). The file holds one line of visible ASCII of at most 4096
+bytes. Peer names are at most 128 characters.
 Token contents are never returned or logged (a row whose token file is
 unusable is skipped at load with a warning that names the file, not its
 contents). Hand-written rows with an inline `token` still load. URLs are
@@ -176,10 +176,19 @@ wildcards, so a peer's conversation deltas are not streamed to this hub: the
 open peer conversation is polled (`remote_pace`) every 2 seconds while that
 session is busy (mid-turn, starting, or holding an approval or question card),
 every 15 seconds while idle, and not at all while its machine is unreachable.
-After the first read, a poll asks for only the newest page
-(`CONVERSATION_PAGE`) and folds its unseen tail onto the rows held
-(`Transcript::merge_page`); a page that does not join them (more than a page
-went by, or the log restarted) replaces them. Inline chat image previews
+After the first read, a poll asks `sessions.conversation` with `sinceSeq` =
+the cursor held (and `limit` = `CONVERSATION_PAGE`) and folds the answer on
+(`Transcript::fold_since`). Sequence numbers count raw events, not items:
+claudemon folds streamed assistant text and reasoning into its newest item,
+so a page's `seq` minus its item count says nothing about where the page
+starts. `sinceSeq` filters by each item's last update instead, so the first
+item returned may be the newest row grown; it replaces that row rather than
+adding one. A read that does not join (the cursor moved, the counter went
+back, or a whole page came back, so older unseen items may be missing) is
+dropped and the window is read whole (`conversation_limit`, older pages
+included). A log rebuilt past the old cursor (a revert, a resumed
+transcript) is invisible to such a poll, so the session's turn ending (busy
+to idle) also reads the window whole. Inline chat image previews
 still resolve paths on this machine.
 
 

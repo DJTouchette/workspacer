@@ -406,8 +406,11 @@ mod federation_tests {
         use std::time::Duration;
         let mut ctl = controller_loop();
         ctl.view.shell.connected = true;
-        ctl.event(stamped("studio", json!({"sessionId":"s1","mode":"idle"})))
-            .await;
+        ctl.event(stamped(
+            "studio",
+            json!({"sessionId":"s1","mode":"idle","transport":"stream"}),
+        ))
+        .await;
         let key = qualify("studio", "s1");
         ctl.view.sessions.selected = Some(key.clone());
         assert_eq!(ctl.remote_pace(), Some(Duration::from_secs(15)));
@@ -423,30 +426,25 @@ mod federation_tests {
         ctl.view.sessions.selected = Some("local".into());
         assert_eq!(ctl.remote_pace(), None);
 
-        // The first read takes the window; later polls ask for one page and
-        // fold its unseen tail on, keeping the older rows.
-        // Alternating speakers, so no two rows fold into one.
-        let item = |text: &str| {
-            let kind = if text == "two" {
-                "assistant_text"
-            } else {
-                "user_message"
-            };
-            json!({"kind":kind,"text":text})
-        };
+        // The first read takes the window; later polls ask only for what
+        // changed after the cursor held, and fold it on.
+        let text = |kind: &str, text: &str| json!({"kind":kind,"text":text});
         ctl.view.sessions.selected = Some(key.clone());
         ctl.view.conversation.loading = true;
         ctl.fetch_conversation();
-        assert!(!ctl.conversation_merge, "the first read is whole");
-        ctl.conversation_read(Ok(
-            json!({"seq":2,"first_seq":1,"items":[item("one"),item("two")]}),
-        ));
-        assert_eq!(ctl.view.conversation.transcript.rows.len(), 2);
+        assert_eq!(ctl.conversation_since, None, "the first read is whole");
+        ctl.conversation_read(Ok(json!({"seq":5,"first_seq":1,"items":[
+            text("user_message","go"), text("assistant_text","do")]})));
+        ctl.conversation_pending = false;
         ctl.fetch_conversation();
-        assert!(ctl.conversation_merge, "a poll is the newest page");
-        ctl.conversation_read(Ok(
-            json!({"seq":3,"first_seq":1,"items":[item("two"),item("three")]}),
-        ));
+        assert_eq!(
+            ctl.conversation_since,
+            Some(5),
+            "a poll reads from the cursor"
+        );
+        // The reply grew by folded fragments, then a new turn began.
+        ctl.conversation_read(Ok(json!({"seq":9,"first_seq":1,"items":[
+            text("assistant_text","done"), text("user_message","next")]})));
         let texts: Vec<_> = ctl
             .view
             .conversation
@@ -455,8 +453,50 @@ mod federation_tests {
             .iter()
             .map(|row| row.text.clone())
             .collect();
-        assert_eq!(texts, ["one", "two", "three"]);
-        assert_eq!(ctl.view.conversation.transcript.seq, Some(3));
+        assert_eq!(texts, ["go", "done", "next"]);
+        assert_eq!(ctl.view.conversation.transcript.seq, Some(9));
+
+        // A read that does not join (here the counter went back) asks for
+        // the window whole instead of folding.
+        ctl.conversation_pending = false;
+        ctl.fetch_conversation();
+        assert_eq!(ctl.conversation_since, Some(9));
+        ctl.conversation_read(Ok(json!({"seq":2,"first_seq":1,"items":[]})));
+        assert!(ctl.conversation_pending, "re-read at once");
+        assert_eq!(ctl.conversation_since, None, "whole, not from the cursor");
+        assert_eq!(
+            ctl.view.conversation.transcript.rows.len(),
+            3,
+            "rows kept meanwhile"
+        );
+    }
+
+    /// A log rebuilt past the cursor (a revert, a resumed transcript) is
+    /// invisible to a poll from it; the turn ending reads the window whole.
+    #[tokio::test]
+    async fn a_peers_turn_ending_reads_its_conversation_whole() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.last_fleet = tokio::time::Instant::now();
+        ctl.last_usage = tokio::time::Instant::now();
+        ctl.last_installed = tokio::time::Instant::now();
+        ctl.event(stamped(
+            "studio",
+            json!({"sessionId":"s1","mode":"responding"}),
+        ))
+        .await;
+        let key = qualify("studio", "s1");
+        ctl.view.sessions.selected = Some(key.clone());
+        ctl.view.conversation.transcript.seq = Some(40);
+        ctl.last_conversation = tokio::time::Instant::now();
+        ctl.maintain();
+        assert!(ctl.remote_was_busy);
+        assert!(!ctl.conversation_pending, "not due yet");
+        ctl.event(stamped("studio", json!({"sessionId":"s1","mode":"idle"})))
+            .await;
+        ctl.maintain();
+        assert!(ctl.conversation_pending, "read at once when the turn ends");
+        assert_eq!(ctl.conversation_since, None, "and whole");
     }
 
     /// A machine removed from the peers file says goodbye late; that does
