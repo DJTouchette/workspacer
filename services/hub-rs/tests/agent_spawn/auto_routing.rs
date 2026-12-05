@@ -614,3 +614,34 @@ async fn a_spend_down_effort_step_stays_inside_the_ceiling() {
     assert_eq!(decision["effortStep"]["to"], "high", "{decision}");
     fixture.coordinator.close().await;
 }
+
+#[tokio::test]
+async fn a_caller_effort_above_the_ceiling_falls_back_to_the_rows_min_effort() {
+    // A frontier row that names no effort, only a min_effort floor.
+    let fixture = fixture(
+        Some(
+            "profiles:\n  mixed:\n    frontier: {provider: claude, model: opus, effort: '', min_effort: high}\n"
+                .into(),
+        ),
+        &["claude", "codex"],
+        json!({}),
+    );
+    // Without a caller effort the floor is what launches.
+    let (receipt, plan) = spawn(&fixture, json!({"role":"implementer","provider":"claude"})).await;
+    assert_receipt_is_the_launch(&receipt, &plan);
+    assert_eq!(plan.request["effort"], "high", "{receipt}");
+    // opus at max is above the frontier ceiling: the spawn takes the same
+    // floor, never a dropped effort that the ceiling would refuse.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"role":"implementer","provider":"claude","effort":"max"}),
+    )
+    .await;
+    assert_receipt_is_the_launch(&receipt, &plan);
+    assert_eq!(plan.provider, "claude");
+    assert_eq!(model(&plan), "opus");
+    assert_eq!(plan.request["effort"], "high", "{receipt}");
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    assert_eq!(receipt["routing"]["auto"]["effortClampedFrom"], "max");
+    fixture.coordinator.close().await;
+}
