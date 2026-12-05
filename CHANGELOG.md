@@ -10,6 +10,21 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Turn checkpoints, for every provider. When an agent's turn starts and when
+  it ends, Workspacer snapshots the session's git work tree into refs under
+  `refs/workspacer/checkpoints/`, without touching your index, HEAD, branch
+  or stash. Under each turn that changed files the chat shows "Changes in
+  this turn · N files +a −d", which opens the turn's files and diff. For
+  providers without a rewind of their own, "Restore files to before this
+  turn" previews what would change, warns when files were edited again
+  later, and can be undone. Ignored files, submodules and anything outside
+  the repository are never touched. Settings live under
+  `sessions.checkpoints` (`enabled`, `maxPerSession`, `maxFiles`,
+  `maxMegabytes`, `timeoutSeconds`); a turn over the size or time budget, in
+  a folder that is not a git work tree, or during a merge or rebase is not
+  recorded. Hiding or forgetting a session trims or drops its refs. New bus
+  methods: `sessions.checkpoints`, `sessions.turnDiff` and
+  `sessions.restoreCheckpoint`.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`
@@ -55,6 +70,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Windows it reports what it would skip and removes nothing.
 
 ### Changed
+- Push (`git.push`) always names the branch it pushes
+  (`HEAD:refs/heads/<branch>`, to its upstream or, on a first push, to the
+  same name), so a `push.default=matching` or a `refs/*` push setting can no
+  longer publish other branches or Workspacer's checkpoint refs. A detached
+  HEAD is refused with a message instead of pushed.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native
   Rust Preview". Installing over a preview upgrades it in place and leaves one
   entry in Windows Settings → Apps.

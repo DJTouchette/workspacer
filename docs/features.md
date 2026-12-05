@@ -118,6 +118,8 @@ deleted.
 | Git status / diff / numstat | Read paths, served by claudemon, rendered in the Review pane | 🔵 Working |
 | Stage / unstage / commit / push | Mutating git ops from the Review pane | 🔵 Working |
 | Merge / `review_diff` next-action wiring | Review next-actions route into the Review pane; merge/conflict/no-upstream/push-rejection states surface as actionable Review errors | 🔵 Working |
+| Turn checkpoints (native) | The engine snapshots a session's git work tree when each agent turn starts and ends, for every provider (refs under `refs/workspacer/checkpoints/`, bounded per session, never pushed by Workspacer). Native shows "Changes in this turn · N files +a −d" under the turn, opening its files and diff; for providers without a rewind of their own it also offers "Restore files to before this turn" (preview, warning about later edits, confirm, Undo). Bus `sessions.checkpoints`, `sessions.turnDiff`, `sessions.restoreCheckpoint`; config `sessions.checkpoints.*`. Engine, hub bus and native UI tests; not yet exercised against every live provider | 🟢 Solid |
+| Push names its branch | `git.push` always pushes `HEAD:refs/heads/<branch>` (setting the upstream on a first push), so push settings cannot publish other refs | 🟢 Solid |
 
 ## 7. Library, analytics & profiles
 

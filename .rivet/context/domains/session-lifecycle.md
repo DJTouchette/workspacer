@@ -10,6 +10,10 @@ related_paths:
   - "services/hub-rs/src/services/sessions/roster.rs"
   - "services/hub-rs/src/services/sessions/session_open.rs"
   - "services/claudemon/src/daemon/history.rs"
+  - "services/claudemon/src/session/checkpoints/*.rs"
+  - "services/claudemon/src/daemon/api/checkpoints.rs"
+  - "apps/native/src/sessions/checkpoints.rs"
+  - "apps/native/src/ui/sessions/turn_changes.rs"
 owner: Damien Touchette
 last_reviewed: 2026-11-01
 ---
@@ -305,6 +309,94 @@ preserved through persistence, transport projections and federation; absence is
 not filled from a nearby field that happens to look plausible. The cross-language
 contract is `contracts/model-context-windows.json`; see
 [usage accounting](usage-accounting.md) for claim precedence and freshness.
+
+## Turn checkpoints
+
+The engine (`services/claudemon/src/session/checkpoints/`, started by
+`checkpoints::spawn` in `daemon/mod.rs`) snapshots a session's work tree with
+git when each agent turn starts and when it ends, for every provider, so a
+turn's file changes can be shown as a diff and put back.
+
+- **Turn boundaries.** One task follows the `SessionStore` update broadcast
+  and feeds one worker per session. A turn is the session being in
+  `responding`, `approval` or `question`, so approval and question pauses never
+  split it. Leaving that set opens a 1.5 s settle window: re-entering it
+  continues the same turn (mode flapping, a queued message sent as the prompt
+  returns). The end capture waits until the session's updates have been quiet
+  for the window, at most 10 s. A start capture that would begin more than 5 s
+  after the turn started is skipped instead. Known limit: the start snapshot
+  is taken just after the mode changes, so a write the agent makes in the
+  turn's first instant, before the snapshot finishes, counts as before the
+  turn.
+- **Refs.** `refs/workspacer/checkpoints/<session>/<turn>/{start,end}`, and
+  `refs/workspacer/checkpoints/<session>/restore/<ms>` for a restore's safety
+  snapshot. Each is a commit whose parent is HEAD at capture time; one JSON
+  line in its message carries the session, turn, phase, times, HEAD, counts
+  and the anchor below. A session id must pass `valid_session_ref`
+  (`[A-Za-z0-9._-]`, no `..`, git refname rules) to be named in a ref; any
+  other session gets no checkpoints. A turn that changed nothing keeps no
+  refs, nor does one whose end capture was skipped.
+- **Capture** copies the index to a temporary file in the git directory
+  (waiting up to 10 × 100 ms while another git process holds `index.lock`,
+  then skipping), runs `add -A`/`write-tree` against the copy, and commits the
+  tree with `commit-tree`: the user's index, HEAD, branch and stash are never
+  touched. Every git call is argv only, with every `GIT_*` variable removed
+  and hardening `-c` flags (no fsmonitor, pager, external diff, credential
+  helper or signing; `gc.auto=0`). The budget (`maxFiles`, `maxMegabytes`,
+  `timeoutSeconds`) is checked from `git status --porcelain=v2 -z` before
+  anything is hashed. Capture is skipped, with the reason kept for the list,
+  outside a git work tree and during a merge, rebase, cherry-pick or revert. A
+  snapshot is written whole or not at all.
+- **Reads** run against the session's own cwd (its live row, else its history
+  row) and the repository that holds it, a linked worktree included. The diff
+  is `diff-tree` between the turn's two snapshots, its patch capped at 1 MiB,
+  and it says when HEAD moved during the turn (`headMoved`).
+- **Restore** previews by default: which files would be put back, removed or
+  recreated, and `outsideChanges`, the files changed again after the turn
+  (restoring loses those edits too). Applying is refused (409) while the
+  session works or its end capture is settling, and re-checked under the
+  session's capture lock and once more just before writing. It first takes a
+  safety snapshot, returned as `undo`, then writes through a temporary index
+  (`read-tree`, `checkout-index -f -z --stdin`) and deletes the files the
+  target lacks. Ignored files, submodules, `.git`, paths below a symbolic link
+  or a nested repository, and anything outside the work tree are never
+  touched; a symbolic link is replaced or removed as a link, never followed. A
+  checkpoint taken in another work tree than the session's current one is
+  refused. A restore that stops part way answers 422 with its `undo`.
+- **Bounds.** After each recorded turn the session keeps its newest
+  `maxPerSession` turns and 10 restore snapshots, and unfinished starts are
+  dropped. The hub prunes a session it hides (`sessionArchive.set`/`setMany`,
+  `sessionOpen.cleanup`) when it is not live; forgetting a session
+  (`sessions.forget`) drops all of its refs.
+- **What git does with the refs.** They are outside `refs/heads`,
+  `refs/tags` and `refs/remotes`: `git gc` packs them and keeps their objects,
+  `git fetch --prune` leaves them, a plain `git push` of a branch does not
+  send them (all three covered by the engine tests), and Workspacer's
+  `git.push` always names `HEAD:refs/heads/<branch>`, even under
+  `push.default=matching` or a `refs/*:refs/*` push refspec (hub `git`
+  tests). A manual `git push --mirror` or `refs/*` push would publish them.
+- **Routes and bus.** `GET /sessions/:id/checkpoints`,
+  `GET /sessions/:id/checkpoints/:turn/diff`,
+  `POST /sessions/:id/checkpoints/restore`, and the hub-only
+  `POST /sessions/:id/checkpoints/prune`. On the bus, `sessions.checkpoints`
+  and `sessions.turnDiff` are passive reads (inert in quiescence) and
+  `sessions.restoreCheckpoint` is FULL tier with `sessions.rewindFiles` as its
+  authority; it previews unless `preview: false`. There is no MCP tool; one
+  could wrap `sessions.turnDiff` later.
+- **Config** `sessions.checkpoints.{enabled, maxPerSession, maxFiles,
+  maxMegabytes, timeoutSeconds}` (defaults true, 50, 20000, 100, 5), clamped
+  by the hub's `checkpoint_settings` (1–500, 100–1,000,000, 1–10,000, 1–120)
+  and read live by the engine at each capture.
+- **Native** reads the list when a session is selected, when its turn ends
+  and again 2 s later. Each recorded turn carries `anchorAt`, the timestamp of
+  its last conversation item, on the transcript's own clock; native places the
+  badge "Changes in this turn · N files +a −d" under the last transcript turn
+  that started at or before it, and only falls back to the engine's start time
+  (with 2 s of slack) when there is no anchor. A transcript without
+  timestamps shows no badges. The badge opens the files and diff; "Restore
+  files to before this turn" (preview, warning, confirm, Undo) is offered
+  only for providers without a rewind of their own. Claude stream keeps
+  "Rewind files to here" and Codex "Undo from here".
 
 ## Verification
 

@@ -56,6 +56,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Pending request** | What blocks a Session on a person: an **Approval** (tool permission), a **Question**, or an **Elicitation** (MCP server form). Identified by `PendingRequestId`. | `card` outside UI code; `type Card = Option<String>` |
 | **Message** / **Message queue** | Text sent to a Session. The Hub holds the per-Session **Message queue** until the turn ends. | bare `queue` |
 | **Turn** | One user message plus the agent's response, up to stop. | |
+| **Turn checkpoint** | The engine's git snapshots of a Session's work tree when a Turn starts and ends (`refs/workspacer/checkpoints/<session>/<turn>/{start,end}`), for every Provider: the Turn's diff, and "Restore files to before this turn" with Undo. Bus `sessions.checkpoints`, `sessions.turnDiff`, `sessions.restoreCheckpoint`. Not the Claude CLI's own file checkpoints behind `sessions.rewindFiles`. | `snapshot` (that is the Hub's Session projection), `rewind` for a restore |
 | **Conversation** | The Session's item timeline as the engine captures it (`ConversationItem`). | `transcript` for the timeline |
 | **Transcript** | The provider's own on-disk log (Claude JSONL) that the engine reads. In native, the bounded rendered list stays `Transcript`, inside `conversation/`. | |
 | **Plan** | The agent's to-do list; made of **Steps**. | `task list`, `tasks` |
