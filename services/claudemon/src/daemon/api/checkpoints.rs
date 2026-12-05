@@ -64,9 +64,10 @@ pub(super) async fn get_turn_diff(
 
 /// `POST /sessions/:id/checkpoints/restore {turn | undo, apply?,
 /// previewTree?}` — what putting the files back to before `turn` would do
-/// (or undoing an earlier restore), with the `previewTree` it compared; with
-/// `apply` and that `previewTree`, do it. 409 while the session works or when
-/// the files changed since the preview.
+/// (or undoing an earlier restore), with its `previewTree` confirm token (a
+/// hash of the snapshot compared and the files it would delete); with
+/// `apply` and that token, do it. 409 while the session works or when the
+/// files, or what restoring would delete, changed since the preview.
 pub(super) async fn post_restore_checkpoint(
     State(store): State<SessionStore>,
     State(db): State<Db>,

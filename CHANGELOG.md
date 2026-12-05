@@ -102,7 +102,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   undone (Undo previews too, and asks first when files changed since the
   restore). Ignored files, submodules and anything outside the repository
   are never touched: a file that was ignored before the turn is neither
-  shown as added nor deleted, even if the turn edits `.gitignore`. No git
+  shown as added nor deleted, even if the turn edits `.gitignore`. A folder
+  with more ignored files than `maxFiles` (an in-tree build's object files)
+  is still recorded; a restore there checks every file it would delete
+  against the ignore rules in force when the snapshot was taken (its
+  `.gitignore` files, `.git/info/exclude`, your global excludes file) and
+  keeps the ignored ones, deleting nothing when those rules cannot be
+  read. No git
   hook runs during a capture or restore; clean and smudge filters (Git LFS)
   do. When two sessions work in the same folder at once, each turn also
   holds the other session's changes. Settings live under

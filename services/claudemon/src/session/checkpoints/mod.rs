@@ -44,13 +44,21 @@
 //! records the paths git ignored then ([`git::Untracked`]). The end snapshot
 //! leaves those out even if the turn changed a `.gitignore` so they are no
 //! longer ignored, so a turn never shows them as added; and a restore never
-//! deletes a file its target had recorded as ignored.
+//! deletes a file its target had recorded as ignored. A record with more
+//! entries than the file budget names none and says it overflowed, keeping
+//! instead the ignore rules then in force that the tree cannot hold
+//! (`info/exclude`, `core.excludesFile`, ignored `.gitignore` files); the
+//! snapshot is still taken, and the end snapshot and a restore then ask the
+//! earlier snapshot's tree and those rules (a restore deletes nothing it
+//! cannot confirm was not ignored). An unreadable record refuses the
+//! restore.
 //!
 //! **Restore** previews first; it is refused while the session works (and
 //! re-checked under the session's capture lock just before applying, which
-//! a new turn's start capture also takes). The preview names the snapshot
-//! it compared (`previewTree`); applying must name it back and is refused
-//! (409) if the files changed since. Applying takes a safety snapshot
+//! a new turn's start capture also takes). The preview returns a confirm
+//! token (`previewTree`): a hash of the snapshot it compared and the files
+//! it would delete. Applying must name it back and is refused (409) if the
+//! files, or what restoring would delete, changed since. Applying takes a safety snapshot
 //! (returned as `undo`), deletes the files the target lacks (and the folders
 //! that leaves empty, except those already empty when the target was taken),
 //! and then writes the rest through a temporary index, re-checking each
@@ -85,7 +93,9 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tokio::time::Instant;
 
-use self::git::{Budget, Capture, Meta, RawEntry, RefRecord, Repo, Skip, Untracked, REF_ROOT};
+use self::git::{
+    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Untracked, REF_ROOT,
+};
 use super::conversation::ConversationStore;
 use super::state::SessionMode;
 use super::store::SessionStore;
@@ -238,8 +248,9 @@ pub struct RestoreRequest {
     /// Without it, only the preview.
     #[serde(default)]
     pub apply: bool,
-    /// Applying: the `previewTree` of the preview being confirmed. The work
-    /// tree must still be exactly as it was then.
+    /// Applying: the `previewTree` token of the preview being confirmed. The
+    /// work tree, and what restoring would delete, must still be exactly as
+    /// they were then.
     #[serde(default, rename = "previewTree")]
     pub preview_tree: Option<String>,
 }
@@ -549,7 +560,10 @@ impl Checkpoints {
                     timing.lock_every,
                     Capture {
                         record: false,
-                        forget: Some(&active.start_untracked),
+                        forget: Some(Earlier {
+                            untracked: &active.start_untracked,
+                            tree: &active.start_tree,
+                        }),
                     },
                 )
                 .await?
@@ -862,16 +876,21 @@ impl Checkpoints {
         out["undoing"] = json!(request.undo);
         out["outsideChanges"] = json!(outside);
         out["headMoved"] = json!(head != target_meta.head);
-        out["previewTree"] = json!(current);
+        // The confirm token (named for the tree it began as): the snapshot
+        // compared and the files the plan deletes.
+        let token = repo.preview_token(&current, &plan.delete, deadline).await?;
+        out["previewTree"] = json!(token);
         out["applied"] = json!(false);
         if !request.apply {
             return Ok(out);
         }
-        // Apply only what was previewed: any change to the files since
-        // (a file the agent or the user wrote) needs a fresh look.
-        if request.preview_tree.as_deref() != Some(current.as_str()) {
+        // Apply only what was previewed: any change to the files since (a
+        // file the agent or the user wrote), or to what the plan would
+        // delete (ignore rules that could not be read then and can now),
+        // needs a fresh look.
+        if request.preview_tree.as_deref() != Some(token.as_str()) {
             return Err(CheckpointError::Conflict(
-                "the files changed since the preview; preview the restore again".into(),
+                "the files changed since the preview, or what restoring would delete did; preview the restore again".into(),
             ));
         }
         // The safety snapshot: what Undo puts back.
@@ -1242,6 +1261,27 @@ const IGNORED_BEFORE: &str = "it was already there, ignored by git, when the sna
 const FOLDER_IN_THE_WAY: &str = "a folder is in the way";
 const CASE_IN_THE_WAY: &str = "a file whose name differs only in letter case is in the way";
 const IGNORED_IN_THE_WAY: &str = "an ignored file is in the way";
+const IGNORED_BY_ITS_RULES: &str =
+    "the snapshot's ignore rules cover it, so it may have been there, ignored, when the snapshot was taken";
+const IGNORE_UNCHECKED: &str =
+    "the snapshot's ignore rules could not be read to confirm it was not there, ignored, when the snapshot was taken";
+
+/// Deletions held back for a target whose record overflowed (it names no
+/// ignored paths): those the rules in force when it was taken cover, or all of
+/// them when those rules cannot be read.
+enum Held {
+    Ignored(HashSet<Vec<u8>>),
+    All,
+}
+
+impl Held {
+    fn reason(&self, path: &[u8]) -> Option<&'static str> {
+        match self {
+            Self::Ignored(paths) => paths.contains(path).then_some(IGNORED_BY_ITS_RULES),
+            Self::All => Some(IGNORE_UNCHECKED),
+        }
+    }
+}
 
 /// Compare the current snapshot with the target and sort every difference
 /// into restore / delete / recreate, or skipped with a reason. `untracked`
@@ -1254,14 +1294,33 @@ async fn plan(
     deadline: Instant,
 ) -> Result<Plan, Skip> {
     let entries = repo.raw(current, target, deadline).await?;
+    // A record too long to keep names nothing: ask the ignore rules in
+    // force when the target was taken (its tree's and what its record kept)
+    // about every file the restore would delete.
+    let held = if untracked.overflow() {
+        let deleting: Vec<Vec<u8>> = entries
+            .iter()
+            .filter(|entry| entry.status == b'D' && !entry.is_gitlink())
+            .map(|entry| entry.path.clone())
+            .collect();
+        match repo
+            .ignored_by(target, untracked.rules(), &deleting, deadline)
+            .await
+        {
+            Ok(ignored) => Held::Ignored(ignored),
+            Err(_) => Held::All,
+        }
+    } else {
+        Held::Ignored(HashSet::new())
+    };
     let top = repo.top.clone();
     let untracked = untracked.clone();
-    tokio::task::spawn_blocking(move || classify(&top, entries, &untracked))
+    tokio::task::spawn_blocking(move || classify(&top, entries, &untracked, &held))
         .await
         .map_err(|e| Skip::new(format!("could not plan the restore: {e}")))
 }
 
-fn classify(top: &Path, entries: Vec<RawEntry>, untracked: &Untracked) -> Plan {
+fn classify(top: &Path, entries: Vec<RawEntry>, untracked: &Untracked, held: &Held) -> Plan {
     let mut plan = Plan::default();
     let mut rest = Vec::new();
     // The deletions first: what they clear makes way for the rest.
@@ -1283,6 +1342,8 @@ fn classify(top: &Path, entries: Vec<RawEntry>, untracked: &Untracked) -> Plan {
         };
         if untracked.was_ignored(&entry.path) {
             plan.skipped.push((entry.path, IGNORED_BEFORE));
+        } else if let Some(reason) = held.reason(&entry.path) {
+            plan.skipped.push((entry.path, reason));
         } else if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
             plan.skipped.push((entry.path, FOLDER_IN_THE_WAY));
         } else {
@@ -1575,8 +1636,12 @@ fn clear_and_check(
 
 /// After deleting `rel`, remove the folders above it that are now empty,
 /// up to the work tree, but not one that was already empty (and untracked)
-/// when the target snapshot was taken.
+/// when the target snapshot was taken. A record that overflowed cannot say
+/// which were, so every folder stays.
 fn remove_emptied_parents(top: &Path, rel: &[u8], untracked: &Untracked) {
+    if untracked.overflow() {
+        return;
+    }
     let mut end = rel.len();
     while let Some(slash) = rel[..end].iter().rposition(|b| *b == b'/') {
         let dir = &rel[..slash];

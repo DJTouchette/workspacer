@@ -18,7 +18,7 @@
 //! hold (see [`Untracked`]): the paths git ignored then, and the untracked
 //! folders that were empty.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
@@ -117,10 +117,32 @@ pub(crate) struct Meta {
 /// deleted or shown as new because a later `.gitignore` change made it
 /// visible; and the untracked folders that were empty, so a restore does not
 /// remove them. Rides in the snapshot commit's message after [`Meta`].
+///
+/// The lists are never cut short. When there are more entries than the file
+/// budget (an in-tree build's scattered `*.o`), the record keeps none and
+/// says `overflow` instead, with the ignore rules then in force that the
+/// tree cannot hold ([`Rules`]): the snapshot is still taken, a restore to
+/// it asks the snapshot's tree and those rules about every file it would
+/// delete ([`Repo::ignored_by`]) and keeps every folder it empties.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Untracked {
     ignored: HashSet<Vec<u8>>,
     empty: HashSet<Vec<u8>>,
+    overflow: bool,
+    /// With `overflow`: the rules, or `None` when they could not be kept.
+    rules: Option<Rules>,
+}
+
+/// The ignore rules a snapshot's tree cannot hold, as they were when it was
+/// taken: `info/exclude`, the `core.excludesFile` git read (by default
+/// `~/.config/git/ignore`), and every `.gitignore` that was itself ignored
+/// (so `add -A` never stored it). Kept for a record that overflowed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Rules {
+    exclude: Vec<u8>,
+    excludes_file: Vec<u8>,
+    /// (path, contents).
+    gitignores: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Untracked {
@@ -128,7 +150,29 @@ impl Untracked {
         Self {
             ignored: ignored.into_iter().collect(),
             empty: empty.into_iter().collect(),
+            overflow: false,
+            rules: None,
         }
+    }
+
+    /// A record with too much to list: it names nothing, says so, and keeps
+    /// the ignore rules then in force when they could be read.
+    pub(crate) fn overflowed(rules: Option<Rules>) -> Self {
+        Self {
+            overflow: true,
+            rules,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the lists were too long to keep (see [`Untracked::overflowed`]).
+    pub(crate) fn overflow(&self) -> bool {
+        self.overflow
+    }
+
+    /// The ignore rules an overflowed record kept.
+    pub(crate) fn rules(&self) -> Option<&Rules> {
+        self.rules.as_ref()
     }
 
     /// Whether `path`, or a folder above it, was ignored.
@@ -141,7 +185,7 @@ impl Untracked {
         covered(&self.empty, dir)
     }
 
-    fn to_line(&self) -> String {
+    pub(crate) fn to_line(&self) -> String {
         let names = |set: &HashSet<Vec<u8>>| -> Vec<Name> {
             let mut paths: Vec<&Vec<u8>> = set.iter().collect();
             paths.sort();
@@ -150,6 +194,16 @@ impl Untracked {
         let record = Record {
             ignored: names(&self.ignored),
             empty: names(&self.empty),
+            overflow: self.overflow,
+            rules: self.rules.as_ref().map(|rules| RulesRecord {
+                exclude: Name::of(&rules.exclude),
+                excludes_file: Name::of(&rules.excludes_file),
+                gitignores: rules
+                    .gitignores
+                    .iter()
+                    .map(|(path, contents)| (Name::of(path), Name::of(contents)))
+                    .collect(),
+            }),
         };
         format!(
             "{UNTRACKED_TAG}{}",
@@ -157,29 +211,70 @@ impl Untracked {
         )
     }
 
-    fn from_message(message: &[u8]) -> Self {
+    /// The record in a snapshot commit's message: empty when the message
+    /// has none (a snapshot taken without one), an error when it has one
+    /// that cannot be read in full. A restore trusts the record to keep
+    /// ignored files, so an unreadable one is never taken as empty.
+    pub(crate) fn from_message(message: &[u8]) -> Result<Self, String> {
         let text = String::from_utf8_lossy(message);
-        let Some(record) = text
+        let Some(json) = text
             .lines()
             .find_map(|line| line.strip_prefix(UNTRACKED_TAG))
-            .and_then(|json| serde_json::from_str::<Record>(json).ok())
         else {
-            return Self::default();
+            return Ok(Self::default());
         };
-        let bytes = |names: Vec<Name>| names.into_iter().filter_map(Name::bytes).collect();
-        Self::new(bytes(record.ignored), bytes(record.empty))
+        let record = serde_json::from_str::<Record>(json)
+            .map_err(|error| format!("its record of ignored files is unreadable ({error})"))?;
+        let bytes = |names: Vec<Name>| -> Option<Vec<Vec<u8>>> {
+            names.into_iter().map(Name::bytes).collect()
+        };
+        let (Some(ignored), Some(empty)) = (bytes(record.ignored), bytes(record.empty)) else {
+            return Err("its record of ignored files names a path that cannot be read".into());
+        };
+        let rules = match record.rules {
+            None => None,
+            Some(rules) => {
+                let gitignores: Option<Vec<(Vec<u8>, Vec<u8>)>> = rules
+                    .gitignores
+                    .into_iter()
+                    .map(|(path, contents)| Some((path.bytes()?, contents.bytes()?)))
+                    .collect();
+                let (Some(exclude), Some(excludes_file), Some(gitignores)) = (
+                    rules.exclude.bytes(),
+                    rules.excludes_file.bytes(),
+                    gitignores,
+                ) else {
+                    return Err("its record of ignore rules cannot be read".into());
+                };
+                Some(Rules {
+                    exclude,
+                    excludes_file,
+                    gitignores,
+                })
+            }
+        };
+        Ok(Self {
+            overflow: record.overflow,
+            rules,
+            ..Self::new(ignored, empty)
+        })
     }
 
     /// `:(literal,top)` pathspecs naming every ignored entry, for `rm --cached`.
     fn ignored_pathspecs(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for entry in &self.ignored {
-            out.extend_from_slice(b":(literal,top)");
-            out.extend_from_slice(entry.strip_suffix(b"/").unwrap_or(entry));
-            out.push(0);
-        }
-        out
+        literal_specs(self.ignored.iter().map(Vec::as_slice))
     }
+}
+
+/// `:(literal,top)` pathspecs, NUL-terminated, for `--pathspec-from-file`.
+fn literal_specs<'a>(paths: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.extend_from_slice(b":(literal,top)");
+        out.extend_from_slice(path.strip_suffix(b"/").unwrap_or(path));
+        out.push(0);
+    }
+    out
 }
 
 /// `path` is an entry of `set`, or lies under a `dir/` entry of it.
@@ -214,6 +309,19 @@ struct Record {
     ignored: Vec<Name>,
     #[serde(default)]
     empty: Vec<Name>,
+    #[serde(default)]
+    overflow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules: Option<RulesRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RulesRecord {
+    exclude: Name,
+    excludes_file: Name,
+    #[serde(default)]
+    gitignores: Vec<(Name, Name)>,
 }
 
 /// A path in the record: text, or hex for bytes that are not UTF-8.
@@ -250,9 +358,17 @@ pub(crate) struct Capture<'a> {
     /// Also record what the tree cannot hold ([`Untracked`]): for snapshots
     /// a restore can go back to.
     pub record: bool,
-    /// Leave out what this earlier record had ignored, even where a changed
-    /// `.gitignore` no longer ignores it: a turn's end against its start.
-    pub forget: Option<&'a Untracked>,
+    /// Leave out what was ignored when this earlier snapshot was taken, even
+    /// where a changed `.gitignore` no longer ignores it: a turn's end
+    /// against its start.
+    pub forget: Option<Earlier<'a>>,
+}
+
+/// An earlier snapshot: its record and its tree.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Earlier<'a> {
+    pub untracked: &'a Untracked,
+    pub tree: &'a str,
 }
 
 /// A work tree snapshot.
@@ -420,6 +536,7 @@ pub(crate) async fn run(
     let status = status.map_err(|error| Skip::new(format!("git failed: {error}")))?;
     Ok(Output {
         ok: status.success() || truncated,
+        code: status.code(),
         stdout,
         truncated,
         stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
@@ -428,6 +545,8 @@ pub(crate) async fn run(
 
 pub(crate) struct Output {
     pub ok: bool,
+    /// The exit code, when git exited with one.
+    pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub truncated: bool,
     pub stderr: String,
@@ -466,8 +585,87 @@ async fn drain(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u8> {
     }
 }
 
+/// Run `command` to completion within `deadline`, keeping only the
+/// NUL-terminated records of its output that `keep` accepts, as they stream
+/// by: a long listing costs no more memory than what is kept. More than
+/// `max_kept` bytes kept, or a failed command, is an error.
+async fn run_keep(
+    mut command: Command,
+    deadline: Instant,
+    max_kept: usize,
+    mut keep: impl FnMut(&[u8]) -> bool,
+) -> Result<Vec<Vec<u8>>, Skip> {
+    let mut child = command
+        .spawn()
+        .map_err(|error| Skip::new(format!("could not run git: {error}")))?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let work = async {
+        let read_out = async {
+            let mut kept = Vec::new();
+            let mut size = 0usize;
+            let mut over = false;
+            let mut pending: Vec<u8> = Vec::new();
+            let mut chunk = vec![0u8; 64 * 1024];
+            'read: loop {
+                let n = stdout.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                pending.extend_from_slice(&chunk[..n]);
+                let mut start = 0;
+                while let Some(end) = pending[start..].iter().position(|b| *b == 0) {
+                    let record = &pending[start..start + end];
+                    if keep(record) {
+                        size += record.len();
+                        if size > max_kept {
+                            over = true;
+                            break 'read;
+                        }
+                        kept.push(record.to_vec());
+                    }
+                    start += end + 1;
+                }
+                pending.drain(..start);
+                if pending.len() > max_kept {
+                    over = true;
+                    break;
+                }
+            }
+            if over {
+                // Nobody reads the rest: stop git rather than let it block.
+                let _ = child.start_kill();
+            }
+            (kept, over)
+        };
+        let ((kept, over), err) = tokio::join!(read_out, drain(&mut stderr));
+        let status = child.wait().await;
+        (kept, over, err, status)
+    };
+    let (kept, over, stderr, status) = tokio::time::timeout_at(deadline, work)
+        .await
+        .map_err(|_| Skip::new("git took longer than the checkpoint time budget"))?;
+    if over {
+        return Err(Skip::new("git listed more than can be kept"));
+    }
+    let status = status.map_err(|error| Skip::new(format!("git failed: {error}")))?;
+    if !status.success() {
+        let detail: String = String::from_utf8_lossy(&stderr).chars().take(300).collect();
+        return Err(Skip::new(format!("git failed: {}", detail.trim())));
+    }
+    Ok(kept)
+}
+
 /// Small outputs: hashes, ref lists, file lists.
 const SMALL: usize = 8 * 1024 * 1024;
+
+/// The most of a snapshot commit read back for its [`Untracked`] record.
+const RECORD_MAX: usize = 4 * SMALL;
+
+/// The most an overflowed record keeps of the ignore rules ([`Rules`]);
+/// past it, none are kept and a restore deletes nothing it would have
+/// needed them for.
+const RULES_MAX: usize = 1024 * 1024;
 
 impl Repo {
     /// The work tree `cwd` belongs to, or why it has none.
@@ -708,7 +906,11 @@ impl Repo {
             Untracked::default()
         };
         self.add_all(&index, &nested, budget.deadline).await?;
-        if let Some(earlier) = capture.forget.filter(|u| !u.ignored.is_empty()) {
+        let forget = match capture.forget {
+            Some(earlier) => self.forgotten(&index, earlier, budget.deadline).await?,
+            None => Vec::new(),
+        };
+        if !forget.is_empty() {
             // Paths ignored at the start stay out, even if the turn changed
             // a `.gitignore` so they are no longer ignored: the turn did not
             // create them.
@@ -723,25 +925,237 @@ impl Repo {
                 "--pathspec-from-file=-",
                 "--pathspec-file-nul",
             ]);
-            run(
-                rm,
-                Some(earlier.ignored_pathspecs()),
-                budget.deadline,
-                SMALL,
-            )
-            .await?
-            .checked("rm --cached")?;
+            run(rm, Some(forget), budget.deadline, SMALL)
+                .await?
+                .checked("rm --cached")?;
         }
+        let tree = self.write_tree(&index, budget.deadline).await?;
+        Ok(Snapshot { tree, untracked })
+    }
+
+    async fn write_tree(&self, index: &TempIndex, deadline: Instant) -> Result<String, Skip> {
         let mut write = self.git();
         write.env("GIT_INDEX_FILE", &index.path).arg("write-tree");
-        let tree = run(write, None, budget.deadline, SMALL)
+        let tree = run(write, None, deadline, SMALL)
             .await?
             .checked("write-tree")?
             .text();
         if !is_hash(&tree) {
             return Err(Skip::new("git write-tree gave no tree"));
         }
-        Ok(Snapshot { tree, untracked })
+        Ok(tree)
+    }
+
+    /// Pathspecs for what `index` holds now that was ignored when `earlier`
+    /// was taken. With a full record, its ignored list. With one that
+    /// overflowed, every file new since `earlier` that `earlier`'s own
+    /// ignore rules cover; when those rules cannot be read, nothing (the
+    /// turn's diff may then list such a file, and a restore still keeps it).
+    async fn forgotten(
+        &self,
+        index: &TempIndex,
+        earlier: Earlier<'_>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, Skip> {
+        if !earlier.untracked.overflow {
+            return Ok(earlier.untracked.ignored_pathspecs());
+        }
+        let now = self.write_tree(index, deadline).await?;
+        let added: Vec<Vec<u8>> = self
+            .raw(earlier.tree, &now, deadline)
+            .await?
+            .into_iter()
+            .filter(|entry| entry.status == b'A' && !entry.is_gitlink())
+            .map(|entry| entry.path)
+            .collect();
+        Ok(
+            match self
+                .ignored_by(earlier.tree, earlier.untracked.rules(), &added, deadline)
+                .await
+            {
+                Ok(ignored) => literal_specs(ignored.iter().map(Vec::as_slice)),
+                Err(_) => Vec::new(),
+            },
+        )
+    }
+
+    /// Which of `paths` were ignored when the snapshot `tree` was taken, by
+    /// the rules then in force: the tree's `.gitignore` files and `rules`,
+    /// what its overflowed record kept of the rest. Asked in a scratch
+    /// repository holding only those rules ([`Scratch`]), so nothing in the
+    /// work tree is written, and neither it nor today's `info/exclude` or
+    /// `core.excludesFile` decide the answer. An error when the record kept
+    /// no rules or they cannot be laid out: the caller then holds every
+    /// deletion.
+    pub(crate) async fn ignored_by(
+        &self,
+        tree: &str,
+        rules: Option<&Rules>,
+        paths: &[Vec<u8>],
+        deadline: Instant,
+    ) -> Result<HashSet<Vec<u8>>, Skip> {
+        if paths.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let rules = rules.ok_or_else(|| {
+            Skip::new("the ignore rules in force when the snapshot was taken were not kept")
+        })?;
+        // `<mode> <type> <object>\t<path>`, keeping only `.gitignore`
+        // entries as the listing streams by; a symlinked `.gitignore` is not
+        // followed by git, so it is no rule.
+        let mut ls = self.git();
+        ls.args(["ls-tree", "-r", "-z", "--full-tree", tree]);
+        let listed = run_keep(ls, deadline, SMALL, |entry| {
+            entry.ends_with(b"\t.gitignore") || entry.ends_with(b"/.gitignore")
+        })
+        .await?;
+        let found: Vec<(Vec<u8>, Vec<u8>)> = listed
+            .into_iter()
+            .filter_map(|entry| {
+                let tab = entry.iter().position(|b| *b == b'\t')?;
+                let mut head = entry[..tab].split(|b| *b == b' ');
+                let (mode, kind, object) = (head.next()?, head.next()?, head.next()?);
+                (kind == b"blob" && mode != b"120000")
+                    .then(|| (object.to_vec(), entry[tab + 1..].to_vec()))
+            })
+            .collect();
+        let mut contents = Vec::new();
+        if !found.is_empty() {
+            let mut cat = self.git();
+            cat.args(["cat-file", "--batch"]);
+            let mut input = Vec::new();
+            for (object, _) in &found {
+                input.extend_from_slice(object);
+                input.push(b'\n');
+            }
+            let out = run(cat, Some(input), deadline, SMALL)
+                .await?
+                .checked("cat-file")?;
+            if out.truncated {
+                return Err(Skip::new(
+                    "the snapshot's .gitignore files are too large to read",
+                ));
+            }
+            contents = batch_blobs(&out.stdout, found.len())
+                .ok_or_else(|| Skip::new("could not read the snapshot's .gitignore files"))?;
+        }
+        let mut files: Vec<(Vec<u8>, Vec<u8>)> = found
+            .into_iter()
+            .map(|(_, path)| path)
+            .zip(contents)
+            .collect();
+        files.extend(rules.gitignores.iter().cloned());
+        // One excludes file: git checks `info/exclude` before
+        // `core.excludesFile` and, within a list, the last match wins, so
+        // the second after the first decides the same.
+        let mut excludes = rules.excludes_file.clone();
+        excludes.push(b'\n');
+        excludes.extend_from_slice(&rules.exclude);
+        let names = self.name_settings(deadline).await?;
+        let scratch = tokio::task::spawn_blocking(move || Scratch::with(&files, &excludes))
+            .await
+            .map_err(|e| Skip::new(format!("could not lay out the ignore rules: {e}")))?
+            .map_err(|e| Skip::new(format!("could not lay out the ignore rules: {e}")))?;
+        let mut check = command(&scratch.tree());
+        for name in names {
+            check.args(["-c", &name]);
+        }
+        let mut excludes_file = std::ffi::OsString::from("core.excludesFile=");
+        excludes_file.push(scratch.excludes());
+        let mut git_dir = std::ffi::OsString::from("--git-dir=");
+        git_dir.push(scratch.git());
+        let mut work_tree = std::ffi::OsString::from("--work-tree=");
+        work_tree.push(scratch.tree());
+        check
+            .arg("-c")
+            .arg(excludes_file)
+            .arg(git_dir)
+            .arg(work_tree)
+            .args(["check-ignore", "-z", "--stdin", "--no-index"]);
+        // check-ignore echoes each ignored name as it was given. A name that
+        // starts with `:` goes as `./:…`, so it is never read as pathspec
+        // magic (the command refuses literal pathspecs).
+        let mut asked: HashMap<Vec<u8>, &[u8]> = HashMap::with_capacity(paths.len());
+        let mut input = Vec::new();
+        for path in paths {
+            let mut given = Vec::with_capacity(path.len() + 2);
+            if path.starts_with(b":") {
+                given.extend_from_slice(b"./");
+            }
+            given.extend_from_slice(path);
+            input.extend_from_slice(&given);
+            input.push(0);
+            asked.insert(given, path);
+        }
+        let out = run(check, Some(input), deadline, SMALL).await;
+        drop(scratch);
+        let out = out?;
+        match out.code {
+            // Some are ignored; none are.
+            Some(0) if !out.truncated => {}
+            Some(1) if out.stdout.is_empty() => return Ok(HashSet::new()),
+            _ => {
+                let detail: String = out.stderr.chars().take(300).collect();
+                return Err(Skip::new(format!("git check-ignore failed: {detail}")));
+            }
+        }
+        Ok(split_z(&out.stdout)
+            .into_iter()
+            .filter_map(|given| asked.get(&given).map(|path| path.to_vec()))
+            .collect())
+    }
+
+    /// How this repository compares names (`core.ignoreCase`,
+    /// `core.precomposeUnicode`), as `-c` settings for a scratch repository.
+    async fn name_settings(&self, deadline: Instant) -> Result<Vec<String>, Skip> {
+        let mut cmd = self.git();
+        cmd.args([
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^core\.(ignorecase|precomposeunicode)$",
+        ]);
+        let out = run(cmd, None, deadline, SMALL).await?;
+        if !out.ok && out.code != Some(1) {
+            return Err(Skip::new("git config failed"));
+        }
+        Ok(split_z(&out.stdout)
+            .into_iter()
+            .filter_map(|entry| {
+                let text = String::from_utf8(entry).ok()?;
+                let (key, value) = text.split_once('\n')?;
+                Some(format!("{key}={value}"))
+            })
+            .collect())
+    }
+
+    /// The confirm token of a restore preview: a hash of the snapshot it
+    /// compared and of the files it would delete, so an apply that starts
+    /// from other files, or would delete anything else, is refused.
+    pub(crate) async fn preview_token(
+        &self,
+        tree: &str,
+        delete: &[Vec<u8>],
+        deadline: Instant,
+    ) -> Result<String, Skip> {
+        let mut delete: Vec<&[u8]> = delete.iter().map(Vec::as_slice).collect();
+        delete.sort();
+        let mut input = format!("workspacer restore preview\ntree {tree}\n").into_bytes();
+        for path in delete {
+            input.extend_from_slice(b"delete ");
+            input.extend_from_slice(path);
+            input.push(0);
+        }
+        let mut cmd = self.git();
+        cmd.args(["hash-object", "--stdin"]);
+        let token = run(cmd, Some(input), deadline, SMALL)
+            .await?
+            .checked("hash-object")?
+            .text();
+        if !is_hash(&token) {
+            return Err(Skip::new("git hash-object gave no hash"));
+        }
+        Ok(token)
     }
 
     /// `add -A` into `index`. A nested repository with no commit makes git
@@ -793,8 +1207,102 @@ impl Repo {
         }
     }
 
+    /// An overflowed record, with the ignore rules in force now.
+    async fn overflowed(&self, index: &TempIndex, deadline: Instant) -> Untracked {
+        Untracked::overflowed(self.rules_now(index, deadline).await)
+    }
+
+    /// The ignore rules a tree cannot hold, as they are now ([`Rules`]);
+    /// `None` when they cannot all be read or come to more than
+    /// [`RULES_MAX`] bytes.
+    async fn rules_now(&self, index: &TempIndex, deadline: Instant) -> Option<Rules> {
+        let path_of = |out: &Output| {
+            rel_path(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout))
+                .filter(|path| !path.as_os_str().is_empty())
+        };
+        let mut cmd = self.git();
+        cmd.args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/exclude",
+        ]);
+        let out = run(cmd, None, deadline, SMALL)
+            .await
+            .ok()?
+            .checked("rev-parse")
+            .ok()?;
+        let exclude = path_of(&out)?;
+        let mut cmd = self.git();
+        cmd.args(["config", "--path", "--get", "core.excludesFile"]);
+        let out = run(cmd, None, deadline, SMALL).await.ok()?;
+        let excludes_file = match out.code {
+            Some(0) => path_of(&out).map(|path| self.top.join(path)),
+            Some(1) => default_excludes_file(),
+            _ => return None,
+        };
+        // Ignored `.gitignore` files, not inside a wholly ignored folder
+        // (git reads none there, and does not walk it here).
+        let mut ls = self.git();
+        ls.env("GIT_INDEX_FILE", &index.path).args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--",
+            ":(glob)**/.gitignore",
+        ]);
+        let out = run(ls, None, deadline, RULES_MAX)
+            .await
+            .ok()?
+            .checked("ls-files")
+            .ok()?;
+        if out.truncated {
+            return None;
+        }
+        let gitignores: Vec<Vec<u8>> = split_z(&out.stdout)
+            .into_iter()
+            .filter(|path| path == b".gitignore" || path.ends_with(b"/.gitignore"))
+            .collect();
+        let top = self.top.clone();
+        tokio::task::spawn_blocking(move || {
+            let read = |path: &Path| match std::fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+                Err(_) => None,
+            };
+            let exclude = read(&exclude)?;
+            let excludes_file = match excludes_file {
+                Some(path) => read(&path)?,
+                None => Vec::new(),
+            };
+            let mut total = exclude.len() + excludes_file.len();
+            let mut files = Vec::new();
+            for rel in gitignores {
+                let full = top.join(rel_path(&rel)?);
+                // git does not follow a `.gitignore` that is a symbolic link.
+                if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+                    continue;
+                }
+                let contents = read(&full)?;
+                total += rel.len() + contents.len();
+                files.push((rel, contents));
+            }
+            (total <= RULES_MAX).then_some(Rules {
+                exclude,
+                excludes_file,
+                gitignores: files,
+            })
+        })
+        .await
+        .ok()?
+    }
+
     /// The paths git ignores now (wholly ignored folders as `dir/`) and the
-    /// untracked folders that are empty. Counted against the file budget.
+    /// untracked folders that are empty; [`Untracked::overflowed`] when
+    /// either list is longer than the file budget.
     async fn untracked_now(&self, index: &TempIndex, budget: &Budget) -> Result<Untracked, Skip> {
         let list = |ignored: bool| {
             let mut cmd = self.git();
@@ -810,30 +1318,29 @@ impl Repo {
             }
             cmd
         };
-        let too_many = || {
-            Skip::new(format!(
-                "more than {} ignored files and folders to record (the checkpoint file budget)",
-                budget.max_files
-            ))
-        };
         let ignored = run(list(true), None, budget.deadline, SMALL)
             .await?
             .checked("ls-files")?;
         if ignored.truncated {
-            return Err(too_many());
+            return Ok(self.overflowed(index, budget.deadline).await);
         }
         let ignored: Vec<Vec<u8>> = split_z(&ignored.stdout);
         if ignored.len() as u64 > budget.max_files {
-            return Err(too_many());
+            return Ok(self.overflowed(index, budget.deadline).await);
         }
         let others = run(list(false), None, budget.deadline, SMALL)
             .await?
             .checked("ls-files")?;
+        if others.truncated {
+            return Ok(self.overflowed(index, budget.deadline).await);
+        }
         let folders: Vec<Vec<u8>> = split_z(&others.stdout)
             .into_iter()
             .filter(|path| path.ends_with(b"/"))
-            .take(budget.max_files as usize)
             .collect();
+        if folders.len() as u64 > budget.max_files {
+            return Ok(self.overflowed(index, budget.deadline).await);
+        }
         let top = self.top.clone();
         let empty = tokio::task::spawn_blocking(move || {
             let mut budget = 10_000usize;
@@ -850,18 +1357,24 @@ impl Repo {
     }
 
     /// The [`Untracked`] record of a snapshot commit (empty for one taken
-    /// without a record).
+    /// without a record). One that is there but cannot be read in full is
+    /// an error, never an empty record: a restore would delete what it
+    /// names.
     pub(crate) async fn untracked(
         &self,
         commit: &str,
         deadline: Instant,
     ) -> Result<Untracked, Skip> {
+        let refused = |why: &str| Skip::new(format!("cannot restore to this snapshot: {why}"));
         let mut cmd = self.git();
         cmd.args(["cat-file", "commit", commit]);
-        let out = run(cmd, None, deadline, 4 * SMALL)
+        let out = run(cmd, None, deadline, RECORD_MAX)
             .await?
             .checked("cat-file")?;
-        Ok(Untracked::from_message(&out.stdout))
+        if out.truncated {
+            return Err(refused("its record of ignored files is too long to read"));
+        }
+        Untracked::from_message(&out.stdout).map_err(|why| refused(&why))
     }
 
     /// HEAD's commit, or `None` on an unborn branch.
@@ -1200,6 +1713,103 @@ impl Drop for TempIndex {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("index.lock"));
     }
+}
+
+/// A scratch repository outside the work tree, removed when dropped: a work
+/// tree holding only `.gitignore` files, one excludes file, and a stub git
+/// dir with no `info/exclude`, so only the rules laid out here count.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A new scratch repository holding `gitignores` (repository-relative
+    /// path, contents) and `excludes`.
+    fn with(gitignores: &[(Vec<u8>, Vec<u8>)], excludes: &[u8]) -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!(
+            "workspacer-checkpoint-rules-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir)?;
+        let scratch = Self(dir);
+        let git = scratch.git();
+        std::fs::create_dir_all(git.join("objects"))?;
+        std::fs::create_dir_all(git.join("refs"))?;
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n")?;
+        std::fs::write(scratch.excludes(), excludes)?;
+        let tree = scratch.tree();
+        std::fs::create_dir(&tree)?;
+        for (path, contents) in gitignores {
+            let rel = rel_path(path)
+                .filter(|rel| {
+                    rel.components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                })
+                .ok_or_else(|| std::io::Error::other("a .gitignore path that is not valid here"))?;
+            let full = tree.join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(full, contents)?;
+        }
+        Ok(scratch)
+    }
+
+    fn tree(&self) -> PathBuf {
+        self.0.join("tree")
+    }
+
+    fn git(&self) -> PathBuf {
+        self.0.join("git")
+    }
+
+    fn excludes(&self) -> PathBuf {
+        self.0.join("excludes")
+    }
+}
+
+/// Where git reads `core.excludesFile` from when it is not set.
+fn default_excludes_file() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    match set("XDG_CONFIG_HOME") {
+        Some(config) => Some(PathBuf::from(config).join("git").join("ignore")),
+        None => set("HOME").or_else(|| set("USERPROFILE")).map(|home| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("git")
+                .join("ignore")
+        }),
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The contents `cat-file --batch` gave for `count` objects, in order;
+/// `None` when one is missing, not a blob, or the output is cut short.
+fn batch_blobs(mut out: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
+    let mut blobs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let end = out.iter().position(|b| *b == b'\n')?;
+        let header = std::str::from_utf8(&out[..end]).ok()?;
+        let mut parts = header.split(' ');
+        let (_, kind, size) = (parts.next()?, parts.next()?, parts.next()?);
+        let size: usize = size.parse().ok()?;
+        let body = out.get(end + 1..end + 1 + size)?;
+        if kind != "blob" || out.get(end + 1 + size) != Some(&b'\n') {
+            return None;
+        }
+        blobs.push(body.to_vec());
+        out = &out[end + 2 + size..];
+    }
+    Some(blobs)
 }
 
 /// A folder with nothing in it but (empty) folders; `false` once `budget`
