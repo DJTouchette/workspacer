@@ -2,6 +2,13 @@
 //! working tree's status, diffs, recent commits and line counts. Parsed in
 //! `wire::dto::workspace`.
 
+/// A git write's answer. `git.push` names the upstream it set
+/// (`<remote>/<branch>`) when the branch did not track itself before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitDone {
+    pub tracking: Option<String>,
+}
+
 /// `git.status`: the work tree's root, branch and changed files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GitStatus {

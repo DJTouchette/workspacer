@@ -23,9 +23,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   the new `create_pull_request` MCP tool, which links the pull request to
   their own session. New bus methods: `pr.draft` and `pr.create` (operator
   scope). Calling it again for a branch that already has an open pull
-  request pushes any new commits. Pushes use the credential helpers from
-  your global and system git config (such as `gh auth setup-git` or Git
-  Credential Manager), never one named in the repository's own config.
+  request pushes any new commits. Pushes use only the credential helpers
+  from your global and system git config (such as `gh auth setup-git` or
+  Git Credential Manager), never one named in the repository's own config,
+  and none at all when the repository's own config changes how git connects
+  (`http.*`, `url.*`, `remote.<name>.proxy`, or an include): the push then
+  runs without saved credentials, and if it fails to sign in the error
+  names the setting to remove. Review refuses to open the pull request if
+  another branch was checked out after the form was filled in.
 - The New session form has an "Isolated worktree" switch for projects that
   are git repositories: the agent works on a branch of its own in a separate
   folder, leaving the project folder as it is. The choice is remembered per
@@ -190,15 +195,22 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - Push in Review publishes the branch under its own name. A branch made
   from `origin/main` (which tracks main) is pushed as itself instead of onto
-  main, and an upstream that names another branch is never pushed to. The
-  remote is the branch's push remote, then `remote.pushDefault`, then its
-  upstream's remote, then `origin`, then the only remote; a detached HEAD is
-  refused with a clear message.
+  main, and an upstream that names another branch is never pushed to. After
+  the push the branch tracks its own copy on the remote ("Pushed. Now
+  tracking origin/<branch>."), so Review stops counting it against main.
+  The remote is the branch's push remote, then `remote.pushDefault`, then
+  its upstream's remote, then `origin`, then the only remote; a detached
+  HEAD is refused with a clear message. The push always runs the standard
+  `git-receive-pack`, so a `remote.<name>.receivepack` command in the
+  repository's config is not run.
 - Push in Review works again on HTTPS remotes that sign in through a
   credential helper (`gh auth setup-git`, Git Credential Manager): the hub
-  uses the helpers from your global and system git config for pushes, and
-  still ignores any helper the repository's own config names. A push that
-  has no credential fails at once instead of waiting on a prompt.
+  uses only the helpers from your global and system git config, never one
+  the repository's own config names, and none when the repository's own
+  config changes how git connects (`http.*`, `url.*`, `remote.<name>.proxy`
+  or an include), since those could send the credential to another server.
+  The sign-in error then names the setting. A push that has no credential
+  fails at once instead of waiting on a prompt or a sign-in window.
 - Phone notifications are delivered more reliably. The hub keeps a
   needs-you notification for an offline phone for 6 hours (landed and ended
   1 hour, still-running 15 minutes, a test 10 minutes; it was 60 seconds),

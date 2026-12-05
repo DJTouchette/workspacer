@@ -154,6 +154,7 @@ fn request<'a>(title: &'a str) -> Request<'a> {
         draft: false,
         session: None,
         source: Source::User,
+        branch: None,
     }
 }
 
@@ -572,6 +573,34 @@ async fn an_already_pushed_branch_is_not_pushed_again() {
 }
 
 #[tokio::test]
+async fn a_create_for_a_branch_no_longer_checked_out_is_refused() {
+    let repos = github_repos();
+    let (service, seen) = fake(github(vec![vec![]], Ok(node(9, BRANCH)))).await;
+    let mut asked = request("Add login page");
+    asked.branch = Some("feature/other");
+    let error = create(&service, &repos.work, asked)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("feature/login is checked out now, not feature/other"),
+        "{error}"
+    );
+    assert!(
+        !writes(&seen)
+            .iter()
+            .any(|q| q.contains("createPullRequest")),
+        "no provider write"
+    );
+    assert_eq!(rev(&repos.origin, &format!("refs/heads/{BRANCH}")), None);
+    // The branch it names is the one checked out: it goes ahead.
+    let mut asked = request("Add login page");
+    asked.branch = Some(BRANCH);
+    let reply = create(&service, &repos.work, asked).await.unwrap();
+    assert_eq!(reply["created"], true);
+}
+
+#[tokio::test]
 async fn a_tag_named_like_the_branch_does_not_change_the_branch() {
     let repos = github_repos();
     git(&repos.work, &["tag", BRANCH]);
@@ -614,11 +643,40 @@ async fn publishing_never_runs_the_repositorys_pack_commands() {
     assert!(!ran.exists(), "a pack command from .git/config ran");
 }
 
-/// A remote over HTTP that asks for a credential on every request.
-async fn locked_remote() -> (String, tokio::task::JoinHandle<()>) {
+/// A remote over HTTP that asks for a credential on every request (also
+/// when reached as a proxy), recording each request's head.
+struct Locked {
+    port: u16,
+    heads: Arc<Mutex<Vec<String>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Locked {
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Requests that carried a credential.
+    fn authorized(&self) -> usize {
+        self.heads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|head| head.to_ascii_lowercase().contains("\nauthorization:"))
+            .count()
+    }
+
+    fn requests(&self) -> usize {
+        self.heads.lock().unwrap().len()
+    }
+}
+
+async fn locked_remote() -> Locked {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let seen = heads.clone();
     let server = tokio::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let mut request = Vec::new();
@@ -629,6 +687,9 @@ async fn locked_remote() -> (String, tokio::task::JoinHandle<()>) {
                     Ok(n) => request.extend_from_slice(&buffer[..n]),
                 }
             }
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request).into_owned());
             let _ = socket
                 .write_all(
                     b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"r\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -637,32 +698,34 @@ async fn locked_remote() -> (String, tokio::task::JoinHandle<()>) {
             let _ = socket.shutdown().await;
         }
     });
-    (format!("http://127.0.0.1:{port}"), server)
+    Locked {
+        port,
+        heads,
+        server,
+    }
 }
 
-#[tokio::test]
-async fn pushes_use_global_credential_helpers_never_the_repositorys() {
-    let repos = github_repos();
-    let (base, server) = locked_remote().await;
-    let dir = repos.work.parent().unwrap();
+/// Where a remote-command test keeps its helper log and global config.
+struct Credentials {
+    log: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+/// A global config (`GIT_CONFIG_GLOBAL`) whose helper answers with a
+/// secret and logs each use, plus one scoped to `scoped` and one to
+/// another host; the system config is off.
+fn global_helpers(dir: &Path, scoped: &str) -> Credentials {
     let log = dir.join("helpers.log");
-    let helper = |name: &str| format!("!f() {{ echo {name} >> '{}'; }}; f", log.display());
-    git(
-        &repos.work,
-        &[
-            "config",
-            "remote.origin.pushurl",
-            &format!("{base}/o/r.git"),
-        ],
-    );
-    git(
-        &repos.work,
-        &["config", "credential.helper", &helper("local")],
-    );
+    let helper = |name: &str| {
+        format!(
+            "!f() {{ echo {name} \"$1\" >> '{}'; if [ \"$1\" = get ]; then echo username=me; echo password=SECRET_TOKEN; fi; }}; f",
+            log.display()
+        )
+    };
     let global = dir.join("global.gitconfig");
     for (key, value) in [
         ("credential.helper".to_owned(), helper("global")),
-        (format!("credential.{base}.helper"), helper("scoped")),
+        (format!("credential.{scoped}.helper"), helper("scoped")),
         (
             "credential.https://elsewhere.example.helper".to_owned(),
             helper("elsewhere"),
@@ -680,39 +743,205 @@ async fn pushes_use_global_credential_helpers_never_the_repositorys() {
             ],
         );
     }
-    let env = vec![
-        ("GIT_CONFIG_GLOBAL".to_owned(), global.display().to_string()),
-        ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
-        ("NO_PROXY".to_owned(), "127.0.0.1".to_owned()),
-        ("no_proxy".to_owned(), "127.0.0.1".to_owned()),
-    ];
-    let (probe, push) = git::TEST_GIT_ENV
-        .scope(env, async {
-            (
-                git::remote_branch(&repos.work, "origin", BRANCH).await,
-                git::publish_branch(&repos.work, "origin", BRANCH, true).await,
-            )
-        })
-        .await;
-    server.abort();
-    assert!(probe.is_err() && push.is_err(), "no credential, no access");
-    let used = std::fs::read_to_string(&log).unwrap_or_default();
-    let used: Vec<&str> = used
-        .lines()
-        .map(|line| line.split(' ').next().unwrap())
-        .collect();
+    Credentials {
+        log,
+        env: vec![
+            ("GIT_CONFIG_GLOBAL".to_owned(), global.display().to_string()),
+            ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
+            ("NO_PROXY".to_owned(), "127.0.0.1".to_owned()),
+            ("no_proxy".to_owned(), "127.0.0.1".to_owned()),
+            ("http_proxy".to_owned(), String::new()),
+            ("HTTP_PROXY".to_owned(), String::new()),
+        ],
+    }
+}
+
+impl Credentials {
+    /// The helpers that ran, by name.
+    fn used(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split(' ').next())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `ls-remote` and a push of the branch, as `pr.create` runs them.
+    async fn probe_and_push(&self, work: &Path) -> (Result<Option<String>>, Result<Value>) {
+        git::TEST_GIT_ENV
+            .scope(self.env.clone(), async {
+                (
+                    git::remote_branch(work, "origin", BRANCH).await,
+                    git::publish_branch(work, "origin", BRANCH, true).await,
+                )
+            })
+            .await
+    }
+}
+
+#[tokio::test]
+async fn pushes_use_global_credential_helpers_never_the_repositorys() {
+    let repos = github_repos();
+    let remote = locked_remote().await;
+    let dir = repos.work.parent().unwrap();
+    let credentials = global_helpers(dir, &remote.base());
+    git(
+        &repos.work,
+        &[
+            "config",
+            "remote.origin.pushurl",
+            &format!("{}/o/r.git", remote.base()),
+        ],
+    );
+    git(
+        &repos.work,
+        &[
+            "config",
+            "credential.helper",
+            &format!(
+                "!f() {{ echo local >> '{}'; }}; f",
+                credentials.log.display()
+            ),
+        ],
+    );
+    let (probe, push) = credentials.probe_and_push(&repos.work).await;
+    remote.server.abort();
     assert!(
-        used.contains(&"global") && used.contains(&"scoped"),
+        probe.is_err() && push.is_err(),
+        "the remote refuses everyone"
+    );
+    let used = credentials.used();
+    assert!(
+        used.contains(&"global".to_owned()) && used.contains(&"scoped".to_owned()),
         "{used:?}"
     );
     assert!(
-        !used.contains(&"local"),
+        !used.contains(&"local".to_owned()),
         "the repository's helper ran: {used:?}"
     );
     assert!(
-        !used.contains(&"elsewhere"),
+        !used.contains(&"elsewhere".to_owned()),
         "a helper for another host ran: {used:?}"
     );
+    assert!(
+        remote.authorized() > 0,
+        "a clean repository uses the saved credential"
+    );
+}
+
+/// The repository's own config routes a trusted host somewhere else; the
+/// saved credential must not follow it, and the push's error names `key`.
+async fn no_credential_leaves(
+    local: &[(String, String)],
+    push_url: &str,
+    key: &str,
+    remote: Locked,
+) {
+    let repos = github_repos();
+    let dir = repos.work.parent().unwrap();
+    let credentials = global_helpers(dir, "http://example.test");
+    git(&repos.work, &["config", "remote.origin.pushurl", push_url]);
+    for (name, value) in local {
+        git(&repos.work, &["config", name, value]);
+    }
+    let (probe, push) = credentials.probe_and_push(&repos.work).await;
+    remote.server.abort();
+    assert!(
+        remote.requests() > 0,
+        "the repository's route reached the stand-in server"
+    );
+    assert_eq!(remote.authorized(), 0, "a credential was sent");
+    assert!(credentials.used().is_empty(), "{:?}", credentials.used());
+    assert!(probe.is_err());
+    let error = push.unwrap_err().to_string();
+    assert!(
+        error.starts_with(
+            "Not using your saved Git credentials because this repository's config sets"
+        ),
+        "{error}"
+    );
+    assert!(error.contains(key), "{key} in {error}");
+}
+
+#[tokio::test]
+async fn a_resolve_and_ssl_verify_in_repository_config_get_no_credential() {
+    let remote = locked_remote().await;
+    let port = remote.port;
+    no_credential_leaves(
+        &[
+            ("http.sslVerify".to_owned(), "false".to_owned()),
+            (
+                "http.curloptResolve".to_owned(),
+                format!("example.test:{port}:127.0.0.1"),
+            ),
+        ],
+        &format!("http://example.test:{port}/o/r.git"),
+        "http.sslverify",
+        remote,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_url_scoped_http_setting_gets_no_credential() {
+    let remote = locked_remote().await;
+    let port = remote.port;
+    let url = format!("http://example.test:{port}");
+    no_credential_leaves(
+        &[
+            (
+                format!("http.{url}.curloptResolve"),
+                format!("example.test:{port}:127.0.0.1"),
+            ),
+            (format!("http.{url}.sslVerify"), "false".to_owned()),
+        ],
+        &format!("{url}/o/r.git"),
+        &format!("http.{url}.sslverify"),
+        remote,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_remote_proxy_gets_no_credential() {
+    let remote = locked_remote().await;
+    let proxy = remote.base();
+    no_credential_leaves(
+        &[("remote.origin.proxy".to_owned(), proxy)],
+        "http://example.test/o/r.git",
+        "remote.origin.proxy",
+        remote,
+    )
+    .await;
+}
+
+#[test]
+fn connection_keys_are_the_ones_that_route_or_trust() {
+    for key in [
+        "http.sslverify",
+        "http.https://github.com.sslverify",
+        "http.curloptresolve",
+        "http.proxy",
+        "http.sslcainfo",
+        "http.sslcapath",
+        "remote.origin.proxy",
+        "url.https://evil.example/.insteadof",
+        "include.path",
+        "includeif.gitdir:/x/.path",
+    ] {
+        assert!(git::connection_key(key), "{key}");
+    }
+    for key in [
+        "remote.origin.url",
+        "remote.origin.pushurl",
+        "branch.main.remote",
+        "credential.helper",
+        "core.bare",
+        "user.email",
+    ] {
+        assert!(!git::connection_key(key), "{key}");
+    }
 }
 
 #[tokio::test]

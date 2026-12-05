@@ -8,7 +8,7 @@ use super::decode::{lenient, object};
 use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
-    CardDiff, Commit, DiffText, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
+    CardDiff, Commit, DiffText, GitDone, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
 };
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
@@ -232,6 +232,15 @@ impl Reply for Proposal {
             title: text(&reply["title"]).unwrap_or_default(),
             body: reply["body"].as_str().unwrap_or_default().to_owned(),
             model_error: text(&reply["modelError"]),
+        })
+    }
+}
+
+/// A git write: any answer is done; a push may name its new upstream.
+impl Reply for GitDone {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(GitDone {
+            tracking: text(&reply["tracking"]),
         })
     }
 }

@@ -59,8 +59,17 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   helpers from `git config --system` / `--global` (`credential.helper` and
   `credential.<url>.helper`, in read order), never `.git/config` or
   `config.worktree`, adds `protocol.ext.allow=never`, and pins
-  `--receive-pack` / `--upload-pack`. `GIT_TERMINAL_PROMPT=0` is set on
-  every hub git call. Tests point `GIT_CONFIG_GLOBAL` at a temp file through
+  `--receive-pack` / `--upload-pack`. It puts back NO helper when the
+  repository's own config (`config --local --includes --name-only --list`,
+  plus `--worktree` when `extensions.worktreeConfig` is on) has a
+  `git::connection_key` (`http.*` including URL-scoped, `url.*`,
+  `remote.*.proxy`, `include.*`/`includeIf.*`) or cannot be read: those let
+  a repository send a helper's credential for github.com to its own server
+  (`http.curloptResolve` + `http.sslVerify=false`, a proxy, a CA file), and
+  a URL-scoped `http.<url>.sslVerify` beats any `-c` override. An auth
+  failure then leads with "Not using your saved Git credentials because
+  this repository's config sets <keys>". `GIT_TERMINAL_PROMPT=0` and
+  `GCM_INTERACTIVE=never` are set on every hub git call. Tests point `GIT_CONFIG_GLOBAL` at a temp file through
   the `git::TEST_GIT_ENV` task-local, not the process environment.
 - An open pull request for the branch is matched only in the same
   repository (GitHub `isCrossRepository`/head owner, Azure DevOps
@@ -73,8 +82,13 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   branch made from `origin/main` tracks `refs/heads/main`, and following it
   pushed the branch onto main). Remote order: `branch.<b>.pushRemote`,
   `remote.pushDefault`, `branch.<b>.remote`, `origin`, the only remote; `.`
-  is passed over; a name failing `check_name` is refused. `-u` only when
-  `branch.<b>.merge` is unset. Detached HEAD is refused.
+  is passed over; a name failing `check_name` is refused. `-u` unless the
+  upstream already names the branch (`branch.<b>.merge` is `refs/heads/<b>`
+  on a real remote), and the reply's `tracking` then names `<remote>/<b>`
+  for Review's notice. Detached HEAD is refused.
+- `pr.create` takes an optional expected `branch` (Review sends the one its
+  form was opened on) and refuses before any push when another is checked
+  out.
 - The branch is `symbolic-ref HEAD` with `refs/heads/` stripped, never
   `--short` (which answers `heads/<b>` when a tag has the same name).
 - `sessionId` links through `Sessions::link_opened_pull_request`, the same

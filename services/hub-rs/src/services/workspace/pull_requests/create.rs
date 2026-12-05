@@ -606,6 +606,9 @@ pub(crate) struct Request<'a> {
     pub draft: bool,
     pub session: Option<&'a str>,
     pub source: Source,
+    /// The branch the caller proposed (Review's form): the create is
+    /// refused when another one is checked out by now.
+    pub branch: Option<&'a str>,
 }
 
 /// The branch's upstream as `(remote, merge ref)`, when it has one.
@@ -678,6 +681,13 @@ pub(crate) async fn create(service: &Service, cwd: &Path, request: Request<'_>) 
     }
     let plan = plan(service, cwd, request.base).await?;
     let (repo, remote, branch, base, _) = plan.ready()?;
+    if let Some(expected) = request.branch
+        && expected != branch
+    {
+        bail!(
+            "{branch} is checked out now, not {expected}. Nothing was pushed or opened; review {branch} and try again."
+        );
+    }
     if repo.kind == Kind::AzureDevops && body.chars().count() > super::azure::DESCRIPTION_LIMIT {
         bail!(
             "Azure DevOps pull request descriptions are at most {} characters",

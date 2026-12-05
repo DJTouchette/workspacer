@@ -768,7 +768,8 @@ async fn push_publishes_the_branch_under_its_own_name_never_its_upstreams() {
     std::fs::write(root.join("b.txt"), "b\n").unwrap();
     fixture_git(root, &["add", "-A"]);
     fixture_git(root, &["commit", "--quiet", "-m", "feature"]);
-    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    let pushed = call("git.push", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(pushed["tracking"], "origin/feature/x");
     assert_eq!(
         tip(origin.path(), "refs/heads/feature/x"),
         tip(root, "HEAD"),
@@ -779,10 +780,24 @@ async fn push_publishes_the_branch_under_its_own_name_never_its_upstreams() {
         main,
         "origin's main is untouched"
     );
-    // An upstream already exists, so it is left as it was (no `-u`).
+    // It now tracks `origin/feature/x`, so Review counts against it.
     assert_eq!(
         fixture_git(root, &["config", "branch.feature/x.merge"]),
-        "refs/heads/main"
+        "refs/heads/feature/x"
+    );
+    assert_eq!(
+        fixture_git(root, &["config", "branch.feature/x.remote"]),
+        "origin"
+    );
+    // Tracked already: pushed again without `-u` and without `tracking`.
+    std::fs::write(root.join("b2.txt"), "b2\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "again"]);
+    let again = call("git.push", json!({"cwd":cwd})).await.unwrap();
+    assert!(again.get("tracking").is_none(), "{again}");
+    assert_eq!(
+        tip(origin.path(), "refs/heads/feature/x"),
+        tip(root, "HEAD")
     );
 
     // `branch.<b>.pushRemote` comes before the upstream's remote.
@@ -799,6 +814,11 @@ async fn push_publishes_the_branch_under_its_own_name_never_its_upstreams() {
     call("git.push", json!({"cwd":cwd})).await.unwrap();
     assert_eq!(tip(fork.path(), "refs/heads/feature/x"), tip(root, "HEAD"));
     assert_eq!(tip(origin.path(), "refs/heads/feature/x"), on_origin);
+    // The upstream already names the branch: a fork push leaves it.
+    assert_eq!(
+        fixture_git(root, &["config", "branch.feature/x.remote"]),
+        "origin"
+    );
     assert_eq!(tip(origin.path(), "refs/heads/main"), main);
 
     // `.` (a local upstream) is passed over for `origin`; a new branch with

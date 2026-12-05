@@ -1070,8 +1070,10 @@ be expanded, and attachment controls share the composer action row.
   same path as Create pull request), never to an upstream that names another
   branch (a branch made from `origin/main` does not push onto main); the
   remote is `branch.<b>.pushRemote`, `remote.pushDefault`, the upstream's
-  remote, `origin`, then the only remote, and `-u` is added only when the
-  branch has no upstream. A detached HEAD is refused. **Pull ↓N**
+  remote, `origin`, then the only remote, and `-u` is added unless the
+  upstream already names the branch, so a branch made from `origin/main`
+  tracks `origin/<b>` afterwards (the notice says "Now tracking …"). A
+  detached HEAD is refused. **Pull ↓N**
   appears when the branch is behind; it only fast-forwards (`git.pull`,
   `--ff-only`), so a branch that moved both ways is told to rebase or merge in
   a terminal. **Discard…** in a diff's header throws away that one file's

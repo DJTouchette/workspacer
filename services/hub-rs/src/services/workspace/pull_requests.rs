@@ -586,6 +586,11 @@ impl Service {
                 draft: params.draft.unwrap_or(false),
                 session: params.session_id.as_ref().map(|id| id.as_str()),
                 source,
+                branch: params
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty()),
             },
         )
         .await
@@ -704,6 +709,9 @@ struct Create {
     session_id: Option<workspacer_kernel::SessionId>,
     #[serde(deserialize_with = "lenient")]
     source: Option<String>,
+    /// The branch the caller expects to be checked out.
+    #[serde(deserialize_with = "lenient")]
+    branch: Option<String>,
 }
 
 /// `{ url, provider?, … }`: a method on one pull request. `pr.reply` adds

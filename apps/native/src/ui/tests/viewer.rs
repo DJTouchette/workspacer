@@ -1785,6 +1785,20 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
             cwd: "/repo/sub".into()
         }
     );
+    // The push set the branch's upstream to its own name: the notice says so.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Push {
+            cwd: "/repo/sub".into(),
+        })),
+        5,
+        serde_json::json!({"ok": true, "output": "", "tracking": "origin/feature/x"}),
+    );
+    effects(&mut commands);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.extras.notice, "Pushed. Now tracking origin/feature/x.")
+    });
     // Commits: the log, and a commit's patch in the diff panel.
     click(&mut visual, "review-mode-commits");
     assert!(matches!(effects(&mut commands).as_slice(),

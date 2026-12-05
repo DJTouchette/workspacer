@@ -111,9 +111,9 @@ pub enum PrAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrCreate {
     pub cwd: String,
-    /// The branch the form was opened on. Not sent (the hub proposes what
-    /// is checked out); the answer is attached to it when the provider's
-    /// does not name one.
+    /// The branch the form was opened on: sent as `branch`, so the hub
+    /// refuses when another one is checked out by now, and the answer is
+    /// attached to it when the provider's does not name one.
     pub branch: String,
     pub title: String,
     pub body: String,
@@ -128,6 +128,9 @@ impl PrCreate {
     /// `pr.create`'s params.
     pub fn params(&self) -> Value {
         let mut params = json!({"cwd":self.cwd,"title":self.title.trim(),"body":self.body});
+        if !self.branch.is_empty() {
+            params["branch"] = json!(self.branch);
+        }
         if let Some(base) = self
             .base
             .as_deref()

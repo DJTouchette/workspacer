@@ -4,7 +4,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use crate::requests::{Done, Slot, WorkspaceRequest};
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
-use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
+use crate::workspace::git::{CardDiff, DiffText, GitDone, GitLog, GitStatus, TurnChanges};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
@@ -39,7 +39,7 @@ pub struct WorkspaceState {
     /// Recent commits for Review.
     pub git_log: Slot<GitLog, WorkspaceRequest>,
     /// A stage, unstage, commit, push, pull or discard.
-    pub git_action: Slot<Done, WorkspaceRequest>,
+    pub git_action: Slot<GitDone, WorkspaceRequest>,
     /// A finished turn's exact line counts.
     pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
     /// An HTML card's before/after text.

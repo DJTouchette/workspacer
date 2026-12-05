@@ -339,7 +339,19 @@ impl Workspace {
                 }
                 self.extras.notice = "Committed.".into();
             }
-            GitAction::Push { .. } => self.extras.notice = "Pushed.".into(),
+            GitAction::Push { .. } => {
+                let tracking = self
+                    .view
+                    .workspace
+                    .git_action
+                    .value
+                    .as_deref()
+                    .and_then(|done| done.tracking.clone());
+                self.extras.notice = match tracking {
+                    Some(upstream) => format!("Pushed. Now tracking {upstream}."),
+                    None => "Pushed.".into(),
+                };
+            }
             GitAction::Pull { .. } => self.extras.notice = "Pulled.".into(),
             GitAction::Discard { path, .. } => {
                 self.extras.notice = format!("Discarded changes to {path}.")

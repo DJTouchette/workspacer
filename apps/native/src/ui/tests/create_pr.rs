@@ -192,7 +192,8 @@ fn review_opens_a_pull_request_for_the_branch(cx: &mut TestAppContext) {
     assert_eq!(
         sent.params(),
         serde_json::json!({"cwd": CWD, "title": "Add the login page",
-            "body": "Adds the login page.", "draft": true, "sessionId": "a"})
+            "body": "Adds the login page.", "draft": true, "sessionId": "a",
+            "branch": "feature/login"})
     );
     request_state(
         &workspace,

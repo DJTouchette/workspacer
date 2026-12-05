@@ -42,6 +42,9 @@ struct Output {
     ok: bool,
     stdout: String,
     stderr: String,
+    /// Why saved credentials were withheld from this remote command
+    /// ([`run_remote`]), for its error.
+    withheld: Option<Withheld>,
 }
 const DIFF_FAMILY: &[&str] = &[
     "diff",
@@ -60,6 +63,9 @@ fn command(cwd: &Path, args: &[String]) -> tokio::process::Command {
     // The hub has no terminal: a credential git cannot find is an error,
     // never a prompt that waits out the timeout.
     command.env("GIT_TERMINAL_PROMPT", "0");
+    // Nor a Git Credential Manager sign-in window for whatever host a
+    // repository names.
+    command.env("GCM_INTERACTIVE", "never");
     #[cfg(test)]
     let _ = TEST_GIT_ENV.try_with(|env| {
         for (name, value) in env {
@@ -118,6 +124,7 @@ async fn run(cwd: &Path, args: &[String]) -> Result<Output> {
         ok: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into(),
         stderr: String::from_utf8_lossy(&output.stderr).into(),
+        withheld: None,
     })
 }
 
@@ -174,20 +181,130 @@ async fn trusted_credential_helpers(cwd: &Path) -> Vec<String> {
     pairs
 }
 
+/// Why the saved credential helpers were not used for a remote command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Withheld {
+    /// The repository's own config sets these keys.
+    Keys(Vec<String>),
+    /// The repository's own config could not be read.
+    Unreadable,
+}
+
+/// A key in the repository's own config that changes how or where git
+/// connects: TLS checks, CA files, `curloptResolve`, proxies, URL rewrites,
+/// and includes (another file deciding any of those). With one set, a
+/// helper's credential for a trusted host could be sent somewhere else (a
+/// `curloptResolve` to a local server with `sslVerify` off), so
+/// [`run_remote`] does not add the helpers back. Names are as `git config
+/// --name-only` prints them: section and key lower-case.
+pub(crate) fn connection_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key.starts_with("http.")
+        || key.starts_with("url.")
+        || key.starts_with("include.")
+        || key.starts_with("includeif.")
+        || (key.starts_with("remote.") && key.ends_with(".proxy"))
+}
+
+/// The [`connection_key`]s the repository's own config (`.git/config`, the
+/// files it includes, and `config.worktree` when
+/// `extensions.worktreeConfig` is on) sets; [`Withheld::Unreadable`] when
+/// that config cannot be read. None: nothing in it changes how git
+/// connects.
+async fn connection_overrides(cwd: &Path) -> Option<Withheld> {
+    let mut scopes = vec!["--local"];
+    match run(
+        cwd,
+        &args(&[
+            "config",
+            "--local",
+            "--type=bool",
+            "--get",
+            "extensions.worktreeConfig",
+        ]),
+    )
+    .await
+    {
+        Ok(output) if output.ok && output.stdout.trim() == "true" => scopes.push("--worktree"),
+        // Exit 1: not set.
+        Ok(output) if !output.ok && output.stderr.trim().is_empty() => {}
+        Ok(output) if output.ok => {}
+        _ => return Some(Withheld::Unreadable),
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    for scope in scopes {
+        let argv = args(&["config", scope, "--includes", "--name-only", "--list"]);
+        match run(cwd, &argv).await {
+            Ok(output) if output.ok => keys.extend(
+                output
+                    .stdout
+                    .lines()
+                    .map(str::trim)
+                    .filter(|key| connection_key(key))
+                    .map(str::to_owned),
+            ),
+            _ => return Some(Withheld::Unreadable),
+        }
+    }
+    (!keys.is_empty()).then(|| Withheld::Keys(keys.into_iter().collect()))
+}
+
 /// Run a git command that talks to a remote (`push`, `ls-remote`): the
-/// [`GIT_NO_EXEC`] guards, then the [`trusted_credential_helpers`] put back,
-/// and the `ext::` transport (a URL that runs a command) refused whatever
-/// the repository's config allows. `core.askPass` stays cleared and
-/// `GIT_TERMINAL_PROMPT=0` (every git call) means a missing credential fails
-/// at once instead of waiting on a prompt.
+/// [`GIT_NO_EXEC`] guards, then the [`trusted_credential_helpers`] put back
+/// unless the repository's own config changes how git connects
+/// ([`connection_overrides`]; the helpers stay cleared then, and the error
+/// says why), and the `ext::` transport (a URL that runs a command) refused
+/// whatever the repository's config allows. `core.askPass` stays cleared,
+/// and `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` (every git call)
+/// mean a missing credential fails at once instead of waiting on a prompt.
 async fn run_remote(cwd: &Path, argv: &[String]) -> Result<Output> {
     let mut full = args(&["-c", "protocol.ext.allow=never"]);
-    for pair in trusted_credential_helpers(cwd).await {
-        full.push("-c".into());
-        full.push(pair);
+    let withheld = connection_overrides(cwd).await;
+    if withheld.is_none() {
+        for pair in trusted_credential_helpers(cwd).await {
+            full.push("-c".into());
+            full.push(pair);
+        }
     }
     full.extend_from_slice(argv);
-    run(cwd, &full).await
+    let mut output = run(cwd, &full).await?;
+    output.withheld = withheld;
+    Ok(output)
+}
+
+/// A failed git command's message; for a remote command that failed on
+/// authentication with the saved credentials withheld, led by why.
+fn failure(output: &Output, fallback: &str) -> String {
+    let message = format_action_error(&format!("{}\n{}", output.stderr, output.stdout), fallback);
+    let lower = format!("{}\n{}", output.stderr, output.stdout).to_lowercase();
+    let auth = [
+        "authentication",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "401",
+        "403",
+        "credential",
+        "permission denied",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    let why = match (&output.withheld, auth) {
+        (Some(Withheld::Keys(keys)), true) => {
+            let (them, one) = if keys.len() == 1 {
+                ("it", keys[0].as_str())
+            } else {
+                ("them", "<key>")
+            };
+            format!(
+                "Not using your saved Git credentials because this repository's config sets {}; remove {them} with `git config --unset {one}` or push from a terminal.",
+                keys.join(", ")
+            )
+        }
+        (Some(Withheld::Unreadable), true) => "Not using your saved Git credentials because this repository's config could not be read; push from a terminal.".to_owned(),
+        _ => return message,
+    };
+    format!("{why}\n\n{message}")
 }
 
 /// The commit `branch` names on `remote` right now, asked of the remote
@@ -215,13 +332,7 @@ pub(crate) async fn remote_branch(
     ]);
     let output = run_remote(cwd, &argv).await?;
     if !output.ok {
-        bail!(
-            "{}",
-            format_action_error(
-                &format!("{}\n{}", output.stderr, output.stdout),
-                "git ls-remote failed"
-            )
-        );
+        bail!("{}", failure(&output, "git ls-remote failed"));
     }
     Ok(output.stdout.lines().find_map(|line| {
         let (sha, name) = line.split_once('\t')?;
@@ -768,10 +879,11 @@ async fn pull(params: Repo) -> Result<Value> {
 /// as `pr.create` publishes it ([`publish_branch`]: `git push [-u] <remote>
 /// refs/heads/<b>:refs/heads/<b>`, never forced). Never the upstream's
 /// merge ref: a branch made from `origin/main` tracks `refs/heads/main`,
-/// and following that would push the branch onto main. `-u` only when the
-/// branch has no upstream yet (an agent's new worktree branch), so its first
-/// push also tracks it. The remote is [`push_remote`]'s; a detached HEAD is
-/// refused.
+/// and following that would push the branch onto main. `-u` unless the
+/// upstream already names this branch, so after the push it tracks
+/// `<remote>/<b>` (an agent's new worktree branch, or one made from
+/// `origin/main`); the reply then names it as `tracking`. The remote is [`push_remote`]'s; a detached
+/// HEAD is refused.
 async fn push(params: Repo) -> Result<Value> {
     use crate::services::workspace::pull_requests::create::check_name;
     let (_, root) = repository(&params.cwd).await?;
@@ -785,10 +897,21 @@ async fn push(params: Repo) -> Result<Value> {
     if check_name(&remote, "remote").is_err() {
         bail!("refusing to push to the remote {remote:?}: not a usable remote name");
     }
-    let upstream = config_value(&root, &format!("branch.{branch}.merge"))
+    // Track `<remote>/<b>` unless the upstream already names this branch
+    // (on any remote, so a `pushRemote` fork workflow keeps pulling from
+    // its upstream): an upstream on `main` (a branch made from
+    // `origin/main`) would keep Review counting against main after the
+    // push, and `.` is no remote.
+    let tracked = config_value(&root, &format!("branch.{branch}.remote"))
         .await?
-        .is_some();
-    publish_branch(&root, &remote, &branch, !upstream).await
+        .is_some_and(|r| r != ".")
+        && config_value(&root, &format!("branch.{branch}.merge")).await?
+            == Some(format!("refs/heads/{branch}"));
+    let mut reply = publish_branch(&root, &remote, &branch, !tracked).await?;
+    if !tracked {
+        reply["tracking"] = json!(format!("{remote}/{branch}"));
+    }
+    Ok(reply)
 }
 
 /// One config value, None when unset or empty.
@@ -875,8 +998,8 @@ fn acted(result: Output, argv: &[String]) -> Result<Value> {
     if !result.ok {
         bail!(
             "{}",
-            format_action_error(
-                &format!("{}\n{}", result.stderr, result.stdout),
+            failure(
+                &result,
                 &format!("git {} failed", argv[if argv[0] == "-c" { 2 } else { 0 }])
             )
         );
