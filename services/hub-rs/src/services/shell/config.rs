@@ -45,6 +45,11 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // sends the Jira token to, tokenFile which file it reads as one.
         // A bus caller that could set them would receive the token.
         root.remove("tickets");
+        // Remote access: remote.legacyTokenLinks decides whether a bearer
+        // in a URL is still honoured, and tlsCert/tlsKey choose the identity
+        // phones trust. A bus caller that could set them could downgrade
+        // the share path for everyone. Owner only.
+        root.remove("remote");
         // Configured ACP agents: each entry's command is argv[0] of an agent
         // process, its args the argv and its env that process's environment.
         root.remove("acp");

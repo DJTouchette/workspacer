@@ -20,9 +20,10 @@
   },
   "methodDecisions": {
     "plugins.prepareLaunch": "provider callback, never ambient authority: AuthorizeLaunchPreparation binds caller.ConnID and callId to a live authenticated-owner agents.spawn with the exact selected plugin id; the hub exposes only that plugin's declared launch preparation and returns no configuration or credentials. Other provider calls, stale ids, peers and swapped plugins are refused",
-    "remote.tokensList": "remotePairingTrusted requires authenticated host authority; lists only ordinary Remote Control pairings, excludes worker/provider/session credentials.",
+    "remote.tokensList": "remotePairingTrusted requires authenticated host authority; lists only Remote Control pairings and the paired-device sessions exchanged from them, each with its non-secret id (the token hash); excludes worker/provider/agent-session credentials and never returns a device session secret.",
     "remote.tokenGetOrCreate": "remotePairingTrusted requires authenticated host authority; scope is an enum of view/triage/operator. Label and path are host-owned. No caller privilege grants, provider scope or paths accepted.",
-    "remote.tokenRevoke": "remotePairingTrusted requires authenticated host authority; exact token selects only a Remote Control pairing in the configured store. Host, provider and session credentials cannot be revoked here.",
+    "remote.pairingCode": "remotePairingTrusted requires authenticated host authority; scope is an enum of view/triage/operator. The code is hub-generated random, stored hashed in the hub-owned code store beside the token store, single use and expires after ten minutes; it is redeemed only at /auth/pair for a device session of that scope. No caller privilege grants, labels, provider scope or paths accepted.",
+    "remote.tokenRevoke": "remotePairingTrusted requires authenticated host authority; an exact token or the id remote.tokensList returned selects only a Remote Control pairing or paired-device session in the configured store, and revoking a pairing also removes the device sessions exchanged from it. Host, provider and agent-session credentials cannot be revoked here.",
     "machine.stop": "Operator-only self stop through a configured power provider. No caller coordinates, paths, tokens or commands; external HTTP wake must be configured by the host.",
     "agents.dispatchPrepare": "Operator-only remote admission: cwd must exactly match this host discovery and canonical filesystem, provider must be authenticated here. Allocates a fresh isolated worktree under this host config root with no repository clone or setup hook. The authenticated origin credential and nonce bind its expiring, single-use lease.",
     "fleet.selectDispatchModel": "Operator-only explicit paired routing. The host forwards a routing request over its stored pairing connection and the remote host applies its own provider readiness and routing policy. No local credential is forwarded.",
@@ -72,7 +73,7 @@
     "sessions.delete": "same as sessions.load",
     "layouts.save": "id is a bare name slugged into <configDir>/layouts/<slug>.yaml and re-contained there by both providers (layoutFilePath / layoutService), never a caller-chosen directory",
     "layouts.delete": "same as layouts.save",
-    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, acp — is stripped from a bus write by dropHostTrusted. That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
+    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, remote, acp — is stripped from a bus write by dropHostTrusted. That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
     "claude.profiles.remove": "id selects a row in the single claude-profiles.json; it is never joined into a path, so there is nothing to confine",
     "notifications.post": "the only dangerous param is `url`, which the host opens on click through openExternalUrl's scheme allowlist — the same gate the renderer's open-external path uses",
     "claude.profiles.add": "Provider configDir, extraArgs and mcpItemIds persist as explicit authenticated operator choices. These may affect later provider execution; no obsolete workspace-root grant or bypass-profile scrub is applied.",
@@ -183,7 +184,10 @@
     "queue.cancel": "marks one QUEUED item, selected by its hub-minted `id`, cancelled in the hub's own queue.json. Owner only, or the federation credential that submitted that remote item. A `host` naming a peer forwards the same cancel over the federation link (owner only). A running item is refused; nothing is executed, killed or deleted",
     "queue.setConfig": "writes bounded numbers (slot counts 0..64, pressure percentages 0..100, MB floors) under the `queue` section of the shared config through the config lock; owner only (is_owner). Unknown keys are refused. They only change when queued work is admitted; no path, argv or permission reaches anything",
     "projects.setLink": "saves one project link (localPath, peer, peerPath) in the hub's own 0600 project-links.json beside queue.json; owner only (is_owner). localPath is an absolute path STRING canonicalized once as the lookup key, peer a federation-peer-shaped name, peerPath an absolute path STRING on that peer kept as given. All three are stored as data: the hub never opens, lists, joins, spawns in or grants anything for them here. Later, queue.submit/queue.targets and jobs with a peer host use peerPath only as the translated cwd they forward to that peer, where the peer's own queue.submit re-checks that the directory exists and its own authority. No argv, config, permission or local launch input",
-    "projects.removeLink": "deletes the saved link for (localPath, peer) from the hub's own project-links.json; owner only (is_owner). localPath is an absolute path STRING used only as the lookup key and peer a peer-shaped name; nothing is opened, deleted on disk, executed or stopped, and removing an absent link changes nothing"
+    "projects.removeLink": "deletes the saved link for (localPath, peer) from the hub's own project-links.json; owner only (is_owner). localPath is an absolute path STRING used only as the lookup key and peer a peer-shaped name; nothing is opened, deleted on disk, executed or stopped, and removing an absent link changes nothing",
+    "federation.peerConfig": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Takes no caller values. Returns the rows of the hub's own peers.json (name, URL, dispatch flag, the token file a row names and whether that file is usable or an inline token is set) and each link's connected state; never a token's contents.",
+    "federation.addPeer": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Appends one row to the hub's own 0600 peers.json (atomic replace) and applies the new peer set to the running links. name is a federation peer name (letters, digits, - or _) and must be new; url must be ws/wss/http/https with a host and no user, password, query or fragment (http(s) becomes ws(s), /bus by default); tokenFile is stored as spelled and re-checked on every load: it must canonicalize to an existing file inside the directory holding peers.json that is not one of the hub's own files or stores there, and holds one line of visible characters at most 4096 bytes, which becomes the link's bearer credential to that URL and is never returned. dispatch is a boolean worker-execution opt-in. The saved credential can authorize later calls on that peer, which re-checks its own authority for every call.",
+    "federation.removePeer": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Removes the peers.json row named by name (a peer name, compared as data) with an atomic 0600 replace and stops that link. Peers configured outside the file (options, a paired worker) are refused. Nothing is executed or opened beyond peers.json and the token files the remaining rows name."
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -1108,6 +1112,26 @@
       "url": {
         "kind": "url",
         "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
+    "federation.addPeer": {
+      "name": {
+        "kind": "id",
+        "reason": "a federation peer name validated as letters, digits, - or _ and unique among configured peers; used as a link label and the hub:<peer>/ routing key, never a path"
+      },
+      "url": {
+        "kind": "url",
+        "reason": "the peer bus address the owner chose; scheme limited to ws/wss/http/https, credentials, query and fragment refused. The owner-held token from tokenFile is sent there, which is the purpose of linking a peer"
+      },
+      "tokenFile": {
+        "kind": "path",
+        "reason": "stored as the owner spelled it and re-resolved on every load of peers.json: each time it must canonicalize to an existing file inside the directory holding peers.json (selected-object containment) that is not one of the hub's own files there (remote-token, hub-trusted-hosts, hub-port, peers.json, tokens.json, pairing-codes.json and other stores, dotfiles, or .json/.jsonl/.yaml/.yml/.db/.sqlite/.lock files, also when reached through a link); its single-line contents become the link credential and are never returned or logged"
+      }
+    },
+    "federation.removePeer": {
+      "name": {
+        "kind": "id",
+        "reason": "selects one row of peers.json by exact peer name; compared as data, never a path"
       }
     }
   },

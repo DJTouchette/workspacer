@@ -1,4 +1,6 @@
-//! Topology: Hosts (local, Peers, Nodes) and remote access.
+//! Topology: Hosts (local, Peers, Nodes), linked machines' sessions and
+//! remote access.
+pub mod federation;
 pub mod hosts;
 pub mod push;
 pub mod remote;

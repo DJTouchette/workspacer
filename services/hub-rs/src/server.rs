@@ -1,6 +1,8 @@
 //! Optional network adapter. The embedded runtime never calls this unless a
 //! host explicitly requests a listener.
 pub(crate) mod policy;
+pub(crate) mod session;
+pub mod tls;
 mod web;
 use crate::{Connection, Handle, protocol::Frame, runtime::Outgoing};
 use axum::{
@@ -16,13 +18,14 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
+pub use session::LegacyLinks;
+use session::Source;
 use std::time::Duration;
 
 #[derive(Clone)]
 struct ServerState {
     hub: Handle,
-    token: String,
-    scoped_tokens: Option<std::path::PathBuf>,
+    auth: session::Auth,
     policy: policy::Policy,
 }
 #[derive(Default, Deserialize)]
@@ -39,56 +42,43 @@ struct Credential {
     hub_protocol: String,
 }
 
-#[derive(Clone)]
-pub(crate) struct Credentials {
-    pub token: String,
-    pub scoped_tokens: Option<std::path::PathBuf>,
-}
-impl Credentials {
-    fn operator(&self, headers: &HeaderMap, query: &str) -> bool {
-        let token = if let Some(header) = headers
-            .get("authorization")
-            .filter(|h| !h.as_bytes().is_empty())
-        {
-            header
-                .to_str()
-                .ok()
-                .and_then(|header| header.strip_prefix("Bearer "))
-                .unwrap_or("")
-        } else {
-            query
-        };
-        self.token.is_empty()
-            || crate::auth::credential_eq(&self.token, token)
-            || self
-                .scoped_tokens
-                .as_ref()
-                .and_then(|path| crate::auth::Store { path: path.clone() }.lookup(token))
-                .is_some_and(|record| record.scope() == Some(crate::auth::Scope::Operator))
+/// The bearer a header or query token presented. A query token that is a
+/// user's credential (the host token or a `tokens.json` record: what old
+/// pairing links carried) counts only while legacy links are accepted, and
+/// is logged without its value either way. Any other query token (a plugin
+/// sidecar's or webview's own token, which lives in this machine's process
+/// environment or the app's webview, never in a link) passes as before.
+/// Cookies are not read here: see [`bus`].
+fn presented(
+    state: &ServerState,
+    headers: &HeaderMap,
+    query: &Credential,
+    surface: &'static str,
+) -> String {
+    match session::source(headers, &query.token) {
+        Source::Header(token) => token.to_owned(),
+        Source::Query(token) if state.auth.user_credential(token) => {
+            let accepted = state.auth.legacy == LegacyLinks::Accept;
+            session::warn_legacy(surface, accepted);
+            if accepted {
+                token.to_owned()
+            } else {
+                String::new()
+            }
+        }
+        Source::Query(token) => token.to_owned(),
+        Source::Cookie(_) | Source::Missing => String::new(),
     }
-}
-
-fn presented<'a>(headers: &'a HeaderMap, query: &'a Credential) -> &'a str {
-    if let Some(header) = headers
-        .get("authorization")
-        .filter(|header| !header.as_bytes().is_empty())
-    {
-        return header
-            .to_str()
-            .ok()
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .unwrap_or("");
-    }
-    &query.token
 }
 fn authorized(state: &ServerState, headers: &HeaderMap, query: &Credential) -> bool {
-    let token = presented(headers, query);
+    let token = presented(state, headers, query, "/health");
     // Never print the presented credential or request URI in diagnostics.
-    (!state.token.is_empty() && crate::auth::credential_eq(&state.token, token))
+    (!state.auth.token.is_empty() && crate::auth::credential_eq(&state.auth.token, &token))
         || state
+            .auth
             .scoped_tokens
             .as_ref()
-            .and_then(|path| crate::auth::Store { path: path.clone() }.lookup(token))
+            .and_then(|path| crate::auth::Store { path: path.clone() }.lookup(&token))
             .is_some_and(|r| r.scope() == Some(crate::auth::Scope::Operator))
 }
 
@@ -114,20 +104,36 @@ async fn bus(
     Query(query): Query<Credential>,
     headers: HeaderMap,
     socket: Option<axum::extract::ConnectInfo<policy::Socket>>,
+    tls: Option<axum::Extension<session::Tls>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let local = socket.and_then(|socket| socket.0.local);
     if !state.policy.host(&headers, local) || !state.policy.origin(&headers, local) {
         return (StatusCode::FORBIDDEN, "host or origin not allowed").into_response();
     }
-
+    let credential = match session::source(&headers, &query.token) {
+        Source::Cookie(secret) => {
+            // A cookie rides every request the browser makes to this site, so
+            // the handshake must prove it came from this exact origin.
+            if !session::same_origin(&headers, tls.is_some()) {
+                return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+            }
+            // Only a live device session: never the host token or another
+            // bearer planted in a cookie.
+            if state.auth.session(&secret).is_none() {
+                return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+            }
+            if let Some(path) = state.auth.scoped_tokens.clone() {
+                let secret = secret.clone();
+                tokio::task::spawn_blocking(move || crate::auth::refresh_session(&path, &secret));
+            }
+            secret
+        }
+        _ => presented(&state, &headers, &query, "/bus"),
+    };
     let connection = match state
         .hub
-        .connect_authenticated_context(
-            presented(&headers, &query).into(),
-            query.peer == "1",
-            query.identity == "1",
-        )
+        .connect_authenticated_context(credential, query.peer == "1", query.identity == "1")
         .await
     {
         Ok(connection) => connection,
@@ -199,26 +205,52 @@ async fn connected(socket: WebSocket, mut connection: Connection) {
     let _ = tokio::time::timeout(Duration::from_millis(100), writer.close()).await;
 }
 
+/// How the hub's listener authenticates and encrypts.
+pub(crate) struct Listen {
+    pub token: String,
+    pub scoped_tokens: Option<std::path::PathBuf>,
+    pub legacy: LegacyLinks,
+    pub tls: Option<tls::Identity>,
+    /// See `Options::behind_proxy`.
+    pub behind_proxy: bool,
+}
+
+#[cfg(test)]
+impl Listen {
+    /// Plain HTTP, legacy links accepted: the shape most server tests need.
+    fn plain(token: &str, scoped_tokens: Option<std::path::PathBuf>) -> Self {
+        Self {
+            token: token.into(),
+            scoped_tokens,
+            legacy: LegacyLinks::Accept,
+            tls: None,
+            behind_proxy: false,
+        }
+    }
+}
+
 pub(crate) async fn serve(
     listener: tokio::net::TcpListener,
     hub: Handle,
-    token: String,
-    scoped_tokens: Option<std::path::PathBuf>,
+    listen: Listen,
     plugins: Option<Router>,
     trusted_hosts: policy::TrustedHosts,
 ) -> anyhow::Result<()> {
     let policy = policy::Policy::shared(listener.local_addr()?.ip(), trusted_hosts);
-    let assets = web::router(Credentials {
-        token: token.clone(),
-        scoped_tokens: scoped_tokens.clone(),
-    })?;
+    let auth = session::Auth {
+        token: listen.token,
+        scoped_tokens: listen.scoped_tokens,
+        legacy: listen.legacy,
+        behind_proxy: listen.behind_proxy,
+        limiter: Default::default(),
+    };
+    let assets = web::router(auth.clone())?;
     let mut router = Router::new()
         .route("/health", get(health))
         .route("/bus", get(bus))
         .with_state(ServerState {
             hub,
-            token,
-            scoped_tokens,
+            auth,
             policy: policy.clone(),
         })
         .merge(assets);
@@ -226,6 +258,9 @@ pub(crate) async fn serve(
         router = router.merge(plugins);
     }
     router = router.layer(axum::middleware::from_fn_with_state(policy, policy::guard));
+    if let Some(identity) = listen.tls {
+        return tls::serve(listener, router, identity).await;
+    }
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<policy::Socket>(),
@@ -237,5 +272,7 @@ pub(crate) async fn serve(
     Ok(())
 }
 
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;

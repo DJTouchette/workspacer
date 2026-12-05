@@ -75,9 +75,11 @@ rest of the fleet; clear approvals and questions from your phone.
   installable from the command palette.
 
 Not all of the above is in the native app yet: its New Agent starts Claude
-and Codex sessions only, it lists only the connected hub's own sessions (not a
-federated peer's), and it has no plugin panes or Agent Overview yet (those
-lived in the deleted Electron app and its `/app` web client). For a
+and Codex sessions only, and it has no plugin panes or Agent Overview yet (those
+lived in the deleted Electron app and its `/app` web client). It lists linked
+machines' sessions beside the connected hub's own (labelled with their machine,
+greyed while it is unreachable) and drives them through the hub, but a linked
+machine's files, terminal and Review stay on that machine. For a
 feature-by-feature catalog with maturity levels, see
 [`docs/features.md`](docs/features.md); for what the native app does today, see
 [`apps/native/README.md`](apps/native/README.md).

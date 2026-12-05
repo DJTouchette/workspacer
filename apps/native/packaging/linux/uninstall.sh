@@ -16,5 +16,15 @@ while IFS= read -r path; do
     rmdir -p -- "$(dirname -- "$path")" 2>/dev/null || true
 done <"$manifest"
 rm -f -- "$manifest"
+# What in-app updates leave beside the install: the version kept for a
+# rollback, a prepared update, and copies that could not be deleted.
+parent=$(dirname -- "$lib")
+name=$(basename -- "$lib")
+for leftover in "$parent/.$name.previous" "$parent/.$name.staged" "$parent/.$name".stale-*; do
+    [ -e "$leftover" ] || [ -L "$leftover" ] || continue
+    chmod -R u+w -- "$leftover" 2>/dev/null || true
+    rm -rf -- "$leftover"
+done
 rmdir -p -- "$lib" 2>/dev/null || true
+rmdir -p -- "$parent" 2>/dev/null || true
 echo "Removed Workspacer Native. Your sessions and settings were kept."

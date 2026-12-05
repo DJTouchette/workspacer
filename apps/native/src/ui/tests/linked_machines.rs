@@ -1,0 +1,335 @@
+//! Linked machines (hub federation): their sessions in the sidebar, the
+//! machine filter, controls that only work on this machine, and the peer
+//! editor in Settings → Remote.
+use super::*;
+use wks_native::topology::federation::{self as fed, Link, PeerAction};
+
+const REMOTE: &str = "hub:studio/s1";
+
+/// This machine's `s1` and the studio's `s1`, the studio linked or not.
+fn linked(selected: &str, reachable: bool) -> View {
+    let mut view = View::default();
+    view.shell.connected = true;
+    view.sessions.selected = Some(selected.into());
+    view.sessions.roster = Arc::new(vec![
+        Session {
+            id: "s1".into(),
+            label: "Here".into(),
+            cwd: "/home/u/repo".into(),
+            mode: Some("input".into()),
+            ..Default::default()
+        },
+        Session {
+            id: REMOTE.into(),
+            label: "There".into(),
+            cwd: "/studio/repo".into(),
+            mode: Some("input".into()),
+            ..Default::default()
+        },
+    ]);
+    view.topology.peers.read = true;
+    view.topology.peers.links.insert(
+        "studio".into(),
+        Link {
+            connected: reachable,
+            ..Default::default()
+        },
+    );
+    view
+}
+
+fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+}
+
+fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
+    effects(commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn a_linked_machines_session_is_labelled_and_kept_apart_from_the_same_id_here(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    // A reply typed into the studio's session is addressed to it by its
+    // key; the client sends it as `hub:studio/sessions.sendMessage`.
+    visual.simulate_keystrokes("ctrl-l");
+    visual.simulate_input("ship it");
+    visual.simulate_keystrokes("ctrl-enter");
+    let sent = effects(&mut commands)
+        .into_iter()
+        .find_map(|c| match c {
+            Command::Act { session, action } => Some((session, action)),
+            _ => None,
+        })
+        .expect("the reply is sent");
+    assert_eq!(sent.0, REMOTE);
+    let (method, params) = sent.1.wire(sent.0.as_str());
+    let routed = fed::route(method, params).unwrap();
+    assert_eq!(routed.method, "hub:studio/sessions.sendMessage");
+    assert_eq!(routed.params["sessionId"], "s1");
+    assert_eq!(routed.params["text"], "ship it");
+    // Both rows, only the studio's labelled with its machine.
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.visible_sessions(cx).len(), 2)
+    });
+    let labelled: Vec<usize> = (0..2)
+        .filter(|ix| {
+            visual
+                .debug_bounds(["sidebar-host-0", "sidebar-host-1"][*ix])
+                .is_some()
+        })
+        .collect();
+    assert_eq!(labelled.len(), 1, "one row names its machine");
+    let there = labelled[0];
+    let here = 1 - there;
+    // Opening each selects that machine's session, never the other.
+    for (ix, id) in [(here, "s1"), (there, REMOTE)] {
+        let row = visual
+            .debug_bounds(["sidebar-session-0", "sidebar-session-1"][ix])
+            .unwrap();
+        visual.simulate_click(row.center(), gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert!(
+            effects(&mut commands)
+                .iter()
+                .any(|c| matches!(c, Command::Select(selected) if selected == id)),
+            "row {ix} opens {id}"
+        );
+    }
+}
+
+#[gpui::test]
+fn an_unreachable_machine_greys_its_sessions_instead_of_dropping_them(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked("s1", false));
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.visible_sessions(cx).len(), 2, "kept while unreachable");
+        assert!(!this.host_reachable("studio"));
+        assert!(
+            this.host_reachable("unknown"),
+            "a stamped row is a sign of life"
+        );
+    });
+    let there = (0..2)
+        .find(|ix| {
+            visual
+                .debug_bounds(["sidebar-host-0", "sidebar-host-1"][*ix])
+                .is_some()
+        })
+        .unwrap();
+    // Archive is this hub's list; it is off for the studio's row.
+    let archive = visual
+        .debug_bounds(["sidebar-archive-0", "sidebar-archive-1"][there])
+        .unwrap();
+    visual.simulate_click(archive.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(
+        !effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Request(_))),
+        "nothing is archived"
+    );
+    // The filter says so too.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let filter = this.render_host_filter(cx);
+            assert!(filter.is_some());
+        })
+    });
+    assert!(visual.debug_bounds("sidebar-host-filter").is_some());
+}
+
+#[gpui::test]
+fn the_machine_filter_lists_this_machine_or_one_linked_machine(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked("s1", true));
+    let visible = |visual: &mut VisualTestContext| {
+        workspace.read_with(visual, |this, cx| {
+            this.visible_sessions(cx)
+                .into_iter()
+                .map(|ix| this.view.sessions.roster[ix].id.to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    // All hosts · This machine · studio
+    click(&mut visual, "host-filter-1");
+    assert_eq!(visible(&mut visual), vec!["s1".to_owned()]);
+    click(&mut visual, "host-filter-2");
+    assert_eq!(visible(&mut visual), vec![REMOTE.to_owned()]);
+    click(&mut visual, "host-filter-0");
+    assert_eq!(visible(&mut visual).len(), 2);
+    // With no linked machine there is nothing to filter by.
+    let mut alone = state("a");
+    alone.topology.peers.read = true;
+    show(&workspace, &mut visual, alone);
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let ids: Vec<String> = this
+                .view
+                .sessions
+                .roster
+                .iter()
+                .map(|s| s.id.to_string())
+                .collect();
+            assert_eq!(ids, ["a", "b"]);
+            assert!(this.render_host_filter(cx).is_none());
+        })
+    });
+}
+
+#[gpui::test]
+fn controls_that_run_on_this_machine_are_off_for_a_linked_machines_session(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    reveal_title(&workspace, &mut visual);
+    for selector in [
+        "open-changes",
+        "open-editor",
+        "open-terminal",
+        "attach-file",
+    ] {
+        if let Some(bounds) = visual.debug_bounds(selector) {
+            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            visual.run_until_parked();
+        }
+        let sent = effects(&mut commands);
+        assert!(
+            !sent.iter().any(|c| matches!(
+                c,
+                Command::Request(_) | Command::Terminal(_) | Command::Act { .. }
+            )),
+            "{selector} did something for a session on another machine"
+        );
+    }
+    // Shortcuts and features refuse with a reason.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.toggle_terminal(window, cx);
+            assert!(!this.terminal.open);
+            this.open_selected_editor(window, cx);
+            this.open_feature(Screen::Changes, window, cx);
+            assert_eq!(this.screen, Screen::Conversation);
+            assert_eq!(this.extras.notice, fed::REMOTE_ONLY_THERE);
+        })
+    });
+    assert!(requests(&mut commands).is_empty());
+    // The same controls work for this machine's session.
+    show(&workspace, &mut visual, linked("s1", true));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_feature(Screen::Changes, window, cx)
+        })
+    });
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Workspace(WorkspaceRequest::Changes { cwd }) if cwd == "/home/u/repo"
+    )));
+}
+
+#[gpui::test]
+fn the_peer_editor_lists_adds_and_removes_linked_machines(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(2400.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(settings::SettingsSection::Remote, cx);
+            let mut next = linked("s1", true);
+            next.put_request(RequestState {
+                number: 1,
+                request: TopologyRequest::PeerConfig.into(),
+                loading: false,
+                error: None,
+                value: Arc::new(serde_json::json!({
+                    "configDir": "/home/u/.config/workspacer",
+                    "peers": [{"name": "studio", "url": "ws://studio:7895/bus",
+                        "tokenFile": "studio.token", "dispatch": false,
+                        "inlineToken": false, "linked": true, "connected": true}],
+                    "others": ["paired"],
+                })),
+            });
+            this.update_view(Arc::new(next), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        requests(&mut commands)
+            .iter()
+            .any(|r| matches!(r, ContextRequest::Topology(TopologyRequest::PeerConfig))),
+        "opening Remote reads the peers"
+    );
+    assert!(visual.debug_bounds("linked-machines").is_some());
+    assert!(visual.debug_bounds("peer-row-0").is_some());
+    // Adding sends exactly what was typed, naming the token file only.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            for (input, value) in [
+                (this.linked.name.clone(), "laptop"),
+                (this.linked.url.clone(), "wss://laptop.example.ts.net"),
+                (this.linked.token_file.clone(), "laptop.token"),
+            ] {
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        })
+    });
+    click(&mut visual, "peer-add");
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Topology(TopologyRequest::PeerAction(PeerAction::Add {
+            name, url, token_file, dispatch: false
+        })) if name == "laptop" && url == "wss://laptop.example.ts.net" && token_file == "laptop.token"
+    )));
+    // A refused Add keeps the form to correct; one the hub took empties it.
+    let settle = |number: u64, error: Option<&str>| {
+        let mut next = linked("s1", true);
+        next.put_request(RequestState {
+            number,
+            request: TopologyRequest::PeerAction(PeerAction::Add {
+                name: "laptop".into(),
+                url: "wss://laptop.example.ts.net".into(),
+                token_file: "laptop.token".into(),
+                dispatch: false,
+            })
+            .into(),
+            loading: false,
+            error: error.map(str::to_owned),
+            value: Arc::new(serde_json::json!({
+                "configDir": "/home/u/.config/workspacer",
+                "peers": [{"name": "laptop", "url": "wss://laptop.example.ts.net",
+                    "tokenFile": "laptop.token", "dispatch": false,
+                    "inlineToken": false, "linked": true, "connected": false}],
+                "others": [],
+            })),
+        });
+        next
+    };
+    let typed = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| workspace.read(cx).linked.name.read(cx).value().to_string())
+    };
+    show(&workspace, &mut visual, settle(2, Some("refused")));
+    assert_eq!(typed(&mut visual), "laptop");
+    show(&workspace, &mut visual, settle(3, None));
+    assert_eq!(typed(&mut visual), "");
+    // Remove asks once, then sends.
+    click(&mut visual, "peer-remove-0");
+    assert!(requests(&mut commands).is_empty());
+    click(&mut visual, "peer-remove-0");
+    assert!(requests(&mut commands).iter().any(|r| matches!(
+        r,
+        ContextRequest::Topology(TopologyRequest::PeerAction(PeerAction::Remove { name }))
+            if name == "laptop"
+    )));
+}

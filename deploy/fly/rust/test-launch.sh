@@ -8,6 +8,10 @@ HUB_BIND=127.0.0.1 HUB_PORT=7895 XDG_CONFIG_HOME=/fixture/home/.config PLUGINS_D
 rust_hub_arguments
 for flag in --hub-only --quiet --no-mcp --no-jobs --uploads-to-worker; do has "$flag" "${hub_args[@]}" || fail "missing hub boundary $flag"; done
 has /fixture/home/.config/workspacer-hub "${hub_args[@]}" || fail 'lost historical hub state directory'
+! has --allow-insecure-remote "${hub_args[@]}" || fail 'loopback hub waived the plain-HTTP refusal'
+HUB_BIND=0.0.0.0 rust_hub_arguments
+has --allow-insecure-remote "${hub_args[@]}" || fail 'wide Fly bind would be refused at start'
+rust_hub_arguments
 HUB_BUS_URL=wss://hub.example/bus HUB_TOKEN=PRIVATE_PROVIDER WKS_HOME=/fixture/home WKS_STATE_DB=/fixture/state.db
 CLAUDEMON_API_PORT=7891 CLAUDEMON_HOOK_PORT=7890 MCP_FACADE_PORT=7897 MCP_FACADE_ADDR=127.0.0.1:7897 MCP_FACADE_ENABLED=1
 unset WKS_MCP_HUB_TOKEN WKS_MCP_HUB_TOKEN_FILE || true

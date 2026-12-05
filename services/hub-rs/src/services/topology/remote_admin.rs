@@ -61,6 +61,7 @@ impl Pairings {
             methods::REMOTE_TOKENS_LIST => self.tokens(caller),
             methods::REMOTE_TOKEN_GET_OR_CREATE => self.token(caller, parse(params.clone())?),
             methods::REMOTE_TOKEN_REVOKE => self.revoke(caller, parse(params.clone())?),
+            methods::REMOTE_PAIRING_CODE => self.code(caller, parse(params.clone())?),
             _ => {
                 self.store(caller, method)?;
                 bail!("unknown remote pairing method")
@@ -79,26 +80,45 @@ impl Pairings {
             .as_ref()
             .context("pairing token store is disabled")
     }
-    /// `remote.tokensList`: the pairing tokens (never infrastructure ones).
+    /// `remote.tokensList`: the pairing tokens and the paired-device sessions
+    /// exchanged from pairing codes and links (never infrastructure ones).
+    /// Each row adds its non-secret `id`, which `remote.tokenRevoke` takes;
+    /// expired device sessions are left out.
     pub fn tokens(&self, caller: &Caller) -> Result<Value> {
         let path = self.store(caller, methods::REMOTE_TOKENS_LIST)?;
-        Ok(serde_json::to_value(
-            auth::load(path)?
-                .into_iter()
-                .filter(is_pairing)
-                .collect::<Vec<_>>(),
-        )?)
+        let now = chrono::Utc::now();
+        auth::load(path)?
+            .into_iter()
+            .filter(is_pairing)
+            .filter(|record| !record.expired(now))
+            .map(|record| {
+                let id = record.id();
+                let mut row = serde_json::to_value(&record)?;
+                row["id"] = id.into();
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Value::Array)
+    }
+    /// `remote.pairingCode { scope }`: a single-use code, valid for ten
+    /// minutes, that a phone or browser redeems at `/auth/pair` for its own
+    /// device session of `scope`. The link carries it in the fragment.
+    pub fn code(&self, caller: &Caller, params: PairingScope) -> Result<Value> {
+        let path = self.store(caller, methods::REMOTE_PAIRING_CODE)?;
+        // Unnamed, the share is triage: the lowest scope that can approve
+        // and reply from a phone. Operator has to be asked for.
+        let scope = match params.scope {
+            None => Scope::Triage,
+            Some(_) => pairing_scope(&params)?,
+        };
+        let (code, expires) = crate::pairing::mint(path, scope)?;
+        Ok(json!({"code":code,"scope":scope.name(),"expires":expires}))
     }
     /// `remote.tokenGetOrCreate { scope }`: the scope's pairing token, minted
     /// on first use.
     pub fn token(&self, caller: &Caller, params: PairingScope) -> Result<Value> {
         let path = self.store(caller, methods::REMOTE_TOKEN_GET_OR_CREATE)?;
-        let scope = match params.scope.as_deref() {
-            Some("view") => Scope::View,
-            Some("triage") => Scope::Triage,
-            Some("operator") => Scope::Operator,
-            _ => bail!("pairing scope must be view, triage or operator"),
-        };
+        let scope = pairing_scope(&params)?;
         let label = format!("Remote Control: {}", scope.name());
         auth::update_records(path, |records| {
             if let Some(record) = records
@@ -113,20 +133,39 @@ impl Pairings {
             Ok(result)
         })
     }
-    /// `remote.tokenRevoke { token }`: revoke one pairing token.
+    /// `remote.tokenRevoke { token } | { id }`: revoke one pairing token or
+    /// paired-device session, and every device session exchanged from it.
     pub fn revoke(&self, caller: &Caller, params: PairingToken) -> Result<Value> {
         let path = self.store(caller, methods::REMOTE_TOKEN_REVOKE)?;
-        let token = params.token.ok_or_else(|| anyhow!("token must be text"))?;
+        let selected = |r: &Record| {
+            is_pairing(r)
+                && match (&params.token, &params.id) {
+                    (Some(token), None) => {
+                        !token.is_empty() && auth::credential_eq(&r.token, token)
+                    }
+                    (None, Some(id)) => !id.is_empty() && auth::credential_eq(&r.id(), id),
+                    _ => false,
+                }
+        };
+        if params.token.is_some() == params.id.is_some() {
+            bail!("give the pairing's token or its id");
+        }
         auth::update_records(path, |records| {
-            let index = records
-                .iter()
-                .position(|r| r.token == token && is_pairing(r))
-                .context(
-                    "pairing token not found; infrastructure credentials cannot be revoked here",
-                )?;
-            Ok(serde_json::to_value(records.remove(index))?)
+            let removed = auth::remove_with_sessions(records, selected);
+            let record = removed.into_iter().next().context(
+                "pairing token not found; infrastructure credentials cannot be revoked here",
+            )?;
+            Ok(serde_json::to_value(record)?)
         })
     }
+}
+fn pairing_scope(params: &PairingScope) -> Result<Scope> {
+    Ok(match params.scope.as_deref() {
+        Some("view") => Scope::View,
+        Some("triage") => Scope::Triage,
+        Some("operator") => Scope::Operator,
+        _ => bail!("pairing scope must be view, triage or operator"),
+    })
 }
 /// `remote.tokenGetOrCreate { scope }`.
 #[derive(Deserialize, Default)]
@@ -135,12 +174,14 @@ pub struct PairingScope {
     #[serde(deserialize_with = "lenient")]
     pub scope: Option<String>,
 }
-/// `remote.tokenRevoke { token }`.
+/// `remote.tokenRevoke { token } | { id }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct PairingToken {
     #[serde(deserialize_with = "lenient")]
     pub token: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    pub id: Option<String>,
 }
 /// `remote.tailscaleServe` / `remote.setSharing { enabled }`.
 #[derive(Deserialize, Default)]
@@ -589,6 +630,9 @@ pub(crate) fn install(
     blocking(registrar, methods::REMOTE_TOKEN_REVOKE, |p, c, v| {
         p.revoke(c, parse(v)?)
     });
+    blocking(registrar, methods::REMOTE_PAIRING_CODE, |p, c, v| {
+        p.code(c, parse(v)?)
+    });
 }
 
 #[cfg(test)]
@@ -693,6 +737,81 @@ mod tests {
             );
             assert!(!is_pairing(&forged));
         }
+    }
+    #[test]
+    fn pairing_codes_are_owner_only_default_to_triage_and_sessions_list_and_revoke_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let service = Pairings::new(Some(path.clone()));
+        let code = service
+            .call(&owner(), "remote.pairingCode", &Value::Null)
+            .unwrap();
+        assert_eq!(code["scope"], "triage");
+        assert_eq!(code["code"].as_str().unwrap().len(), 24);
+        assert_eq!(
+            service
+                .call(&owner(), "remote.pairingCode", &json!({"scope":"operator"}))
+                .unwrap()["scope"],
+            "operator"
+        );
+        for scope in ["provider", "admin", ""] {
+            assert!(
+                service
+                    .call(&owner(), "remote.pairingCode", &json!({"scope":scope}))
+                    .is_err(),
+                "{scope}"
+            );
+        }
+        for scope in ["view", "triage", "operator"] {
+            let mut caller = owner();
+            caller.authenticated_host = false;
+            caller.scope = scope.into();
+            assert!(
+                service
+                    .call(&caller, "remote.pairingCode", &json!({"scope":"view"}))
+                    .is_err()
+            );
+        }
+        // A pairing token, and a device session exchanged from it, both list
+        // with an id; the session's secret is not stored, so it has no token.
+        let link = auth::mint(&path, Scope::Triage, "Remote Control: triage").unwrap();
+        let (_, child) = auth::mint_session(&path, Scope::Triage, &link.id()).unwrap();
+        let (_, phone) = crate::pairing::pair(&path, code["code"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let rows = service
+            .call(&owner(), "remote.tokensList", &Value::Null)
+            .unwrap();
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for session in [&child, &phone] {
+            let row = rows.iter().find(|r| r["id"] == session.id()).unwrap();
+            assert_eq!(row["token"], "");
+            assert!(!row["expires"].as_str().unwrap().is_empty());
+        }
+        assert!(
+            service
+                .call(&owner(), "remote.tokenRevoke", &json!({"id":"not-an-id"}))
+                .is_err()
+        );
+        assert!(
+            service
+                .call(
+                    &owner(),
+                    "remote.tokenRevoke",
+                    &json!({"id":phone.id(),"token":link.token})
+                )
+                .is_err()
+        );
+        service
+            .call(&owner(), "remote.tokenRevoke", &json!({"id":phone.id()}))
+            .unwrap();
+        assert_eq!(auth::load(&path).unwrap().len(), 2);
+        // Revoking the link takes the session exchanged from it too.
+        service
+            .call(&owner(), "remote.tokenRevoke", &json!({"id":link.id()}))
+            .unwrap();
+        assert!(auth::load(&path).unwrap().is_empty());
     }
     #[tokio::test]
     async fn actual_bus_owner_gate_and_pairing_revocation_are_live() {

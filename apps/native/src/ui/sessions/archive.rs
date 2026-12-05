@@ -180,6 +180,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // This hub's archive cannot hold another machine's session.
+        if wks_native::topology::federation::host_of(id).is_some() {
+            self.extras.notice = crate::ui::topology::federation::REMOTE_ARCHIVE.into();
+            cx.notify();
+            return;
+        }
         let open = self
             .navigation_selected
             .as_ref()

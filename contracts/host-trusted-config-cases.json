@@ -36,6 +36,10 @@
     "host the Jira API token goes to and tickets.jira.tokenFile the file read as",
     "that token, so a bus caller that set them would be sent the user's token.",
     "",
+    "A value is ALSO host-trusted when it decides how remote access is secured.",
+    "`remote` is a whole section: remote.legacyTokenLinks turns bearer-in-URL links",
+    "back on and remote.tlsCert/tlsKey choose the identity phones connect to.",
+    "",
     "`acp` is a whole section: every acp.agents entry is a command (argv[0]), its",
     "args (argv) and its env, all handed to the agent process an ACP launch starts.",
     "",
@@ -73,6 +77,7 @@
     "scripts",
     "queue",
     "tickets",
+    "remote",
     "acp"
   ],
   "cases": [
@@ -394,6 +399,24 @@
       "expected": {
         "editor": {
           "engine": "codemirror"
+        }
+      }
+    },
+    {
+      "name": "remote access settings are host-trusted: a bus caller cannot re-enable token links or swap the TLS identity",
+      "partial": {
+        "remote": {
+          "legacyTokenLinks": "accept",
+          "tlsCert": "/tmp/attacker.pem",
+          "tlsKey": "/tmp/attacker.key"
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
         }
       }
     },

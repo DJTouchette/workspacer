@@ -98,12 +98,18 @@ enum HubClient {
 }
 
 impl HubClient {
+    /// Every call passes [`crate::topology::federation::route`]: one naming a
+    /// linked machine's session goes to `hub:<peer>/<method>` with the id that
+    /// machine knows, and its reply names the session the way this client
+    /// does. One a peer's session cannot take is refused before it is sent.
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        match self {
-            Self::Remote(client) => client.call(method, params).await,
+        let routed = crate::topology::federation::route(method, params)?;
+        let reply = match self {
+            Self::Remote(client) => client.call(&routed.method, routed.params).await,
             #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => client.call(method, params).await,
-        }
+            Self::Embedded(client) => client.call(&routed.method, routed.params).await,
+        }?;
+        Ok(requalified(routed.host.as_deref(), reply))
     }
     async fn call_with_timeout(
         &self,
@@ -111,11 +117,21 @@ impl HubClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
-        match self {
-            Self::Remote(client) => client.call_with_timeout(method, params, timeout).await,
+        let routed = crate::topology::federation::route(method, params)?;
+        let reply = match self {
+            Self::Remote(client) => {
+                client
+                    .call_with_timeout(&routed.method, routed.params, timeout)
+                    .await
+            }
             #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => client.call_with_timeout(method, params, timeout).await,
-        }
+            Self::Embedded(client) => {
+                client
+                    .call_with_timeout(&routed.method, routed.params, timeout)
+                    .await
+            }
+        }?;
+        Ok(requalified(routed.host.as_deref(), reply))
     }
     async fn topics(&self, topics: BTreeSet<String>) -> Result<()> {
         match self {
@@ -432,6 +448,18 @@ impl Backend {
         self.hub.call(methods::SESSIONS_CONVERSATION, params).await
     }
 
+    /// The items updated after sequence `since` (the newest `limit` of
+    /// them): a poll where no push feed exists. Coalesced fragments advance
+    /// their item's sequence, so the newest item held comes back grown.
+    pub async fn conversation_since(&self, id: &str, since: u64, limit: usize) -> Result<Value> {
+        self.hub
+            .call(
+                methods::SESSIONS_CONVERSATION,
+                json!({"sessionId":id,"sinceSeq":since,"limit":limit}),
+            )
+            .await
+    }
+
     /// The `limit` items just older than sequence `before` (the first item of
     /// the window held). A hub or daemon that knows the cursor echoes it as
     /// `before`; one that does not answers with its newest page.
@@ -541,6 +569,13 @@ impl Backend {
             }));
         }
         Ok(reply)
+    }
+}
+
+fn requalified(host: Option<&str>, reply: Value) -> Value {
+    match host {
+        Some(host) => crate::topology::federation::requalify(host, reply),
+        None => reply,
     }
 }
 

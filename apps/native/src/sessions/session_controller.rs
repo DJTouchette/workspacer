@@ -68,6 +68,8 @@ impl ControllerLoop {
         self.push_in_flight(Box::pin(async move {
             Completion::Fleet(epoch, backend.snapshots().await)
         }));
+        // Linked machines' rosters on the same slow reconciliation.
+        self.fetch_peers();
     }
 
     pub(crate) fn upsert(&mut self, data: &Value) {
@@ -192,6 +194,8 @@ impl ControllerLoop {
                                 && !images.is_empty()
                                 && images.len() <= crate::sessions::attachments::MAX_IMAGES
                                 && s.takes_images()
+                                // Uploaded files are on this machine, not the session's.
+                                && crate::topology::federation::host_of(session.as_str()).is_none()
                         }
                         Action::Queue(op) => op.text().is_none_or(|text| {
                             !text.trim().is_empty()
@@ -313,7 +317,9 @@ impl ControllerLoop {
                     .as_ref()
                     .and_then(|id| self.sessions.get(id))
                     .cloned();
-                self.sessions.clear();
+                // Linked machines' rows come from their own reads.
+                self.sessions
+                    .retain(|id, _| crate::topology::federation::host_of(id.as_str()).is_some());
                 if let Some(s) = retained {
                     self.sessions.insert(s.id.clone(), s);
                 }
@@ -341,7 +347,14 @@ impl ControllerLoop {
                     .as_ref()
                     .is_none_or(|id| !self.sessions.contains_key(id))
                 {
-                    self.select(self.sessions.keys().next().cloned()).await;
+                    // This machine's first, when it has any.
+                    let first = self
+                        .sessions
+                        .keys()
+                        .find(|id| crate::topology::federation::host_of(id.as_str()).is_none())
+                        .or_else(|| self.sessions.keys().next())
+                        .cloned();
+                    self.select(first).await;
                 }
             }
             Ok(_) => {

@@ -94,6 +94,7 @@
     "queue.submit",
     "queue.targets",
     "remote.pairingInfo",
+    "remote.pairingCode",
     "remote.setSharing",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",
@@ -189,7 +190,10 @@
     "tickets.mine",
     "tickets.search",
     "tickets.get",
-    "tickets.attachment"
+    "tickets.attachment",
+    "federation.peerConfig",
+    "federation.addPeer",
+    "federation.removePeer"
   ],
   "routes": [
     {

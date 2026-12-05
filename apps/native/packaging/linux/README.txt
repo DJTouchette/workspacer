@@ -21,5 +21,24 @@ Run it without installing:
 Requirements: a Vulkan-capable graphics driver, and X11 or Wayland with
 libxkbcommon. Agent providers (Claude Code, Codex) are separate installs.
 
-Updates: this build checks for new releases and tells you when one exists;
-install it by unpacking the new archive and running ./install.sh again.
+Updates: once installed with ./install.sh, Workspacer updates itself from
+Settings > About > Install and restart. It downloads the new archive, checks
+it against the release's SHA-256, unpacks lib/workspacer-native beside the
+install as .workspacer-native.staged, and swaps it in when the app closes.
+The version it replaced is kept as .workspacer-native.previous for 14 days,
+so Settings > About can roll back to it (a rollback does not undo data or
+config upgrades). Only lib/workspacer-native is replaced; the launcher, icon
+and README are the ones this install.sh wrote. An install this user cannot
+write (made with sudo, say) is updated by unpacking the new archive and
+running ./install.sh again the same way. wks-native-uninstall also removes
+the kept, staged and stale copies.
+
+If the app does not start after an update was interrupted and
+lib/workspacer-native is missing, put the previous version back by hand
+(PREFIX is where you installed, ~/.local by default):
+
+    cd "${PREFIX:-$HOME/.local}/lib" && mv .workspacer-native.exchanging workspacer-native
+
+The AppImage updates itself the same way, replacing the .AppImage file in
+place when its folder is writable. The AUR package (workspacer-bin) is
+updated by pacman, for example with: yay -Syu workspacer-bin

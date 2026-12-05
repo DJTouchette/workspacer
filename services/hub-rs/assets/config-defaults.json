@@ -270,5 +270,10 @@
     "maxMemoryPressure": 25,
     "minAvailableMemoryMb": 1024,
     "minFreeDiskMb": 2048
+  },
+  "remote": {
+    "legacyTokenLinks": "accept",
+    "tlsCert": "",
+    "tlsKey": ""
   }
 }
