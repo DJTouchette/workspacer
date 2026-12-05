@@ -448,6 +448,8 @@ pub(crate) fn install(
     let mut sampler = UsageSampler::new(daemon);
     sampler.hub = Some(hub.clone());
     let sampler = Arc::new(sampler);
+    // Spawn-time selection (`auto_select`) reads the same bounded observations.
+    let _ = routing.sampler.set(sampler.clone());
     for method in [
         "routing.select",
         "routing.preview",
@@ -512,7 +514,7 @@ pub(crate) fn install(
                 let now = instant.timestamp();
                 let usage_known = warning.is_none();
                 let mut decision = if method == "routing.preview" {
-                    select(&service.matrix(), &params, &report, now)
+                    select(&service.decision_matrix(), &params, &report, now)
                         .map_err(|_| anyhow::anyhow!("routing preview unavailable; inspect host routing policy"))?
                 } else {
                     service.select(params, &report, now)?

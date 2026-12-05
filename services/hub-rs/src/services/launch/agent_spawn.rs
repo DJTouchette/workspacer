@@ -700,6 +700,22 @@ impl SpawnCoordinator {
         };
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
+        // Automatic routing reads only what the caller sent, so it runs before
+        // the plan fills any default (`auto_routing`). Remote and forked
+        // launches keep their leased or source selection.
+        let auto_route = if remote.is_none() && fork.is_none() {
+            let profile = self.profiles.get(text(&params, "profileId"));
+            super::auto_routing::route(
+                &self.routing,
+                &mut params,
+                &config,
+                profile.as_ref(),
+                &routing_project,
+            )
+            .await
+        } else {
+            None
+        };
         // Validate provider/profile/model before any checkout or reservation.
         let mut routing_audit = self.routing.begin_spawn_audit(caller.as_ref());
         let preliminary = self.routed(
@@ -835,6 +851,7 @@ impl SpawnCoordinator {
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;
+            if let Some(auto)=&auto_route{receipt["routing"]["auto"]=auto.clone();}
             if params["manager"]==true
                 && let Some(state)=&replacements {
                     let mut options=json!({"manager":true,"toolScope":"operator","provider":plan.provider,"transport":plan.metadata["transport"],"cwd":execution,"permissionMode":plan.metadata["settings"]["permissionMode"],"skipPermissions":plan.full_access});

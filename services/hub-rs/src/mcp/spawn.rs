@@ -44,9 +44,27 @@ fn needs_config(params: &Value) -> bool {
             .all(|key| params[*key].as_str().unwrap_or("").is_empty())
             && params["contextWindow"].is_null())
 }
+/// A local spawn the host may route automatically (`routing.autoSelect`): it
+/// declares a role or capability and the caller pinned no model. Its model
+/// fields stay empty here, because the host treats only caller-sent model
+/// fields as pins; the launch plan fills the same configured defaults when
+/// routing does not apply.
+fn routable(method: &str, params: &Value) -> bool {
+    let named = |key: &str| params[key].as_str().is_some_and(|v| !v.trim().is_empty());
+    !method.starts_with("hub:")
+        && (named("role") || named("capability"))
+        && !named("model")
+        && !named("modelIdentity")
+        && params.get("contextWindow").is_none()
+        && params["exactModel"] != true
+}
 // Resolve the facade defaults BEFORE forwarding so central routing sees the
 // effective selection, even when the execution provider lives on another node.
-fn resolve_defaults(params: &mut Value, config: &Value) -> Result<()> {
+fn resolve_defaults(params: &mut Value, config: &Value, routable: bool) -> Result<()> {
+    if routable {
+        fill_permission_default(params, config);
+        return Ok(());
+    }
     use crate::model_selection::{context_for_new_spawn, normalize_model_input};
     let provider = params["provider"]
         .as_str()
@@ -116,6 +134,10 @@ fn resolve_defaults(params: &mut Value, config: &Value) -> Result<()> {
             params.as_object_mut().unwrap().remove("contextWindow");
         }
     }
+    fill_permission_default(params, config);
+    Ok(())
+}
+fn fill_permission_default(params: &mut Value, config: &Value) {
     if params["skipPermissions"].is_null() {
         params["skipPermissions"] = json!(
             config["claude"]["skipPermissionsDefault"] == true
@@ -125,7 +147,6 @@ fn resolve_defaults(params: &mut Value, config: &Value) -> Result<()> {
                 )
         );
     }
-    Ok(())
 }
 pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Result<Value> {
     let config = if needs_config(&params) {
@@ -136,7 +157,8 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
     } else {
         Value::Null
     };
-    resolve_defaults(&mut params, &config)?;
+    let routable = routable(method, &params);
+    resolve_defaults(&mut params, &config, routable)?;
     if params["exactModel"] == true && method.starts_with("hub:") {
         let peer = method.split_once('/').unwrap().0;
         let capabilities = client
@@ -221,13 +243,13 @@ mod tests {
     fn defaults_are_explicit_before_remote_routing_and_provider_specific() {
         let config = json!({"claude":{"defaultModel":"opus[1m]","skipPermissionsDefault":true}});
         let mut params = json!({});
-        resolve_defaults(&mut params, &config).unwrap();
+        resolve_defaults(&mut params, &config, false).unwrap();
         assert_eq!(params["model"], "opus[1m]");
         assert_eq!(params["modelIdentity"], "opus");
         assert_eq!(params["contextWindow"], 1_000_000);
         assert_eq!(params["skipPermissions"], true);
         let mut params = json!({"provider":"codex","skipPermissions":false});
-        resolve_defaults(&mut params, &config).unwrap();
+        resolve_defaults(&mut params, &config, false).unwrap();
         assert_eq!(params["skipPermissions"], false);
         assert_ne!(params["model"], "opus[1m]");
         assert_eq!(
@@ -236,7 +258,7 @@ mod tests {
         );
         for provider in ["antigravity", "opencode", "pi", "copilot"] {
             let mut params = json!({"provider":provider});
-            resolve_defaults(&mut params, &config).unwrap();
+            resolve_defaults(&mut params, &config, false).unwrap();
             assert!(params["model"].is_null());
             assert!(params["contextWindow"].is_null());
         }
@@ -244,18 +266,41 @@ mod tests {
             resolve_defaults(
                 &mut json!({"provider":"antigravity","model":"gemini-4-neon","contextWindow":1_000_000}),
                 &config,
+                false,
             )
             .is_err()
         );
         let mut params = json!({"provider":"claude","model":"sonnet","skipPermissions":false});
-        resolve_defaults(&mut params, &config).unwrap();
+        resolve_defaults(&mut params, &config, false).unwrap();
         assert_eq!(params["model"], "sonnet");
         assert_eq!(params["skipPermissions"], false);
         let mut params = json!({});
-        resolve_defaults(&mut params, &Value::Null).unwrap();
+        resolve_defaults(&mut params, &Value::Null, false).unwrap();
         assert_eq!(params["skipPermissions"], false);
         assert!(params["model"].is_null());
-        assert!(resolve_defaults(&mut json!({"contextWindow":-1}), &config).is_err());
+        assert!(resolve_defaults(&mut json!({"contextWindow":-1}), &config, false).is_err());
+    }
+    #[test]
+    fn role_spawns_leave_model_defaults_to_the_host_so_routing_sees_no_pin() {
+        let config = json!({"claude":{"defaultModel":"opus[1m]","contextWindow":1_000_000}});
+        let role = json!({"role":"implementer"});
+        assert!(routable("launch.spawn", &role));
+        let mut params = role.clone();
+        resolve_defaults(&mut params, &config, true).unwrap();
+        for key in ["model", "modelIdentity", "contextWindow"] {
+            assert!(params.get(key).is_none(), "{key} would read as a pin");
+        }
+        assert_eq!(params["skipPermissions"], false);
+        // Caller pins, peer launches and role-less spawns keep facade defaults.
+        for (method, params) in [
+            ("launch.spawn", json!({"role":"implementer","model":"sonnet"})),
+            ("launch.spawn", json!({"capability":"cheap","contextWindow":null})),
+            ("launch.spawn", json!({"role":"scout","exactModel":true})),
+            ("hub:peer/launch.spawn", json!({"role":"implementer"})),
+            ("launch.spawn", json!({"provider":"codex"})),
+        ] {
+            assert!(!routable(method, &params), "{method} {params}");
+        }
     }
     #[test]
     fn session_parent_is_authoritative_and_untracked_requests_cannot_smuggle_links() {

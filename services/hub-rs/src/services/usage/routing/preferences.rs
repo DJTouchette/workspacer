@@ -333,14 +333,7 @@ fn check_shape(patch: &Value, base: &Value, path: &str) -> Result<()> {
     }
     Ok(())
 }
-fn effort_rung(p: &str, e: &str) -> Option<usize> {
-    let ladder: &[&str] = match p {
-        "claude" => &["low", "medium", "high", "xhigh", "max"],
-        "codex" => &["minimal", "low", "medium", "high", "xhigh"],
-        _ => &[],
-    };
-    ladder.iter().position(|x| *x == e)
-}
+// `effort_rung` is the shared routing ladder (`super::effort_ladder`).
 fn classified_rank(base: &Value, a: &Value) -> i64 {
     let p = word(&a["provider"]);
     let m = word(&a["model"]);

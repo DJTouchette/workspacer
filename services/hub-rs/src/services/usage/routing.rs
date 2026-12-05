@@ -2,6 +2,7 @@
 use crate::services::usage::limits;
 mod audit;
 pub(crate) use audit::SpawnAudit;
+mod auto;
 mod events;
 pub(crate) mod path;
 mod preferences;
@@ -74,6 +75,20 @@ fn validate_matrix_shape(matrix: &Value) -> Result<()> {
     ] {
         if !matrix[key].is_object() {
             bail!("routing {key} must be a mapping");
+        }
+    }
+    // Optional, but when present every signal must map levels to capabilities.
+    if let Some(floors) = matrix.get("signal_floors") {
+        let floors = floors
+            .as_object()
+            .context("routing signal_floors must be a mapping")?;
+        for (signal, levels) in floors {
+            if !levels
+                .as_object()
+                .is_some_and(|levels| levels.values().all(Value::is_string))
+            {
+                bail!("routing signal_floors.{signal} must map levels to capabilities");
+            }
         }
     }
     for rows in matrix["profiles"].as_object().unwrap().values() {
@@ -454,6 +469,94 @@ fn usable(matrix: &Value, row: &Value, capacity: &Value, mode: &str) -> bool {
         && !matches!(word(&capacity["effectiveHealth"]), "red" | "exhausted")
         && mode != "conserve"
 }
+/// The one reasoning-effort ladder per provider, lowest rung first. Mode effort
+/// steps, preference classification and spawn-time effort clamping all read
+/// it; a provider without a ladder has no ordered effort.
+pub(crate) fn effort_ladder(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "claude" => &["low", "medium", "high", "xhigh", "max"],
+        "codex" => &["minimal", "low", "medium", "high", "xhigh"],
+        _ => &[],
+    }
+}
+pub(crate) fn effort_rung(provider: &str, effort: &str) -> Option<usize> {
+    effort_ladder(provider).iter().position(|x| *x == effort)
+}
+/// Raise `effort` to `floor` on the provider's ladder. An effort or floor the
+/// ladder does not know is returned unchanged.
+pub(crate) fn clamp_effort(provider: &str, effort: &str, floor: &str) -> String {
+    match (effort_rung(provider, effort), effort_rung(provider, floor)) {
+        (Some(at), Some(min)) if at < min => floor.to_owned(),
+        _ => effort.to_owned(),
+    }
+}
+/// Whether a provider can launch on this host. `_ready` is injected per
+/// decision (the `launch.providers` rule); without it every provider counts.
+fn ready(matrix: &Value, provider: &str) -> bool {
+    !matrix["_ready"].is_object() || matrix["_ready"][provider] == true
+}
+/// The strongest capability floor `difficulty`, `risk` and `decisionDensity`
+/// name in `signal_floors`, and which signal set it. Floors only ever raise.
+fn signal_floor(
+    matrix: &Value,
+    params: &Value,
+    reasons: &mut Vec<String>,
+) -> Option<(String, String)> {
+    let mut best: Option<(String, String)> = None;
+    for signal in ["difficulty", "risk", "decisionDensity"] {
+        let raw = word(&params[signal]).to_lowercase();
+        if raw.is_empty() {
+            continue;
+        }
+        // `critical` is the top risk level; `extreme` is accepted as its alias.
+        let level = if signal == "risk" && raw == "extreme" {
+            "critical".to_owned()
+        } else {
+            raw
+        };
+        let Some(floor) = matrix["signal_floors"][signal].get(&level) else {
+            reasons.push(format!(
+                "unknown {signal} level {level:?}; it sets no capability floor"
+            ));
+            continue;
+        };
+        let floor = word(floor);
+        if floor.is_empty() {
+            continue;
+        }
+        if rank(matrix, floor) == i64::MAX {
+            reasons.push(format!(
+                "signal_floors.{signal}.{level} names unranked capability {floor}; ignored"
+            ));
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(current, _)| rank(matrix, floor) > rank(matrix, current))
+        {
+            best = Some((floor.to_owned(), format!("{signal} {level}")));
+        }
+    }
+    best
+}
+/// Where a floor raise lands. A fresh-context capability (the review family)
+/// stays fresh: the lowest fresh capability at or above the floor's rank.
+fn floor_target(matrix: &Value, profile: &str, current: &str, floor: &str) -> String {
+    let rows = &matrix["profiles"][profile];
+    if rows[current]["fresh"] != true {
+        return floor.to_owned();
+    }
+    let need = rank(matrix, floor);
+    rows.as_object()
+        .into_iter()
+        .flat_map(|m| m.iter())
+        .filter(|(c, row)| {
+            row["fresh"] == true && rank(matrix, c) >= need && rank(matrix, c) != i64::MAX
+        })
+        .min_by_key(|(c, _)| (rank(matrix, c), (*c).clone()))
+        .map(|(c, _)| c.clone())
+        .unwrap_or_else(|| floor.to_owned())
+}
 fn effort_step(matrix: &Value, row: &mut Value, cap: &str, mode: &str) -> Option<Value> {
     let shifts = &matrix["mode_shifts"][mode];
     let step = shifts["effort_step"].as_i64().unwrap_or(0);
@@ -465,12 +568,7 @@ fn effort_step(matrix: &Value, row: &mut Value, cap: &str, mode: &str) -> Option
         return None;
     }
     let from = word(&row["effort"]).to_string();
-    let p = word(&row["provider"]);
-    let ladder: &[&str] = match p {
-        "claude" => &["low", "medium", "high", "xhigh", "max"],
-        "codex" => &["minimal", "low", "medium", "high", "xhigh"],
-        _ => &[],
-    };
+    let ladder = effort_ladder(word(&row["provider"]));
     let mut to = from.clone();
     let mut reason = "effort ladder unavailable or unspecified";
     if let Some(at) = ladder.iter().position(|x| *x == from) {
@@ -492,8 +590,13 @@ fn effort_step(matrix: &Value, row: &mut Value, cap: &str, mode: &str) -> Option
 pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Result<Value> {
     let role = word(&params["role"]);
     let shipped = defaults();
+    // An explicit capability is the starting point: the role's mode shifts
+    // do not apply, and no role is needed.
+    let explicit = word(&params["capability"]).to_lowercase();
     let declared = word(&matrix["roles"][role]);
-    let base = if declared.is_empty()
+    let base = if !explicit.is_empty() {
+        explicit.as_str()
+    } else if declared.is_empty()
         || matrix["profiles"][active_profile(matrix)]
             .get(declared)
             .is_none()
@@ -505,6 +608,11 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
     if base.is_empty() {
         return Ok(
             json!({"role":role,"capability":"","baseCapability":"","profile":matrix["active_profile"],"provider":"","mode":"normal","eligible":false,"decidedAt":now,"reason":[format!("unknown routing role {role:?}")]}),
+        );
+    }
+    if !explicit.is_empty() && rank(matrix, base) == i64::MAX {
+        return Ok(
+            json!({"role":role,"capability":base,"baseCapability":base,"profile":matrix["active_profile"],"provider":"","mode":"normal","eligible":false,"decidedAt":now,"reason":[format!("unknown routing capability {base:?}")]}),
         );
     }
     let profile = if word(&params["profile"]).is_empty()
@@ -548,8 +656,22 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
         word(&capacity["health"]),
         word(&capacity["effectiveHealth"])
     )];
+    if role == "supervisor" {
+        reasons.push(
+            "roles.supervisor does not choose the Fleet Manager's launch: the manager uses agents.managerProvider and agents.managerModels".into(),
+        );
+    }
+    if !explicit.is_empty() {
+        reasons.push(format!(
+            "explicit capability {base} is the starting point; role mode shifts do not apply"
+        ));
+    }
     let mut cap = base.to_string();
-    let shift = word(&matrix["mode_shifts"][mode][role]);
+    let shift = if explicit.is_empty() {
+        word(&matrix["mode_shifts"][mode][role])
+    } else {
+        ""
+    };
     let mut shift_capacity = None;
     if !shift.is_empty()
         && let Ok(candidate) = assignment(matrix, profile, shift, &pin)
@@ -564,6 +686,21 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
             reasons.push(format!("{mode} shifts {role} from {base} to {cap}"));
         }
         shift_capacity = Some(landing);
+    }
+    // Signals only raise, after any mode shift, so conserve cannot drop work
+    // below its floor; a directory ceiling below still caps the result.
+    if let Some((floor, why)) = signal_floor(matrix, params, &mut reasons)
+        && rank(matrix, &floor) > rank(matrix, &cap)
+    {
+        let target = floor_target(matrix, profile, &cap, &floor);
+        match assignment(matrix, profile, &target, &pin) {
+            Ok(candidate) => {
+                reasons.push(format!("{why} raises capability {cap} to {target}"));
+                cap = target;
+                row = candidate;
+            }
+            Err(error) => reasons.push(format!("{why} floor {target} not applied: {error}")),
+        }
     }
     let mut ceiling_out = None;
     if let Some((key, limit)) = ceiling(matrix, word(&params["cwd"])) {
@@ -597,28 +734,62 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
         if independent && !previous.is_empty() {
             options.sort_by_key(|a| provider(word(&a["provider"])) == previous);
         }
+        // An unready candidate is skipped. If the first choice itself cannot
+        // launch here, the first ready candidate serves even when no
+        // candidate has comfortable capacity.
+        let mut first_ready = None;
+        let mut chosen = None;
         for candidate in options {
             if let Some(reason) = catalog_refusal(matrix, candidate) {
                 reasons.push(reason);
                 continue;
             }
+            let candidate_provider = word(&candidate["provider"]);
+            if !ready(matrix, candidate_provider) {
+                reasons.push(format!(
+                    "{candidate_provider} is not ready on this host (no launcher found)"
+                ));
+                continue;
+            }
             let candidate_capacity =
-                limits::capacity(matrix, report, word(&candidate["provider"]), account, now);
+                limits::capacity(matrix, report, candidate_provider, account, now);
             let (candidate_mode, _) = self::mode(matrix, &candidate_capacity, demand);
             if usable(matrix, candidate, &candidate_capacity, candidate_mode) {
-                if candidate != &primary {
-                    row = candidate.clone();
-                    fell_over = Some(primary.clone());
-                    shift_capacity = Some(candidate_capacity);
-                    reasons.push(format!(
-                        "selected alternative {} {}",
-                        word(&row["provider"]),
-                        word(&row["model"])
-                    ));
-                }
+                chosen = Some((candidate, candidate_capacity));
                 break;
             }
+            if first_ready.is_none() {
+                first_ready = Some((candidate, candidate_capacity));
+            }
         }
+        let pick = chosen.or_else(|| {
+            (!ready(matrix, word(&primary["provider"])))
+                .then_some(first_ready)
+                .flatten()
+        });
+        if let Some((candidate, candidate_capacity)) = pick
+            && candidate != &primary
+        {
+            row = candidate.clone();
+            fell_over = Some(primary.clone());
+            shift_capacity = Some(candidate_capacity);
+            reasons.push(format!(
+                "selected alternative {} {}",
+                word(&row["provider"]),
+                word(&row["model"])
+            ));
+        }
+    }
+    let row_ready = ready(matrix, word(&row["provider"]));
+    if !row_ready {
+        reasons.push(if pin.is_empty() {
+            format!(
+                "no candidate for {cap} is ready on this host ({} has no launcher)",
+                word(&row["provider"])
+            )
+        } else {
+            format!("requested provider {pin} is not ready on this host (no launcher found)")
+        });
     }
     let step_mode = if mode == "normal" && capacity["pace"]["state"] == "ahead" {
         let landing = shift_capacity
@@ -647,7 +818,8 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
     };
     let eligible = row["enabled"] != false
         && matrix["providers"][word(&row["provider"])]["enabled"] != false
-        && !word(&row["model"]).is_empty();
+        && !word(&row["model"]).is_empty()
+        && row_ready;
     let mut out = json!({"role":role,"capability":cap,"baseCapability":base,"profile":profile,"provider":row["provider"],"model":if eligible {row["model"].clone()} else {json!("")},"effort":row["effort"],"fresh":row["fresh"]==true || primary["fresh"]==true,"eligible":eligible,"independentFamily":word(&params["previousProvider"]).is_empty() || provider(word(&params["previousProvider"]))!=provider(word(&row["provider"])),"mode":mode,"modeManual":manual,"modeProvider":mode_provider,"capacity":capacity,"demand":forecast(matrix,params),"reason":reasons,"decidedAt":now});
     if let Some(c) = ceiling_out {
         out["ceiling"] = c;
@@ -660,6 +832,9 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
     }
     if let Some(c) = stepped {
         out["effortStep"] = c;
+    }
+    if !word(&row["min_effort"]).is_empty() {
+        out["minEffort"] = row["min_effort"].clone();
     }
     if params["ticketId"].is_string() {
         out["ticketId"] = params["ticketId"].clone();
@@ -674,10 +849,16 @@ struct State {
     catalog: Value,
     preferences: Option<preferences::Sources>,
 }
+/// Which providers can launch on this host, as `{provider: bool}`.
+pub type Readiness = std::sync::Arc<dyn Fn() -> Value + Send + Sync>;
 pub struct RoutingService {
     directory: PathBuf,
     log: audit::DecisionLog,
     state: Mutex<State>,
+    /// The usage sampler `install` registers; spawn-time selection reads it.
+    sampler: std::sync::OnceLock<std::sync::Arc<UsageSampler>>,
+    /// The `launch.providers` readiness rule, installed with the host config.
+    readiness: std::sync::OnceLock<Readiness>,
 }
 impl RoutingService {
     pub fn open(directory: PathBuf) -> Result<Self> {
@@ -711,7 +892,21 @@ impl RoutingService {
                 catalog: json!({}),
                 preferences,
             }),
+            sampler: Default::default(),
+            readiness: Default::default(),
         })
+    }
+    /// Install the host's provider readiness rule (once; later calls are ignored).
+    pub fn set_readiness(&self, readiness: Readiness) {
+        let _ = self.readiness.set(readiness);
+    }
+    /// The matrix a decision reads: the policy plus current readiness.
+    fn decision_matrix(&self) -> Value {
+        let mut matrix = self.matrix();
+        if let Some(readiness) = self.readiness.get() {
+            matrix["_ready"] = readiness();
+        }
+        matrix
     }
     pub fn matrix(&self) -> Value {
         let mut state = self.state.lock().unwrap();
@@ -779,7 +974,7 @@ impl RoutingService {
         sanitize(&self.matrix(), params)
     }
     pub fn select(&self, params: Value, report: &Value, now: i64) -> Result<Value> {
-        let mut out = select(&self.matrix(), &params, report, now)?;
+        let mut out = select(&self.decision_matrix(), &params, report, now)?;
         out["decisionId"] = uuid::Uuid::new_v4().to_string().into();
         let state = self.state.lock().unwrap();
         out["matrix"] = json!({"path":self.directory.join("routing.yaml"),"hash":state.stamp,"error":state.error});
@@ -833,6 +1028,102 @@ mod tests {
             let got = select(&matrix, &case["request"], &report, now).unwrap();
             check(case["name"].as_str().unwrap(), &case["expect"], &got);
         }
+    }
+    fn uncapped() -> Value {
+        let mut matrix = defaults();
+        matrix["ceilings"] = json!({"default":{"max_capability":"frontier_plus"}});
+        matrix
+    }
+    #[test]
+    fn signals_only_raise_the_capability_and_ceilings_still_cap() {
+        let matrix = uncapped();
+        let report = json!({"providers":[]});
+        let pick = |params: Value| select(&matrix, &params, &report, 0).unwrap();
+        // scout is balanced; critical risk raises it to frontier_max.
+        let raised = pick(json!({"role":"scout","risk":"critical"}));
+        assert_eq!(raised["capability"], "frontier_max");
+        assert!(raised["reason"].to_string().contains("risk critical"));
+        // `extreme` is the alias of `critical`.
+        assert_eq!(
+            pick(json!({"role":"scout","risk":"extreme"}))["capability"],
+            "frontier_max"
+        );
+        // A floor below the role never lowers it.
+        assert_eq!(
+            pick(json!({"role":"implementer","difficulty":"low","decisionDensity":"low"}))
+                ["capability"],
+            "frontier"
+        );
+        // The strongest signal wins; a fresh reviewer stays fresh.
+        let review = pick(json!({"role":"reviewer","decisionDensity":"high","risk":"medium"}));
+        assert_eq!(review["capability"], "deep_reviewer");
+        assert_eq!(review["fresh"], true);
+        // Unknown levels are named, not guessed.
+        let unknown = pick(json!({"role":"scout","risk":"apocalyptic"}));
+        assert_eq!(unknown["capability"], "balanced");
+        assert!(unknown["reason"].to_string().contains("unknown risk level"));
+        // The shipped frontier ceiling still caps a raised floor.
+        let capped = select(
+            &defaults(),
+            &json!({"role":"scout","risk":"critical"}),
+            &report,
+            0,
+        )
+        .unwrap();
+        assert_eq!(capped["capability"], "frontier");
+    }
+    #[test]
+    fn explicit_capability_starts_selection_without_role_mode_shifts() {
+        let mut matrix = uncapped();
+        matrix["modes"]["global"] = json!("conserve");
+        let report = json!({"providers":[]});
+        // conserve would shift scout to cheap; an explicit capability does not.
+        let shifted = select(&matrix, &json!({"role":"scout"}), &report, 0).unwrap();
+        assert_eq!(shifted["capability"], "cheap");
+        let explicit = select(
+            &matrix,
+            &json!({"role":"scout","capability":"balanced"}),
+            &report,
+            0,
+        )
+        .unwrap();
+        assert_eq!(explicit["capability"], "balanced");
+        let roleless = select(&matrix, &json!({"capability":"frontier"}), &report, 0).unwrap();
+        assert_eq!(roleless["eligible"], true);
+        assert_eq!(roleless["capability"], "frontier");
+        let unknown = select(&matrix, &json!({"capability":"galactic"}), &report, 0).unwrap();
+        assert_eq!(unknown["eligible"], false);
+        assert!(preview::validate_request(&json!({"capability":"frontier"})).is_ok());
+        assert!(preview::validate_request(&json!({})).is_err());
+    }
+    #[test]
+    fn supervisor_decisions_say_the_manager_launches_elsewhere() {
+        let decision = select(&defaults(), &json!({"role":"supervisor"}), &json!({}), 0).unwrap();
+        assert!(
+            decision["reason"]
+                .to_string()
+                .contains("agents.managerProvider")
+        );
+    }
+    #[test]
+    fn signal_floors_must_be_a_mapping() {
+        let mut matrix = defaults();
+        assert!(validate_matrix_shape(&matrix).is_ok());
+        matrix["signal_floors"] = json!("high");
+        assert!(validate_matrix_shape(&matrix).is_err());
+        matrix["signal_floors"] = json!({"risk":["frontier"]});
+        assert!(validate_matrix_shape(&matrix).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("routing.yaml"), "signal_floors: oops\n").unwrap();
+        assert!(preferences::load(dir.path()).is_err());
+    }
+    #[test]
+    fn one_effort_ladder_clamps_to_the_floor() {
+        assert_eq!(clamp_effort("claude", "low", "high"), "high");
+        assert_eq!(clamp_effort("claude", "max", "high"), "max");
+        assert_eq!(clamp_effort("codex", "minimal", "medium"), "medium");
+        assert_eq!(clamp_effort("copilot", "low", "high"), "low");
+        assert_eq!(effort_rung("codex", "xhigh"), Some(4));
     }
     #[test]
     fn bad_managed_overlay_preserves_host_ceiling_at_boot() {

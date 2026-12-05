@@ -19,6 +19,8 @@ use workspacer_hub::services::{
     usage::routing::RoutingService,
     workspace::worktrees::Worktrees,
 };
+#[path = "agent_spawn/auto_routing.rs"]
+mod auto_routing;
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
@@ -117,6 +119,12 @@ fn git(cwd: &Path, args: &[&str]) {
 }
 impl Fixture {
     fn new(ceiling: Option<&str>) -> Self {
+        Self::with_routing_policy(
+            ceiling.map(|ceiling| format!("ceilings:\n  default: {{max_capability: {ceiling}}}\n")),
+        )
+    }
+    /// A fixture whose host `routing.yaml` is exactly `policy`.
+    fn with_routing_policy(policy: Option<String>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
@@ -128,12 +136,8 @@ impl Fixture {
         git(&project, &["commit", "-qm", "initial"]);
         let config_dir = dir.path().join("config");
         std::fs::create_dir(&config_dir).unwrap();
-        if let Some(ceiling) = ceiling {
-            std::fs::write(
-                config_dir.join("routing.yaml"),
-                format!("ceilings:\n  default: {{max_capability: {ceiling}}}\n"),
-            )
-            .unwrap();
+        if let Some(policy) = policy {
+            std::fs::write(config_dir.join("routing.yaml"), policy).unwrap();
         }
         let cfg = Arc::new(Config::open(config_dir.join("config.yaml")));
         cfg.save(
