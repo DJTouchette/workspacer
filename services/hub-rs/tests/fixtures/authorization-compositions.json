@@ -127,6 +127,8 @@
     "sessions.linkPullRequest",
     "pr.reply",
     "pr.resolve",
+    "pr.create",
+    "pr.draft",
     "sessions.unlinkPullRequest",
     "usage.refresh",
     "federation.addPeer",

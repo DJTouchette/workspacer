@@ -14,6 +14,10 @@
 //! - `pr.get {url}`, `pr.threads {url}` — details and discussion
 //! - `pr.reply {url, threadId, body}`, `pr.comment {url, body}`,
 //!   `pr.resolve {url, threadId, resolved}`
+//! - `pr.draft {cwd, base?, generate?}` — a proposed title and description
+//!   for the checked-out branch; `pr.create {cwd, title, body, base?, draft?,
+//!   sessionId?, source?}` — publish the branch and open its pull request
+//!   (see `create`)
 //!
 //! Linking a session (`sessions.linkPullRequest`,
 //! `sessions.unlinkPullRequest`) lives with the session service, which
@@ -74,6 +78,26 @@ pub(crate) trait GitProvider: Send + Sync {
         thread: &str,
         resolved: bool,
     ) -> impl Future<Output = Result<()>> + Send;
+    /// The repository's default branch as the provider reports it.
+    fn default_branch(&self, repo: &Repo) -> impl Future<Output = Result<Option<String>>> + Send;
+    /// Open a pull request from `request.head` into `request.base`, both
+    /// branches of `repo` itself. Title and body travel as data (GraphQL
+    /// variables, JSON values), never inside a query or a path.
+    fn create(
+        &self,
+        repo: &Repo,
+        request: &NewPullRequest<'_>,
+    ) -> impl Future<Output = Result<PullRequest>> + Send;
+}
+
+/// What `pr.create` asks a provider to open; checked before it gets here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewPullRequest<'a> {
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
 }
 
 /// What the composer's `#` menu typed, as a pull request search reads it.
@@ -162,6 +186,9 @@ macro_rules! with_provider {
     };
 }
 
+// After `with_provider!`, which it uses.
+pub(crate) mod create;
+
 /// A project's `git` settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectGit {
@@ -178,6 +205,8 @@ pub(crate) struct Detected {
     /// Every remote, with the repository it names when recognised.
     pub remotes: Vec<(String, String, Option<Repo>)>,
     pub repo: Option<Repo>,
+    /// The remote `repo` was read from: the one `pr.create` publishes to.
+    pub remote: Option<String>,
     pub branch: Option<String>,
     /// Why there is no repository, when there is none.
     pub problem: Option<String>,
@@ -216,6 +245,12 @@ pub(crate) struct Service {
     /// Comments this hub posted (from the app or an agent): never news to
     /// the agent that is watching the pull request.
     posted: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Writes `pr.draft {generate: true}` descriptions (the shell's provider
+    /// utilities), when this hub has a model to ask.
+    pub(crate) writer: Option<Arc<dyn create::DraftWriter>>,
+    /// Sessions' link for a pull request `pr.create` opened; set once the
+    /// session service installs (it is built after Workspace).
+    pub(crate) opened_linker: std::sync::OnceLock<create::OpenedLinker>,
 }
 
 /// `pullRequests` in config.yaml; both default on.
@@ -231,6 +266,7 @@ impl Service {
     pub(crate) fn new(
         config: Arc<crate::services::shell::config::Config>,
         links: Arc<links::Links>,
+        writer: Option<Arc<dyn create::DraftWriter>>,
     ) -> Self {
         let credentials = Arc::new(Credentials::cli());
         Self {
@@ -240,7 +276,15 @@ impl Service {
             config: Some(config),
             links,
             posted: Default::default(),
+            writer,
+            opened_linker: Default::default(),
         }
+    }
+
+    /// How Sessions links a session to a pull request `pr.create` opened.
+    /// The first one set stays.
+    pub(crate) fn set_opened_linker(&self, linker: create::OpenedLinker) {
+        let _ = self.opened_linker.set(linker);
     }
 
     /// Both providers against a local server, with fixed credentials.
@@ -263,6 +307,8 @@ impl Service {
             config: None,
             links,
             posted: Default::default(),
+            writer: None,
+            opened_linker: Default::default(),
         }
     }
 
@@ -332,16 +378,22 @@ impl Service {
             ),
             (Some((_, _, Some(repo))), _) => (Some(repo.clone()), None),
         };
-        let branch = crate::services::workspace::git::read(
-            cwd,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        )
-        .await?
-        .filter(|b| !b.is_empty());
+        let remote = repo
+            .is_some()
+            .then(|| chosen.map(|(name, ..)| name.clone()))
+            .flatten();
+        // The full ref, stripped here: `--short` answers `heads/feat` when a
+        // tag (or another ref) is also named `feat`.
+        let branch =
+            crate::services::workspace::git::read(cwd, &["symbolic-ref", "--quiet", "HEAD"])
+                .await?
+                .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned))
+                .filter(|b| !b.is_empty());
         Ok(Detected {
             settings,
             remotes,
             repo,
+            remote,
             branch,
             problem,
         })
@@ -488,6 +540,61 @@ impl Service {
             .await?;
         Ok(json!({"ok": true}))
     }
+
+    /// `pr.draft {cwd, base?, generate?}`.
+    async fn draft(
+        self: Arc<Self>,
+        caller: crate::runtime::Caller,
+        params: Draft,
+    ) -> Result<Value> {
+        let base = params
+            .base
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty());
+        create::draft(
+            &self,
+            &caller,
+            &cwd(&params.cwd)?,
+            base,
+            params.generate.unwrap_or(false),
+        )
+        .await
+    }
+
+    /// `pr.create {cwd, title, body, base?, draft?, sessionId?, source?}`.
+    async fn create_for_branch(self: Arc<Self>, params: Create) -> Result<Value> {
+        let source = match params.source.as_deref() {
+            None => links::Source::User,
+            Some(wire) => match links::Source::from_wire(wire) {
+                Some(source @ (links::Source::User | links::Source::Agent)) => source,
+                _ => bail!("source must be 'user' or 'agent'"),
+            },
+        };
+        let cwd = cwd(&params.cwd)?;
+        create::create(
+            &self,
+            &cwd,
+            create::Request {
+                title: params.title.as_deref().unwrap_or_default(),
+                body: params.body.as_deref().unwrap_or_default(),
+                base: params
+                    .base
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty()),
+                draft: params.draft.unwrap_or(false),
+                session: params.session_id.as_ref().map(|id| id.as_str()),
+                source,
+                branch: params
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty()),
+            },
+        )
+        .await
+    }
 }
 
 /// Register one pull request method as a typed handler.
@@ -535,6 +642,17 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         Service::comment_on,
     );
     route(registrar, methods::PR_RESOLVE, &service, Service::resolve);
+    route(
+        registrar,
+        methods::PR_CREATE,
+        &service,
+        Service::create_for_branch,
+    );
+    // The draft reads the caller: generating one needs create authority.
+    let drafts = service.clone();
+    registrar.typed(methods::PR_DRAFT, move |caller, params: Draft| {
+        drafts.clone().draft(caller, params)
+    });
 }
 
 /// No parameters (anything sent is ignored).
@@ -559,6 +677,41 @@ struct Search {
     query: Option<String>,
     #[serde(deserialize_with = "lenient")]
     limit: Option<u64>,
+}
+
+/// `{ cwd, base?, generate? }`: `pr.draft`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Draft {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<ProjectPath>,
+    #[serde(deserialize_with = "lenient")]
+    base: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    generate: Option<bool>,
+}
+
+/// `{ cwd, title, body, base?, draft?, sessionId?, source? }`: `pr.create`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Create {
+    #[serde(deserialize_with = "lenient")]
+    cwd: Option<ProjectPath>,
+    #[serde(deserialize_with = "lenient")]
+    title: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    body: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    base: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    draft: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<workspacer_kernel::SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    source: Option<String>,
+    /// The branch the caller expects to be checked out.
+    #[serde(deserialize_with = "lenient")]
+    branch: Option<String>,
 }
 
 /// `{ url, provider?, … }`: a method on one pull request. `pr.reply` adds

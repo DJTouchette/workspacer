@@ -749,6 +749,9 @@ pub struct Workspace {
     new_session: bool,
     launch_details_open: bool,
     provider: Provider,
+    /// The configured ACP agent's id while `provider` is [`Provider::Acp`];
+    /// empty otherwise.
+    acp_agent: String,
     /// Search field and path entry of the project chooser; the chosen
     /// directory itself is `projects.cwd`.
     project_query: Entity<InputState>,
@@ -1106,6 +1109,7 @@ impl Workspace {
             new_session: false,
             launch_details_open: false,
             provider: Provider::Claude,
+            acp_agent: String::new(),
             project_query,
             projects: Default::default(),
             project_list_scroll: gpui::UniformListScrollHandle::new(),
@@ -1957,6 +1961,8 @@ impl Workspace {
             },
             message: self.prompt.read(cx).value().to_string(),
             resume_session_id: self.extras.resume.clone(),
+            acp_agent: self.acp_agent.clone(),
+            worktree: self.worktree_requested(),
             role: auto.then(|| wks_native::launch::AUTO_ROLE.to_owned()),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {

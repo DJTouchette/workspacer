@@ -1333,7 +1333,7 @@ impl Workspace {
                                 } else {
                                     this.status_of(session, p)
                                 };
-                                let provider = match session.provider.label() {
+                                let provider = match session.provider_name() {
                                     "" => "Agent",
                                     label => label,
                                 };

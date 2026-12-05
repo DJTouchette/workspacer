@@ -915,7 +915,7 @@ impl Workspace {
                     })),
             );
         }
-        if s.stopped() && s.provider.launchable() {
+        if s.stopped() && s.provider.resumable() {
             actions.push(
                 self.row_action("resume-recent", "Resume…", connected, false)
                     .when(connected, |d| {

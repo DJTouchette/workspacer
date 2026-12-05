@@ -19,6 +19,12 @@ pub struct NewSession {
     /// Reasoning effort id; empty = the provider's default for the model.
     pub effort: String,
     pub resume_session_id: Option<String>,
+    /// The configured ACP agent's id when `provider` is [`Provider::Acp`].
+    pub acp_agent: String,
+    /// Run the agent in an isolated git worktree of `cwd` on a branch of its
+    /// own (`launch.spawn {worktree: true}`); the hub falls back to `cwd`
+    /// itself, and says why, when it cannot make one.
+    pub worktree: bool,
     /// The work role, when the launch asks the hub to route it ("Auto
     /// (routing)": no model, so the hub chooses one).
     pub role: Option<String>,
@@ -26,9 +32,21 @@ pub struct NewSession {
 
 impl NewSession {
     pub fn params(&self) -> Result<Value> {
+        let acp = self.provider == Provider::Acp;
         anyhow::ensure!(
-            self.provider.launchable(),
-            "Choose Claude, Codex, or Antigravity"
+            self.provider.launchable() || acp,
+            "Choose Claude, Codex, Antigravity, or a configured ACP agent"
+        );
+        // A new ACP launch names its agent; a resume may leave it to the
+        // hub, which relaunches the agent the session was started with.
+        let agent = self.acp_agent.trim();
+        anyhow::ensure!(
+            if acp {
+                !agent.is_empty() || self.resume_session_id.is_some()
+            } else {
+                agent.is_empty()
+            },
+            "Choose one of the ACP agents configured on the hub"
         );
         let cwd = self.cwd.trim();
         anyhow::ensure!(
@@ -44,6 +62,12 @@ impl NewSession {
             "skipPermissions":self.permission == Permission::FullAccess,"permissionMode":mode});
         if let Some(id) = &self.resume_session_id {
             params["resumeSessionId"] = json!(id);
+        } else if self.worktree {
+            // A resume continues where the session already runs.
+            params["worktree"] = json!(true);
+        }
+        if !agent.is_empty() {
+            params["acpAgent"] = json!(agent);
         }
         if let Some(role) = self
             .role
@@ -87,5 +111,25 @@ impl NewSession {
             params["autoTitle"] = json!(true);
         }
         Ok(params)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_isolated_worktree_is_asked_for_fresh_launches_only() {
+        let mut launch = NewSession {
+            provider: "codex".into(),
+            cwd: "/work/project".into(),
+            ..Default::default()
+        };
+        assert!(launch.params().unwrap().get("worktree").is_none());
+        launch.worktree = true;
+        assert_eq!(launch.params().unwrap()["worktree"], true);
+        // A resume continues in the folder the session already runs in.
+        launch.resume_session_id = Some("s1".into());
+        assert!(launch.params().unwrap().get("worktree").is_none());
     }
 }

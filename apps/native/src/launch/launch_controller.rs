@@ -48,6 +48,7 @@ impl ControllerLoop {
             let key = CatalogKey {
                 provider: Provider::Claude,
                 cwd: String::new(),
+                agent: String::new(),
             };
             let result = backend
                 .models(&key)
@@ -58,7 +59,9 @@ impl ControllerLoop {
     }
 
     pub(crate) fn load_models(&mut self, key: CatalogKey, refresh: bool) {
-        if !key.provider.launchable() {
+        // An ACP catalog is one configured agent's: no agent, no request.
+        let acp = key.provider == Provider::Acp && !key.agent.is_empty();
+        if !key.provider.launchable() && !acp {
             return;
         }
         if self.view.launch.catalog.key != key {
@@ -66,7 +69,10 @@ impl ControllerLoop {
                 abort.abort();
             }
             self.catalog_number += 1;
-            self.view.launch.catalog = match self.catalogs.get(&key.provider) {
+            self.view.launch.catalog = match self
+                .catalogs
+                .get(&(key.provider.clone(), key.agent.clone()))
+            {
                 Some(known) => Catalog {
                     key: key.clone(),
                     loading: false,
@@ -277,8 +283,9 @@ impl ControllerLoop {
             Ok(models) if !models.is_empty() => {
                 self.view.launch.catalog.models = models;
                 self.view.launch.catalog.error = None;
+                let key = &self.view.launch.catalog.key;
                 self.catalogs.insert(
-                    self.view.launch.catalog.key.provider.clone(),
+                    (key.provider.clone(), key.agent.clone()),
                     self.view.launch.catalog.clone(),
                 );
             }
@@ -406,9 +413,17 @@ impl ControllerLoop {
                     None => (!request.message.trim().is_empty() && !spawned.message_queued)
                         .then(|| request.message.clone()),
                 };
+                // An isolated worktree is where the agent runs, not the
+                // project folder the form named.
+                let cwd = spawned
+                    .worktree
+                    .as_ref()
+                    .and_then(|w| w.execution_cwd())
+                    .unwrap_or(request.cwd.trim())
+                    .to_owned();
                 let row = SessionPatch {
                     session_id: Some(id.clone()),
-                    cwd: Some(request.cwd.trim().into()),
+                    cwd: Some(cwd.as_str().into()),
                     label: Some(request.label.trim().to_owned()),
                     transport: Some(Transport::Stream),
                     mode: Some(SessionMode::Unknown),
@@ -432,10 +447,17 @@ impl ControllerLoop {
                 }
                 self.created_row = Some(row);
                 self.select(Some(id.clone())).await;
+                let created = spawned
+                    .worktree
+                    .as_ref()
+                    .map(|w| w.notice())
+                    .unwrap_or_else(|| "Session created".into());
                 self.view.shell.notice = if unsent_message.is_some() {
-                    "Session created. Initial message delivery was not confirmed; check the conversation before sending the retained draft.".into()
+                    format!(
+                        "{created}. Initial message delivery was not confirmed; check the conversation before sending the retained draft."
+                    )
                 } else {
-                    "Session created".into()
+                    created
                 };
                 self.view.launch.spawn_receipt = Some(SpawnReceipt {
                     number,
@@ -480,11 +502,14 @@ impl ControllerLoop {
     pub(crate) fn installed_read(&mut self, result: Result<Value>) -> bool {
         self.installed_pending = false;
         // A failed check keeps the last answer; unknown never nags.
-        if let Some(installed) = result
-            .ok()
-            .and_then(|rows| crate::wire::dto::launch::installed(&rows))
-        {
+        if let Some((installed, agents)) = result.ok().and_then(|rows| {
+            Some((
+                crate::wire::dto::launch::installed(&rows)?,
+                crate::wire::dto::launch::acp_agents(&rows)?,
+            ))
+        }) {
             self.view.launch.installed = installed;
+            self.view.launch.acp_agents = agents;
             self.dirty = true;
         }
         true

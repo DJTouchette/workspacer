@@ -12,6 +12,9 @@ pub struct LaunchState {
     /// Whether each provider's CLI is installed on the hub's host, from
     /// `launch.providers`. A provider missing here is unknown.
     pub installed: BTreeMap<String, bool>,
+    /// The ACP agents configured on the hub (`acp.agents`), from the same
+    /// answer; empty until it arrives or when none are configured.
+    pub acp_agents: Vec<crate::launch::AcpAgentChoice>,
     pub creating: bool,
     pub spawn_receipt: Option<SpawnReceipt>,
     /// The handoff in flight (at most one per connection).

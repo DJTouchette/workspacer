@@ -50,6 +50,9 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // phones trust. A bus caller that could set them could downgrade
         // the share path for everyone. Owner only.
         root.remove("remote");
+        // Configured ACP agents: each entry's command is argv[0] of an agent
+        // process, its args the argv and its env that process's environment.
+        root.remove("acp");
         for (section, key) in [
             ("agents", "binaries"),
             ("claude", "profiles"),
@@ -65,6 +68,76 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
     partial
 }
 
+/// What a caller other than the hub owner reads in place of each
+/// `acp.agents[].env` value (see [`redact_host_secrets`]).
+pub const REDACTED_VALUE: &str = "<redacted>";
+
+/// The config as a caller may read it. Configured ACP agents' `env` values
+/// may be credentials, so only the hub owner (`owner`, the same test as for
+/// saving host-trusted sections) reads them; anyone else reads each key
+/// with [`REDACTED_VALUE`]. No other section holds environment values:
+/// profiles name a token's variable, never its value.
+pub fn redact_host_secrets(mut config: Value, owner: bool) -> Value {
+    if owner {
+        return config;
+    }
+    let agents = config
+        .get_mut("acp")
+        .and_then(|acp| acp.get_mut("agents"))
+        .and_then(Value::as_array_mut);
+    if let Some(agents) = agents {
+        for agent in agents {
+            if let Some(env) = agent.get_mut("env").and_then(Value::as_object_mut) {
+                for value in env.values_mut() {
+                    *value = Value::String(REDACTED_VALUE.into());
+                }
+            }
+        }
+    }
+    config
+}
+
+/// A save that sends [`REDACTED_VALUE`] back for an ACP agent's env key
+/// keeps the stored value of that key (same agent id), so a config read
+/// without the secrets and saved again never overwrites them. A
+/// placeholder with nothing stored behind it is dropped.
+fn keep_redacted_env(current: &Value, partial: &mut Value) {
+    let Some(acp) = partial.get_mut("acp") else {
+        return;
+    };
+    let Some(agents) = acp.get_mut("agents").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let stored = current
+        .pointer("/acp/agents")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for agent in agents {
+        let id = agent.get("id").and_then(Value::as_str).map(str::to_owned);
+        let before = stored
+            .iter()
+            .find(|row| id.is_some() && row.get("id").and_then(Value::as_str) == id.as_deref())
+            .and_then(|row| row.get("env"))
+            .and_then(Value::as_object);
+        let Some(env) = agent.get_mut("env").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        env.retain(|key, value| {
+            if value.as_str() != Some(REDACTED_VALUE) {
+                return true;
+            }
+            match before.and_then(|env| env.get(key)) {
+                Some(kept) => {
+                    *value = kept.clone();
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+}
+
 pub fn merge_patch(current: &Value, mut partial: Value, owner: bool) -> Result<Value> {
     if !partial.is_object() {
         bail!("config patch must be an object");
@@ -72,6 +145,7 @@ pub fn merge_patch(current: &Value, mut partial: Value, owner: bool) -> Result<V
     if !owner {
         partial = drop_host_trusted(partial);
     }
+    keep_redacted_env(current, &mut partial);
     preserve_workflows(current, &mut partial)?;
     let mut merged = deep_merge(current, &partial);
     for pointer in ["/ui/customThemes", "/claude/budgets", "/projects"] {

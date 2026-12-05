@@ -55,6 +55,10 @@ pub(in crate::ui) struct Extras {
     pub name: Entity<InputState>,
     /// Review's commit message; cleared once the commit lands.
     pub commit_message: Entity<InputState>,
+    /// Review's Create pull request form: title, description and base.
+    pub pr_title: Entity<InputState>,
+    pub pr_body: Entity<InputState>,
+    pub pr_base: Entity<InputState>,
     /// Sessions whose OS alert was clicked, sent from the alert's thread.
     pub alert_clicks: async_channel::Sender<String>,
     /// A live access switch was sent and its receipt has not come back.
@@ -262,6 +266,8 @@ pub(in crate::ui) struct Extras {
     pub title_harness_seeded: bool,
     pub title_picker: Entity<SelectState<SearchableVec<super::launch::PickerItem>>>,
     pub _title_picker_subscription: gpui::Subscription,
+    /// Focus regained: Review's pull request is looked up again.
+    pub _activation: gpui::Subscription,
     /// Provider, choice and rows the picker was last built for.
     pub title_picker_key: String,
     /// The last change sent, until a newer titles receipt arrives.
@@ -308,6 +314,11 @@ impl Extras {
         });
         let _title_picker_subscription =
             cx.subscribe_in(&title_picker, window, Workspace::on_title_pick);
+        let _activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_pr_lookup(cx);
+            }
+        });
         let (alert_clicks, clicked) = async_channel::unbounded::<String>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
             while let Ok(id) = clicked.recv().await {
@@ -336,6 +347,13 @@ impl Extras {
                     .auto_grow(1, 4)
                     .placeholder("Commit message (Ctrl+Enter to commit)")
             }),
+            pr_title: cx.new(|cx| InputState::new(window, cx).placeholder("Title")),
+            pr_body: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(6, 16)
+                    .placeholder("What changed and why")
+            }),
+            pr_base: cx.new(|cx| InputState::new(window, cx)),
             return_launch: false,
             approval_details: false,
             selected_options: Vec::new(),
@@ -458,6 +476,7 @@ impl Extras {
             title_harness_seeded: false,
             title_picker,
             _title_picker_subscription,
+            _activation,
             title_picker_key: String::new(),
             title_sent: None,
             title_sent_after: 0,
@@ -683,6 +702,7 @@ impl Workspace {
                         cx,
                     );
                 }
+                self.refresh_pr_lookup(cx);
             }
             Screen::History => {
                 if let Some(s) = self.selected_session().cloned() {
@@ -762,6 +782,7 @@ impl Workspace {
         }
     }
     pub(in crate::ui) fn supported_session(&self) -> bool {
+        // Built-in providers only: an ACP agent's catalog is per agent.
         self.selected_session()
             .is_some_and(|s| s.provider.launchable())
     }
@@ -1127,14 +1148,19 @@ impl Workspace {
         if self.requested_session.is_some() {
             return;
         }
-        if !session.provider.launchable() {
+        if !session.provider.resumable() {
             self.extras.notice = "This provider cannot be resumed by the native client yet.".into();
             cx.notify();
             return;
         }
         self.show_new_session(window, cx);
         self.extras.resume = Some(session.id.to_string());
-        self.choose_provider(wks_native::launch::handoff::same(session), window, cx);
+        if session.provider == Provider::Acp {
+            // The hub relaunches the agent the session recorded.
+            self.choose_acp_agent(session.acp_agent.clone(), window, cx);
+        } else {
+            self.choose_provider(wks_native::launch::handoff::same(session), window, cx);
+        }
         self.seed_project(session.cwd.as_str(), cx);
         self.label.update(cx, |input, cx| {
             input.set_value(session.title().to_owned(), window, cx)

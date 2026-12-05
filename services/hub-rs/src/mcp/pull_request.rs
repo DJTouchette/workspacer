@@ -24,6 +24,7 @@ pub(super) fn handles(name: &str) -> bool {
             | "reply_pull_request"
             | "resolve_pull_request_thread"
             | "comment_pull_request"
+            | "create_pull_request"
     )
 }
 
@@ -35,8 +36,50 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
         "reply_pull_request" => "pr.reply",
         "resolve_pull_request_thread" => "pr.resolve",
         "comment_pull_request" => "pr.comment",
+        "create_pull_request" => "pr.create",
         _ => return None,
     })
+}
+
+/// `create_pull_request` pushes and asks the provider: more than a plain
+/// call's 30 seconds.
+const CREATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The session's working directory, from its snapshot.
+async fn session_cwd(client: &Client, session: &str) -> Result<String> {
+    let snapshot = client
+        .call(methods::SESSIONS_SNAPSHOT, json!({"sessionId": session}))
+        .await?;
+    snapshot["cwd"]
+        .as_str()
+        .or_else(|| snapshot["snapshot"]["cwd"].as_str())
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("the session has no working directory; pass cwd"))
+}
+
+/// `pr.create`'s parameters for `create_pull_request`: the caller's own
+/// session's directory unless `cwd` names one, linked as the agent's.
+pub(super) fn create_params(params: &Value, session: &str, cwd: &str) -> Result<Value> {
+    let mut call = json!({
+        "cwd": cwd,
+        "title": text(params, "title")?,
+        "body": params["body"].as_str().unwrap_or_default(),
+        "sessionId": session,
+        "source": "agent",
+    });
+    if let Some(base) = params["base"]
+        .as_str()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        call["base"] = json!(base);
+    }
+    if params["draft"] == true {
+        call["draft"] = json!(true);
+    }
+    Ok(call)
 }
 
 fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
@@ -63,7 +106,7 @@ async fn url(client: &Client, session: &str) -> Result<String> {
         .and_then(|link| link["url"].as_str().map(str::to_owned))
         .ok_or_else(|| {
             anyhow!(
-                "no pull request is linked to this session; open one and call link_pull_request"
+                "no pull request is linked to this session; open one with create_pull_request, or link an existing one with link_pull_request"
             )
         })
 }
@@ -167,6 +210,49 @@ pub(super) async fn call(
                 )
                 .await
         }
+        "create_pull_request" => {
+            let cwd = match params["cwd"]
+                .as_str()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                Some(cwd) => cwd.to_owned(),
+                None => session_cwd(client, &session).await?,
+            };
+            client
+                .call_with_timeout(
+                    methods::PR_CREATE,
+                    create_params(&params, &session, &cwd)?,
+                    CREATE_TIMEOUT,
+                )
+                .await
+        }
         _ => bail!("unknown pull request tool {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_pull_request_runs_as_the_agent_in_its_session() {
+        assert_eq!(method("create_pull_request"), Some("pr.create"));
+        assert!(handles("create_pull_request"));
+        let call = create_params(
+            &json!({"title": " Add login ", "body": "Why", "base": "develop", "draft": true}),
+            "s1",
+            "/repo",
+        )
+        .unwrap();
+        assert_eq!(
+            call,
+            json!({"cwd": "/repo", "title": "Add login", "body": "Why", "sessionId": "s1",
+                "source": "agent", "base": "develop", "draft": true})
+        );
+        let plain = create_params(&json!({"title": "T"}), "s1", "/repo").unwrap();
+        assert!(plain.get("base").is_none() && plain.get("draft").is_none());
+        assert_eq!(plain["body"], "");
+        assert!(create_params(&json!({"body": "no title"}), "s1", "/repo").is_err());
     }
 }

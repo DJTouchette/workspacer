@@ -322,6 +322,37 @@
         }
       }
     },
+    "create_pull_request": {
+      "type": "createPullRequestIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "base": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "body": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "cwd": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "draft": {
+            "kind": "boolean",
+            "omit": "zero"
+          },
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "title": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "create_terminal": {
       "type": "createTerminalIn",
       "rule": {
@@ -2258,6 +2289,10 @@
       "rule": {
         "kind": "object",
         "fields": {
+          "acpAgent": {
+            "kind": "string",
+            "omit": "zero"
+          },
           "afterDispatchId": {
             "kind": "string",
             "omit": "zero"

@@ -130,6 +130,7 @@ pub fn resolve(
         "capability",
         "decisionId",
         "message",
+        "acpAgent",
     ] {
         if params
             .get(key)
@@ -207,9 +208,31 @@ pub fn resolve(
             "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
         );
     }
-    if !["claude", "codex", "antigravity", "copilot", "opencode"].contains(&provider.as_str()) {
+    if ![
+        "claude",
+        "codex",
+        "antigravity",
+        "copilot",
+        "opencode",
+        "acp",
+    ]
+    .contains(&provider.as_str())
+    {
         bail!("unknown provider");
     }
+    // An ACP launch names a configured agent; its command, argv and env come
+    // only from `acp.agents`, never from the caller.
+    let acp = if provider == "acp" {
+        Some(super::acp_agents::configured_agent(
+            config,
+            text(params, "acpAgent"),
+        )?)
+    } else {
+        if !text(params, "acpAgent").trim().is_empty() {
+            bail!("acpAgent only applies to provider acp");
+        }
+        None
+    };
     let requested_cwd = text(params, "cwd").trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let cwd = paths::canonicalize(if requested_cwd.is_empty() {
         home
@@ -244,8 +267,12 @@ pub fn resolve(
             window_set = true;
         }
     }
+    // Profiles carry extra argv and env for a built-in provider; an ACP
+    // agent's whole launch is its config entry.
     let profile = profile.filter(|p| {
-        if provider == "claude" {
+        if acp.is_some() {
+            false
+        } else if provider == "claude" {
             p.provider.is_empty()
         } else {
             p.provider == provider
@@ -337,14 +364,24 @@ pub fn resolve(
     if session_id.is_empty() {
         bail!("launch requires a session identity");
     }
-    let binary = resolve_spawn_binary(&provider, config);
-    let env = profile.map(|p| environment(p, home)).unwrap_or_default();
+    let binary = match &acp {
+        Some(agent) => agent.command.clone(),
+        None => resolve_spawn_binary(&provider, config),
+    };
+    let mut env = profile.map(|p| environment(p, home)).unwrap_or_default();
+    if let Some(agent) = &acp {
+        extras = agent.args.clone();
+        env.extend(agent.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
     let managed = provider != "claude" || transport == "stream";
     let mut request = if managed {
         let mut request =
             json!({"provider":provider,"cwd":cwd,"bin":binary,"session_id":session_id,"yolo":skip});
-        if matches!(provider.as_str(), "claude" | "antigravity") {
+        if matches!(provider.as_str(), "claude" | "antigravity" | "acp") {
             request["permission_mode"] = json!(if mode.is_empty() { "default" } else { &mode });
+        }
+        if let Some(agent) = &acp {
+            request["acp_agent"] = json!(agent.id);
         }
         if provider == "codex" {
             request["transport"] = json!(transport);
@@ -357,7 +394,11 @@ pub fn resolve(
                 extras.extend(["-p".into(), profile.preset.clone()]);
             }
         }
-        if matches!(provider.as_str(), "claude" | "codex" | "antigravity") && !resume.is_empty() {
+        if matches!(
+            provider.as_str(),
+            "claude" | "codex" | "antigravity" | "acp"
+        ) && !resume.is_empty()
+        {
             request["resume"] = json!(resume);
         }
         if !effort.is_empty() {
@@ -409,7 +450,7 @@ pub fn resolve(
     if !text(params, "message").is_empty() {
         request["first_message"] = params["message"].clone();
     }
-    let permission = if matches!(provider.as_str(), "claude" | "antigravity") {
+    let permission = if matches!(provider.as_str(), "claude" | "antigravity" | "acp") {
         if skip {
             "bypassPermissions"
         } else if mode.is_empty() {
@@ -446,6 +487,11 @@ pub fn resolve(
     }
     if let Some(profile) = profile {
         metadata["settings"]["profileId"] = json!(profile.id);
+    }
+    // Which configured agent ran, so a resume relaunches the same one.
+    if let Some(agent) = &acp {
+        metadata["settings"]["acpAgent"] = json!(agent.id);
+        metadata["settings"]["acpAgentName"] = json!(agent.name);
     }
     if !mcp_item_ids.is_empty() {
         metadata["settings"]["mcpItemIds"] = json!(mcp_item_ids);

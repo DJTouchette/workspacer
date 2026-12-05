@@ -73,7 +73,7 @@
     "sessions.delete": "same as sessions.load",
     "layouts.save": "id is a bare name slugged into <configDir>/layouts/<slug>.yaml and re-contained there by both providers (layoutFilePath / layoutService), never a caller-chosen directory",
     "layouts.delete": "same as layouts.save",
-    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, remote — is stripped from a bus write by dropHostTrusted. That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
+    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, remote, acp — is stripped from a bus write by dropHostTrusted. That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
     "claude.profiles.remove": "id selects a row in the single claude-profiles.json; it is never joined into a path, so there is nothing to confine",
     "notifications.post": "the only dangerous param is `url`, which the host opens on click through openExternalUrl's scheme allowlist — the same gate the renderer's open-external path uses",
     "claude.profiles.add": "Provider configDir, extraArgs and mcpItemIds persist as explicit authenticated operator choices. These may affect later provider execution; no obsolete workspace-root grant or bypass-profile scrub is applied.",
@@ -175,6 +175,8 @@
     "pr.reply": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.comment": "an external write as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number and body is inert comment text of at most 64 KiB, never a path, argv or policy value; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "pr.resolve": "an external state change as the signed-in user (comparable to git.push): url is parsed into host/owner/repository/number, threadId selects a thread on that pull request and resolved is a strict boolean; the user's own gh/az CLI credentials are sent only to the host parsed from that URL",
+    "pr.draft": "cwd is canonicalized as for pr.detect and git runs only fixed read-only commands there (rev-parse, symbolic-ref, rev-list, log, diff --stat) against a base that create::check_name has refused when it reads as an option, a revision expression or a path; the provider may be asked read-only for the default branch. generate:true asks the user's own automatic-title harness and model (agents.autoTitle) to write the text, only when titles are enabled and only for a caller whose scope may call pr.create; nothing is written",
+    "pr.create": "an external write as the signed-in user (comparable to git.push): cwd is canonicalized as for pr.detect; title (one line, at most 256 characters) and body (at most 64 KiB) are inert text; base is refused by create::check_name when it reads as an option, a revision expression or a path. Refused before any push or provider call on a detached HEAD, the default branch, a branch that is its own base, nothing ahead, or a checked-out branch other than the optional expected `branch` (compared as text, never used in argv). The branch is published with exactly git push --recurse-submodules=no [-u] <remote> refs/heads/<branch>:refs/heads/<branch> to the detected remote (never forced, never bare, never a submodule; saved credential helpers only from global/system config and only when the repository config sets no connection or credential key), then the provider API on that remote's own host is asked to open it with the user's gh/az credentials; sessionId links it through Sessions::link_opened_pull_request with sessions.linkPullRequest's checks and source is the closed enum user|agent",
     "pr.link": "sessionId is validated as one segment and must name a local session; url must parse as a GitHub or Azure DevOps pull request URL and is stored as text in the hub's own pr-links.json; source is the closed enum user|agent (an agent cannot replace a user's choice) and provider only hints the URL's provider. Republishes that session's agent.snapshot with pullRequest; one read-only provider fetch fills in details. No path or argv",
     "pr.unlink": "sessionId is validated as one segment; the hub records an explicit unlink in its own pr-links.json and republishes that session's agent.snapshot. No path, argv, URL or provider access",
     "projectGroups.list": "reads the hub's own project-groups.json in the config directory and returns its groups (name, folder list, colour, icon, timestamps) and revision. No caller values; nothing is opened outside that one hub-owned file and nothing is executed",
@@ -727,6 +729,10 @@
         "kind": "shell",
         "reason": "not argv[0] but raw shell TEXT: ScrollContainer builds \"<cmd> <file>\" and TerminalPane types it into the user's own shell with a trailing CR, so ';' and '|' need no planted binary. Live when editor.engine is \"terminal\", which the same call can set"
       },
+      "acp": {
+        "kind": "executable",
+        "reason": "acp.agents[] entries are the configured ACP agents: each command is argv[0] of the agent process an acp launch starts, its args that argv and its env that process's environment. A launch names an agent only by id, so the whole SECTION is stripped from a bus write"
+      },
       "scripts": {
         "kind": "shell",
         "reason": "a map of agent cwd -> [{name,command}] the desktop renders as top-bar buttons and runs as a terminal's initialCommand, verbatim. The attacker picks the LABEL too and the cwd key comes free from agents.list; stripped as a whole SECTION because every key under it is a caller-chosen directory"
@@ -1105,6 +1111,18 @@
       "url": {
         "kind": "url",
         "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
+    "pr.draft": {
+      "cwd": {
+        "kind": "path",
+        "reason": "pull_requests::cwd requires an absolute path, canonicalizes it once with paths::canonicalize and requires a directory before git runs fixed commands in it; authenticated agent/plugin path access is ambient, as for git.status and git.push"
+      }
+    },
+    "pr.create": {
+      "cwd": {
+        "kind": "path",
+        "reason": "pull_requests::cwd requires an absolute path, canonicalizes it once with paths::canonicalize and requires a directory before git runs fixed commands in it; authenticated agent/plugin path access is ambient, as for git.status and git.push"
       }
     },
     "pr.link": {

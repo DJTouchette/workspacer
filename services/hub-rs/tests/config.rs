@@ -882,3 +882,134 @@ fn atomic_config_save_keeps_existing_readers_on_complete_prior_bytes() {
     assert_eq!(still_readable, before);
     assert_eq!(Config::open(path).get()["ui"]["theme"], "after");
 }
+
+#[test]
+fn acp_agents_default_empty_and_only_the_owner_can_write_them() {
+    assert_eq!(defaults()["acp"], json!({"agents": []}));
+    let current = defaults();
+    let agents = json!({"agents": [
+        {"id": "gem", "name": "Gemini", "command": "gemini", "args": ["--acp"]},
+        {"id": "rel", "name": "Relative", "command": "./agent"}
+    ]});
+    // A bus caller cannot add an agent (a command the host would run).
+    let bus = merge_patch(&current, json!({"acp": agents.clone()}), false).unwrap();
+    assert_eq!(bus["acp"], json!({"agents": []}));
+    // The owner can; a relative command is stored, and refused at launch.
+    let owner = merge_patch(&current, json!({"acp": agents.clone()}), true).unwrap();
+    assert_eq!(owner["acp"], agents);
+    let error = workspacer_hub::services::launch::acp_agents::configured_agent(&owner, "rel")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("relative"), "{error}");
+}
+
+#[test]
+fn acp_agent_env_values_are_the_owners_alone_and_survive_a_redacted_save() {
+    use workspacer_hub::services::shell::config::{REDACTED_VALUE, redact_host_secrets};
+    let stored = deep_merge(
+        &defaults(),
+        &json!({"acp": {"agents": [
+            {"id": "gem", "command": "gemini", "env": {"API_KEY": "secret", "MODE": "fast"}},
+            {"id": "bare", "command": "bare-agent"}
+        ]}}),
+    );
+    // The owner reads every value; anyone else reads the keys only.
+    assert_eq!(redact_host_secrets(stored.clone(), true), stored);
+    let seen = redact_host_secrets(stored.clone(), false);
+    assert_eq!(
+        seen["acp"]["agents"][0]["env"],
+        json!({"API_KEY": REDACTED_VALUE, "MODE": REDACTED_VALUE})
+    );
+    assert_eq!(seen["acp"]["agents"][0]["command"], "gemini");
+    assert!(seen["acp"]["agents"][1].get("env").is_none());
+
+    // The owner saves what it was shown with one value changed: the
+    // placeholder keeps the stored secret, the new value applies, and a
+    // placeholder with nothing behind it is dropped.
+    let mut agents = seen["acp"].clone();
+    agents["agents"][0]["env"]["MODE"] = json!("slow");
+    agents["agents"][0]["env"]["NEW"] = json!(REDACTED_VALUE);
+    let saved = merge_patch(&stored, json!({ "acp": agents }), true).unwrap();
+    assert_eq!(
+        saved["acp"]["agents"][0]["env"],
+        json!({"API_KEY": "secret", "MODE": "slow"})
+    );
+    // An agent renamed to another id does not inherit the old one's values.
+    let renamed = merge_patch(
+        &stored,
+        json!({"acp": {"agents": [{"id": "other", "command": "gemini", "env": {"API_KEY": REDACTED_VALUE}}]}}),
+        true,
+    )
+    .unwrap();
+    assert_eq!(renamed["acp"]["agents"][0]["env"], json!({}));
+}
+
+#[tokio::test]
+async fn a_view_caller_reads_acp_agent_env_keys_but_not_their_values() {
+    use workspacer_hub::{Hub, Options, Status, auth, client::Client};
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let viewer = auth::mint(&tokens, auth::Scope::View, "phone").unwrap();
+    let operator = auth::mint(&tokens, auth::Scope::Operator, "laptop").unwrap();
+    let mut options = Options::default();
+    options.token = "owner".into();
+    options.scoped_tokens = Some(tokens);
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.config_dir = Some(dir.path().join("config"));
+    options.data_dir = Some(dir.path().join("data"));
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match hub.handle().status().borrow().clone() {
+        Status::Ready {
+            address: Some(address),
+            ..
+        } => address,
+        _ => panic!("listener absent"),
+    };
+    let owner = Client::connect(&hub.handle()).await.unwrap();
+    let env = json!({"API_KEY": "secret"});
+    let saved = owner
+        .call(
+            "config.save",
+            json!({"acp": {"agents": [{"id": "gem", "command": "gemini", "env": env}]}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        saved["acp"]["agents"][0]["env"], env,
+        "the owner reads it back"
+    );
+    assert_eq!(
+        owner.call("config.get", json!({})).await.unwrap()["acp"]["agents"][0]["env"],
+        env
+    );
+
+    let redacted = json!({"API_KEY": "<redacted>"});
+    let view = Client::connect_remote(&format!("ws://{address}/bus"), &viewer.token)
+        .await
+        .unwrap();
+    let read = view.call("config.get", json!({})).await.unwrap();
+    assert_eq!(read["acp"]["agents"][0]["env"], redacted);
+    // An operator token is not the owner either: what it reads, reloads or
+    // gets back from a save hides the values, and its save keeps them.
+    let operator = Client::connect_remote(&format!("ws://{address}/bus"), &operator.token)
+        .await
+        .unwrap();
+    for (method, params) in [
+        ("config.get", json!({})),
+        ("config.reload", json!({})),
+        (
+            "config.save",
+            json!({"ui": {"theme": "after"}, "acp": read["acp"].clone()}),
+        ),
+    ] {
+        let read = operator.call(method, params).await.unwrap();
+        assert_eq!(read["acp"]["agents"][0]["env"], redacted, "{method}");
+    }
+    assert_eq!(
+        owner.call("config.get", json!({})).await.unwrap()["acp"]["agents"][0]["env"],
+        env,
+        "the stored value is untouched"
+    );
+    hub.shutdown().unwrap();
+}

@@ -1180,6 +1180,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         // The Tickets page's trackers, read on connect:
                         // none configured.
                         "tickets.providers" => json!([]),
+                        // The linked machines, read with the fleet: none.
+                        "federation.peers" => json!([]),
                         other => panic!("unexpected live harness method {other}"),
                     };
                     if ws
@@ -1222,6 +1224,56 @@ fn launch_request() -> wks_native::controller::NewSession {
         model: String::new(),
         message: "Please inspect the project".into(),
         ..Default::default()
+    }
+}
+
+/// A launch into an isolated worktree asks for one, and the new session's
+/// row is where the agent runs: the worktree, or the project folder after a
+/// fallback, which the notice explains.
+#[tokio::test]
+async fn worktree_launches_show_where_the_agent_runs() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    view(&controller, |v| v.shell.connected).await;
+    for (id, receipt, cwd, notice) in [
+        (
+            "isolated",
+            json!({"projectCwd": "/work/project", "executionCwd": "/trees/project/fix",
+                "requested": true, "allocated": true, "fallback": false, "branch": "wks/fix"}),
+            "/trees/project/fix",
+            "Session created in an isolated worktree on wks/fix",
+        ),
+        (
+            "fallback",
+            json!({"projectCwd": "/work/project", "executionCwd": "/work/project",
+                "requested": true, "allocated": false, "fallback": true,
+                "error": "the repository has no commits"}),
+            "/work/project",
+            "Session created in the project folder: no isolated worktree (the repository has no commits)",
+        ),
+    ] {
+        let mut request = launch_request();
+        request.worktree = true;
+        controller.command(Command::Create(request)).unwrap();
+        let spawn = hub.frame("call", Some("launch.spawn")).await;
+        assert_eq!(spawn.value["params"]["worktree"], true);
+        spawn
+            .result(json!({"sessionId": id, "messageQueued": true, "worktree": receipt}))
+            .await;
+        let created = view(&controller, |v| {
+            v.launch
+                .spawn_receipt
+                .as_ref()
+                .is_some_and(|r| r.session.as_ref().is_some_and(|s| s.as_str() == id))
+        })
+        .await;
+        let row = created.sessions.roster.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(row.cwd.as_str(), cwd, "{id}");
+        assert_eq!(created.shell.notice, notice, "{id}");
     }
 }
 
@@ -1428,10 +1480,12 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
     let claude = CatalogKey {
         provider: "claude".into(),
         cwd: String::new(),
+        agent: String::new(),
     };
     let codex = CatalogKey {
         provider: "codex".into(),
         cwd: "/remote/project".into(),
+        agent: String::new(),
     };
     controller
         .command(Command::LoadModels {
@@ -1510,6 +1564,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
             key: CatalogKey {
                 provider: "claude".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             refresh: false,
         })
@@ -1548,6 +1603,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             refresh: false,
         })
@@ -1568,6 +1624,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: "relative".into(),
+                agent: String::new(),
             },
             refresh: false,
         })

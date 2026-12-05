@@ -124,6 +124,8 @@ const FULL: &[&str] = &[
     "pr.reply",
     "pr.comment",
     "pr.resolve",
+    "pr.draft",
+    "pr.create",
     "sessions.linkPullRequest",
     "sessions.unlinkPullRequest",
     "sessions.pullRequest",

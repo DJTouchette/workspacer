@@ -83,6 +83,16 @@ pub type ProviderBinaryResolver = std::sync::Arc<dyn Fn(&str) -> Option<String> 
 pub(crate) static PROVIDER_BINARIES: std::sync::RwLock<Option<ProviderBinaryResolver>> =
     std::sync::RwLock::new(None);
 
+/// The active daemon's lookup of a configured ACP agent by id
+/// ([`crate::providers::acp_agent::AcpAgentResolver`]): what
+/// `/providers/acp/models?agent=<id>` runs. Like [`PROVIDER_BINARIES`], only
+/// the daemon's owner installs it
+/// ([`embedded::EmbeddedClient::set_acp_agents`]); a request names an agent
+/// id, never a command.
+pub(crate) static ACP_AGENTS: std::sync::RwLock<
+    Option<crate::providers::acp_agent::AcpAgentResolver>,
+> = std::sync::RwLock::new(None);
+
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct DaemonLease;
 impl DaemonLease {
@@ -99,6 +109,7 @@ impl Drop for DaemonLease {
         *API_BASE.0.write().unwrap() = None;
         *HOOK_LAUNCH.write().unwrap() = None;
         *PROVIDER_BINARIES.write().unwrap() = None;
+        *ACP_AGENTS.write().unwrap() = None;
         crate::agent_shim::reset();
         RUNNING.store(false, std::sync::atomic::Ordering::Release);
     }

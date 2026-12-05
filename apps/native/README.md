@@ -326,7 +326,9 @@ started yet, laid out like a live one rather than as a form:
   with **Queue if busy**; choosing a peer lists that machine's folders.
 - **Composer** (bottom): the first message (optional; an empty one starts the
   agent idle), three menus picked in place — **harness** (Claude, Codex,
-  Antigravity), **model** (wider, with a search field; each model's name with
+  Antigravity, then each ACP agent configured under `acp.agents` in the hub's
+  `config.yaml`, by name; with none configured, one row says where to add
+  them; see [docs/acp-agents.md](../../docs/acp-agents.md)), **model** (wider, with a search field; each model's name with
   its raw ID muted beside it) and **access** (each mode with what it allows) —
   a **More options** button, the non-default options as chips, and **Start
   agent** where Send will be. The menus open from the keyboard too (`Enter`
@@ -364,8 +366,12 @@ The captures with hosts use `native-harness serve --catalog`, then
 
 Custom model accepts an exact ID or alias. **Start session** opens the real agent
 conversation. **Settings → Providers** saves separate default access modes for
-Claude and Codex, initially Ask to approve. Claude also offers Accept
-edits, Plan mode, and Full access; Codex offers Ask to approve and Full access.
+Claude, Codex and Antigravity, initially Ask to approve. Claude and Antigravity
+also offer Accept edits, Auto, Plan mode, and Full access; Codex offers Ask to
+approve and Full access. An ACP agent offers Claude's modes, mapped onto the
+agent's own (see [docs/acp-agents.md](../../docs/acp-agents.md)); its command
+must exist on the hub, and it starts only on this hub, right away, never
+through the queue or on a peer.
 The provider CLI must be installed and signed in on the hub. Failed launches retain the form. If the connection drops
 before acknowledgement, refresh the session list before retrying to avoid a
 duplicate. An unconfirmed first message is retained as a composer draft.
@@ -1082,8 +1088,16 @@ be expanded, and attachment controls share the composer action row.
   repository, and the commit box below commits what is staged (**Commit N
   staged** or Ctrl/Cmd+Enter; `git.commit`). **Push ↑N** appears when the
   branch is ahead of its upstream; a branch with none yet (an agent's fresh
-  worktree branch) offers **Publish branch**, which pushes and tracks it
-  (`git.push` runs with `push.autoSetupRemote` on both hubs). **Pull ↓N**
+  worktree branch) offers **Publish branch**, which pushes and tracks it.
+  `git.push` always publishes the checked-out branch under its own name
+  (`git push [-u] <remote> refs/heads/<b>:refs/heads/<b>`, never forced, the
+  same path as Create pull request), never to an upstream that names another
+  branch (a branch made from `origin/main` does not push onto main); the
+  remote is `branch.<b>.pushRemote`, `remote.pushDefault`, the upstream's
+  remote, `origin`, then the only remote, and `-u` is added unless the
+  upstream already names the branch, so a branch made from `origin/main`
+  tracks `origin/<b>` afterwards (the notice says "Now tracking …"). A
+  detached HEAD is refused. **Pull ↓N**
   appears when the branch is behind; it only fast-forwards (`git.pull`,
   `--ff-only`), so a branch that moved both ways is told to rebase or merge in
   a terminal. **Discard…** in a diff's header throws away that one file's

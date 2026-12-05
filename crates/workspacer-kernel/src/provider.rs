@@ -20,6 +20,11 @@ wire_enum! {
         Pi => "pi",
         /// OpenCode.
         OpenCode => "opencode",
+        /// Any agent that speaks the Agent Client Protocol, configured by the
+        /// user under `acp.agents`. Which one rides beside the provider as
+        /// its agent id (`acpAgent` on the hub, `acp_agent` in the engine,
+        /// `settings.acpAgent` in launch metadata), never in this string.
+        Acp => "acp",
         ;
         /// A provider id this build does not know, kept verbatim.
         Unknown(String),
@@ -45,6 +50,7 @@ impl Provider {
             Provider::Antigravity => "Antigravity",
             Provider::Pi => "Pi",
             Provider::OpenCode => "OpenCode",
+            Provider::Acp => "ACP agent",
             Provider::Unknown(id) => id,
         }
     }
@@ -68,6 +74,7 @@ mod tests {
             (Provider::Antigravity, "antigravity"),
             (Provider::Pi, "pi"),
             (Provider::OpenCode, "opencode"),
+            (Provider::Acp, "acp"),
         ];
         assert_eq!(Provider::ALL.len(), expected.len());
         for (provider, wire) in expected {
@@ -100,6 +107,11 @@ mod tests {
         assert_eq!(Provider::default(), Provider::Claude);
         assert_eq!(Provider::OpenCode.label(), "OpenCode");
         assert_eq!(Provider::Pi.label(), "Pi");
+        assert_eq!(Provider::Acp.label(), "ACP agent");
+        assert_eq!(
+            Provider::from("acp:gemini"),
+            Provider::Unknown("acp:gemini".into())
+        );
         assert_eq!(Provider::from(String::from("codex")), Provider::Codex);
         assert_eq!(String::from(Provider::Unknown("x".into())), "x");
         assert_eq!(Provider::Codex, "codex");

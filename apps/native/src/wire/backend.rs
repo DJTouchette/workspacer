@@ -478,8 +478,13 @@ impl Backend {
         let params = if key.provider.is_claude() {
             json!({})
         } else {
-            json!({"provider":key.provider,"cwd":key.cwd,
-                "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity) && key.cwd.is_empty()})
+            let mut params = json!({"provider":key.provider,"cwd":key.cwd,
+                "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity | Provider::Acp) && key.cwd.is_empty()});
+            // Which configured agent: the hub runs its command, never ours.
+            if key.provider == Provider::Acp {
+                params["acpAgent"] = json!(key.agent);
+            }
+            params
         };
         self.hub
             .call_with_timeout(methods::LAUNCH_MODELS, params, Duration::from_secs(60))
@@ -508,6 +513,23 @@ impl Backend {
                 Duration::from_secs(wait),
             )
             .await
+    }
+
+    /// `pr.create`: it may publish the branch and then wait on the provider,
+    /// so it gets longer than a plain call. Refusals are errors.
+    pub async fn create_pull_request(&self, params: Value) -> Result<Value> {
+        let value = self
+            .hub
+            .call_with_timeout(methods::PR_CREATE, params, Duration::from_secs(200))
+            .await?;
+        anyhow::ensure!(
+            value.get("ok") != Some(&Value::Bool(false)),
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("The pull request was not opened")
+        );
+        Ok(value)
     }
 
     pub async fn spawn(&self, params: Value) -> Result<Value> {

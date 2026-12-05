@@ -566,7 +566,7 @@ fn composer_menus_open_above_their_pill(cx: &mut TestAppContext) {
         (
             "launch-harness",
             "harness-option-claude",
-            "harness-option-antigravity",
+            "harness-option-acp-hint",
             |this| this.launch_menus.harness.clone(),
         ),
         (
@@ -1063,6 +1063,7 @@ fn model_menu_shows_catalog_when_custom_is_selected(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: ["opus", "sonnet", "haiku"]
                     .into_iter()
@@ -1147,6 +1148,7 @@ fn opening_new_agent_uses_an_already_loaded_catalog(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: vec![ModelChoice {
                     id: "opus".into(),
@@ -1193,6 +1195,7 @@ fn open_model_dropdown_renders_arriving_catalog(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: vec![ModelChoice {
                     id: "opus".into(),
@@ -1232,6 +1235,7 @@ fn open_model_dropdown_takes_a_renamed_alias(cx: &mut TestAppContext) {
             key: CatalogKey {
                 provider: "claude".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             models: vec![ModelChoice {
                 id: "opus".into(),
@@ -1289,6 +1293,7 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: vec![ModelChoice {
                     id: "opus".into(),
@@ -1348,6 +1353,7 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: "/work/project".into(),
+                agent: String::new(),
             },
             models: wks_native::launch::parse_models(
                 &wks_native::kernel::Provider::Codex,
@@ -1892,6 +1898,7 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
                 key: wks_native::launch::CatalogKey {
                     provider: "antigravity".into(),
                     cwd: "/work/api".into(),
+                    agent: String::new(),
                 },
                 loading: false,
                 models: wks_native::launch::parse_models(
@@ -2402,5 +2409,197 @@ fn change_model_never_offers_auto_routing(cx: &mut TestAppContext) {
         assert!(!this.new_session);
         assert!(!this.auto_route_offered());
         assert!(!this.extras.auto_route_offered);
+    });
+}
+
+/// Configured ACP agents follow the built-in harnesses by name; one whose
+/// command is missing says so; picking one loads that agent's catalog and
+/// launches it by id. With none configured, one hint row says where to add
+/// them and picks nothing.
+#[gpui::test]
+fn acp_agents_are_listed_after_the_builtins_and_launch_by_id(cx: &mut TestAppContext) {
+    use wks_native::launch::AcpAgentChoice;
+    let (workspace, mut visual, mut commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1100.), px(900.)));
+    let agents = vec![
+        AcpAgentChoice {
+            id: "gem".into(),
+            name: "Gemini".into(),
+            found: true,
+            problem: None,
+        },
+        AcpAgentChoice {
+            id: "gone".into(),
+            name: "Gone Agent".into(),
+            found: false,
+            problem: None,
+        },
+    ];
+    let shown = agents.clone();
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = state("a");
+            view.launch.acp_agents = shown;
+            this.update_view(Arc::new(view), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        launch::acp_agent_detail(&agents[1]),
+        "Command not found on the hub"
+    );
+    assert_eq!(launch::acp_agent_detail(&agents[0]), "ACP agent");
+
+    click(&mut visual, "launch-harness");
+    let antigravity = visual.debug_bounds("harness-option-antigravity").unwrap();
+    let gemini = visual.debug_bounds("harness-option-acp/gem").unwrap();
+    let gone = visual.debug_bounds("harness-option-acp/gone").unwrap();
+    assert!(antigravity.bottom() <= gemini.top() && gemini.bottom() <= gone.top());
+    assert!(visual.debug_bounds("harness-option-acp-hint").is_none());
+    while commands.try_recv().is_ok() {}
+    click(&mut visual, "harness-option-acp/gem");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, wks_native::kernel::Provider::Acp);
+        assert_eq!(this.acp_agent, "gem");
+        assert_eq!(this.harness_name(), "Gemini");
+    });
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::LoadModels { key, .. }
+                if key.provider == wks_native::kernel::Provider::Acp && key.agent == "gem"
+        )),
+        "picking an agent loads its own catalog"
+    );
+    click(&mut visual, "launch-start");
+    let Some(Command::Create(request)) = next_effect(&mut commands) else {
+        panic!("expected one create command")
+    };
+    assert_eq!(request.provider, wks_native::kernel::Provider::Acp);
+    assert_eq!(request.acp_agent, "gem");
+    let params = request.params().unwrap();
+    assert_eq!(params["provider"], "acp");
+    assert_eq!(params["acpAgent"], "gem");
+
+    // Back to a built-in: the agent id goes with it.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.spawn_pending = false;
+            let mut view = state("a");
+            view.launch.acp_agents = Vec::new();
+            this.update_view(Arc::new(view), window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Codex, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(this.acp_agent.is_empty()));
+    // None configured: the hint row is there and picks nothing.
+    pick(&mut visual, "launch-harness", "harness-option-acp-hint");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, wks_native::kernel::Provider::Codex);
+        assert!(this.acp_agent.is_empty());
+    });
+}
+
+/// The isolated-worktree switch: offered only for a direct local launch
+/// into a git repository, remembered per project and hub, and sent on
+/// launch.
+#[gpui::test]
+fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let inspected =
+        |visual: &mut VisualTestContext, number: u64, path: &str, value: serde_json::Value| {
+            let path = path.to_owned();
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| {
+                    let mut view = (*this.view).clone();
+                    view.put_request(RequestState {
+                        number,
+                        request: WorkspaceRequest::InspectProject { path }.into(),
+                        loading: false,
+                        value: Arc::new(value),
+                        error: None,
+                    });
+                    this.update_view(Arc::new(view), window, cx);
+                })
+            });
+            visual.run_until_parked();
+        };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/plain", window, cx);
+        })
+    });
+    visual.run_until_parked();
+    // Not checked yet, then not a repository: no switch.
+    workspace.read_with(&visual, |this, _| assert!(!this.worktree_offered()));
+    inspected(
+        &mut visual,
+        10,
+        "/work/plain",
+        serde_json::json!({"path": "/work/plain", "exists": true,
+            "gitError": "fatal: not inside a git work tree"}),
+    );
+    workspace.read_with(&visual, |this, _| assert!(!this.worktree_offered()));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select_project("/work/project", window, cx);
+        })
+    });
+    inspected(
+        &mut visual,
+        11,
+        "/work/project",
+        serde_json::json!({"path": "/work/project", "exists": true,
+            "git": {"branch": "main", "changes": 0}}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_offered());
+        assert!(!this.worktree_requested(), "off until chosen");
+    });
+    click(&mut visual, "launch-worktree");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_requested());
+        let remembered =
+            |scope: &str, project: &str| this.settings.isolated_worktree(scope, project);
+        assert!(remembered(&this.project_scope, "/work/project"));
+        assert!(!remembered(&this.project_scope, "/work/plain"));
+        assert!(!remembered("another-hub", "/work/project"), "per hub");
+    });
+    effects(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Fix the bug", window, cx));
+        })
+    });
+    visual.simulate_keystrokes("ctrl-enter");
+    let Some(Command::Create(request)) = next_effect(&mut commands) else {
+        panic!("expected one create command")
+    };
+    assert_eq!(request.cwd, "/work/project");
+    assert!(request.worktree);
+    assert_eq!(request.params().unwrap()["worktree"], true);
+    // A resume continues where the session already runs: no switch.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let old = Session {
+                id: "past".into(),
+                label: "Old work".into(),
+                provider: "claude".into(),
+                cwd: "/work/project".into(),
+                mode: Some("stopped".into()),
+                ..Default::default()
+            };
+            this.resume_session(&old, window, cx);
+            assert!(!this.worktree_offered());
+            assert!(!this.worktree_requested());
+        })
     });
 }

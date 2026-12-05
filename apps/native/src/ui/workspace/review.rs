@@ -6,6 +6,11 @@
 //! the tree opens it in the editor. Every read and write runs on the hub
 //! (`git.*`, `fs.*`), and paths are joined under the repository root the hub
 //! reports, never outside it.
+mod create_pr;
+#[cfg(test)]
+pub(in crate::ui) use create_pr::LOOKUP_EVERY;
+pub(in crate::ui) use create_pr::PrOffer;
+
 use super::*;
 use gpui::{AnyElement, KeyDownEvent, ListHorizontalSizingBehavior, StyledText};
 use gpui_component::Sizable;
@@ -46,6 +51,8 @@ pub(in crate::ui) struct ReviewUi {
     pub commit: Option<String>,
     /// The file whose Discard was clicked once; the second click discards.
     pub confirm_discard: Option<String>,
+    /// Create pull request: what was asked, and the form.
+    pub pr: create_pr::PrUi,
     /// The `changes` state already used to pick a first file.
     seen: u64,
     /// The last `git-action` answer acted on.
@@ -69,6 +76,7 @@ struct Status {
     upstream: Option<String>,
     ahead: u64,
     behind: u64,
+    head: Option<String>,
     changes: Arc<Vec<Change>>,
 }
 
@@ -332,7 +340,19 @@ impl Workspace {
                 }
                 self.extras.notice = "Committed.".into();
             }
-            GitAction::Push { .. } => self.extras.notice = "Pushed.".into(),
+            GitAction::Push { .. } => {
+                let tracking = self
+                    .view
+                    .workspace
+                    .git_action
+                    .value
+                    .as_deref()
+                    .and_then(|done| done.tracking.clone());
+                self.extras.notice = match tracking {
+                    Some(upstream) => format!("Pushed. Now tracking {upstream}."),
+                    None => "Pushed.".into(),
+                };
+            }
             GitAction::Pull { .. } => self.extras.notice = "Pulled.".into(),
             GitAction::Discard { path, .. } => {
                 self.extras.notice = format!("Discarded changes to {path}.")
@@ -377,6 +397,7 @@ impl Workspace {
             return;
         }
         self.finish_git_action(window, cx);
+        self.finish_pr_create(cx);
         let slot = &self.view.workspace.changes;
         let Some(state) = slot.status() else {
             return;
@@ -399,8 +420,10 @@ impl Workspace {
             upstream: value.upstream.clone(),
             ahead: value.ahead,
             behind: value.behind,
+            head: value.head.clone(),
             changes: changes.clone(),
         });
+        self.sync_pr_proposal(cx);
         let keep = self
             .review
             .selected
@@ -459,6 +482,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap_1()
+                .children(self.render_pr_button(cx))
                 .child(
                     self.quiet_button("review-editor", "Open editor", IconName::FolderOpen, true)
                         .debug_selector(|| "review-editor".into())
@@ -535,7 +559,9 @@ impl Workspace {
                 .into_any_element(),
             Some((_, root)) => {
                 let changes = self.review_changes();
-                let diff = if self.review.mode == Mode::Commits {
+                let diff = if self.pr_form_open() {
+                    self.render_pr_form(cx)
+                } else if self.review.mode == Mode::Commits {
                     self.render_commit_panel(cx)
                 } else {
                     self.render_diff_panel(&changes, cx)
@@ -577,6 +603,7 @@ impl Workspace {
             .children(notice)
             .child(self.feature_message("changes"))
             .child(self.feature_message("git-action"))
+            .child(self.feature_message("pr-create"))
             .child(body)
     }
 

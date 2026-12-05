@@ -10,6 +10,49 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- ACP agents: list any agent that speaks the Agent Client Protocol under
+  `acp.agents` in the hub's `config.yaml` (`id`, `name`, `command`, `args`,
+  `env`) and start it from New Agent, `launch.spawn` (`provider: "acp"`,
+  `acpAgent`) or the MCP `spawn_agent` tool. Each agent gets approvals, plans,
+  tool cards, model and mode choices, stop and resume, and Workspacer's tools
+  when it accepts HTTP MCP servers. Commands run as argv, never through a
+  shell, and only the hub owner can change `acp` (a bus `config.save` drops
+  it). Only the hub owner reads `env` values: `config.get` and `get_config`
+  show anyone else each key as `<redacted>`, and saving that placeholder back
+  keeps the stored value. An agent that does not start its session within
+  45 seconds is stopped with an error that shows its last output; a resume
+  that loads the history is stopped only after 2 minutes with nothing from
+  the agent. In the native app an ACP agent starts in "Ask to approve". See
+  `docs/acp-agents.md`.
+- Review can open a pull request for the branch you are on. "Create pull
+  request" appears when the branch has commits its base lacks, with a title
+  and description drafted from those commits, the base (the repository's
+  default branch unless you change it) and a draft switch; "Open pull
+  request #N" appears instead when one is already open. If the remote lacks
+  your commits, exactly that branch is pushed first (never forced), and the
+  pull request is opened on GitHub or Azure DevOps as the user signed in to
+  `gh` / `az` on the hub's machine, then linked to the selected session.
+  The hub refuses a detached HEAD, the default branch and a branch with
+  nothing to propose before pushing anything. Agents can do the same with
+  the new `create_pull_request` MCP tool, which links the pull request to
+  their own session. New bus methods: `pr.draft` and `pr.create` (operator
+  scope). Calling it again for a branch that already has an open pull
+  request pushes any new commits. Pushes use only the credential helpers
+  from your global and system git config (such as `gh auth setup-git` or
+  Git Credential Manager), never one named in the repository's own config,
+  and none at all when the repository's own config changes how git connects
+  or handles credentials (`http.*`, `url.*`, `remote.<name>.proxy`,
+  `credential.*` other than helpers, `push.recurseSubmodules`, or an
+  include): the push then runs without saved credentials, and if it fails to
+  sign in the error names the setting to remove. That includes a
+  repository-local `credential.useHttpPath`, common with Azure DevOps; move
+  it to your global config to keep using the saved credential. Review refuses to open the pull request if
+  another branch was checked out after the form was filled in.
+- The New session form has an "Isolated worktree" switch for projects that
+  are git repositories: the agent works on a branch of its own in a separate
+  folder, leaving the project folder as it is. The choice is remembered per
+  project, and the notice after launch names the branch, or says why the
+  agent runs in the project folder instead.
 - New agents that declare a work role or capability and name no model are
   now routed by the hub's limit-aware routing (`routing.autoSelect`, on by
   default). The hub picks the model and effort, keeps the provider you named
@@ -234,6 +277,49 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own, and the native app still imports its data.
 
 ### Fixed
+- Antigravity now runs on the shared ACP client. Stopping a turn also cancels
+  an approval it was waiting on. Error messages name Antigravity. An agent that
+  exits mid-turn shows an error, with its last stderr output when there is any.
+  The launch's model and access mode are compared with what the agent reports
+  at start, and changed only when they differ. Model and thinking-level
+  switches, resume and the protocol version are handled as before.
+- An ACP session (Antigravity or a configured agent) switched to "Ask to
+  approve" keeps asking after Workspacer restarts and picks the agent up
+  again; before, it could go back to approving everything if it had been
+  launched with full access. "Ask" chosen while the agent is still switching
+  to its launch mode now reaches the agent too. When the record of the
+  approval handling is missing or unreadable, a reattached session asks
+  before each tool call and says so, instead of returning to the launch's
+  full access. The record is now readable by your user only, written to disk
+  before it replaces the old one, and a record cut short keeps its session
+  id, so a resume still works.
+- An Antigravity resume that replays a long history is no longer stopped
+  after 45 seconds: a load is stopped only when the agent sends nothing for
+  2 minutes.
+- Approving an ACP permission request picks the agent's one-time option
+  only. An agent that offers none is answered "cancelled" with a notice, not
+  with an "always allow" option or whichever option came first.
+- Push in Review publishes the branch under its own name. A branch made
+  from `origin/main` (which tracks main) is pushed as itself instead of onto
+  main, and an upstream that names another branch is never pushed to. After
+  the push the branch tracks its own copy on the remote ("Pushed. Now
+  tracking origin/<branch>."), so Review stops counting it against main.
+  The remote is the branch's push remote, then `remote.pushDefault`, then
+  its upstream's remote, then `origin`, then the only remote; a detached
+  HEAD is refused with a clear message. The push always runs the standard
+  `git-receive-pack`, so a `remote.<name>.receivepack` command in the
+  repository's config is not run, and never pushes submodules, whatever
+  `push.recurseSubmodules` says.
+- Push in Review works again on HTTPS remotes that sign in through a
+  credential helper (`gh auth setup-git`, Git Credential Manager): the hub
+  uses only the helpers from your global and system git config, never one
+  the repository's own config names, and none when the repository's own
+  config changes how git connects or handles credentials (`http.*`,
+  `url.*`, `remote.<name>.proxy`, `credential.*` other than helpers such as
+  a repository-local `credential.useHttpPath`, `push.recurseSubmodules`, or
+  an include), since those could send the credential to another server.
+  The sign-in error then names the setting. A push that has no credential
+  fails at once instead of waiting on a prompt or a sign-in window.
 - Phone notifications are delivered more reliably. The hub keeps a
   needs-you notification for an offline phone for 6 hours (landed and ended
   1 hour, still-running 15 minutes, a test 10 minutes; it was 60 seconds),

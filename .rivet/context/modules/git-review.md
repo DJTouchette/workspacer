@@ -39,3 +39,81 @@ renders them with the review pane's `diff_row`.
 Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.
+
+## Pull requests from Review (Rust hub and native app)
+
+`pr.draft` and `pr.create` live in
+`services/hub-rs/src/services/workspace/pull_requests/create.rs`; the native
+side is `apps/native/src/ui/workspace/review/create_pr.rs`.
+
+- Refusals come first and are checked in one place (`create::plan`): a
+  detached HEAD, the default branch (`<remote>/HEAD`, then the provider,
+  then a local `main`/`master`), a branch that is its own base, a base that
+  reads as an option or revision (`check_name`), nothing ahead. `pr.draft`
+  returns them as `problem`; `pr.create` as errors, before any push.
+- Publishing never trusts `push.default` or the branch's upstream (which may
+  be `origin/main` or another remote): it is always `git push [-u] <remote>
+  refs/heads/<b>:refs/heads/<b>` to the remote `pr.detect` chose, and `-u`
+  is added unless the upstream already is that branch. Whether to push is
+  asked of the remote (`git::remote_branch`: `ls-remote --heads` at the push
+  URL), never `refs/remotes/<remote>/<b>`, which outlives a branch deleted
+  after a merge. If the remote cannot be asked, the push is tried and its
+  error is the answer.
+- Credentials: `GIT_NO_EXEC` clears `credential.helper` for every git call.
+  `git::run_remote` (push, `ls-remote`, also `git.push`) puts back only the
+  helpers from `git config --system` / `--global` (`credential.helper` and
+  `credential.<url>.helper`, in read order), never `.git/config` or
+  `config.worktree`, adds `protocol.ext.allow=never`, and pins
+  `--receive-pack` / `--upload-pack`. It puts back NO helper when the
+  repository's own config (`config --local --includes --name-only --list`,
+  plus `--worktree` when `extensions.worktreeConfig` is on) has a
+  `git::connection_key` (`http.*` including URL-scoped, `url.*`,
+  `remote.*.proxy`, `include.*`/`includeIf.*`, `push.recurseSubmodules`,
+  every `credential.*` but `*.helper`, e.g. `credential.protectProtocol=false`,
+  and so also a repo-local `credential.useHttpPath`, common for Azure
+  DevOps) or cannot be read. Not `submodule.*`: `git submodule add`/`init`
+  always write `submodule.<name>.url`/`.active`, and `--recurse-submodules=no`
+  alone stops a submodule push. Those keys let
+  a repository send a helper's credential for github.com to its own server
+  (`http.curloptResolve` + `http.sslVerify=false`, a proxy, a CA file), and
+  a URL-scoped `http.<url>.sslVerify` beats any `-c` override. An auth
+  failure then leads with "Not using your saved Git credentials because
+  this repository's config sets <keys>". `GIT_TERMINAL_PROMPT=0` and
+  `GCM_INTERACTIVE=never` are set on every hub git call. `publish_args`
+  passes `--recurse-submodules=no`: a submodule's push reads
+  `.git/modules/<sub>/config`, which nothing checks, and inherits the `-c`
+  helpers through `GIT_CONFIG_PARAMETERS`. Tests point `GIT_CONFIG_GLOBAL` at a temp file through
+  the `git::TEST_GIT_ENV` task-local, not the process environment.
+- An open pull request for the branch is matched only in the same
+  repository (GitHub `isCrossRepository`/head owner, Azure DevOps
+  `forkSource`), and is returned with `created: false`; new commits are
+  still pushed (`pushed`), and a failed push is `pushError` rather than an
+  error that hides the pull request. A create that loses a race also
+  returns the winner.
+- `git.push` (`git::push`) is the same publish (`publish_branch`), not a
+  bare `git push`: the branch's own name, never its upstream's merge ref (a
+  branch made from `origin/main` tracks `refs/heads/main`, and following it
+  pushed the branch onto main). Remote order: `branch.<b>.pushRemote`,
+  `remote.pushDefault`, `branch.<b>.remote`, `origin`, the only remote; `.`
+  is passed over; a name failing `check_name` is refused. `-u` unless the
+  upstream already names the branch (`branch.<b>.merge` is `refs/heads/<b>`
+  on a real remote), and the reply's `tracking` then names `<remote>/<b>`
+  for Review's notice. Detached HEAD is refused.
+- `pr.create` takes an optional expected `branch` (Review sends the one its
+  form was opened on) and refuses before any push when another is checked
+  out.
+- The branch is `symbolic-ref HEAD` with `refs/heads/` stripped, never
+  `--short` (which answers `heads/<b>` when a tag has the same name).
+- `sessionId` links through `Sessions::link_opened_pull_request`, the same
+  checks as `sessions.linkPullRequest` (local, known session; an agent never
+  replaces a user's link). The linker is late-bound (`OnceLock`) because the
+  pull request service is built before Sessions.
+- `git.status` now reports `head`. Native Review re-asks `pr.draft` and
+  `pr.forBranch` (its own `review-pr-branch` slot) only when the branch,
+  upstream, ahead/behind or `head` change, never on the file count, and
+  only when the connection may call `pr.create`. The lookup alone is also
+  re-asked when Review opens or the window regains focus, at most every
+  `LOOKUP_EVERY` (30 s, the executor's clock so tests can advance it).
+- A create's answer attaches to the pull request's `sourceBranch` (else the
+  branch recorded in `PrCreate.branch`), never to whatever is checked out
+  when it answers.
