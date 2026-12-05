@@ -54,7 +54,12 @@ pub(super) async fn get_turn_diff(
     let Ok(turn) = turn.parse::<u64>() else {
         return (StatusCode::BAD_REQUEST, "invalid turn").into_response();
     };
-    answer(store.checkpoints().turn_diff(&store, Some(&db), &id, turn).await)
+    answer(
+        store
+            .checkpoints()
+            .turn_diff(&store, Some(&db), &id, turn)
+            .await,
+    )
 }
 
 /// `POST /sessions/:id/checkpoints/restore {turn | undo, apply?}` — what
@@ -69,7 +74,12 @@ pub(super) async fn post_restore_checkpoint(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    answer(store.checkpoints().restore(&store, Some(&db), &id, body).await)
+    answer(
+        store
+            .checkpoints()
+            .restore(&store, Some(&db), &id, body)
+            .await,
+    )
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -89,7 +99,12 @@ pub(super) async fn post_prune_checkpoints(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    answer(store.checkpoints().prune(&store, Some(&db), &id, body.all).await)
+    answer(
+        store
+            .checkpoints()
+            .prune(&store, Some(&db), &id, body.all)
+            .await,
+    )
 }
 
 #[cfg(test)]
@@ -107,8 +122,7 @@ mod tests {
                 request(state.clone(), get(&format!("/sessions/{id}/checkpoints"))).await;
             assert_eq!(status, StatusCode::OK);
             let list: Value = serde_json::from_slice(&body).unwrap();
-            if list["working"] == false && list["turns"].as_array().is_some_and(|t| !t.is_empty())
-            {
+            if list["working"] == false && list["turns"].as_array().is_some_and(|t| !t.is_empty()) {
                 return list;
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -143,7 +157,10 @@ mod tests {
             .store
             .register_managed(id, fx.top.to_str().unwrap(), Provider::Codex);
 
-        for uri in ["/sessions/a..b/checkpoints", "/sessions/x/checkpoints/abc/diff"] {
+        for uri in [
+            "/sessions/a..b/checkpoints",
+            "/sessions/x/checkpoints/abc/diff",
+        ] {
             let (status, _) = request(state.clone(), get(uri)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
         }
@@ -176,8 +193,11 @@ mod tests {
         let diff: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(diff["files"][0]["path"], "a.txt");
         assert!(diff["patch"].as_str().unwrap().contains("+agent"));
-        let (status, _) =
-            request(state.clone(), get(&format!("/sessions/{id}/checkpoints/99/diff"))).await;
+        let (status, _) = request(
+            state.clone(),
+            get(&format!("/sessions/{id}/checkpoints/99/diff")),
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         let restore = |body: Value| {
@@ -196,7 +216,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let applied: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(fx.read("a.txt").unwrap(), "one\ntwo\nthree\n");
-        let (status, _) = restore(serde_json::json!({"undo": applied["undo"], "apply": true})).await;
+        let (status, _) =
+            restore(serde_json::json!({"undo": applied["undo"], "apply": true})).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(fx.read("a.txt").unwrap(), "agent\n");
         let (status, _) = restore(serde_json::json!({})).await;
@@ -212,7 +233,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let pruned: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(pruned["deleted"], 4, "two turn refs and two restore snapshots");
+        assert_eq!(
+            pruned["deleted"], 4,
+            "two turn refs and two restore snapshots"
+        );
         assert!(refs_of(&fx).is_empty());
     }
 

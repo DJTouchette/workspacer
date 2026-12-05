@@ -374,7 +374,11 @@ impl Repo {
     /// A temporary index holding a byte copy of the user's: written by
     /// rename, the user's index is either wholly old or wholly new when read.
     /// It sits beside the real one so a split index's shared part resolves.
-    pub(crate) async fn index_copy(&self, lock_tries: u32, every: Duration) -> Result<TempIndex, Skip> {
+    pub(crate) async fn index_copy(
+        &self,
+        lock_tries: u32,
+        every: Duration,
+    ) -> Result<TempIndex, Skip> {
         self.wait_for_index(lock_tries, every).await?;
         let temp = TempIndex::new(&self.git_dir);
         match std::fs::read(self.git_dir.join("index")) {
@@ -493,7 +497,9 @@ impl Repo {
         let mut add = self.git();
         add.env("GIT_INDEX_FILE", &index.path)
             .args(["add", "-A", "--", "."]);
-        run(add, None, budget.deadline, SMALL).await?.checked("add")?;
+        run(add, None, budget.deadline, SMALL)
+            .await?
+            .checked("add")?;
         let mut write = self.git();
         write.env("GIT_INDEX_FILE", &index.path).arg("write-tree");
         let tree = run(write, None, budget.deadline, SMALL)
@@ -548,16 +554,27 @@ impl Repo {
     }
 
     /// Point `name` (always under [`REF_ROOT`]) at `commit`.
-    pub(crate) async fn set_ref(&self, name: &str, commit: &str, deadline: Instant) -> Result<(), Skip> {
+    pub(crate) async fn set_ref(
+        &self,
+        name: &str,
+        commit: &str,
+        deadline: Instant,
+    ) -> Result<(), Skip> {
         debug_assert!(name.starts_with(REF_ROOT));
         let mut cmd = self.git();
         cmd.args(["update-ref", "--no-deref", name, commit]);
-        run(cmd, None, deadline, SMALL).await?.checked("update-ref")?;
+        run(cmd, None, deadline, SMALL)
+            .await?
+            .checked("update-ref")?;
         Ok(())
     }
 
     /// Delete refs (all under [`REF_ROOT`]) in one transaction.
-    pub(crate) async fn delete_refs(&self, names: &[String], deadline: Instant) -> Result<(), Skip> {
+    pub(crate) async fn delete_refs(
+        &self,
+        names: &[String],
+        deadline: Instant,
+    ) -> Result<(), Skip> {
         if names.is_empty() {
             return Ok(());
         }
@@ -579,14 +596,20 @@ impl Repo {
     }
 
     /// Every ref under `prefix` (a session's), with its parsed metadata.
-    pub(crate) async fn refs(&self, prefix: &str, deadline: Instant) -> Result<Vec<RefRecord>, Skip> {
+    pub(crate) async fn refs(
+        &self,
+        prefix: &str,
+        deadline: Instant,
+    ) -> Result<Vec<RefRecord>, Skip> {
         let mut cmd = self.git();
         cmd.args([
             "for-each-ref",
             "--format=%(refname)%00%(objectname)%00%(tree)%00%(contents:body)%00",
             prefix,
         ]);
-        let out = run(cmd, None, deadline, SMALL).await?.checked("for-each-ref")?;
+        let out = run(cmd, None, deadline, SMALL)
+            .await?
+            .checked("for-each-ref")?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let mut records = Vec::new();
         let mut fields = text.split('\0');
@@ -617,7 +640,12 @@ impl Repo {
 
     /// `(files, insertions, deletions)` between two trees (binary files count
     /// as a file with no lines).
-    pub(crate) async fn stats(&self, from: &str, to: &str, deadline: Instant) -> Result<(u64, u64, u64), Skip> {
+    pub(crate) async fn stats(
+        &self,
+        from: &str,
+        to: &str,
+        deadline: Instant,
+    ) -> Result<(u64, u64, u64), Skip> {
         let files = self.changes(from, to, false, deadline).await?;
         Ok(files.iter().fold((0, 0, 0), |(f, i, d), c| {
             (f + 1, i + c.insertions, d + c.deletions)
@@ -656,7 +684,13 @@ impl Repo {
     }
 
     /// The unified diff between two trees, at most `cap` bytes.
-    pub(crate) async fn patch(&self, from: &str, to: &str, cap: usize, deadline: Instant) -> Result<(String, bool), Skip> {
+    pub(crate) async fn patch(
+        &self,
+        from: &str,
+        to: &str,
+        cap: usize,
+        deadline: Instant,
+    ) -> Result<(String, bool), Skip> {
         let mut cmd = self.git();
         cmd.args([
             "diff-tree",
@@ -681,15 +715,27 @@ impl Repo {
     }
 
     /// Unrenamed `diff-tree --raw` from `from` to `to`.
-    pub(crate) async fn raw(&self, from: &str, to: &str, deadline: Instant) -> Result<Vec<RawEntry>, Skip> {
+    pub(crate) async fn raw(
+        &self,
+        from: &str,
+        to: &str,
+        deadline: Instant,
+    ) -> Result<Vec<RawEntry>, Skip> {
         let mut cmd = self.git();
         cmd.args(["diff-tree", "-r", "-z", "--raw", "--no-renames", from, to]);
-        let out = run(cmd, None, deadline, SMALL).await?.checked("diff-tree")?;
+        let out = run(cmd, None, deadline, SMALL)
+            .await?
+            .checked("diff-tree")?;
         Ok(parse_raw(&out.stdout))
     }
 
     /// The paths that differ between two trees (unrenamed).
-    pub(crate) async fn changed_paths(&self, from: &str, to: &str, deadline: Instant) -> Result<Vec<Vec<u8>>, Skip> {
+    pub(crate) async fn changed_paths(
+        &self,
+        from: &str,
+        to: &str,
+        deadline: Instant,
+    ) -> Result<Vec<Vec<u8>>, Skip> {
         Ok(self
             .raw(from, to, deadline)
             .await?
@@ -701,7 +747,12 @@ impl Repo {
     /// Write `paths` (repository-relative, exactly as git names them) from
     /// `tree` into the work tree, through a temporary index; the user's
     /// index is never read or written.
-    pub(crate) async fn checkout(&self, tree: &str, paths: &[Vec<u8>], deadline: Instant) -> Result<(), Skip> {
+    pub(crate) async fn checkout(
+        &self,
+        tree: &str,
+        paths: &[Vec<u8>],
+        deadline: Instant,
+    ) -> Result<(), Skip> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -709,7 +760,9 @@ impl Repo {
         let mut read = self.git();
         read.env("GIT_INDEX_FILE", &index.path)
             .args(["read-tree", tree]);
-        run(read, None, deadline, SMALL).await?.checked("read-tree")?;
+        run(read, None, deadline, SMALL)
+            .await?
+            .checked("read-tree")?;
         let mut input = Vec::new();
         for path in paths {
             input.extend_from_slice(path);
@@ -774,12 +827,16 @@ fn changed_path<'a>(record: &'a [u8], skip_next: &mut bool) -> Option<&'a [u8]> 
         b'?' => field(1),
         b'1' => {
             let worktree = *record.get(3)?;
-            (worktree != b'.' && worktree != b'D').then(|| field(8)).flatten()
+            (worktree != b'.' && worktree != b'D')
+                .then(|| field(8))
+                .flatten()
         }
         b'2' => {
             *skip_next = true;
             let worktree = *record.get(3)?;
-            (worktree != b'.' && worktree != b'D').then(|| field(9)).flatten()
+            (worktree != b'.' && worktree != b'D')
+                .then(|| field(9))
+                .flatten()
         }
         b'u' => field(10),
         _ => None,
@@ -868,11 +925,7 @@ fn parse_numstat(bytes: &[u8]) -> std::collections::HashMap<String, (u64, u64, b
         let binary = ins == "-" || del == "-";
         out.insert(
             path,
-            (
-                ins.parse().unwrap_or(0),
-                del.parse().unwrap_or(0),
-                binary,
-            ),
+            (ins.parse().unwrap_or(0), del.parse().unwrap_or(0), binary),
         );
     }
     out

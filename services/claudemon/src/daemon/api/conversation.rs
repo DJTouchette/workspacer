@@ -248,8 +248,8 @@ pub(super) async fn forget_session(
         }
     };
     let owned = id.clone();
-    let result = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(bool, bool, Option<String>)> {
+    let result =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, bool, Option<String>)> {
             let Some(row) = db.forget_history(&owned)? else {
                 return Ok((false, false, None));
             };
@@ -258,9 +258,8 @@ pub(super) async fn forget_session(
                 .as_ref()
                 .is_some_and(|record| crate::store::history::remove_copy(&db, record));
             Ok((true, removed, Some(row.cwd)))
-        },
-    )
-    .await;
+        })
+        .await;
     // Forgetting a session drops its turn checkpoints too.
     let cwd = live_cwd.or_else(|| match &result {
         Ok(Ok((_, _, cwd))) => cwd.clone(),

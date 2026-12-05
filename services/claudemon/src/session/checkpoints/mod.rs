@@ -183,7 +183,10 @@ pub enum CheckpointError {
     Conflict(String),
     /// The work could not be done (no repository, over budget, git failed).
     /// `undo` names the safety snapshot when a restore failed part way.
-    Failed { message: String, undo: Option<String> },
+    Failed {
+        message: String,
+        undo: Option<String>,
+    },
 }
 
 impl CheckpointError {
@@ -391,7 +394,14 @@ impl Checkpoints {
         }
     }
 
-    async fn start_turn(&self, store: &SessionStore, conv: &ConversationStore, id: &str, slot: &Slot, at: i64) {
+    async fn start_turn(
+        &self,
+        store: &SessionStore,
+        conv: &ConversationStore,
+        id: &str,
+        slot: &Slot,
+        at: i64,
+    ) {
         let settings = self.settings();
         if !settings.enabled {
             return;
@@ -476,12 +486,17 @@ impl Checkpoints {
         }
         let result = async {
             let tree = repo
-                .snapshot_tree(&budget(&settings, deadline), timing.lock_tries, timing.lock_every)
+                .snapshot_tree(
+                    &budget(&settings, deadline),
+                    timing.lock_tries,
+                    timing.lock_every,
+                )
                 .await?;
             if tree == active.start_tree {
                 return Ok(None);
             }
-            let (files, insertions, deletions) = repo.stats(&active.start_tree, &tree, deadline).await?;
+            let (files, insertions, deletions) =
+                repo.stats(&active.start_tree, &tree, deadline).await?;
             let head = repo.head(deadline).await?;
             let meta = Meta {
                 session: id.to_owned(),
@@ -527,7 +542,13 @@ impl Checkpoints {
 
     /// The next turn number: past every turn in the refs and every number
     /// handed out this life (a turn that changed nothing leaves no ref).
-    async fn allocate_turn(&self, repo: &Repo, id: &str, slot: &Slot, deadline: Instant) -> Result<u64, Skip> {
+    async fn allocate_turn(
+        &self,
+        repo: &Repo,
+        id: &str,
+        slot: &Slot,
+        deadline: Instant,
+    ) -> Result<u64, Skip> {
         let highest = repo
             .refs(&session_prefix(id), deadline)
             .await?
@@ -545,7 +566,12 @@ impl Checkpoints {
     }
 
     /// `GET /sessions/:id/checkpoints`.
-    pub async fn list(&self, store: &SessionStore, db: Option<&crate::store::Db>, id: &str) -> Result<Value, CheckpointError> {
+    pub async fn list(
+        &self,
+        store: &SessionStore,
+        db: Option<&crate::store::Db>,
+        id: &str,
+    ) -> Result<Value, CheckpointError> {
         let cwd = session_cwd(store, db, id)?;
         let settings = self.settings();
         let skipped: Vec<Value> = self
@@ -574,7 +600,10 @@ impl Checkpoints {
         let repo = match Repo::discover(&cwd, deadline).await {
             Ok(repo) => repo,
             Err(skip) => {
-                return Ok(merge(base, json!({"available": false, "reason": skip.0, "turns": [], "restores": []})));
+                return Ok(merge(
+                    base,
+                    json!({"available": false, "reason": skip.0, "turns": [], "restores": []}),
+                ));
             }
         };
         let records = repo.refs(&session_prefix(id), deadline).await?;
@@ -606,7 +635,13 @@ impl Checkpoints {
     }
 
     /// `GET /sessions/:id/checkpoints/:turn/diff`.
-    pub async fn turn_diff(&self, store: &SessionStore, db: Option<&crate::store::Db>, id: &str, turn: u64) -> Result<Value, CheckpointError> {
+    pub async fn turn_diff(
+        &self,
+        store: &SessionStore,
+        db: Option<&crate::store::Db>,
+        id: &str,
+        turn: u64,
+    ) -> Result<Value, CheckpointError> {
         let cwd = session_cwd(store, db, id)?;
         let deadline = Instant::now() + READ_BUDGET;
         let repo = Repo::discover(&cwd, deadline).await?;
@@ -647,9 +682,10 @@ impl Checkpoints {
             ));
         }
         let undo_at = match &request.undo {
-            Some(undo) => Some(undo.parse::<i64>().map_err(|_| {
-                CheckpointError::BadRequest("undo must be a restore id".into())
-            })?),
+            Some(undo) => Some(
+                undo.parse::<i64>()
+                    .map_err(|_| CheckpointError::BadRequest("undo must be a restore id".into()))?,
+            ),
             None => None,
         };
         if self.working(store, id) {
@@ -672,7 +708,9 @@ impl Checkpoints {
         let deadline = Instant::now() + settings.timeout.max(Duration::from_secs(10));
         let repo = Repo::discover(&cwd, deadline).await?;
         if let Some(reason) = repo.in_progress() {
-            return Err(CheckpointError::Conflict(format!("{reason}; finish it first")));
+            return Err(CheckpointError::Conflict(format!(
+                "{reason}; finish it first"
+            )));
         }
         let records = repo.refs(&session_prefix(id), deadline).await?;
         let (turns, restores) = group(id, &records);
@@ -681,14 +719,15 @@ impl Checkpoints {
                 let start = turns
                     .get(&turn)
                     .and_then(|pair| pair.start.clone())
-                    .ok_or_else(|| CheckpointError::NotFound(format!("no checkpoint for turn {turn}")))?;
+                    .ok_or_else(|| {
+                        CheckpointError::NotFound(format!("no checkpoint for turn {turn}"))
+                    })?;
                 (start, Some(turn))
             }
             (None, Some(at)) => (
-                restores
-                    .get(&at)
-                    .cloned()
-                    .ok_or_else(|| CheckpointError::NotFound("that restore can no longer be undone".into()))?,
+                restores.get(&at).cloned().ok_or_else(|| {
+                    CheckpointError::NotFound("that restore can no longer be undone".into())
+                })?,
                 None,
             ),
             _ => unreachable!("checked above"),
@@ -750,8 +789,11 @@ impl Checkpoints {
             restored_tree: Some(target.tree.clone()),
             ..Meta::default()
         };
-        let commit = repo.commit(&current, head.as_deref(), &meta, deadline).await?;
-        repo.set_ref(&restore_ref(id, at), &commit, deadline).await?;
+        let commit = repo
+            .commit(&current, head.as_deref(), &meta, deadline)
+            .await?;
+        repo.set_ref(&restore_ref(id, at), &commit, deadline)
+            .await?;
         let undo = at.to_string();
         // Last look before writing: a turn that began meanwhile wins.
         if store.get(id).is_some_and(|s| is_working(s.mode)) {
@@ -788,14 +830,26 @@ impl Checkpoints {
     /// `POST /sessions/:id/checkpoints/prune`: keep the newest
     /// `maxPerSession` turns and [`MAX_RESTORE_SNAPSHOTS`] restores, or (`all`)
     /// drop every ref of the session.
-    pub async fn prune(&self, store: &SessionStore, db: Option<&crate::store::Db>, id: &str, all: bool) -> Result<Value, CheckpointError> {
+    pub async fn prune(
+        &self,
+        store: &SessionStore,
+        db: Option<&crate::store::Db>,
+        id: &str,
+        all: bool,
+    ) -> Result<Value, CheckpointError> {
         let cwd = session_cwd(store, db, id)?;
         self.prune_at(store, &cwd, id, all).await
     }
 
     /// [`Self::prune`] for a session whose folder the caller already knows
     /// (one being forgotten has no row left to look it up in).
-    pub async fn prune_at(&self, store: &SessionStore, cwd: &Path, id: &str, all: bool) -> Result<Value, CheckpointError> {
+    pub async fn prune_at(
+        &self,
+        store: &SessionStore,
+        cwd: &Path,
+        id: &str,
+        all: bool,
+    ) -> Result<Value, CheckpointError> {
         if !valid_session_ref(id) {
             return Err(CheckpointError::BadRequest("invalid session id".into()));
         }
@@ -860,7 +914,11 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 }
 
 /// The session's folder: its live row's cwd, else its History row's.
-fn session_cwd(store: &SessionStore, db: Option<&crate::store::Db>, id: &str) -> Result<PathBuf, CheckpointError> {
+fn session_cwd(
+    store: &SessionStore,
+    db: Option<&crate::store::Db>,
+    id: &str,
+) -> Result<PathBuf, CheckpointError> {
     if !valid_session_ref(id) {
         return Err(CheckpointError::BadRequest("invalid session id".into()));
     }
@@ -928,8 +986,12 @@ fn group(id: &str, records: &[RefRecord]) -> (BTreeMap<u64, TurnPair>, BTreeMap<
     let mut restores = BTreeMap::new();
     for record in records {
         match parse_ref(id, &record.name) {
-            Some(RefKind::Turn(turn, true)) => turns.entry(turn).or_default().start = Some(record.clone()),
-            Some(RefKind::Turn(turn, false)) => turns.entry(turn).or_default().end = Some(record.clone()),
+            Some(RefKind::Turn(turn, true)) => {
+                turns.entry(turn).or_default().start = Some(record.clone())
+            }
+            Some(RefKind::Turn(turn, false)) => {
+                turns.entry(turn).or_default().end = Some(record.clone())
+            }
             Some(RefKind::Restore(at)) => {
                 restores.insert(at, record.clone());
             }
@@ -940,7 +1002,11 @@ fn group(id: &str, records: &[RefRecord]) -> (BTreeMap<u64, TurnPair>, BTreeMap<
 }
 
 fn turn_json(turn: u64, pair: &TurnPair) -> Value {
-    let start = pair.start.as_ref().and_then(|r| r.meta.clone()).unwrap_or_default();
+    let start = pair
+        .start
+        .as_ref()
+        .and_then(|r| r.meta.clone())
+        .unwrap_or_default();
     let end = pair.end.as_ref().and_then(|r| r.meta.clone());
     let complete = pair.start.is_some() && pair.end.is_some();
     json!({
@@ -962,7 +1028,13 @@ fn turn_json(turn: u64, pair: &TurnPair) -> Value {
 /// Delete what exceeds the bounds: turns past the newest `keep_turns`,
 /// restore snapshots past [`MAX_RESTORE_SNAPSHOTS`], and starts whose turn
 /// never finished (except `active`'s). Returns how many refs went.
-async fn prune_repo(repo: &Repo, id: &str, keep_turns: usize, active: Option<u64>, deadline: Instant) -> Result<usize, Skip> {
+async fn prune_repo(
+    repo: &Repo,
+    id: &str,
+    keep_turns: usize,
+    active: Option<u64>,
+    deadline: Instant,
+) -> Result<usize, Skip> {
     let records = repo.refs(&session_prefix(id), deadline).await?;
     let (turns, restores) = group(id, &records);
     let mut doomed = Vec::new();
@@ -1007,10 +1079,16 @@ async fn outside_changes(
     for window in complete.windows(2) {
         let (_, end) = window[0];
         let (next_start, _) = window[1];
-        paths.extend(repo.changed_paths(&end.tree, &next_start.tree, deadline).await?);
+        paths.extend(
+            repo.changed_paths(&end.tree, &next_start.tree, deadline)
+                .await?,
+        );
     }
     if let Some((_, last_end)) = complete.last() {
-        paths.extend(repo.changed_paths(&last_end.tree, current, deadline).await?);
+        paths.extend(
+            repo.changed_paths(&last_end.tree, current, deadline)
+                .await?,
+        );
     }
     Ok(paths)
 }
@@ -1034,7 +1112,8 @@ impl Plan {
             .collect()
     }
     fn to_json(&self) -> Value {
-        let names = |paths: &[Vec<u8>]| -> Vec<String> { paths.iter().map(|p| git::lossy(p)).collect() };
+        let names =
+            |paths: &[Vec<u8>]| -> Vec<String> { paths.iter().map(|p| git::lossy(p)).collect() };
         json!({
             "restore": names(&self.restore),
             "delete": names(&self.delete),
@@ -1101,7 +1180,8 @@ fn safe_path(top: &Path, rel: &[u8]) -> Result<PathBuf, &'static str> {
     let relative = git::rel_path(rel).ok_or("the file name cannot be written on this system")?;
     let mut dir = top.to_path_buf();
     for part in &parts[..parts.len() - 1] {
-        dir = dir.join(git::rel_path(part).ok_or("the file name cannot be written on this system")?);
+        dir =
+            dir.join(git::rel_path(part).ok_or("the file name cannot be written on this system")?);
         match std::fs::symlink_metadata(&dir) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err("a parent folder is a symbolic link")
@@ -1122,7 +1202,12 @@ fn safe_path(top: &Path, rel: &[u8]) -> Result<PathBuf, &'static str> {
 /// Carry out a plan: deletions first (each re-checked), then every file to
 /// restore or recreate written from `target` through a temporary index.
 /// Returns entries skipped at the last moment.
-async fn apply(repo: &Repo, plan: &Plan, target: &str, deadline: Instant) -> Result<Vec<(Vec<u8>, &'static str)>, Skip> {
+async fn apply(
+    repo: &Repo,
+    plan: &Plan,
+    target: &str,
+    deadline: Instant,
+) -> Result<Vec<(Vec<u8>, &'static str)>, Skip> {
     let mut late = Vec::new();
     for path in &plan.delete {
         let full = match safe_path(&repo.top, path) {
@@ -1135,11 +1220,15 @@ async fn apply(repo: &Repo, plan: &Plan, target: &str, deadline: Instant) -> Res
         match std::fs::symlink_metadata(&full) {
             // A link goes as a link; its target is never touched.
             Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
-                std::fs::remove_file(&full)
-                    .map_err(|e| Skip::new(format!("could not delete {}: {e}", git::lossy(path))))?;
+                std::fs::remove_file(&full).map_err(|e| {
+                    Skip::new(format!("could not delete {}: {e}", git::lossy(path)))
+                })?;
                 let mut parent = full.parent();
                 while let Some(dir) = parent {
-                    if dir == repo.top || !dir.starts_with(&repo.top) || std::fs::remove_dir(dir).is_err() {
+                    if dir == repo.top
+                        || !dir.starts_with(&repo.top)
+                        || std::fs::remove_dir(dir).is_err()
+                    {
                         break;
                     }
                     parent = dir.parent();
@@ -1172,8 +1261,12 @@ pub fn spawn(store: SessionStore, conv: ConversationStore) {
     tokio::spawn(async move {
         loop {
             match updates.recv().await {
-                Ok(update) if update.event == "SessionRemoved" => checkpoints.close(&update.session_id),
-                Ok(update) => checkpoints.observe(&store, &conv, &update.session_id, update.state.mode),
+                Ok(update) if update.event == "SessionRemoved" => {
+                    checkpoints.close(&update.session_id)
+                }
+                Ok(update) => {
+                    checkpoints.observe(&store, &conv, &update.session_id, update.state.mode)
+                }
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "turn checkpoints lagged; re-reading modes");
                     for state in store.list() {
