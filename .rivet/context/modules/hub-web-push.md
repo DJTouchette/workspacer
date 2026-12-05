@@ -61,13 +61,15 @@ The retired Go `services/hub/internal/push` is historical only (see
   (whichever client subscribed last delivers). Separate iOS home-screen
   installs have separate storage, so they count as separate devices.
 - `push.list` (operator only) returns each row's `endpoint`, `tokenId`,
-  `scope`, `created`, `revoked`, `service` (the push service host),
+  `scope`, `host` (subscribed with the hub's own host token, not a pairing;
+  the native list shows it as "This machine's token"), `created`, `revoked`, `service` (the push service host),
   `client`, `prefs` and `delivery`
   (`lastSuccess`, `lastFailure`, `lastError`, `lastStatus`, `failures` since
   the last success, `delivered` in total).
 - `push.test {endpoint?}` (triage tier) sends a canned notification. With
-  `endpoint` it tests only that stored device (a paired, scoped caller may
-  name only a row recorded under its own token) and the reply adds
+  `endpoint` it tests only that stored device (any caller but the host may
+  name only a row recorded under its own, non-empty token fingerprint; a
+  caller without one, such as a provider relay, reaches no row) and the reply adds
   `results: [{service, delivered, status, reason}]`; without it, the reply
   is counts only (`devices`, `delivered`, `gone`, `failed`, `superseded`), so
   a triage caller never sees every device's detail. It uses its own permit
@@ -103,12 +105,18 @@ changes nothing. Titles prefer the label, then cwd, then live cwd, then
 
 Labels and previews go through `inert()` (control characters become spaces;
 bidi and format characters such as U+202A–202E and U+2066–2069 are dropped)
-and previews through `redact()`: the shared token redaction (known key
-prefixes, PEM private keys) plus `KEY=value`-style assignments (names with
-`-`, and the `_KEY`/`_PASS`/`SECRET`/`TOKEN`/`PASSWORD` families), JSON keys,
-hyphenated headers (`X-API-Key: …`), `Authorization:`/`Bearer …`, URL
-passwords, `--password x`/`--token=x`, `mysql -pVALUE`, `sshpass -p VALUE`,
-`curl -u user:pass` and snake_case secret names followed by a value
+and previews through `redact()`, which makes its input inert first (a
+zero-width or bidi character inside a name, `PASS<U+200B>WORD=`, would hide
+the name from every rule and be stripped afterwards), then applies the
+shared token redaction (known key prefixes, PEM private keys) plus
+`KEY=value`-style assignments (names with `-`, and the
+`_KEY`/`_PASS`/`SECRET`/`TOKEN`/`PASSWORD`/`PASSPHRASE` families), JSON keys,
+`"name" => value`, hyphenated headers (`X-API-Key: …`),
+`Authorization:`/`Bearer …`, `Cookie:`/`Set-Cookie:` values, URL passwords,
+`--password x`/`--token=x`/`--passphrase x`/`--cookie x`, `mysql -pVALUE`,
+`sshpass -p VALUE`, `curl -u user:pass` (also combined flags such as `-su`),
+`docker`/`podman`/`nerdctl login -p VALUE`, `redis-cli -a VALUE`,
+`htpasswd -b file user VALUE` and snake_case secret names followed by a value
 (`aws configure set aws_secret_access_key …`). It is pattern masking, not a
 guarantee: turn previews off per device for sensitive work.
 

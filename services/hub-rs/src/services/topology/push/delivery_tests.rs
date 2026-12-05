@@ -479,3 +479,72 @@ async fn push_test_scoped_to_one_device_reports_why_and_unscoped_reports_counts(
     assert_eq!(manager.test(&caller(), None).await.unwrap()["devices"], 2);
     drop(held);
 }
+
+#[tokio::test]
+async fn push_test_by_endpoint_refuses_other_pairings_and_empty_credentials() {
+    let service = Service::default();
+    let (_root, manager) = manager(&service, quick()).await;
+    let mut other = caller();
+    other.token_id = "another-pairing".into();
+    let mut anonymous = caller();
+    anonymous.token_id = String::new();
+    let mut host = caller();
+    host.authenticated_host = true;
+    host.scope = "operator".into();
+    host.token_id = "host-fingerprint".into();
+    manager
+        .subscribe(caller(), row("https://push.example/mine"))
+        .await
+        .unwrap();
+    manager
+        .subscribe(other.clone(), row("https://push.example/theirs"))
+        .await
+        .unwrap();
+    // A row stored without a credential is reachable by no non-host caller,
+    // not even one that has none either.
+    manager
+        .subscribe(anonymous.clone(), row("https://push.example/unowned"))
+        .await
+        .unwrap();
+    for (who, path) in [
+        (&other, "/mine"),
+        (&caller(), "/theirs"),
+        (&anonymous, "/mine"),
+        (&anonymous, "/theirs"),
+        (&anonymous, "/unowned"),
+    ] {
+        let refused = manager
+            .test(who, Some(format!("https://push.example{path}")))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("not subscribed"), "{path}");
+    }
+    assert!(service.seen.lock().unwrap().is_empty());
+    // A pairing reaches its own row; the host reaches any row.
+    let own = manager
+        .test(&other, Some("https://push.example/theirs".into()))
+        .await
+        .unwrap();
+    assert_eq!(own["results"][0]["delivered"], true);
+    let any = manager
+        .test(&host, Some("https://push.example/unowned".into()))
+        .await
+        .unwrap();
+    assert_eq!(any["results"][0]["delivered"], true);
+    assert_eq!(service.hits("/theirs").len(), 1);
+    assert_eq!(service.hits("/unowned").len(), 1);
+    assert_eq!(service.hits("/mine").len(), 0);
+    // Rows the host subscribed are marked, so the owner can tell them apart.
+    manager
+        .subscribe(host, row("https://push.example/desk"))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&manager, "https://push.example/desk").unwrap()["host"],
+        true
+    );
+    assert_eq!(
+        listed(&manager, "https://push.example/mine").unwrap()["host"],
+        false
+    );
+}

@@ -577,6 +577,27 @@ fn every_secret_shape_is_masked_in_previews() {
             "sk-ant-api03",
         ),
         ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "ghp_"),
+        ("export GPG_PASSPHRASE=hunter2", "hunter2"),
+        ("passphrase: hunter2", "hunter2"),
+        ("gpg --batch --passphrase hunter2 -d x", "hunter2"),
+        ("curl -H 'Cookie: session=hunter2; theme=dark' x", "hunter2"),
+        ("Cookie: theme=dark; session=hunter2", "hunter2"),
+        ("Set-Cookie: id=hunter2; Path=/; HttpOnly", "hunter2"),
+        ("curl --cookie session=hunter2 https://x", "hunter2"),
+        ("curl -su bob:hunter2 https://api", "hunter2"),
+        ("curl -ksu bob:hunter2 https://api", "hunter2"),
+        ("docker login -u bob -p hunter2 registry.example", "hunter2"),
+        (
+            "docker login --password hunter2 registry.example",
+            "hunter2",
+        ),
+        ("podman login -p hunter2 quay.io", "hunter2"),
+        ("redis-cli -h cache -a hunter2 ping", "hunter2"),
+        ("htpasswd -b .htpasswd bob hunter2", "hunter2"),
+        ("htpasswd -cbB .htpasswd bob hunter2", "hunter2"),
+        ("htpasswd -c -b -C 10 .htpasswd bob hunter2", "hunter2"),
+        (r#"{"password" => "hunter2"}"#, "hunter2"),
+        ("'api_key' => 'hunter2'", "hunter2"),
     ] {
         let masked = watch::redact(text);
         assert!(!masked.contains(secret), "{text} -> {masked}");
@@ -590,9 +611,41 @@ fn every_secret_shape_is_masked_in_previews() {
         "gcc -pthread main.c",
         "the token expired yesterday",
         "monkey: banana",
+        "docker login registry.example",
+        "docker run -p 8080:80 nginx",
+        "htpasswd -n bob",
+        "ls -lu notes.txt",
     ] {
         assert_eq!(watch::redact(text), text);
     }
+}
+#[test]
+fn invisible_characters_cannot_split_a_credential_name() {
+    for text in [
+        "PASS\u{200B}WORD=hunter2",
+        "API\u{202E}_KEY=hunter2",
+        "pass\u{2066}word: hunter2",
+        "client_\u{FEFF}secret: hunter2",
+        "Author\u{200D}ization: Bearer hunter2",
+        "tool --pass\u{2060}word hunter2",
+    ] {
+        let masked = watch::redact(text);
+        assert!(!masked.contains("hunter2"), "{text:?} -> {masked}");
+        assert!(!watch::clip(&masked).contains("hunter2"), "{text:?}");
+    }
+    // And through a needs-you preview, end to end.
+    let mut watcher = watch::Watcher::default();
+    let events = watcher.snapshot(
+        &json!({"sessionId":"s","ambientState":"waiting_approval",
+            "pendingApproval":{"toolName":"Bash","toolInput":{"command":"PASS\u{200B}WORD=hunter2 ./run"}}}),
+        0,
+    );
+    assert_eq!(events.len(), 1);
+    assert!(
+        !events[0].detail.contains("hunter2"),
+        "{}",
+        events[0].detail
+    );
 }
 #[test]
 fn payloads_stay_under_the_cap_dropping_the_preview_first() {
@@ -709,12 +762,34 @@ async fn runtime_rpc_scope_and_subscription_identity_are_server_owned_without_se
         .await
         .unwrap();
     assert!(phone.call("push.list", Value::Null).await.is_err());
-    // A phone may test only its own device, by endpoint.
+    // A phone may test only its own device, by endpoint: one stored under
+    // another pairing is refused like one that was never stored.
+    let second = crate::auth::mint(&tokens, crate::auth::Scope::Triage, "tablet").unwrap();
+    let tablet = Client::from_connection(
+        hub.handle()
+            .connect_authenticated(second.token, false)
+            .await
+            .unwrap(),
+    );
+    tablet
+        .call("push.subscribe", row("https://push.example/tablet"))
+        .await
+        .unwrap();
+    for endpoint in [
+        "https://push.example/someone-else",
+        "https://push.example/tablet",
+    ] {
+        let refused = phone
+            .call("push.test", json!({"endpoint":endpoint}))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("not subscribed"), "{endpoint}");
+    }
     assert!(
-        phone
+        tablet
             .call(
                 "push.test",
-                json!({"endpoint":"https://push.example/someone-else"})
+                json!({"endpoint":"https://push.example/no-live-delivery"})
             )
             .await
             .is_err()

@@ -95,18 +95,23 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Phone notifications are delivered more reliably. The hub keeps a
   needs-you notification for an offline phone for 6 hours (landed and ended
   1 hour, still-running 15 minutes, a test 10 minutes; it was 60 seconds),
-  sends needs-you and tests at high urgency, retries busy or failing push
-  services up to four times (2 s, 8 s, 30 s, or longer when the service asks
-  with `Retry-After`) and removes a device only when the push service says it
-  is gone, or after it refuses five times in a row. A queued retry of "needs
+  sends needs-you and tests at high urgency, tries a busy or failing push
+  service up to four times in all, retrying after 2 s, 8 s and 30 s (or
+  longer when the service asks with `Retry-After`), and removes a device
+  only when the push service says it is gone, or after it refuses five times
+  in a row. A queued retry of "needs
   you" is dropped once the session has moved on, so it never lands after the
   "landed". A new approval or question while a session is still waiting now
   notifies; questions show "+N more", and MCP servers that ask for input are
   named. Run times count from the start of the run, not from the last
   approval. Previews mask more credential shapes (assignments, JSON keys,
-  API-key headers, bearer tokens, URL passwords, `--password`/`--token`,
-  `mysql -p…`, `sshpass -p`, `curl -u`) and labels drop bidi and invisible
-  format characters. Not yet verified on a real device.
+  API-key headers, bearer tokens, cookies, URL passwords, passphrases,
+  `--password`/`--token`, `mysql -p…`, `sshpass -p`, `curl -u`/`-su`,
+  `docker login -p`, `redis-cli -a`, `htpasswd -b`, `"password" => …`), and
+  labels and previews drop bidi and invisible format characters before the
+  masking runs, so they cannot hide a credential name from it. A phone's test
+  can only reach a device stored under its own pairing. Not yet verified on
+  a real device.
 - The phone clients always show a notification for a push, keep "needs you"
   on screen, never let an older notification replace a newer one, subscribe
   again when the browser changes the subscription or the hub's key changed,

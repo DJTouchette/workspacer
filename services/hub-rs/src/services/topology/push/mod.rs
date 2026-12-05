@@ -131,6 +131,9 @@ struct Subscription {
     token_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     scope: String,
+    /// Subscribed with this hub's own host token, not a pairing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    host: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<String>,
     #[serde(default)]
@@ -147,6 +150,9 @@ struct Subscription {
 }
 fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 impl Subscription {
     fn same(&self, other: &Self) -> bool {
@@ -409,6 +415,7 @@ impl Manager {
             keys: params.keys,
             token_id: caller.token_id,
             scope: caller.scope,
+            host: caller.authenticated_host,
             created: Some(now_text()),
             prefs: params.prefs,
             client: watch::clip_to(params.client.as_deref().unwrap_or(""), 80),
@@ -458,6 +465,7 @@ impl Manager {
             "endpoint":row.endpoint,
             "tokenId":row.token_id,
             "scope":row.scope,
+            "host":row.host,
             "created":row.created.as_deref().unwrap_or("0001-01-01T00:00:00Z"),
             "revoked":!row.token_id.is_empty()&&!(self.valid)(&row.token_id),
             "service":service(&row.endpoint),
@@ -782,13 +790,18 @@ impl Manager {
         let rows = match &endpoint {
             None => self.recipients(&event),
             Some(endpoint) => {
-                let scoped = !caller.authenticated_host && !caller.token_id.is_empty();
+                // Fails closed: any caller but the host reaches only rows
+                // stored under its own, non-empty credential.
+                let own = |row: &&Subscription| {
+                    caller.authenticated_host
+                        || (!caller.token_id.is_empty() && row.token_id == caller.token_id)
+                };
                 let row = self
                     .subscriptions
                     .lock()
                     .unwrap()
                     .get(endpoint)
-                    .filter(|row| !scoped || row.token_id == caller.token_id)
+                    .filter(own)
                     .cloned()
                     .ok_or_else(|| anyhow!("this device is not subscribed to notifications"))?;
                 vec![row]

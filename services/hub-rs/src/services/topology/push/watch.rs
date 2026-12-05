@@ -83,14 +83,15 @@ pub(super) fn clip_to(text: &str, limit: usize) -> String {
     }
 }
 
-/// Mask what looks like a credential in preview text. The shared token
-/// redaction (known prefixes, PEM keys) runs first; the rules below catch the
+/// Mask what looks like a credential in preview text. Format characters are
+/// stripped first (see [`inert`]), then the shared token redaction (known
+/// prefixes, PEM keys) runs; the rules below catch the
 /// shapes an approval preview most often carries: assignments, JSON keys,
 /// auth headers, URL passwords and the secret-taking flags of common tools.
 pub(super) fn redact(text: &str) -> String {
     static RULES: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
-        let name = r"(?:[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*[_-](?:key|pass|pwd|auth)|api[_-]?key|apikey|auth|pass|pwd)";
+        let name = r"(?:[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|passphrase|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*|[A-Za-z0-9_.-]*[_-](?:key|pass|pwd|auth)|api[_-]?key|apikey|auth|pass|pwd)";
         [
             // scheme://user:password@host
             (r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@", "${1}[redacted]@"),
@@ -100,19 +101,25 @@ pub(super) fn redact(text: &str) -> String {
                 "${1}[redacted]",
             ),
             (r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+", "${1}[redacted]"),
+            // Cookie: session=x; theme=y and Set-Cookie: id=x; Path=/
+            (
+                r#"(?i)\b((?:set-)?cookie\s*:\s*)[^;'"\s]+(?:;\s*[^;'"\s]+)*"#,
+                "${1}[redacted]",
+            ),
             // Hyphenated headers: X-API-Key: abc, X-Auth-Token: abc.
             (
                 r"(?i)\b((?:[A-Za-z0-9]+-)+(?:key|token|secret|auth|password|pass)\s*:\s*)[^\s,;]+",
                 "${1}[redacted]",
             ),
-            // curl -u user:pass / --user user:pass
+            // curl -u user:pass / --user user:pass / -su user:pass
             (
-                r#"(?i)((?:^|\s)(?:-u|--user)\s*["']?[^\s:"']+:)[^\s"']+"#,
+                r#"(?i)((?:^|\s)(?:-[A-Za-z]*u|--user)\s*["']?[^\s:"']+:)[^\s"']+"#,
                 "${1}[redacted]",
             ),
-            // --password x, --token=x, --api-key x, --client-secret x
+            // --password x, --token=x, --api-key x, --client-secret x,
+            // --passphrase x, --cookie x
             (
-                r"(?i)((?:^|\s)--?[A-Za-z0-9-]*(?:password|passwd|token|secret|api-?key|access-key|pass)(?:\s+|=))[^\s-][^\s]*",
+                r"(?i)((?:^|\s)--?[A-Za-z0-9-]*(?:password|passwd|passphrase|token|secret|api-?key|access-key|pass|cookie)(?:\s+|=))[^\s-][^\s]*",
                 "${1}[redacted]",
             ),
             // mysql -psecret (attached; a bare -p prompts)
@@ -125,14 +132,30 @@ pub(super) fn redact(text: &str) -> String {
                 r"(?i)(\bsshpass\b[^\n|;&]*?\s-p\s*)[^\s]+",
                 "${1}[redacted]",
             ),
+            // docker login -u bob -p secret (podman, nerdctl alike)
+            (
+                r"(?i)(\b(?:docker|podman|nerdctl)\b[^\n|;&]*?\blogin\b[^\n|;&]*?\s-p\s*)[^\s]+",
+                "${1}[redacted]",
+            ),
+            // redis-cli -a secret
+            (
+                r"(?i)(\bredis-cli\b[^\n|;&]*?\s-a\s*)[^\s]+",
+                "${1}[redacted]",
+            ),
+            // htpasswd -b[cBm…] [-C cost] file user secret
+            (
+                r"(?i)(\bhtpasswd\b(?:\s+-[A-Za-z]+(?:\s+\d+)?)*?\s+-[A-Za-z]*b[A-Za-z]*(?:\s+-[A-Za-z]+(?:\s+\d+)?)*\s+[^\s-]\S*\s+[^\s-]\S*\s+)[^\s]+",
+                "${1}[redacted]",
+            ),
         ]
         .into_iter()
         .map(|(pattern, with)| (regex::Regex::new(pattern).unwrap(), with))
         .chain([
-            // NAME=value, NAME: value, "name":"value", 'name' = 'value'
+            // NAME=value, NAME: value, "name":"value", 'name' = 'value',
+            // "name" => "value"
             (
                 regex::Regex::new(&format!(
-                    r#"(?i)(["']?\b{name}\b["']?\s*[=:]\s*["']?)[^\s"',;&}}\[\]]+"#
+                    r#"(?i)(["']?\b{name}\b["']?\s*(?:=>|[=:])\s*["']?)[^\s"',;&}}\[\]]+"#
                 ))
                 .unwrap(),
                 "${1}[redacted]",
@@ -149,7 +172,10 @@ pub(super) fn redact(text: &str) -> String {
         ])
         .collect()
     });
-    let mut text = crate::services::sessions::live_controls::summary::redact(text);
+    // Inert first: a zero-width or bidi character inside a name
+    // (`PASS\u{200B}WORD=x`) would hide it from every rule, and `clip`
+    // strips it afterwards, leaving the secret readable.
+    let mut text = crate::services::sessions::live_controls::summary::redact(&inert(text));
     for (rule, with) in rules {
         text = rule.replace_all(&text, *with).into_owned();
     }
