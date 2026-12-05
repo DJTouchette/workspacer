@@ -214,7 +214,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   and drops the window. That includes plain `opus` with a 1M
   `contextWindow`, including in a remote dispatch's origin audit. A ceiling
   whose replacement entry itself ranks above it now refuses the spawn, with
-  a message naming the ceiling, instead of launching that entry.
+  a message naming the ceiling, instead of launching that entry. An
+  auto-routed spawn whose routing decision is refused this way goes on
+  without routing, and its receipt now says routing was refused by the
+  ceiling rather than that the routing policy was unavailable.
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
   validly signed by the same publisher (same subject, issued by the same

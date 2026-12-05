@@ -51,8 +51,16 @@ impl RoutingService {
         matrix["_ready"] = ready;
         let now = chrono::Utc::now().timestamp();
         let mut decision = select(&matrix, &request, &report, now).unwrap_or_else(|error| {
+            // A ceiling refusal is not a broken policy: the spawn goes on
+            // unrouted, and its launch is still checked against the ceiling.
+            let reason = match error.downcast_ref::<NoRowWithin>() {
+                Some(refusal) => {
+                    format!("routing refused by {}; launched without routing", refusal.0)
+                }
+                None => format!("routing policy unavailable: {error}"),
+            };
             json!({"role":word(&request["role"]),"capability":"","provider":"","mode":"normal",
-                "eligible":false,"decidedAt":now,"reason":[format!("routing policy unavailable: {error}")]})
+                "eligible":false,"decidedAt":now,"reason":[reason]})
         });
         if let Some(warning) = warning
             && let Some(reasons) = decision["reason"].as_array_mut()

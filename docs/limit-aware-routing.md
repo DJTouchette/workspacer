@@ -1027,8 +1027,13 @@ as `frontier_max` makes the window entry rank as `frontier_max`. Under a
 no row within it" rather than launched above the ceiling. The routing decision
 refuses the same row. An entry the policy lists exactly at the ceiling and
 again higher (Codex `gpt-5.6-sol` at `xhigh`) is not refused, and an entry with
-no effort is ranked among entries with no effort. Every shipped entry stays
-within its own ceiling.
+no effort is ranked among entries with no effort. An entry with no effort
+launches at the provider CLI's own default effort, so the ceiling trusts the
+policy that this default is within it. Every shipped entry stays within its own
+ceiling. When the routing decision is refused this way, an auto-routed spawn
+goes on without routing, and its receipt says "routing refused by ceiling …;
+launched without routing". The unrouted launch is still checked against the
+ceiling and is refused if it is above it.
 
 Two honest limits. The local desktop spawn dialog is deliberately not model-
 clamped because that is a person at the machine clicking Spawn. And a model

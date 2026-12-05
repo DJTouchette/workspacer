@@ -453,10 +453,22 @@ fn no_row_within(key: &str, max: &str, p: &str, m: &str, e: &str) -> anyhow::Err
     } else {
         e
     };
-    anyhow::anyhow!(
-        "ceiling {key} ({max}): the routing policy has no row within it for {p} {m} at {effort}; no substitute was launched"
-    )
+    anyhow::Error::new(NoRowWithin(format!(
+        "ceiling {key} ({max}): the routing policy has no row within it for {p} {m} at {effort}"
+    )))
 }
+/// A ceiling with no replacement row within it. Its text names the ceiling,
+/// model and effort; a refused spawn adds that nothing launched, while an
+/// auto decision says the spawn goes on unrouted (the launch is still
+/// checked against the ceiling).
+#[derive(Debug)]
+pub(crate) struct NoRowWithin(pub(crate) String);
+impl std::fmt::Display for NoRowWithin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}; no substitute was launched", self.0)
+    }
+}
+impl std::error::Error for NoRowWithin {}
 // Read the same model carriers as actual spawn admission. A canonical-only
 // selection must not disappear at the ceiling lookup, and two conflicting
 // companions must not let policy authorize one model while a provider uses another.
