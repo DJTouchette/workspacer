@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+// Phone push, client side: /m-next's js/push.js against a scripted hub and a
+// fake browser push stack, and both service workers (/sw.js for /m and
+// /m-next/sw.js) in a sandbox. Proves:
+//   - a subscription made under a stale VAPID key is replaced, and the
+//     subscription carries a client label and a device id shared with /m
+//   - "Send me a test notification" tests THIS device and names the reason
+//   - the worker asking for a re-subscription re-sends it
+//   - every push shows a notification (with a fallback), needs-you stays on
+//     screen with the hub's timestamp, an older push never replaces a newer
+//     one, and a duplicate does not alert again
+//   - pushsubscriptionchange re-subscribes even without an old subscription
+//   - a tap on an /m notification never focuses an /m-next window
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WEB = path.join(ROOT, 'services/hub-rs/assets/web');
+const failures = [];
+const check = (name, ok, detail = '') => { if (!ok) failures.push(name + (detail ? ': ' + detail : '')); };
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+
+const b64 = (bytes) => Buffer.from(bytes).toString('base64url');
+const KEY_OLD = b64(Uint8Array.from({ length: 65 }, (_, i) => i));
+const KEY_NEW = b64(Uint8Array.from({ length: 65 }, (_, i) => 255 - i));
+
+// ── the scripted hub ──────────────────────────────────────────────────────
+const calls = [];
+const replies = new Map([
+  ['push.key', () => ({ publicKey: KEY_NEW })],
+  ['push.subscribe', () => ({ ok: true })],
+  ['push.test', (p) => ({ ok: true, devices: 1, delivered: 0, gone: 0, failed: 1,
+    results: [{ service: 'web.push.apple.com', delivered: false, status: 403, reason: 'the push service refused this hub\'s VAPID credentials (403)', endpoint: p.endpoint }] })],
+]);
+class FakeSocket {
+  static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+  constructor() {
+    this.readyState = 0;
+    setTimeout(() => {
+      this.readyState = 1;
+      this.onopen && this.onopen();
+      this.frame({ op: 'hello', scope: 'triage', methods: ['push.*'] });
+    }, 0);
+  }
+  frame(f) { this.onmessage && this.onmessage({ data: JSON.stringify(f) }); }
+  send(text) {
+    const f = JSON.parse(text);
+    if (f.op === 'subscribe') { setTimeout(() => this.frame({ op: 'subscribed', topics: f.topics }), 0); return; }
+    if (f.op !== 'call') return;
+    calls.push({ method: f.method, params: f.params });
+    const fn = replies.get(f.method);
+    setTimeout(() => this.frame({ op: 'result', id: f.id, result: fn ? fn(f.params) : null }), 0);
+  }
+  close() { this.readyState = 3; }
+}
+
+// ── the fake browser ──────────────────────────────────────────────────────
+const store = new Map([['hubToken', 't0k']]);
+const cacheStore = new Map();
+const swListeners = new Map();
+let subscription = null, unsubscribed = 0;
+const makeSub = (key, endpoint) => ({
+  endpoint,
+  options: { applicationServerKey: Uint8Array.from(Buffer.from(key, 'base64url')).buffer },
+  toJSON() { return { endpoint, keys: { p256dh: 'p', auth: 'a' } }; },
+  async unsubscribe() { unsubscribed++; subscription = null; return true; },
+});
+const registration = {
+  pushManager: {
+    async getSubscription() { return subscription; },
+    async subscribe({ applicationServerKey }) {
+      const key = typeof applicationServerKey === 'string' ? applicationServerKey : b64(applicationServerKey);
+      subscription = makeSub(key, 'https://web.push.apple.com/new-' + key.slice(0, 4));
+      return subscription;
+    },
+  },
+  update: async () => {},
+};
+const handlers = new Map();
+const target = () => ({ addEventListener(type, fn) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push(fn); } });
+globalThis.WebSocket = FakeSocket;
+globalThis.location = { search: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example', pathname: '/m-next/' };
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+globalThis.document = Object.assign(target(), { visibilityState: 'visible' });
+globalThis.window = Object.assign(target(), { PushManager: function PushManager() {}, Notification: {} });
+globalThis.Notification = { permission: 'granted', requestPermission: async () => 'granted' };
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+    serviceWorker: {
+      controller: null,
+      async register() { return registration; },
+      addEventListener(type, fn) { if (!swListeners.has(type)) swListeners.set(type, []); swListeners.get(type).push(fn); },
+    },
+  },
+});
+globalThis.caches = {
+  async open(name) {
+    return {
+      async put(url, response) { cacheStore.set(name + ' ' + url, await response.text()); },
+      async match(url) { const v = cacheStore.get(name + ' ' + url); return v === undefined ? undefined : new Response(v); },
+    };
+  },
+  async keys() { return []; },
+};
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 16);
+
+const push = await import(pathToFileURL(path.join(WEB, 'm-next/js/push.js')).href);
+const bus = await import(pathToFileURL(path.join(WEB, 'm-next/js/bus.js')).href);
+
+// 1. Pure helpers.
+check('iPhone label', push.clientLabel(navigator.userAgent, '/m-next') === '/m-next · iPhone');
+check('Android label', push.clientLabel('Mozilla/5.0 (Linux; Android 15; Pixel 9)', '/m') === '/m · Android');
+check('unknown label', push.clientLabel('', '/m') === '/m · browser');
+check('same key matches', push.sameKey(makeSub(KEY_NEW, 'x'), KEY_NEW));
+check('stale key differs', !push.sameKey(makeSub(KEY_OLD, 'x'), KEY_NEW));
+check('unknown key is kept', push.sameKey({ options: {} }, KEY_NEW));
+check('scoped failure names the reason', /VAPID/.test(push.testMessage({ results: [{ service: 's', delivered: false, reason: 'VAPID refused' }] })));
+check('scoped success names the service', /web\.push\.apple\.com/.test(push.testMessage({ results: [{ service: 'web.push.apple.com', delivered: true }] })));
+check('older hub counts still read', push.testMessage({ devices: 2, delivered: 1, failed: 1 }) === 'Delivered to 1 · 1 failed');
+check('no device', /not subscribed/.test(push.testMessage({ devices: 0 })));
+
+// 2. A subscription under a stale key is replaced, and the subscribe call
+//    carries the label, the device id and the prefs.
+subscription = makeSub(KEY_OLD, 'https://web.push.apple.com/old');
+bus.connect();
+await settle();
+const subs = calls.filter((c) => c.method === 'push.subscribe');
+check('connect re-sends the subscription', subs.length === 1, JSON.stringify(calls));
+check('the stale subscription was dropped', unsubscribed === 1);
+const sent = subs[0] && subs[0].params;
+check('a fresh subscription under the new key', sent && sent.endpoint === 'https://web.push.apple.com/new-' + KEY_NEW.slice(0, 4), sent && sent.endpoint);
+check('client label', sent && sent.client === '/m-next · iPhone');
+check('device id', sent && /^[0-9a-f]{32}$/.test(sent.device), sent && sent.device);
+check('device id shared with /m', sent && store.get('pushDevice') === sent.device);
+check('prefs ride along', sent && sent.prefs && sent.prefs.needs === true && sent.prefs.checkpoints === false);
+check('key saved for the worker', cacheStore.get('wks-push /__wks-push-key') === KEY_NEW);
+const device = sent && sent.device;
+
+// 3. Same key: kept, same device id.
+await push.ensurePush(true);
+await settle();
+check('a current subscription is kept', unsubscribed === 1);
+check('the device id is stable', calls.filter((c) => c.method === 'push.subscribe').at(-1).params.device === device);
+
+// 4. The test names this device and reports the reason.
+const message = await push.testPush();
+const test = calls.filter((c) => c.method === 'push.test').at(-1);
+check('the test names this endpoint', test && test.params.endpoint === subscription.endpoint, JSON.stringify(test));
+check('the reason is shown', /Not delivered: .*VAPID.*web\.push\.apple\.com/.test(message), message);
+
+// 5. The worker asks for a re-subscription.
+push.onOpenAgent(() => {});
+const before = calls.filter((c) => c.method === 'push.subscribe').length;
+for (const fn of swListeners.get('message') || []) fn({ data: { type: 'push-resubscribe' } });
+await settle();
+check('push-resubscribe re-sends', calls.filter((c) => c.method === 'push.subscribe').length === before + 1);
+
+// ── the service workers ───────────────────────────────────────────────────
+function worker(file, scope) {
+  const listeners = new Map();
+  const shown = [];
+  const posted = [];
+  const opened = [];
+  let failNext = 0;
+  const windows = [];
+  const swCaches = new Map();
+  const reg = {
+    scope,
+    async showNotification(title, options) {
+      if (failNext > 0) { failNext--; throw new TypeError('bad options'); }
+      const n = { title, body: options.body, data: options.data, tag: options.tag, options };
+      const i = shown.findIndex((s) => s.tag === options.tag);
+      if (i >= 0) shown.splice(i, 1);
+      shown.push(n);
+    },
+    async getNotifications({ tag }) { return shown.filter((s) => s.tag === tag); },
+    pushManager: {
+      sub: null,
+      async getSubscription() { return this.sub; },
+      async subscribe(o) { this.sub = { key: o.applicationServerKey }; return this.sub; },
+    },
+  };
+  const self = {
+    registration: reg,
+    location: { origin: 'https://hub.example' },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    skipWaiting() {},
+    clients: {
+      async matchAll() { return windows; },
+      async openWindow(url) { opened.push(url); },
+      async claim() {},
+    },
+  };
+  const sandbox = {
+    self, URL, Response, console, Date,
+    caches: {
+      async open(name) {
+        return {
+          async match(url) { const v = swCaches.get(name + ' ' + url); return v === undefined ? undefined : new Response(v); },
+          async addAll() {}, async put() {},
+        };
+      },
+      async keys() { return []; }, async delete() { return true; },
+    },
+    fetch: async () => new Response(''),
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(WEB, file), 'utf8'), sandbox, { filename: file });
+  const fire = async (type, event) => {
+    let done = Promise.resolve();
+    listeners.get(type)({ ...event, waitUntil(p) { done = p; } });
+    await done;
+  };
+  return {
+    shown, posted, opened, windows, reg, swCaches,
+    failOnce() { failNext = 1; },
+    push: (data) => fire('push', { data: { json: () => data } }),
+    click: (data) => fire('notificationclick', { notification: { data, close() {} } }),
+    change: (event) => fire('pushsubscriptionchange', event),
+    window(url) {
+      const w = { url, focused: 0, messages: [], async focus() { this.focused++; }, postMessage(m) { this.messages.push(m); posted.push(m); } };
+      windows.push(w);
+      return w;
+    },
+  };
+}
+
+for (const [file, scope, home] of [['sw.js', 'https://hub.example/', '/m'], ['m-next/sw.js', 'https://hub.example/m-next/', 'https://hub.example/m-next/']]) {
+  const w = worker(file, scope);
+  await w.push({ title: 'repo needs you', body: 'Approve a tool use', sessionId: 's1', kind: 'needs', at: 2000, id: 'n2' });
+  const first = w.shown.find((n) => n.tag === 's1');
+  check(`${file}: needs-you is shown`, !!first);
+  check(`${file}: needs-you stays on screen`, first && first.options.requireInteraction === true);
+  check(`${file}: the hub's timestamp`, first && first.options.timestamp === 2000);
+  // A delayed retry of an older notification must not replace the newer one.
+  await w.push({ title: 'repo still in flight', body: 'old', sessionId: 's1', kind: 'checkpoint', at: 1000, id: 'n1' });
+  const kept = w.shown.find((n) => n.tag === 's1');
+  check(`${file}: an older push does not replace a newer one`, kept && kept.body === 'Approve a tool use' && kept.options.silent === true, JSON.stringify(kept));
+  // A duplicate (an ambiguous retry delivered twice) does not alert again.
+  await w.push({ title: 'repo needs you', body: 'Approve a tool use', sessionId: 's1', kind: 'needs', at: 2000, id: 'n2' });
+  check(`${file}: a duplicate is silent`, w.shown.find((n) => n.tag === 's1').options.renotify === false);
+  await w.push({ title: 'repo landed', body: 'Ran for 5m', sessionId: 's1', kind: 'finished', at: 3000, id: 'n3' });
+  const landed = w.shown.find((n) => n.tag === 's1');
+  check(`${file}: a newer push replaces`, landed.body === 'Ran for 5m' && landed.options.requireInteraction === false && landed.options.renotify === true);
+  // A push that is not JSON, and a showNotification that throws.
+  await w.push(undefined);
+  check(`${file}: an empty push still shows`, w.shown.some((n) => n.tag === 'workspacer'));
+  w.failOnce();
+  await w.push({ title: 'x', body: 'y', sessionId: 's2', kind: 'needs', at: 1 });
+  check(`${file}: a failing notification falls back`, w.shown.some((n) => n.tag === 's2'));
+  // pushsubscriptionchange without an old subscription uses the saved key.
+  w.swCaches.set('wks-push /__wks-push-key', KEY_NEW);
+  const open = w.window(home === '/m' ? 'https://hub.example/m' : home);
+  await w.change({ oldSubscription: null });
+  check(`${file}: re-subscribes with the saved key`, w.reg.pushManager.sub && w.reg.pushManager.sub.key === KEY_NEW);
+  check(`${file}: asks pages to re-send`, open.messages.some((m) => m.type === 'push-resubscribe'));
+}
+
+// /m's deep link: an /m-next window is not /m.
+{
+  const w = worker('sw.js', 'https://hub.example/');
+  const next = w.window('https://hub.example/m-next/#/');
+  await w.click({ sessionId: 'abc' });
+  check('/m tap does not focus /m-next', next.focused === 0 && next.messages.length === 0);
+  check('/m tap opens /m with the agent', w.opened[0] === '/m?agent=abc', JSON.stringify(w.opened));
+  const m = w.window('https://hub.example/m?token=x');
+  await w.click({ sessionId: 'def' });
+  check('/m tap focuses /m', m.focused === 1 && m.messages[0] && m.messages[0].sessionId === 'def');
+}
+
+if (failures.length) {
+  console.error('test-mobile-next-push: FAIL\n  ' + failures.join('\n  '));
+  process.exit(1);
+}
+console.log('test-mobile-next-push: ok');
+process.exit(0);

@@ -16,7 +16,7 @@
 // so any asset change installs a fresh shell.
 
 // <generated-shell>
-const CACHE = 'wks-m-next-687328319937';
+const CACHE = 'wks-m-next-bd57312680e7';
 const SHELL = [
   "./",
   "app.css",
@@ -97,18 +97,71 @@ self.addEventListener('fetch', (event) => {
   })());
 });
 
-// A push from the hub: { title, body, sessionId }.
+// A push from the hub: { title, body, sessionId, kind, at, id }.
+//
+// Every push MUST show a notification (iOS revokes the subscription of a
+// worker that stays silent), so each path ends in showNotification, with a
+// plain fallback if the rich one throws. A push older than the one on screen
+// for the same session (a delayed retry) re-shows the newer one instead of
+// replacing it; a duplicate of the one on screen does not alert again.
 self.addEventListener('push', (event) => {
   let data = {};
-  try { data = event.data ? event.data.json() : {}; } catch (_) { /* not JSON */ }
-  event.waitUntil(self.registration.showNotification(data.title || 'Workspacer', {
+  try { data = (event.data && event.data.json()) || {}; } catch (_) { /* not JSON */ }
+  if (typeof data !== 'object') data = {};
+  event.waitUntil(showPush(data));
+});
+
+async function showPush(data) {
+  const tag = data.sessionId || 'workspacer';
+  const at = typeof data.at === 'number' ? data.at : Date.now();
+  let title = data.title || 'Workspacer';
+  let options = {
     body: data.body || 'An agent needs you',
     icon: '/icon-192.png',
     badge: '/icon-192.png',
-    tag: data.sessionId || 'workspacer',
+    tag,
     renotify: true,
-    data: { sessionId: data.sessionId || '' },
-  }));
+    timestamp: at,
+    requireInteraction: data.kind === 'needs',
+    data: { sessionId: data.sessionId || '', kind: data.kind || '', at, id: data.id || '' },
+  };
+  try {
+    const shown = (await self.registration.getNotifications({ tag }))[0];
+    const prev = shown && shown.data;
+    if (prev && typeof prev.at === 'number' && prev.at > at) {
+      title = shown.title;
+      options = { ...options, body: shown.body, timestamp: prev.at, requireInteraction: prev.kind === 'needs', data: prev, renotify: false, silent: true };
+    } else if (prev && data.id && prev.id === data.id) {
+      options = { ...options, renotify: false, silent: true };
+    }
+  } catch (_) { /* getNotifications unsupported: show as sent */ }
+  try {
+    await self.registration.showNotification(title, options);
+  } catch (_) {
+    await self.registration.showNotification(title, { body: options.body, tag, data: options.data });
+  }
+}
+
+// The push service replaced or expired the subscription: subscribe again with
+// the same key (from the old subscription, or the copy js/push.js saved), and
+// ask open pages to send it to the hub; a page that opens later sends it on
+// connect.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const old = event.oldSubscription;
+      let key = old && old.options && old.options.applicationServerKey;
+      if (!key) {
+        const saved = await (await caches.open('wks-push')).match('/__wks-push-key');
+        if (saved) key = await saved.text();
+      }
+      if (key && !(await self.registration.pushManager.getSubscription())) {
+        await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      }
+    } catch (_) { /* the page re-subscribes on its next connect */ }
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of wins) c.postMessage({ type: 'push-resubscribe' });
+  })());
 });
 
 // Focus an open /m-next window (and tell it which session), or open one.

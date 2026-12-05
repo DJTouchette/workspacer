@@ -41,6 +41,12 @@ pub enum Request {
     /// An owner change to sharing; answers with the refreshed `Remote` state.
     /// Its own key, so a refresh never cancels a half-applied change.
     RemoteAction(crate::topology::remote::Action),
+    /// The devices subscribed to phone notifications (`push.list`).
+    PushDevices,
+    /// A test notification to the device at this endpoint, answered with
+    /// how it went and the devices again. Its own key, so a refresh of the
+    /// list never cancels a test that is out.
+    PushTest(String),
 }
 
 impl Policy for Request {
@@ -52,6 +58,8 @@ impl Policy for Request {
             Self::QueueSubmit(_) => "queue-submit",
             Self::Remote => "remote",
             Self::RemoteAction(_) => "remote-action",
+            Self::PushDevices => "push-devices",
+            Self::PushTest(_) => "push-test",
         }
     }
 
@@ -98,6 +106,8 @@ impl Request {
             }
             Self::Remote => crate::topology::remote::state(backend).await,
             Self::RemoteAction(action) => crate::topology::remote::apply(backend, action).await,
+            Self::PushDevices => crate::topology::push::devices(backend).await,
+            Self::PushTest(endpoint) => crate::topology::push::test(backend, endpoint).await,
         }
     }
 }

@@ -12,7 +12,7 @@ related_paths:
   - "services/hub-rs/src/server/web.rs"
   - "services/hub-rs/src/services/sessions/kept_sessions.rs"
 owner: Damien Touchette
-last_reviewed: 2026-11-14
+last_reviewed: 2026-12-05
 ---
 
 # Remote and mobile clients
@@ -93,22 +93,33 @@ parity. See [federation](../modules/hub-federation.md).
 ## Service worker and push
 
 `sw.js` caches `/m` and an icon on install, activates the new cache and deletes
-older cache names. `/m` GET navigation is network-first, caching the returned
+older `/m` cache names (`wks-m-v*` only: `/m-next`'s caches and the saved push
+key share the origin). `/m` GET navigation is network-first, caching the returned
 response and falling back on fetch failure; there is no general 24-hour expiry
 and no cache of authenticated session RPC data. Other fetches pass through.
 External font CSS loads nonblocking, with system font fallback.
 
 Push wakes the worker to show a notification without a running page/socket,
-subject to browser support, permission and delivery. Notifications collapse by
-session tag; clicking focuses an existing `/m` window and posts its session ID,
-or opens an agent deep link. This is navigation, not an automatic approval.
+subject to browser support, permission and delivery. Every push shows a
+notification (with a plain fallback); needs-you stays on screen
+(`requireInteraction`) with the hub's timestamp. Notifications collapse by
+session tag, and an older push never replaces a newer one for the same
+session. Clicking focuses an existing window whose path is exactly `/m` and
+posts its session ID, or opens an agent deep link. This is navigation, not an
+automatic approval. `pushsubscriptionchange` re-subscribes and asks open pages
+to re-send the subscription.
 
-The hub supports needs-you and configured completion/end/checkpoint preferences,
-including peer-stamped events. Missing VAPID keys regenerate identity and drop
-subscriptions tied to the old key; devices must resubscribe. 404/410 delivery
-responses prune dead endpoints. See [push](../modules/hub-web-push.md) for
-identity, preference, timeout and delivery contracts. No actual push delivery
-is claimed by a mock/browser test.
+The hub supports needs-you (including a new request while still blocked) and
+configured completion/end/checkpoint preferences, including peer-stamped
+events. Delivery uses per-kind TTL/Urgency, retries transient failures with
+backoff, keeps a per-device delivery history, and prunes 404/410 (and repeated
+401/403). Missing VAPID keys regenerate identity and drop subscriptions tied to
+the old key; pages replace a subscription made under a stale key on their next
+connect. The owner sees each device, its push service, access level, last
+delivery and failure reason under native Settings → Remote → Phone
+notifications, with a per-device test. See [push](../modules/hub-web-push.md)
+for the contracts. No actual push delivery is claimed by a mock/browser test,
+and the fixes have not yet been verified on a real device.
 
 ## Desktop and test ownership
 
@@ -191,8 +202,10 @@ still kills and redials on a watchdog); it is built for reopening the app:
 - `seed` issues the local roster, `federation.peers` (+ peer rosters) and
   `sessionOpen.get` together and applies them in the old order. Push uses
 its own worker (`/m-next/sw.js`, scope `/m-next/`), so a phone that enables
-notifications in both clients holds two subscriptions. Push prefs are shared
-with `/m` (`pushPrefs`).
+notifications in both clients holds two browser subscriptions; both send the
+same device id (`localStorage.pushDevice`), and the hub keeps only the newest
+row per device and pairing, so each notification arrives once. Push prefs are
+shared with `/m` (`pushPrefs`).
 
 Paused sessions come from the host: `sessions.kept` (view/triage, hub-local,
 `services/sessions/kept_sessions.rs`) reads the native client's

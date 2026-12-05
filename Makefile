@@ -217,6 +217,9 @@ check-hub-rust-assets:
 	node scripts/test-mobile-next-fleet.mjs
 	node --no-warnings scripts/test-mobile-next-bus.mjs
 	node --no-warnings scripts/test-mobile-next-store.mjs
+	node --no-warnings scripts/test-mobile-next-push.mjs
+	node --check services/hub-rs/assets/web/sw.js
+	node --check services/hub-rs/assets/web/m-next/sw.js
 
 # Read-only comparison; explicit export is available through hub-reference.py.
 hub-vocabulary:
