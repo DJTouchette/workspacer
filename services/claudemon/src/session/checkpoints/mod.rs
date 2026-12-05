@@ -44,6 +44,15 @@
 pub(crate) mod git;
 #[cfg(test)]
 mod tests;
+/// The temporary-repository fixture, for the route tests.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    pub(crate) use super::tests::Fixture;
+    /// Every checkpoint ref in the fixture's repository.
+    pub(crate) fn refs_of(fx: &Fixture) -> Vec<String> {
+        fx.refs()
+    }
+}
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};

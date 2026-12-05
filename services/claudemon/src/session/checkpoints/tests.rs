@@ -78,7 +78,7 @@ impl Fixture {
     pub(crate) fn read(&self, rel: &str) -> Option<String> {
         std::fs::read_to_string(self.top.join(rel)).ok()
     }
-    fn refs(&self) -> Vec<String> {
+    pub(crate) fn refs(&self) -> Vec<String> {
         let text = self.git(&["for-each-ref", "--format=%(refname)", "refs/workspacer"]);
         text.lines().map(str::to_owned).collect()
     }
