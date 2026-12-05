@@ -24,7 +24,7 @@ impl Workspace {
     /// session it lists as paused) and the archive this client keeps.
     pub(in crate::ui) fn display_state<'a>(&self, session: &'a Session) -> DisplayState<'a> {
         session.display_state(Overlays {
-            paused: session.provider.launchable()
+            paused: session.provider.resumable()
                 && self.view.sessions.is_paused(session.id.as_str()),
             archived: self.archived(session.id.as_str()),
         })
@@ -35,7 +35,7 @@ impl Workspace {
     pub(in crate::ui) fn resumable(&self, session: &Session) -> bool {
         self.paused(session)
             || session.stopped()
-                && session.provider.launchable()
+                && session.provider.resumable()
                 && self.extras.resume_open.as_deref() == Some(session.id.as_str())
     }
 
@@ -51,7 +51,7 @@ impl Workspace {
         if self.requested_session.is_some() {
             return;
         }
-        if !session.provider.launchable() {
+        if !session.provider.resumable() {
             self.extras.notice = "This provider cannot be resumed by the native client yet.".into();
             cx.notify();
             return;
@@ -124,7 +124,7 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let provider = wks_native::launch::handoff::same(session);
+        let provider = wks_native::launch::handoff::resume_provider(session);
         let claude_modes = provider.claude_permissions();
         let permission = match session.access_mode() {
             "bypassPermissions" | "yolo" | "full" => wks_native::launch::Permission::FullAccess,
@@ -145,6 +145,7 @@ impl Workspace {
             permission,
             effort: session.effort.clone(),
             resume_session_id: Some(session.id.to_string()),
+            acp_agent: session.acp_agent.clone(),
         };
         match request
             .params()

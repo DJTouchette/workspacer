@@ -161,3 +161,20 @@ cleanup runs in desktop/headless services, not only on renderer card closure.
 first output. The synthetic agent-load benchmark does not launch providers.
 Session token minting synchronously rewrites its persistent token store, so
 profile burst costs before changing durability or calling it a proven bottleneck.
+
+## ACP agents
+
+`launch.spawn` admits `provider: "acp"` and requires `acpAgent`, the id of an
+entry under `acp.agents` in config (`services/hub-rs/src/services/launch/acp_agents.rs`,
+`configured_agent`). The command, args and env come only from that entry;
+unknown or empty ids and relative commands are refused, and `acpAgent` with any
+other provider is refused. Profiles do not apply to ACP launches. The plan
+records `settings.acpAgent` and `settings.acpAgentName`; a resume refills
+`acpAgent` from the launch record (`agent_spawn.rs`). A peer cannot launch one
+(`spawn_remote` refuses `acp`), and the native app refuses to queue one.
+`launch.models` takes `acpAgent`; `launch.providers` adds one row per agent
+after the built-ins (`check_all` itself is unchanged, so remote readiness still
+sees only built-ins). `acp` is a host-trusted config section:
+`drop_host_trusted` removes it from a bus `config.save`. Its `env` is still
+returned by `config.get` and MCP `get_config`, so it must not hold secrets.
+Pi stays refused: it has no MCP bridge and its ACP wrapper lacks `mcpServers`.

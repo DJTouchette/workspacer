@@ -211,8 +211,9 @@ pub(crate) struct ControllerLoop {
     /// The last loaded catalog per provider. The view shows one at a time, and
     /// switching provider (or a Codex project) used to discard it and wait on
     /// a fresh list. The engine's list does not depend on the project, so one
-    /// per provider is reused for any.
-    pub(crate) catalogs: BTreeMap<Provider, Catalog>,
+    /// per provider is reused for any. ACP agents share a provider, so the
+    /// key is the provider and the agent id (empty for the others).
+    pub(crate) catalogs: BTreeMap<(Provider, String), Catalog>,
     /// [`crate::launch::model_catalog::alias_versions_generation`] the Claude catalogs were
     /// last named at.
     pub(crate) alias_generation: u64,

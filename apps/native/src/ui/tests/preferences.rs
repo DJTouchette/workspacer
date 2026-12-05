@@ -387,6 +387,7 @@ fn automatic_titles_are_hub_settings_with_provider_and_catalog_model(cx: &mut Te
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             models: vec![ModelChoice {
                 id: "gpt-5.4-mini".into(),

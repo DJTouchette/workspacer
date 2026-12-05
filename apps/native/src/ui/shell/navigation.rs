@@ -36,6 +36,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.provider = settings.default_provider.clone();
+        self.acp_agent.clear();
         self.permission = settings.default_access(&self.provider);
         self.settings = settings;
         self.settings_path = path;

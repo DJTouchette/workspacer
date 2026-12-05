@@ -93,6 +93,15 @@ pub fn same(session: &Session) -> Provider {
     }
 }
 
+/// The provider a resume of `session` runs: its own, ACP agents included
+/// (the hub relaunches the agent the session recorded).
+pub fn resume_provider(session: &Session) -> Provider {
+    match session.provider {
+        Provider::Acp => Provider::Acp,
+        _ => same(session),
+    }
+}
+
 /// Whether `provider` starts the source's own kind of agent afresh.
 pub fn fresh(session: &Session, provider: &Provider) -> bool {
     *provider == same(session)

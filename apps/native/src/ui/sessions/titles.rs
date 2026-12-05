@@ -93,6 +93,7 @@ impl Workspace {
         CatalogKey {
             provider: Provider::from(self.title_harness()),
             cwd: String::new(),
+            agent: String::new(),
         }
     }
 

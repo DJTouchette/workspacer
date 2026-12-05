@@ -830,6 +830,16 @@ impl Session {
         {
             self.limits.merge(status);
         }
+        // Which configured ACP agent ran it; a row without them keeps what
+        // the last one said.
+        for (pointer, slot) in [
+            ("/settings/acpAgent", &mut self.acp_agent),
+            ("/settings/acpAgentName", &mut self.acp_agent_name),
+        ] {
+            if let Some(value) = value.pointer(pointer).and_then(Value::as_str) {
+                *slot = crate::conversation::presentation::head(value.trim(), 80);
+            }
+        }
         if let Some(mode) = ["/livePermissionMode", "/settings/permissionMode"]
             .iter()
             .find_map(|path| value.pointer(path).and_then(Value::as_str))

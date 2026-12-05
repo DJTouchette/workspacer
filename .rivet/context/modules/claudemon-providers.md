@@ -48,6 +48,9 @@ when publishing state and cleaning up failed or superseded starts.
 | `opencode.rs` | Local HTTP server and server-wide SSE, with attached TUI |
 | `copilot.rs` | One noninteractive JSONL process per turn, using a stable native session ID |
 | `pi.rs` | Legacy TUI and stdio-RPC paths with different controls |
+| `acp/` (`protocol.rs`, `driver.rs`, `sidecar.rs`) | Shared ACP client (newline-delimited JSON-RPC over stdio) behind a `Preset` trait |
+| `antigravity.rs` | Thin ACP preset for the `agy acp` CLI |
+| `acp_agent.rs` | Generic ACP preset for agents configured under `acp.agents` (`Provider::Acp`) |
 
 These live under `services/claudemon/src/providers`. The two largest adapters
 are folders whose parent file holds the module docs and re-exports:
@@ -833,3 +836,51 @@ launch.spawn's wire keys and the spawn-key registries are unchanged and no
 launch.spawn caller can name a fork source. After routing the plan must be a
 managed stream launch of the source's provider; the coordinator then sets
 `request.{resume, fork, fork_before}` and `metadata.forkedFrom`.
+
+## ACP client (`providers/acp/`) and configured ACP agents
+
+One ACP client drives both Antigravity and every configured ACP agent.
+`protocol.rs` is pure: version negotiation (send `protocolVersion: 1`; a reply
+without one is v1; any other version ends the session with an error naming it),
+`AgentCaps` from `initialize`, `session/update` translation, permission
+parsing and replies, model/effort channels (`configOptions` or
+`session/set_model`), the mode catalog and alias table, and stop-reason
+notices. `driver.rs` is the live loop: one `Driver<P: Preset>` per session.
+`sidecar.rs` maps a Workspacer session id to the agent's session id
+(`~/.workspacer/antigravity-sessions/` or `~/.workspacer/acp-sessions/`, via
+`harness_bin::home_dir`, so `HOME` wins as before).
+
+Behaviour worth knowing before changing the driver:
+
+- The launch's model and mode are compared with what the agent reports after
+  `session/new`/`load`; `session/set_model`/`set_mode` is sent only when they
+  differ. `TranslateState.current_model` is never seeded from the launch.
+- The driver keeps the agent's starting mode (`ModeCatalog.initial`) and the
+  live one. Ask maps to a `default`/`ask`/`normal`/`manual` alias, else back to
+  the starting mode (`default_mode_fallback`), else it refuses with "restart
+  the session". A starting mode that already skips approvals cannot be
+  returned to.
+- Instructions are armed on every `session/new` (fresh launch, resume that
+  falls back to fresh, a replayed `session/new` during shim reattach) and never
+  for `session/load`. A replayed `session/prompt` disarms them.
+- Stopping a turn sends the `session/cancel` notification and answers any
+  parked approval with `{outcome:{outcome:"cancelled"}}`; `Delivery::Now`
+  during an approval goes through the same `cancel_turn` and resolves the card.
+- `refusal`, `max_tokens` and `max_turn_requests` stop reasons become notices.
+- An exit before the session started, or mid-turn, is an error that names the
+  agent; the driver waits up to 500 ms for stderr before reporting it.
+- `probe_session` is the short-lived handshake behind `/providers/*/models`.
+
+`acp_agent.rs` takes the agent from the host's resolver
+(`EmbeddedClient::set_acp_agents`; the hub installs one that reads `acp.agents`
+from live config), never from a request: `/providers/acp/models?agent=<id>`
+carries only the id. It passes the Workspacer MCP facade and the question shim
+as `{name, type: "http", url, headers: []}` only when the agent advertises
+`mcpCapabilities.http`, and otherwise shows a notice that tools are missing.
+Commands are argv only; relative commands (`./x`, `bin/x`) are refused, PATH
+names, absolute paths and `~/` are allowed. Model catalogs are cached by
+id, command, args and a hash of the env (never the values). Agents with no
+catalog get one `default` row. Cost stays unknown unless the agent reports USD.
+The reattach key is `("acp", "acp")`. Conformance tests:
+`services/claudemon/tests/acp_conformance.rs` (a shell fake agent; `HOME` is a
+temp dir under `CARGO_TARGET_TMPDIR`).

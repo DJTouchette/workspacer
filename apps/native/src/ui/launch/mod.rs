@@ -6,6 +6,7 @@ use crate::ui::topology::hosts::pill as host_pill;
 use crate::ui::workspace::projects;
 use gpui_component::{scroll::ScrollableElement, select::SelectItem};
 use wks_native::kernel::Provider;
+use wks_native::launch::AcpAgentChoice;
 use wks_native::topology::hosts::{self, HostChoice};
 
 /// One row of a launch dropdown ([`chrome::dropdown`] and the effort menu)
@@ -180,19 +181,51 @@ pub(super) fn effort_items(levels: &[String]) -> Vec<PickerItem> {
         .collect()
 }
 
-/// The harnesses a launch can start, in the composer's first menu.
+/// The built-in harnesses a launch can start, first in the composer's menu.
 pub(super) const HARNESSES: [Provider; 3] = wks_native::launch::LAUNCH_PROVIDERS;
 
-/// The harness menu's rows, each with its brand mark in `p`'s colors.
-pub(super) fn harness_items(p: Palette) -> Vec<PickerItem> {
-    HARNESSES
-        .iter()
-        .map(|provider| {
-            let glyph = chrome::provider_glyph_source(provider, p)
-                .map(|(path, color)| Glyph { path, color });
-            PickerItem::new(provider.as_str(), provider.label(), "harness-option").glyph(glyph)
-        })
-        .collect()
+/// The menu value of a configured ACP agent's row. Menu-only: the launch
+/// sends `provider:"acp"` with the id as `acpAgent`.
+pub(super) fn acp_row(agent: &str) -> String {
+    format!("acp/{agent}")
+}
+
+/// The menu value of the one row shown when no ACP agent is configured.
+pub(super) const ACP_HINT_ROW: &str = "acp-hint";
+
+/// What a configured agent's row says beside its name.
+pub(super) fn acp_agent_detail(agent: &AcpAgentChoice) -> String {
+    match (&agent.problem, agent.found) {
+        (Some(problem), _) => problem.clone(),
+        (None, false) => "Command not found on the hub".into(),
+        (None, true) => "ACP agent".into(),
+    }
+}
+
+/// The harness menu's rows: each built-in with its brand mark in `p`'s
+/// colors, then each ACP agent configured on the hub by name, or one hint
+/// row saying where to configure them when there are none.
+pub(super) fn harness_items(p: Palette, agents: &[AcpAgentChoice]) -> Vec<PickerItem> {
+    let builtins = HARNESSES.iter().map(|provider| {
+        let glyph =
+            chrome::provider_glyph_source(provider, p).map(|(path, color)| Glyph { path, color });
+        PickerItem::new(provider.as_str(), provider.label(), "harness-option").glyph(glyph)
+    });
+    let agents: Vec<PickerItem> = if agents.is_empty() {
+        vec![
+            PickerItem::new(ACP_HINT_ROW, "ACP agents", "harness-option")
+                .detail("Add one under acp.agents in the hub's config.yaml"),
+        ]
+    } else {
+        agents
+            .iter()
+            .map(|agent| {
+                PickerItem::new(acp_row(&agent.id), agent.name.clone(), "harness-option")
+                    .detail(acp_agent_detail(agent))
+            })
+            .collect()
+    };
+    builtins.chain(agents).collect()
 }
 
 /// The access modes `provider` accepts, each with what it allows. The row's
@@ -219,7 +252,7 @@ pub(super) struct LaunchMenus {
 impl LaunchMenus {
     pub(super) fn new(p: Palette, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let harness =
-            cx.new(|cx| SelectState::new(SearchableVec::new(harness_items(p)), None, window, cx));
+            cx.new(|cx| SelectState::new(SearchableVec::new(harness_items(p, &[])), None, window, cx));
         let access = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(access_items(&Provider::Claude)),
@@ -323,13 +356,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let SelectEvent::Confirm(value) = event;
+        let value = value.as_deref().unwrap_or_default();
         let provider = HARNESSES
             .iter()
-            .find(|provider| Some(provider.as_str()) == value.as_deref())
+            .find(|provider| provider.as_str() == value)
             .cloned();
-        match (self.launch_busy(), provider) {
-            (false, Some(provider)) => {
+        // Only an agent the hub lists; the hint row picks nothing.
+        let agent = value
+            .strip_prefix("acp/")
+            .filter(|id| self.view.launch.acp_agents.iter().any(|a| a.id == *id))
+            .map(str::to_owned);
+        match (self.launch_busy(), provider, agent) {
+            (false, Some(provider), _) => {
                 self.choose_provider(provider, window, cx);
+                self.load_models(false, cx);
+            }
+            (false, None, Some(agent)) => {
+                self.choose_acp_agent(agent, window, cx);
                 self.load_models(false, cx);
             }
             // A refused or empty pick: the Select already shows the row
@@ -368,9 +411,11 @@ impl Workspace {
     /// is only done when the provider, mode or palette changed.
     pub(super) fn sync_launch_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let p = self.palette();
+        let agents = &self.view.launch.acp_agents;
         let key = format!(
-            "{}|{}|{:06x}|{:06x}",
+            "{}|{}|{}|{:06x}|{:06x}|{agents:?}",
             self.provider,
+            self.acp_agent,
             self.permission.label(),
             p.text,
             p.accent
@@ -379,9 +424,13 @@ impl Workspace {
             return;
         }
         self.launch_menus.key = key;
-        let provider = self.provider.as_str().to_owned();
+        let provider = if self.provider == Provider::Acp {
+            acp_row(&self.acp_agent)
+        } else {
+            self.provider.as_str().to_owned()
+        };
         let access = self.permission.label().to_owned();
-        let harness = harness_items(p);
+        let harness = harness_items(p, agents);
         let modes = access_items(&self.provider);
         self.launch_menus.harness.update(cx, |menu, cx| {
             menu.set_items(SearchableVec::new(harness), window, cx);
@@ -807,7 +856,7 @@ impl Workspace {
                             .text_size(px(chrome::scale::HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(chrome::provider_glyph(&self.provider, icon_size::LG, p))
-                            .child(format!("{} options", self.provider.label())),
+                            .child(format!("{} options", self.harness_name())),
                     )
                     .child(
                         self.icon_button("launch-details-close", "Done", IconName::Check, !busy)
@@ -917,7 +966,7 @@ impl Workspace {
                 true,
             )
         } else if !current && !self.provider.is_claude() && self.projects.cwd.is_empty() {
-            let name = self.provider.label();
+            let name = self.harness_name();
             (
                 format!("{name} lists models for the chosen project."),
                 p.muted,
@@ -942,7 +991,7 @@ impl Workspace {
                 false,
             )
         } else {
-            let name = self.provider.label();
+            let name = self.harness_name();
             (
                 format!(
                     "{} models from {name} on the hub",
@@ -959,7 +1008,7 @@ impl Workspace {
     /// what is still missing. Nothing when it is simply ready.
     fn launch_status(&self, busy: bool, detailed: bool) -> Option<(Option<IconName>, u32, String)> {
         let p = self.palette();
-        let provider = self.provider.label();
+        let provider = self.harness_name();
         let project = match self.launch_peer() {
             Some(peer) => (!self.extras.launch_host_cwd.is_empty()).then(|| {
                 format!(
@@ -1316,7 +1365,46 @@ impl Workspace {
             } else {
                 self.projects.cwd.clone()
             },
+            agent: if self.provider == Provider::Acp {
+                self.acp_agent.clone()
+            } else {
+                String::new()
+            },
         }
+    }
+
+    /// What the form calls the chosen harness: a configured ACP agent by
+    /// its name, else the provider's label.
+    pub(super) fn harness_name(&self) -> String {
+        if self.provider != Provider::Acp {
+            return self.provider.label().to_owned();
+        }
+        self.view
+            .launch
+            .acp_agents
+            .iter()
+            .find(|agent| agent.id == self.acp_agent)
+            .map(|agent| agent.name.clone())
+            .unwrap_or_else(|| self.provider.label().to_owned())
+    }
+
+    /// Choose a configured ACP agent: like choosing a provider, each agent
+    /// starts from its own defaults and catalog.
+    pub(super) fn choose_acp_agent(
+        &mut self,
+        agent: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.provider == Provider::Acp && self.acp_agent == agent {
+            return;
+        }
+        if self.provider == Provider::Acp {
+            // Another agent: start over as for another provider.
+            self.provider = Provider::Unknown(String::new());
+        }
+        self.acp_agent = agent;
+        self.choose_provider(Provider::Acp, window, cx);
     }
 
     pub(super) fn load_models(&mut self, refresh: bool, cx: &mut Context<Self>) {
@@ -1342,6 +1430,9 @@ impl Workspace {
     ) {
         if self.provider == provider {
             return;
+        }
+        if provider != Provider::Acp {
+            self.acp_agent.clear();
         }
         self.provider = provider;
         self.model_choice.clear();

@@ -738,6 +738,7 @@ impl Workspace {
         }
     }
     pub(in crate::ui) fn supported_session(&self) -> bool {
+        // Built-in providers only: an ACP agent's catalog is per agent.
         self.selected_session()
             .is_some_and(|s| s.provider.launchable())
     }
@@ -1103,14 +1104,19 @@ impl Workspace {
         if self.requested_session.is_some() {
             return;
         }
-        if !session.provider.launchable() {
+        if !session.provider.resumable() {
             self.extras.notice = "This provider cannot be resumed by the native client yet.".into();
             cx.notify();
             return;
         }
         self.show_new_session(window, cx);
         self.extras.resume = Some(session.id.to_string());
-        self.choose_provider(wks_native::launch::handoff::same(session), window, cx);
+        if session.provider == Provider::Acp {
+            // The hub relaunches the agent the session recorded.
+            self.choose_acp_agent(session.acp_agent.clone(), window, cx);
+        } else {
+            self.choose_provider(wks_native::launch::handoff::same(session), window, cx);
+        }
         self.seed_project(session.cwd.as_str(), cx);
         self.label.update(cx, |input, cx| {
             input.set_value(session.title().to_owned(), window, cx)

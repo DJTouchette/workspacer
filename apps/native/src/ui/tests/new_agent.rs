@@ -564,7 +564,7 @@ fn composer_menus_open_above_their_pill(cx: &mut TestAppContext) {
         (
             "launch-harness",
             "harness-option-claude",
-            "harness-option-antigravity",
+            "harness-option-acp-hint",
             |this| this.launch_menus.harness.clone(),
         ),
         (
@@ -1060,6 +1060,7 @@ fn model_menu_shows_catalog_when_custom_is_selected(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: ["opus", "sonnet", "haiku"]
                     .into_iter()
@@ -1144,6 +1145,7 @@ fn opening_new_agent_uses_an_already_loaded_catalog(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: vec![ModelChoice {
                     id: "opus".into(),
@@ -1190,6 +1192,7 @@ fn open_model_dropdown_renders_arriving_catalog(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: vec![ModelChoice {
                     id: "opus".into(),
@@ -1229,6 +1232,7 @@ fn open_model_dropdown_takes_a_renamed_alias(cx: &mut TestAppContext) {
             key: CatalogKey {
                 provider: "claude".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             models: vec![ModelChoice {
                 id: "opus".into(),
@@ -1286,6 +1290,7 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
                 key: CatalogKey {
                     provider: "claude".into(),
                     cwd: String::new(),
+                    agent: String::new(),
                 },
                 models: vec![ModelChoice {
                     id: "opus".into(),
@@ -1345,6 +1350,7 @@ fn effort_follows_what_the_composers_model_accepts(cx: &mut TestAppContext) {
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: "/work/project".into(),
+                agent: String::new(),
             },
             models: wks_native::launch::parse_models(
                 &wks_native::kernel::Provider::Codex,
@@ -1889,6 +1895,7 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
                 key: wks_native::launch::CatalogKey {
                     provider: "antigravity".into(),
                     cwd: "/work/api".into(),
+                    agent: String::new(),
                 },
                 loading: false,
                 models: wks_native::launch::parse_models(
@@ -2064,4 +2071,96 @@ fn model_menus_do_not_show_which_model_is_the_default() {
             );
         }
     }
+}
+
+/// Configured ACP agents follow the built-in harnesses by name; one whose
+/// command is missing says so; picking one loads that agent's catalog and
+/// launches it by id. With none configured, one hint row says where to add
+/// them and picks nothing.
+#[gpui::test]
+fn acp_agents_are_listed_after_the_builtins_and_launch_by_id(cx: &mut TestAppContext) {
+    use wks_native::launch::AcpAgentChoice;
+    let (workspace, mut visual, mut commands, _) = fixture(cx);
+    visual.simulate_resize(size(px(1100.), px(900.)));
+    let agents = vec![
+        AcpAgentChoice {
+            id: "gem".into(),
+            name: "Gemini".into(),
+            found: true,
+            problem: None,
+        },
+        AcpAgentChoice {
+            id: "gone".into(),
+            name: "Gone Agent".into(),
+            found: false,
+            problem: None,
+        },
+    ];
+    let shown = agents.clone();
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = state("a");
+            view.launch.acp_agents = shown;
+            this.update_view(Arc::new(view), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/api", window, cx);
+        });
+    });
+    visual.run_until_parked();
+    assert_eq!(
+        launch::acp_agent_detail(&agents[1]),
+        "Command not found on the hub"
+    );
+    assert_eq!(launch::acp_agent_detail(&agents[0]), "ACP agent");
+
+    click(&mut visual, "launch-harness");
+    let antigravity = visual.debug_bounds("harness-option-antigravity").unwrap();
+    let gemini = visual.debug_bounds("harness-option-acp/gem").unwrap();
+    let gone = visual.debug_bounds("harness-option-acp/gone").unwrap();
+    assert!(antigravity.bottom() <= gemini.top() && gemini.bottom() <= gone.top());
+    assert!(visual.debug_bounds("harness-option-acp-hint").is_none());
+    while commands.try_recv().is_ok() {}
+    click(&mut visual, "harness-option-acp/gem");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, wks_native::kernel::Provider::Acp);
+        assert_eq!(this.acp_agent, "gem");
+        assert_eq!(this.harness_name(), "Gemini");
+    });
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+            c,
+            Command::LoadModels { key, .. }
+                if key.provider == wks_native::kernel::Provider::Acp && key.agent == "gem"
+        )),
+        "picking an agent loads its own catalog"
+    );
+    click(&mut visual, "launch-start");
+    let Some(Command::Create(request)) = next_effect(&mut commands) else {
+        panic!("expected one create command")
+    };
+    assert_eq!(request.provider, wks_native::kernel::Provider::Acp);
+    assert_eq!(request.acp_agent, "gem");
+    let params = request.params().unwrap();
+    assert_eq!(params["provider"], "acp");
+    assert_eq!(params["acpAgent"], "gem");
+
+    // Back to a built-in: the agent id goes with it.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.spawn_pending = false;
+            let mut view = state("a");
+            view.launch.acp_agents = Vec::new();
+            this.update_view(Arc::new(view), window, cx);
+            this.choose_provider(wks_native::kernel::Provider::Codex, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(this.acp_agent.is_empty()));
+    // None configured: the hint row is there and picks nothing.
+    pick(&mut visual, "launch-harness", "harness-option-acp-hint");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.provider, wks_native::kernel::Provider::Codex);
+        assert!(this.acp_agent.is_empty());
+    });
 }

@@ -1320,7 +1320,7 @@ impl Workspace {
                                 } else {
                                     ("Offline", p.muted)
                                 };
-                                let provider = match session.provider.label() {
+                                let provider = match session.provider_name() {
                                     "" => "Agent",
                                     label => label,
                                 };

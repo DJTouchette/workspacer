@@ -44,6 +44,11 @@ pub struct Session {
     /// The provider family; an unreported provider reads as Claude (the
     /// only harness older daemons ran).
     pub provider: Provider,
+    /// For an ACP session ([`Provider::Acp`]): the configured agent's id and
+    /// name the launch recorded (`settings.acpAgent`, `acpAgentName`); empty
+    /// for other providers and for hubs that did not record them.
+    pub acp_agent: String,
+    pub acp_agent_name: String,
     /// The session this one was launched under; empty for a top-level
     /// session. An empty id rather than `Option`, so lineage checks stay
     /// `is_empty()` / `==` against another session's id.
@@ -137,6 +142,15 @@ impl Session {
     /// The provider's wire id (`claude`, `codex`, ...).
     pub fn provider_id(&self) -> &str {
         self.provider.as_str()
+    }
+
+    /// What a row calls the agent: a configured ACP agent by the name its
+    /// launch recorded, else the provider's label ("" when unknown).
+    pub fn provider_name(&self) -> &str {
+        match self.provider {
+            Provider::Acp if !self.acp_agent_name.is_empty() => &self.acp_agent_name,
+            _ => self.provider.label(),
+        }
     }
 
     /// The mode as wire text, `""` while unreported: what a Workspacer child

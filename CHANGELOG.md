@@ -10,6 +10,15 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- ACP agents: list any agent that speaks the Agent Client Protocol under
+  `acp.agents` in the hub's `config.yaml` (`id`, `name`, `command`, `args`,
+  `env`) and start it from New Agent, `launch.spawn` (`provider: "acp"`,
+  `acpAgent`) or the MCP `spawn_agent` tool. Each agent gets approvals, plans,
+  tool cards, model and mode choices, stop and resume, and Workspacer's tools
+  when it accepts HTTP MCP servers. Commands run as argv, never through a
+  shell, and only the hub owner can change `acp` (a bus `config.save` drops
+  it). `env` is visible through `config.get` and `get_config`, so keep secrets
+  out of it. See `docs/acp-agents.md`.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`
@@ -89,6 +98,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own, and the native app still imports its data.
 
 ### Fixed
+- Antigravity now runs on the shared ACP client. Stopping a turn also cancels
+  an approval it was waiting on. Error messages name Antigravity. An agent that
+  exits mid-turn shows an error, with its last stderr output when there is any.
+  The launch's model and access mode are compared with what the agent reports
+  at start, and changed only when they differ.
 - The update check reads the new version from any platform's package, so a
   nightly that lacks the Windows installer or this platform's package still
   reports that an update exists.

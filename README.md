@@ -108,7 +108,9 @@ deleted from the repository.
 Claude sessions started from the app carry their hooks with each launch;
 nothing is merged into `~/.claude/settings.json` (entries an earlier version
 put there are removed at startup). Codex sessions are driven directly. The
-native app's New Agent starts Claude and Codex sessions only. For a standalone
+native app's New Agent starts Claude, Codex and Antigravity sessions, and any
+ACP agent you list under `acp.agents` in the hub's `config.yaml` (see
+[`docs/acp-agents.md`](docs/acp-agents.md)). For a standalone
 `claudemon`, the manual hook CLI still exists: `claudemon init` (`--dry-run`
 to preview).
 

@@ -450,8 +450,13 @@ impl Backend {
         let params = if key.provider.is_claude() {
             json!({})
         } else {
-            json!({"provider":key.provider,"cwd":key.cwd,
-                "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity) && key.cwd.is_empty()})
+            let mut params = json!({"provider":key.provider,"cwd":key.cwd,
+                "useHomeDirectory": matches!(key.provider, Provider::Codex | Provider::Antigravity | Provider::Acp) && key.cwd.is_empty()});
+            // Which configured agent: the hub runs its command, never ours.
+            if key.provider == Provider::Acp {
+                params["acpAgent"] = json!(key.agent);
+            }
+            params
         };
         self.hub
             .call_with_timeout(methods::LAUNCH_MODELS, params, Duration::from_secs(60))
