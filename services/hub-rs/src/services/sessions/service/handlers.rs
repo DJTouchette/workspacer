@@ -532,7 +532,9 @@ struct TurnDiff {
     turn: Option<u64>,
 }
 
-/// `sessions.restoreCheckpoint { sessionId, turn | undo, preview? }`.
+/// `sessions.restoreCheckpoint { sessionId, turn | undo, preview?,
+/// previewTree? }`: a preview returns `previewTree`; applying
+/// (`preview: false`) names it back.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RestoreCheckpoint {
@@ -544,6 +546,8 @@ struct RestoreCheckpoint {
     undo: Option<String>,
     #[serde(deserialize_with = "lenient")]
     preview: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    preview_tree: Option<String>,
 }
 
 /// `sessions.mcpReconnect { sessionId, server }`.
@@ -848,6 +852,9 @@ impl Sessions {
     async fn restore_checkpoint(self: Arc<Self>, params: RestoreCheckpoint) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let mut payload = json!({"apply": !params.preview.unwrap_or(true)});
+        if let Some(tree) = non_empty(&params.preview_tree) {
+            payload["previewTree"] = json!(tree);
+        }
         match (params.turn, non_empty(&params.undo)) {
             (Some(turn), None) => payload["turn"] = json!(turn),
             (None, Some(undo)) => payload["undo"] = json!(undo),

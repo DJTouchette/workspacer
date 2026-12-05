@@ -335,14 +335,31 @@ turn's file changes can be shown as a diff and put back.
   and the anchor below. A session id must pass `valid_session_ref`
   (`[A-Za-z0-9._-]`, no `..`, git refname rules) to be named in a ref; any
   other session gets no checkpoints. A turn that changed nothing keeps no
-  refs, nor does one whose end capture was skipped.
+  refs, nor does one whose end capture was skipped. A start snapshot and a
+  restore's safety snapshot also carry, on a later line of the message, the
+  `untracked` record: the paths git ignored then (a wholly ignored folder as
+  `dir/`) and the untracked folders that were empty. `for-each-ref` reads
+  only the first three message lines; the record is read with `cat-file`
+  for the one commit a restore targets.
 - **Capture** copies the index to a temporary file in the git directory
   (waiting up to 10 × 100 ms while another git process holds `index.lock`,
   then skipping), runs `add -A`/`write-tree` against the copy, and commits the
   tree with `commit-tree`: the user's index, HEAD, branch and stash are never
-  touched. Every git call is argv only, with every `GIT_*` variable removed
-  and hardening `-c` flags (no fsmonitor, pager, external diff, credential
-  helper or signing; `gc.auto=0`). The budget (`maxFiles`, `maxMegabytes`,
+  touched. The copy keeps the real index's mtime: git trusts an entry's
+  cached stat only when the file is older than the index, so a fresh mtime
+  would hide a same-size edit made in the same second as the last index
+  write. Every git call is argv only, with every `GIT_*` variable removed
+  and hardening `-c` flags (`core.hooksPath=/dev/null`, so no hook runs, not
+  even `reference-transaction` on `update-ref`; no fsmonitor, pager, external
+  diff, credential helper or signing; `gc.auto=0`). Clean and smudge filters
+  (Git LFS) still run. An untracked nested repository with no commit, which
+  makes git refuse the whole `add`, is left out (`:(exclude)` pathspec) and
+  the add retried; one with a commit is recorded as a gitlink. The end
+  snapshot drops (`rm --cached`) every path the start's record had ignored,
+  so a turn that edits a `.gitignore` never shows a file that was already
+  there as added. Captures skipped three times in a row are reported as
+  `stalled {count, reason}` in the list (native shows a dismissible notice);
+  a capture that works clears it. The budget (`maxFiles`, `maxMegabytes`,
   `timeoutSeconds`) is checked from `git status --porcelain=v2 -z` before
   anything is hashed. Capture is skipped, with the reason kept for the list,
   outside a git work tree and during a merge, rebase, cherry-pick or revert. A
@@ -353,19 +370,37 @@ turn's file changes can be shown as a diff and put back.
   and it says when HEAD moved during the turn (`headMoved`).
 - **Restore** previews by default: which files would be put back, removed or
   recreated, and `outsideChanges`, the files changed again after the turn
-  (restoring loses those edits too). Applying is refused (409) while the
-  session works or its end capture is settling, and re-checked under the
-  session's capture lock and once more just before writing. It first takes a
-  safety snapshot, returned as `undo`, then writes through a temporary index
-  (`read-tree`, `checkout-index -f -z --stdin`) and deletes the files the
-  target lacks. Ignored files, submodules, `.git`, paths below a symbolic link
+  (restoring loses those edits too). The preview returns `previewTree`, the
+  snapshot it compared; applying must name it and answers 409 "the files
+  changed since the preview" when the work tree no longer snapshots to it.
+  Applying is also refused (409) while the session works or its end capture
+  is settling, and re-checked under the session's capture lock and once more
+  just before writing. It first takes a safety snapshot, returned as `undo`,
+  then deletes the files the target lacks (removing the folders that leaves
+  empty, except ones the target's record had as empty) and writes the rest
+  through a temporary index (`read-tree`, `checkout-index -f -z --stdin`).
+  Deletions are planned first, so a folder holding only the turn's files
+  goes back to the file it was (`x/y.txt` → `x`), a file the turn made goes
+  back to the folder it replaced, and a letter-case twin is replaced once it
+  is deleted; anything else in the way is skipped with the reason ("a folder
+  is in the way", "a file whose name differs only in letter case is in the
+  way", "an ignored file is in the way"). A file the target's record had as
+  ignored is never deleted ("it was already there, ignored by git, when the
+  snapshot was taken"). Native's Undo previews too: with no
+  `outsideChanges` it applies at once, otherwise it shows them and asks; it
+  is withdrawn once the agent's next turn starts. Ignored files, submodules, `.git`, paths below a symbolic link
   or a nested repository, and anything outside the work tree are never
   touched; a symbolic link is replaced or removed as a link, never followed. A
   checkpoint taken in another work tree than the session's current one is
   refused. A restore that stops part way answers 422 with its `undo`.
 - **Bounds.** After each recorded turn the session keeps its newest
   `maxPerSession` turns and 10 restore snapshots, and unfinished starts are
-  dropped. The hub prunes a session it hides (`sessionArchive.set`/`setMany`,
+  dropped. The bounds are per session, not per repository: N sessions in one
+  repository keep up to N times as many refs.
+- **Two sessions in one work tree.** A snapshot is of the whole work tree,
+  so while two sessions work in it at once, each one's turn also holds what
+  the other changed during it, and restoring one turn puts back the other's
+  files too (the preview lists them). The hub prunes a session it hides (`sessionArchive.set`/`setMany`,
   `sessionOpen.cleanup`) when it is not live; forgetting a session
   (`sessions.forget`) drops all of its refs.
 - **What git does with the refs.** They are outside `refs/heads`,
@@ -381,7 +416,8 @@ turn's file changes can be shown as a diff and put back.
   `POST /sessions/:id/checkpoints/prune`. On the bus, `sessions.checkpoints`
   and `sessions.turnDiff` are passive reads (inert in quiescence) and
   `sessions.restoreCheckpoint` is FULL tier with `sessions.rewindFiles` as its
-  authority; it previews unless `preview: false`. There is no MCP tool; one
+  authority; it previews unless `preview: false`, which needs the
+  preview's `previewTree`. There is no MCP tool; one
   could wrap `sessions.turnDiff` later.
 - **Config** `sessions.checkpoints.{enabled, maxPerSession, maxFiles,
   maxMegabytes, timeoutSeconds}` (defaults true, 50, 20000, 100, 5), clamped

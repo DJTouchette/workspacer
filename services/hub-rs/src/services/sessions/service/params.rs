@@ -182,6 +182,17 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
         if params.get("turn").is_some_and(|value| !value.is_null()) == undo.is_some() {
             bail!("sessions.restoreCheckpoint requires {{ sessionId, turn | undo }}");
         }
+        let tree = params.get("previewTree").filter(|value| !value.is_null());
+        if tree.is_some_and(|value| {
+            !value.as_str().is_some_and(|tree| {
+                matches!(tree.len(), 40 | 64) && tree.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        }) {
+            bail!("previewTree must be the previewTree a preview returned");
+        }
+        if params.get("preview").and_then(Value::as_bool) == Some(false) && tree.is_none() {
+            bail!("applying a restore needs the previewTree of its preview");
+        }
     }
     if method == "sessions.answer" {
         for key in ["answers", "answerKinds"] {

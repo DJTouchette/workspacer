@@ -17,12 +17,19 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   this turn · N files +a −d", which opens the turn's files and diff. For
   providers without a rewind of their own, "Restore files to before this
   turn" previews what would change, warns when files were edited again
-  later, and can be undone. Ignored files, submodules and anything outside
-  the repository are never touched. Settings live under
+  later, applies only if nothing changed since the preview, and can be
+  undone (Undo previews too, and asks first when files changed since the
+  restore). Ignored files, submodules and anything outside the repository
+  are never touched: a file that was ignored before the turn is neither
+  shown as added nor deleted, even if the turn edits `.gitignore`. No git
+  hook runs during a capture or restore; clean and smudge filters (Git LFS)
+  do. When two sessions work in the same folder at once, each turn also
+  holds the other session's changes. Settings live under
   `sessions.checkpoints` (`enabled`, `maxPerSession`, `maxFiles`,
   `maxMegabytes`, `timeoutSeconds`); a turn over the size or time budget, in
   a folder that is not a git work tree, or during a merge or rebase is not
-  recorded. Hiding or forgetting a session trims or drops its refs. New bus
+  recorded, and a notice says so when that keeps happening. Hiding or
+  forgetting a session trims or drops its refs. New bus
   methods: `sessions.checkpoints`, `sessions.turnDiff` and
   `sessions.restoreCheckpoint`.
 - Settings → Remote → Phone notifications lists the phones subscribed to

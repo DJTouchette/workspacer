@@ -565,20 +565,52 @@ async fn turn_checkpoints(client: &Client, project: &Path, id: &str) {
         "{preview}"
     );
     assert!(notes.exists());
+    let tree = preview["previewTree"].as_str().unwrap().to_owned();
+    std::fs::write(project.join("later.txt"), "written after the preview\n").unwrap();
+    let stale = client
+        .call(
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn,"preview":false,"previewTree":tree}),
+        )
+        .await
+        .unwrap_err();
+    assert!(stale.to_string().contains("since the preview"), "{stale}");
+    assert!(notes.exists(), "a stale confirm changes nothing");
+    std::fs::remove_file(project.join("later.txt")).unwrap();
+    let preview = client
+        .call(
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn}),
+        )
+        .await
+        .unwrap();
     let applied = client
         .call(
             "sessions.restoreCheckpoint",
-            json!({"sessionId":id,"turn":turn,"preview":false}),
+            json!({
+                "sessionId":id,"turn":turn,"preview":false,
+                "previewTree":preview["previewTree"]
+            }),
         )
         .await
         .unwrap();
     assert_eq!(applied["applied"], true, "{applied}");
     assert!(!notes.exists(), "the turn's new file is gone");
     let undo = applied["undo"].as_str().unwrap().to_owned();
+    let preview = client
+        .call(
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"undo":undo}),
+        )
+        .await
+        .unwrap();
     client
         .call(
             "sessions.restoreCheckpoint",
-            json!({"sessionId":id,"undo":undo,"preview":false}),
+            json!({
+                "sessionId":id,"undo":undo,"preview":false,
+                "previewTree":preview["previewTree"]
+            }),
         )
         .await
         .unwrap();
@@ -611,6 +643,14 @@ async fn turn_checkpoints(client: &Client, project: &Path, id: &str) {
         (
             "sessions.restoreCheckpoint",
             json!({"sessionId":id,"turn":turn,"preview":"no"}),
+        ),
+        (
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn,"preview":false}),
+        ),
+        (
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn,"preview":false,"previewTree":"../x"}),
         ),
         ("sessions.checkpoints", json!({"sessionId":"a/b"})),
     ] {

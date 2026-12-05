@@ -343,7 +343,7 @@
       "Server": "claudemon-api",
       "Pattern": "/sessions/:id/checkpoints/restore",
       "Disposition": "loopback-confined",
-      "Reason": "previews, or applies, putting a session's work tree back to how it was before one of its recorded turns (or undoing such a restore) after taking a safety snapshot; refused while the session works. Ignored files, submodules, .git and paths below links or outside the work tree are never touched. sessions.restoreCheckpoint is FULL-tier on the bus with sessions.rewindFiles as its authority; the caller names a session and a turn number or restore id only, never a path",
+      "Reason": "previews, or applies, putting a session's work tree back to how it was before one of its recorded turns (or undoing such a restore) after taking a safety snapshot; applying names the previewTree its preview returned and is refused if the files changed since; refused while the session works. Ignored files, submodules, .git and paths below links or outside the work tree are never touched. sessions.restoreCheckpoint is FULL-tier on the bus with sessions.rewindFiles as its authority; the caller names a session and a turn number or restore id only, never a path",
       "Twin": "sessions.restoreCheckpoint",
       "TwinKind": "bus-method",
       "Gate": ""
