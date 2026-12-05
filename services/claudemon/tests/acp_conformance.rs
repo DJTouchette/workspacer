@@ -45,7 +45,10 @@ while IFS= read -r line; do
       reply "$id" "{\"loaded\":true$EXTRA}" ;;
     *'"method":"session/resume"'*)
       reply "$id" "{\"resumed\":true$EXTRA}" ;;
-    *'"method":"session/set_model"'*|*'"method":"session/set_mode"'*|*'"method":"session/set_config_option"'*|*'"method":"session/close"'*)
+    *'"method":"session/set_mode"'*)
+      [ -n "$MODE_DELAY" ] && sleep "$MODE_DELAY"
+      reply "$id" '{}' ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*|*'"method":"session/close"'*)
       reply "$id" '{}' ;;
     *'"method":"session/cancel"'*)
       if [ -n "$prompt" ]; then
@@ -473,6 +476,45 @@ async fn ask_after_full_access_returns_to_the_starting_mode() {
     let back = &fx.sent_method("session/set_mode")[1];
     assert!(back.contains(r#""modeId":"auto""#), "{back}");
     assert!(fx.switch_mode("acceptEdits").await.is_err());
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_while_the_launch_mode_is_still_switching_still_asks() {
+    let modes = r#","modes":{"currentModeId":"auto","availableModes":[{"id":"read-only","name":"Read Only"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full Access"}]}"#;
+    let fx = start(
+        "acp-ask-early",
+        &[("EXTRA", modes), ("MODE_DELAY", "1")],
+        |cfg| cfg.yolo = true,
+    );
+    // Ask before the agent has answered the launch's switch to Full Access.
+    let mut verdict = Err(String::new());
+    for _ in 0..200 {
+        if !fx.sent_method("session/set_mode").is_empty() {
+            verdict = fx.switch_mode("default").await;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(verdict.as_deref(), Ok("default"));
+    let switches = fx.sent_method("session/set_mode");
+    assert_eq!(
+        switches.len(),
+        2,
+        "Ask follows the launch's switch: {switches:?}"
+    );
+    assert!(switches[0].contains(r#""modeId":"full-access""#));
+    assert!(switches[1].contains(r#""modeId":"auto""#));
+    assert_eq!(
+        fx.store
+            .get(&fx.sid)
+            .and_then(|s| s.permission_mode)
+            .as_deref(),
+        Some("default"),
+        "the late answer to the launch's switch does not show Full access again"
+    );
+    fx.send("PERM").await;
+    fx.approval().await;
     fx.stop().await;
 }
 

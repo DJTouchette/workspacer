@@ -250,7 +250,11 @@ mod tests {
         assert_eq!(ours.lookup("s-2"), None);
         assert_eq!(ours.permission("s-2"), PermissionState::default());
         ours.record_permission("s-2", &target(None, false, "default"));
-        assert_eq!(ours.lookup("s-2"), None, "their session id is not inherited");
+        assert_eq!(
+            ours.lookup("s-2"),
+            None,
+            "their session id is not inherited"
+        );
         assert_eq!(theirs.lookup("s-2"), None);
     }
 

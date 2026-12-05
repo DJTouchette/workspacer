@@ -387,6 +387,13 @@ struct Driver<P: Preset> {
     /// The approval handling the previous engine recorded, restored once
     /// its journal is replayed.
     restored: PermissionState,
+    /// The agent mode the latest `session/set_mode` asks for, until the
+    /// agent answers it: a switch compares with this, not with a mode the
+    /// agent is about to leave.
+    wanted_mode: Option<String>,
+    /// The user switched modes since launch, so the launch's own switch,
+    /// answered late, no longer says what Workspacer shows.
+    user_switched: bool,
 }
 
 impl<P: Preset> Driver<P> {
@@ -693,6 +700,7 @@ impl<P: Preset> Driver<P> {
                     (None, _) => false,
                 };
                 if switch {
+                    self.wanted_mode = target.acp_mode.clone();
                     let params = json!({
                         "sessionId": sid,
                         "modeId": target.acp_mode.clone().unwrap_or_default(),
@@ -916,6 +924,7 @@ impl<P: Preset> Driver<P> {
             },
             PendingRpc::InitialMode { target } => match err {
                 Some(err) => {
+                    self.answered_mode(&target);
                     tracing::warn!(session = %self.session_id, %err, "initial ACP mode switch failed");
                     self.apply(vec![AgentUpdate::Notice(format!(
                         "{label} did not switch to the {} mode: {err}",
@@ -926,11 +935,16 @@ impl<P: Preset> Driver<P> {
                     }
                 }
                 None => {
+                    self.answered_mode(&target);
                     if let Some(mode) = &target.acp_mode {
                         self.modes.current = Some(mode.clone());
                     }
-                    self.store
-                        .set_observed_permission_mode(&self.session_id, &target.canonical);
+                    // A switch the user made meanwhile already says what
+                    // Workspacer shows (and its own request follows this one).
+                    if !self.user_switched {
+                        self.store
+                            .set_observed_permission_mode(&self.session_id, &target.canonical);
+                    }
                 }
             },
             PendingRpc::Prompt {
@@ -1027,12 +1041,14 @@ impl<P: Preset> Driver<P> {
             },
             PendingRpc::PermissionMode { target, reply } => match err {
                 Some(err) => {
+                    self.answered_mode(&target);
                     if !self.journal_replay {
                         self.preset.sidecar().clear_switching(&self.session_id);
                     }
                     reply.send(Err(err))
                 }
                 None => {
+                    self.answered_mode(&target);
                     let canonical = self.finish_mode_switch(out, target).await;
                     reply.send(Ok(canonical));
                 }
@@ -1060,6 +1076,13 @@ impl<P: Preset> Driver<P> {
             }
         }
         self.apply(updates);
+    }
+
+    /// The agent answered the `session/set_mode` for `target`.
+    fn answered_mode(&mut self, target: &ModeTarget) {
+        if self.wanted_mode == target.acp_mode {
+            self.wanted_mode = None;
+        }
     }
 
     /// A mode switch took effect (or needed no request).
@@ -1238,11 +1261,17 @@ impl<P: Preset> Driver<P> {
             )));
             return Ok(());
         };
+        self.user_switched = true;
+        let heading_for = self
+            .wanted_mode
+            .clone()
+            .or_else(|| self.modes.current.clone());
         match target.acp_mode.clone() {
-            Some(acp_mode) if self.modes.current.as_deref() != Some(acp_mode.as_str()) => {
+            Some(acp_mode) if heading_for.as_deref() != Some(acp_mode.as_str()) => {
                 self.preset
                     .sidecar()
                     .record_switching(&self.session_id, &target);
+                self.wanted_mode = Some(acp_mode.clone());
                 self.send(
                     out,
                     "session/set_mode",
@@ -1451,6 +1480,8 @@ impl<P: Preset> Driver<P> {
                         }
                     }
                 };
+                self.user_switched = true;
+                self.wanted_mode = target.acp_mode.clone();
                 PendingRpc::PermissionMode {
                     target,
                     reply: Reply::none(),
@@ -1564,6 +1595,8 @@ async fn drive<P: Preset>(
         } else {
             PermissionState::default()
         },
+        wanted_mode: None,
+        user_switched: false,
     };
 
     // A reattached agent was initialized by the engine that spawned it: its

@@ -286,6 +286,167 @@ fn an_antigravity_agent_is_reattached_mid_approval() {
     agent_shim::reset();
 }
 
+/// A configured ACP agent whose `session/new` answers with `modes` (JSON
+/// text after `"sessionId"`, or empty): asks permission for every prompt and
+/// finishes the turn once that is answered.
+fn write_acp_agent_stub(dir: &Path, modes: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("stub-acp-agent");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"MODES}}\n' "$id" ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      printf '%s\n' '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"acp-1","toolCall":{"toolCallId":"t1","title":"Run ls /","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}' ;;
+    *'"perm-1"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"listed it"}}}}'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt" ;;
+  esac
+done
+"#
+    .replace("MODES", modes);
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Full access at launch, Ask before the engine goes away: the engine that
+/// reattaches must keep asking, not approve on the agent's behalf because
+/// the launch once said so.
+fn ask_survives_a_restart(sid: &str, modes: &str) {
+    use claudemon::providers::acp_agent;
+    use claudemon::session::store::ManagedPermissionSwitch;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    // The ACP sidecar (which records the approval handling) lives under `~`.
+    let home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &fx.dir);
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_acp_agent_stub(&fx.dir, modes);
+    let cfg = acp_agent::SpawnConfig {
+        session_id: sid.into(),
+        cwd: fx.dir.to_string_lossy().into(),
+        agent: "stub".into(),
+        name: "Stub Agent".into(),
+        command: stub.to_string_lossy().into(),
+        args: vec![],
+        env: HashMap::new(),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        resume: None,
+        yolo: true,
+        facade: Facade::default(),
+    };
+
+    // Engine one: launched with Full access, switched to Ask, then gone.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "acp");
+        store.set_transport(sid, Transport::Stream);
+        acp_agent::spawn_session(store.clone(), conv, cfg.clone());
+        assert!(settles(|| store.is_managed(sid)).await);
+        assert!(agent_shim::is_shimmed(sid));
+        assert!(
+            settles(|| store.get(sid).and_then(|s| s.permission_mode).as_deref()
+                == Some("bypassPermissions"))
+            .await
+        );
+        let mut verdict = Err(String::new());
+        for _ in 0..100 {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            assert!(store.submit_managed_permission_mode(
+                sid,
+                ManagedPermissionSwitch {
+                    mode: "default".into(),
+                    reply,
+                }
+            ));
+            verdict = answer.await.expect("driver alive");
+            if verdict.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(verdict.as_deref(), Ok("default"));
+    });
+    drop(runtime);
+
+    // Engine two: reattach, then the next approval is a card.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1, "the shim and its agent outlived the engine");
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let replayed = acp_agent::reattach_session(store.clone(), conv.clone(), found[0].clone());
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .expect("replay finished in time")
+            .expect("reattach succeeded");
+        assert_eq!(
+            store.get(sid).and_then(|s| s.permission_mode).as_deref(),
+            Some("default"),
+            "Ask is restored, not the launch's Full access"
+        );
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "list the root".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| store
+                .get(sid)
+                .is_some_and(|s| s.mode == SessionMode::Approval && s.pending().is_some()))
+            .await,
+            "the permission request is a card, got {:?}",
+            store.get(sid).map(|s| s.mode)
+        );
+        assert!(
+            !format!("{:?}", conv.snapshot(sid)).contains("listed it"),
+            "nothing answered it on the user's behalf"
+        );
+        assert!(store.submit_managed_decision(sid, true));
+        assert!(
+            settles(|| store.get(sid).is_some_and(|s| s.mode == SessionMode::Input)).await,
+            "the agent finished its turn, got {:?}",
+            store.get(sid).map(|s| s.mode)
+        );
+        store.terminate_managed(sid);
+        assert!(settles(|| agent_shim::discover(&settings).is_empty()).await);
+    });
+    drop(runtime);
+    match home {
+        Some(home) => std::env::set_var("HOME", home),
+        None => std::env::remove_var("HOME"),
+    }
+    agent_shim::reset();
+}
+
+#[test]
+fn ask_with_no_agent_mode_to_switch_survives_a_restart() {
+    ask_survives_a_restart("reattach-acp-ask", "");
+}
+
+#[test]
+fn ask_back_to_the_starting_mode_survives_a_restart() {
+    ask_survives_a_restart(
+        "reattach-acp-ask-mode",
+        r#","modes":{"currentModeId":"auto","availableModes":[{"id":"read-only","name":"Read Only"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full Access"}]}"#,
+    );
+}
+
 #[test]
 fn without_detach_an_orderly_engine_exit_still_stops_the_agent() {
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
