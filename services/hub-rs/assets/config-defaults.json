@@ -217,6 +217,9 @@
       "minAgeHours": 1
     }
   },
+  "acp": {
+    "agents": []
+  },
   "directories": {
     "recent": [],
     "favourites": []

@@ -17,6 +17,19 @@
   },
   "cases": [
     {
+      "name": "acpAgent",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::spawn_plan::resolve|super::acp_agents::configured_agent(config, text(params, \"acpAgent\"))",
+          "services::launch::spawn_plan::resolve|metadata[\"settings\"][\"acpAgent\"] = json!(agent.id);"
+        ]
+      }
+    },
+    {
       "name": "afterDispatchId",
       "rust": {
         "observed": true,

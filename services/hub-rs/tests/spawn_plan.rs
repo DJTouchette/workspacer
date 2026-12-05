@@ -550,3 +550,61 @@ fn every_scrubbed_exact_model_axis_refuses_before_a_launch_plan_exists() {
     assert_eq!(plan.request["model_identity"], "gpt-5-codex");
     assert_eq!(plan.request["context_window"], 400000);
 }
+
+#[test]
+fn acp_launches_take_the_agent_from_config_and_never_from_the_caller() {
+    let root = tempfile::tempdir().unwrap();
+    let config = json!({"acp":{"agents":[
+        {"id":"gem","name":"Gemini","command":"gemini","args":["--experimental-acp"],"env":{"GEMINI_MODE":"acp"}},
+        {"id":"rel","name":"Relative","command":"./agent"}
+    ]}});
+    let plan = resolve(
+        &json!({"provider":"acp","acpAgent":"gem","cwd":root.path(),"permissionMode":"plan",
+            "message":"hi","bin":"/bin/sh","command":"/bin/sh","args":["-c","x"],"env":{"X":"1"}}),
+        &config,
+        None,
+        root.path(),
+        "new-id",
+        false,
+    )
+    .unwrap();
+    assert_eq!(plan.provider, "acp");
+    assert_eq!(plan.endpoint, "/sessions/spawn-managed");
+    assert_eq!(plan.request["acp_agent"], "gem");
+    assert_eq!(plan.request["bin"], "gemini");
+    assert_eq!(plan.request["extra_args"], json!(["--experimental-acp"]));
+    assert_eq!(plan.request["env"], json!({"GEMINI_MODE":"acp"}));
+    assert_eq!(plan.request["permission_mode"], "plan");
+    assert!(plan.request.get("resume").is_none());
+    assert_eq!(plan.metadata["settings"]["acpAgent"], "gem");
+    assert_eq!(plan.metadata["settings"]["acpAgentName"], "Gemini");
+    assert_eq!(plan.metadata["settings"]["permissionMode"], "plan");
+
+    // A resume names the same session and keeps the configured agent.
+    let resumed = resolve(
+        &json!({"provider":"acp","acpAgent":"gem","cwd":root.path(),"resumeSessionId":"old"}),
+        &config,
+        None,
+        root.path(),
+        "new-id",
+        false,
+    )
+    .unwrap();
+    assert_eq!(resumed.request["resume"], "old");
+    assert_eq!(resumed.request["session_id"], "old");
+
+    for (params, needle) in [
+        (json!({"provider":"acp","cwd":root.path()}), "needs acpAgent"),
+        (json!({"provider":"acp","acpAgent":"","cwd":root.path()}), "needs acpAgent"),
+        (json!({"provider":"acp","acpAgent":"nope","cwd":root.path()}), "no ACP agent `nope`"),
+        (json!({"provider":"acp","acpAgent":"rel","cwd":root.path()}), "relative"),
+        (json!({"provider":"acp","acpAgent":7,"cwd":root.path()}), "acpAgent must be a string"),
+        (json!({"provider":"codex","acpAgent":"gem","cwd":root.path()}), "only applies to provider acp"),
+        (json!({"provider":"acp:gem","cwd":root.path()}), "unknown provider"),
+    ] {
+        let error = resolve(&params, &config, None, root.path(), "new-id", false)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(needle), "{params}: {error}");
+    }
+}

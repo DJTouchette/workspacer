@@ -67,6 +67,11 @@ pub trait Preset: Send + Sync + 'static {
     fn sidecar(&self) -> Sidecar;
     /// `mcpServers` for `session/new`, `session/load` and `session/resume`.
     fn mcp_servers(&self, caps: &AgentCaps) -> Value;
+    /// Workspacer's tools reach this agent only as HTTP MCP servers, so an
+    /// agent that does not advertise them gets a notice saying so.
+    fn tools_need_http_mcp(&self) -> bool {
+        false
+    }
     /// `_meta` for `session/new`, if the agent takes any.
     fn session_new_meta(&self) -> Option<Value> {
         None
@@ -494,6 +499,11 @@ impl<P: Preset> Driver<P> {
         p::negotiate_version(result).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
         self.caps = p::AgentCaps::from_initialize(result);
         let run = self.preset.run().clone();
+        if self.preset.tools_need_http_mcp() && !self.caps.mcp_http && run.facade.mcp_url.is_some() {
+            self.apply(vec![AgentUpdate::Notice(format!(
+                "{label} does not accept HTTP MCP servers, so Workspacer's tools are not available in this session."
+            ))]);
+        }
         let Some(resume) = run.resume.as_deref() else {
             return self.send_new(out).await;
         };

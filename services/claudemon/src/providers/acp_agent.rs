@@ -225,6 +225,10 @@ impl Preset for AgentPreset {
         Sidecar::agent(&self.cfg.agent)
     }
 
+    fn tools_need_http_mcp(&self) -> bool {
+        true
+    }
+
     fn mcp_servers(&self, caps: &AgentCaps) -> Value {
         if !caps.mcp_http && self.cfg.facade.mcp_url.is_some() {
             tracing::warn!(

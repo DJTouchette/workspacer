@@ -20,7 +20,7 @@ code changes that need isolation; use the current checkout for read-only work or
 when the user explicitly wants shared edits.
 
 Honor an explicit provider or model choice. Supported providers are `claude`
-(default), `codex`, `antigravity`, `copilot`, and `opencode` — check
+(default), `codex`, `antigravity`, `copilot`, `opencode` and `acp` — check
 `list_providers` before spawning on a non-default harness. Pass an explicitly
 named model with its provider and `exactModel:true`; otherwise let the
 configured default apply or use `select_model` when role-based routing
@@ -35,6 +35,12 @@ pass an explicit model ID (either a base model ID with optional `effort` in
 ID) together with `exactModel:true`. Workspacer attaches its MCP tools and role
 skills automatically, and `skipPermissions` maps to Antigravity's auto-approve
 mode.
+
+For an ACP agent the user configured (`provider:"acp"`): pass `acpAgent` with
+the agent's id. `list_providers` returns one `acp` row per configured agent,
+with its `acpAgent` id and `name`. Only the user's config chooses the agent's
+command, so never try to pass one. Omit `transport` and `contextWindow`. Omit
+`model` unless the user named one the agent lists.
 
 After spawning, end your turn. Do not poll. Workspacer sends you the child's
 progress, blocker/escalation, completion, and missed-wake catch-up events. Reply

@@ -45,6 +45,9 @@ pub fn drop_host_trusted(mut partial: Value) -> Value {
         // sends the Jira token to, tokenFile which file it reads as one.
         // A bus caller that could set them would receive the token.
         root.remove("tickets");
+        // Configured ACP agents: each entry's command is argv[0] of an agent
+        // process, its args the argv and its env that process's environment.
+        root.remove("acp");
         for (section, key) in [
             ("agents", "binaries"),
             ("claude", "profiles"),

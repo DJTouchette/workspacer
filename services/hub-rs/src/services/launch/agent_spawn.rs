@@ -221,6 +221,11 @@ impl SpawnCoordinator {
         {
             bail!("remote launch differs from its consumed lease");
         }
+        // An ACP agent is this hub owner's own config entry; a peer cannot
+        // name one, so its launches stay on the hub that configures it.
+        if admission.provider() == "acp" {
+            bail!("ACP agents launch only on the hub whose config lists them, not from a peer");
+        }
         let mut params = json!({"provider":admission.provider(),"cwd":admission.cwd(),"transport":"stream","manager":false,"trackTask":false,"toolScope":"operator"});
         // Remote provenance is deliberately not a local parent authority. Shared
         // caller sanitization has already attenuated model and permission fields.
@@ -570,6 +575,7 @@ impl SpawnCoordinator {
             }
             for (key, value) in [
                 ("provider", json!(previous.provider)),
+                ("acpAgent", previous.metadata["settings"]["acpAgent"].clone()),
                 (
                     "profileId",
                     previous.metadata["settings"]["profileId"].clone(),

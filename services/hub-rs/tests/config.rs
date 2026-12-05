@@ -882,3 +882,23 @@ fn atomic_config_save_keeps_existing_readers_on_complete_prior_bytes() {
     assert_eq!(still_readable, before);
     assert_eq!(Config::open(path).get()["ui"]["theme"], "after");
 }
+
+#[test]
+fn acp_agents_default_empty_and_only_the_owner_can_write_them() {
+    assert_eq!(defaults()["acp"], json!({"agents": []}));
+    let current = defaults();
+    let agents = json!({"agents": [
+        {"id": "gem", "name": "Gemini", "command": "gemini", "args": ["--acp"]},
+        {"id": "rel", "name": "Relative", "command": "./agent"}
+    ]});
+    // A bus caller cannot add an agent (a command the host would run).
+    let bus = merge_patch(&current, json!({"acp": agents.clone()}), false).unwrap();
+    assert_eq!(bus["acp"], json!({"agents": []}));
+    // The owner can; a relative command is stored, and refused at launch.
+    let owner = merge_patch(&current, json!({"acp": agents.clone()}), true).unwrap();
+    assert_eq!(owner["acp"], agents);
+    let error = workspacer_hub::services::launch::acp_agents::configured_agent(&owner, "rel")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("relative"), "{error}");
+}

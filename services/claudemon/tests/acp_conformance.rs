@@ -310,6 +310,8 @@ async fn an_agent_without_http_mcp_gets_no_servers() {
     fx.pane_has("echo: hi").await;
     let new = &fx.sent_method("session/new")[0];
     assert!(new.contains(r#""mcpServers":[]"#), "{new}");
+    // And the session says its tools are missing, rather than failing later.
+    fx.pane_has("Workspacer's tools are not available").await;
     fx.stop().await;
 }
 

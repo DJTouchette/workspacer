@@ -72,7 +72,7 @@
     "sessions.delete": "same as sessions.load",
     "layouts.save": "id is a bare name slugged into <configDir>/layouts/<slug>.yaml and re-contained there by both providers (layoutFilePath / layoutService), never a caller-chosen directory",
     "layouts.delete": "same as layouts.save",
-    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue — is stripped from a bus write by dropHostTrusted. That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
+    "config.save": "takes no path; the config file is the provider's own and every key that the host later hands to a process — agents.binaries, claude.profiles, terminal.shell, terminal.shells, editor.terminalCommand, scripts, queue, tickets, acp — is stripped from a bus write by dropHostTrusted. That list is held equal to contracts/host-trusted-config-cases.json, so a newly dangerous key cannot be classified on one side only",
     "claude.profiles.remove": "id selects a row in the single claude-profiles.json; it is never joined into a path, so there is nothing to confine",
     "notifications.post": "the only dangerous param is `url`, which the host opens on click through openExternalUrl's scheme allowlist — the same gate the renderer's open-external path uses",
     "claude.profiles.add": "Provider configDir, extraArgs and mcpItemIds persist as explicit authenticated operator choices. These may affect later provider execution; no obsolete workspace-root grant or bypass-profile scrub is applied.",
@@ -713,6 +713,10 @@
       "editor.terminalCommand": {
         "kind": "shell",
         "reason": "not argv[0] but raw shell TEXT: ScrollContainer builds \"<cmd> <file>\" and TerminalPane types it into the user's own shell with a trailing CR, so ';' and '|' need no planted binary. Live when editor.engine is \"terminal\", which the same call can set"
+      },
+      "acp": {
+        "kind": "executable",
+        "reason": "acp.agents[] entries are the configured ACP agents: each command is argv[0] of the agent process an acp launch starts, its args that argv and its env that process's environment. A launch names an agent only by id, so the whole SECTION is stripped from a bus write"
       },
       "scripts": {
         "kind": "shell",

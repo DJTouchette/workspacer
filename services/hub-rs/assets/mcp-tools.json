@@ -2975,6 +2975,10 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "acpAgent": {
+            "description": "provider acp only: the id of an agent configured under acp.agents in the hub owner's config.yaml. Its command, args and env come from that config entry, never from this call; an unknown id is refused",
+            "type": "string"
+          },
           "afterDispatchId": {
             "description": "dispatchId returned by the preceding attempt in this same task; pass with taskId for continuations",
             "type": "string"
