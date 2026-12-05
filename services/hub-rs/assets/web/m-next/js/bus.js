@@ -39,11 +39,12 @@ const arrivedWith = (() => {
   const fragment = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const inFragment = fragment.has('pair') || fragment.has('token');
   const stored = localStorage.getItem('hubToken');
+  // A token an older copy of these pages kept in storage stays there until
+  // the hub has answered for it (see authenticate).
   const found = fragment.get('pair') ? { code: fragment.get('pair') }
     : fragment.get('token') ? { token: fragment.get('token') }
     : qs.get('token') ? { token: qs.get('token') }
-    : stored ? { token: stored } : null;
-  localStorage.removeItem('hubToken');
+    : stored ? { token: stored, stored: true } : null;
   if (inFragment || qs.has('token')) {
     qs.delete('token');
     const rest = qs.toString();
@@ -72,15 +73,21 @@ async function pairDevice(credential) {
   const init = { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' } };
   if (credential.code) init.body = JSON.stringify({ code: credential.code });
   else { init.headers.authorization = 'Bearer ' + credential.token; init.body = '{}'; }
-  const response = await fetch('/auth/pair', init);
-  if (response.status === 429) throw new Error(`Too many failed attempts; try again in ${response.headers.get('retry-after') || 60}s`);
-  if (!response.ok) throw new Error((await response.text()) || 'Pairing failed');
+  const fail = (message, status) => Object.assign(new Error(message), { status });
+  let response;
+  try { response = await fetch('/auth/pair', init); }
+  catch { throw fail('Workspacer is not reachable; try again', 0); }
+  if (response.status === 429) throw fail(`Too many failed attempts; try again in ${response.headers.get('retry-after') || 60}s`, 429);
+  if (!response.ok) throw fail((await response.text()) || 'Pairing failed', response.status);
   return response.json();
 }
-/** Is this browser paired? true / false, or null when the hub is unreachable. */
+/** Is this browser paired? true / false, or null when the hub is unreachable
+ *  or cannot tell (its store is briefly unavailable). */
 async function pairedNow() {
   try {
-    const state = await (await fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })).json();
+    const response = await fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) return null;
+    const state = await response.json();
     return !!(state.paired || state.open);
   } catch { return null; }
 }
@@ -95,8 +102,17 @@ function signedOut() {
  *  is paired. Unreachable counts as paired, so an offline start keeps trying. */
 export async function authenticate() {
   if (arrivedWith) {
-    try { await pairDevice(arrivedWith); bus.token = 'session'; return null; }
-    catch (e) { if (await pairedNow() === false) { bus.token = ''; return errText(e); } return null; }
+    try {
+      await pairDevice(arrivedWith);
+      if (arrivedWith.stored) localStorage.removeItem('hubToken');
+      bus.token = 'session';
+      return null;
+    } catch (e) {
+      // Forget an old stored token only once the hub has refused it.
+      if (arrivedWith.stored && e.status === 401) localStorage.removeItem('hubToken');
+      if (await pairedNow() === false) { bus.token = ''; return arrivedWith.stored ? null : errText(e); }
+      return null;
+    }
   }
   bus.token = (await pairedNow()) === false ? '' : 'session';
   return null;

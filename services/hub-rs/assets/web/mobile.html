@@ -835,11 +835,13 @@
   const arrivedWith = (() => {
     const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
     const stored = localStorage.getItem('hubToken');
+    // A token kept in storage by an older copy of this page stays there
+    // until the hub has answered for it (see authenticate), so a hub that is
+    // briefly unreachable does not lose this phone its pairing.
     const found = fragment.get('pair') ? { code: fragment.get('pair') }
       : fragment.get('token') ? { token: fragment.get('token') }
       : qs.get('token') ? { token: qs.get('token') }
-      : stored ? { token: stored } : null;
-    localStorage.removeItem('hubToken');
+      : stored ? { token: stored, stored: true } : null;
     if (location.hash || qs.has('token')) {
       qs.delete('token');
       const rest = qs.toString();
@@ -869,22 +871,35 @@
     const init = { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' } };
     if (credential.code) init.body = JSON.stringify({ code: credential.code });
     else { init.headers.authorization = 'Bearer ' + credential.token; init.body = '{}'; }
-    const response = await fetch('/auth/pair', init);
-    if (response.status === 429) throw new Error(`Too many failed attempts; try again in ${response.headers.get('retry-after') || 60}s`);
-    if (!response.ok) throw new Error((await response.text()) || 'pairing failed');
+    const fail = (message, status) => Object.assign(new Error(message), { status });
+    let response;
+    try { response = await fetch('/auth/pair', init); }
+    catch { throw fail('Workspacer is not reachable; try again', 0); }
+    if (response.status === 429) throw fail(`Too many failed attempts; try again in ${response.headers.get('retry-after') || 60}s`, 429);
+    if (!response.ok) throw fail((await response.text()) || 'pairing failed', response.status);
     return response.json();
   }
-  /** Is this phone paired? true / false, or null when the hub is unreachable. */
+  /** Is this phone paired? true / false, or null when the hub is unreachable
+   *  or cannot tell (its store is briefly unavailable). */
   async function pairedNow() {
     try {
-      const state = await (await fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })).json();
+      const response = await fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) return null;
+      const state = await response.json();
       return !!(state.paired || state.open);
     } catch { return null; }
   }
   async function authenticate() {
     if (arrivedWith) {
-      try { await pairDevice(arrivedWith); token = 'session'; return; }
-      catch (e) { toast(errText(e)); }
+      try {
+        await pairDevice(arrivedWith);
+        if (arrivedWith.stored) localStorage.removeItem('hubToken');
+        token = 'session'; return;
+      } catch (e) {
+        // Forget an old stored token only once the hub has refused it.
+        if (arrivedWith.stored && e.status === 401) localStorage.removeItem('hubToken');
+        if (!arrivedWith.stored) toast(errText(e));
+      }
     }
     const paired = await pairedNow();
     token = paired === false ? '' : 'session';
@@ -4626,7 +4641,8 @@
     main.innerHTML = `<div class="body"><div class="gate">
       <h2>Pair this phone</h2>
       <p>Open a pairing link from workspacer (Settings → Remote), or paste the link or its code.</p>
-      <input id="tok" placeholder="pairing link or code" autocomplete="off" autocapitalize="off" spellcheck="false" />
+      <p>Installed on your Home Screen? Copy a fresh link on your computer and paste it here: the app keeps its own sign-in.</p>
+      <input id="tok" type="password" placeholder="pairing link or code" autocomplete="off" autocapitalize="off" spellcheck="false" />
       <button id="tokGo">Pair</button>
     </div></div>`;
     $('tokGo').onclick = async () => {

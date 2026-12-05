@@ -207,9 +207,10 @@ check('and nothing reconnects until Wake', sockets.length === before && pendingD
 
 mock.timers.reset();
 
-// 6. No credential in a URL, and an old stored token does not outlive load.
+// 6. No credential in a URL; an old stored token waits for the hub's answer.
 check('every handshake dials the bare bus URL (the cookie authenticates)', sockets.every((s) => s.url === 'wss://hub.example/bus'), sockets.map((s) => s.url).join(' '));
-check('an older page\'s stored token is wiped at load', !store.has('hubToken'));
+check('an older page\'s stored token is not dropped before the hub answers', store.get('hubToken') === 't0k');
+store.delete('hubToken'); // section 8 covers trading it
 
 // 7. A pairing link: the code leaves the address bar before anything else
 //    reads it, and is redeemed once, in a POST body.
@@ -247,6 +248,36 @@ globalThis.fetch = async () => { throw new Error('offline'); };
 const offline = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?offline');
 await offline.authenticate();
 check('an unreachable hub is not taken as signed out', offline.bus.token === 'session');
+// A store error on the hub (503) is not a sign-out either.
+globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => 'pairing store unavailable' });
+const flaky = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?flaky');
+await flaky.authenticate();
+check('a 503 from the pairing status is not taken as signed out', flaky.bus.token === 'session');
+
+// 8. An older page's stored token is traded once, and forgotten only when
+//    the hub has answered: kept through an outage, dropped on 2xx or 401.
+const storedRun = async (tag, answer) => {
+  store.set('hubToken', 'old-stored');
+  const seen = [];
+  globalThis.fetch = async (url, init = {}) => { seen.push({ method: init.method || 'GET', authorization: init.headers?.authorization }); return answer(init); };
+  const page = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?' + tag);
+  check(`${tag}: still stored at load`, store.get('hubToken') === 'old-stored');
+  await page.authenticate();
+  return { page, seen };
+};
+globalThis.location = { search: '', hash: '', pathname: '/m-next/', protocol: 'https:', host: 'hub.example' };
+let run = await storedRun('stored-offline', async () => { throw new Error('offline'); });
+check('an unreachable hub keeps the stored token for the next start', store.get('hubToken') === 'old-stored' && run.page.bus.token === 'session');
+run = await storedRun('stored-ok', async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ paired: true }), text: async () => '' }));
+check('a redeemed stored token is sent once as a bearer header and then forgotten', !store.has('hubToken') && run.seen[0].method === 'POST' && run.seen[0].authorization === 'Bearer old-stored');
+run = await storedRun('stored-refused', async (init) => init.method === 'POST'
+  ? { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}), text: async () => 'no' }
+  : { ok: true, status: 200, json: async () => ({ paired: false }) });
+check('a stored token the hub refuses (401) is forgotten', !store.has('hubToken') && run.page.bus.token === '');
+run = await storedRun('stored-busy', async (init) => init.method === 'POST'
+  ? { ok: false, status: 503, headers: { get: () => null }, json: async () => ({}), text: async () => 'busy' }
+  : { ok: false, status: 503, json: async () => ({}) });
+check('a stored token survives a hub that could not answer (503)', store.get('hubToken') === 'old-stored');
 
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold');

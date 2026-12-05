@@ -17,6 +17,9 @@ pub(in crate::ui) struct RemoteUi {
     pub confirm_reset: bool,
     /// Full control was chosen and its warning is showing.
     pub confirm_operator: bool,
+    /// Redraws the pairing link when the code on screen expires, so a dead
+    /// QR code is never left showing. Keyed by that code's expiry.
+    expiry_clock: std::cell::RefCell<Option<(String, gpui::Task<()>)>>,
 }
 
 impl Default for RemoteUi {
@@ -26,6 +29,7 @@ impl Default for RemoteUi {
             confirm_revoke: None,
             confirm_reset: false,
             confirm_operator: false,
+            expiry_clock: Default::default(),
         }
     }
 }
@@ -62,6 +66,27 @@ impl Workspace {
             .ready()
             .and_then(|remote| remote.code.clone())
             .filter(|code| code.scope == scope && code.minutes_left(chrono::Utc::now()).is_some())
+    }
+
+    /// Redraw once `code` expires, so its QR code gives way to "Create
+    /// pairing link" instead of offering a link that no longer works.
+    fn arm_pairing_expiry(&self, code: &PairingCode, cx: &mut Context<Self>) {
+        let mut clock = self.remote.expiry_clock.borrow_mut();
+        if clock.as_ref().is_some_and(|(at, _)| *at == code.expires) {
+            return;
+        }
+        let Ok(at) = chrono::DateTime::parse_from_rfc3339(&code.expires) else {
+            return;
+        };
+        let wait = (at.with_timezone(&chrono::Utc) - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default()
+            + std::time::Duration::from_secs(1);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
+        *clock = Some((code.expires.clone(), task));
     }
 
     fn remote_action(&mut self, action: RemoteAction, cx: &mut Context<Self>) {
@@ -283,6 +308,9 @@ impl Workspace {
             .map(|(.., text)| *text)
             .unwrap_or_default();
         let code = self.remote_code(scope);
+        if let Some(code) = &code {
+            self.arm_pairing_expiry(code, cx);
+        }
         let url = code.as_ref().and_then(|code| remote.phone_url(code));
         let picker = self.segmented(
             "pairing-scope",
@@ -318,7 +346,7 @@ impl Workspace {
                             .flex_col()
                             .gap_2()
                             .child(self.note(
-                                "Scan with your phone's camera. Add it to the home screen for notifications.",
+                                "Scan with your phone's camera. On iPhone, add Workspacer to the Home Screen first, then open it from there and paste a fresh link (Copy link): the installed app keeps its own sign-in.",
                                 p.muted,
                             ))
                             .child(self.note(

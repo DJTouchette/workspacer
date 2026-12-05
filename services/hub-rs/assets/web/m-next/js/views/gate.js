@@ -9,7 +9,8 @@ export function tokenGate(root) {
     <div class="gatebox">${brand}
       <h1>Connect to your workspace</h1>
       <p>Open a pairing link from Workspacer on your computer (Settings → Remote), or paste the link or its code here.</p>
-      <input data-token type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pairing link or code" aria-label="Pairing link or code">
+      <p class="muted small">Installed on your Home Screen? Copy a fresh link on your computer and paste it here: the app keeps its own sign-in.</p>
+      <input data-token type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pairing link or code" aria-label="Pairing link or code">
       <button class="btn block primary" data-go>Pair</button>
       <p class="muted small" data-error role="status"></p>
     </div>

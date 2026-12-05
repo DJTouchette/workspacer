@@ -76,7 +76,7 @@
     if (response.status === 429) {
       throw new Error(`Too many failed attempts. Try again in ${response.headers.get('retry-after') || 60} seconds.`);
     }
-    if (!response.ok) throw new Error((await response.text()) || 'Pairing failed.');
+    if (!response.ok) throw Object.assign(new Error((await response.text()) || 'Pairing failed.'), { status: response.status });
     return response.json();
   }
 
@@ -98,10 +98,17 @@
     $('msg').append(link);
   }
 
-  async function attempt(credential) {
+  async function attempt(credential, answered) {
     if (!credential) { msg('That is not a pairing link or code.', true); return; }
     msg('Pairing…');
-    try { arrived(await pair(credential)); } catch (error) { msg(String(error.message || error), true); }
+    try {
+      const state = await pair(credential);
+      if (answered) answered(200);
+      arrived(state);
+    } catch (error) {
+      if (answered) answered(error.status || 0);
+      msg(String(error.message || error), true);
+    }
   }
 
   $('go').onclick = () => attempt(credentialFrom($('code').value));
@@ -110,10 +117,13 @@
   const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
   const fromLink = fragment.get('pair') ? { code: fragment.get('pair') } : fragment.get('token') ? { token: fragment.get('token') } : null;
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  // A token an older remote page kept is forgotten once the hub has
+  // answered for it (redeemed, or refused with 401), not before.
   const stored = sessionStorage.getItem('hubToken');
-  sessionStorage.removeItem('hubToken');
   if (fromLink) attempt(fromLink);
-  else if (stored) attempt({ token: stored });
+  else if (stored) attempt({ token: stored }, (status) => {
+    if (status === 200 || status === 401) sessionStorage.removeItem('hubToken');
+  });
   else fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })
     .then((r) => r.json()).then((state) => { if (state.paired) arrived(state); }).catch(() => {});
 })();
