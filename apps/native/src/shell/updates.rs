@@ -1681,7 +1681,18 @@ mod tests {
         ));
         assert!(HELPER_SCRIPT.contains("$script:signature = 'invalid build'"));
         assert!(HELPER_SCRIPT.contains("if (-not ($sameSubject -and $sameIssuer)) {\n        $script:signature = 'other signer'"));
-        assert!(HELPER_SCRIPT.contains("$sameIssuer = [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)"));
+        // The issuer's organization, not the exact intermediate, must match.
+        assert!(HELPER_SCRIPT.contains("$sameIssuer = $issuer -ne '' -and [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)"));
+        assert!(
+            HELPER_SCRIPT.contains("$issuer = Get-IssuerOrganization $current.SignerCertificate")
+        );
+        assert!(
+            HELPER_SCRIPT
+                .contains("$signerIssuer = Get-IssuerOrganization $offered.SignerCertificate")
+        );
+        assert!(HELPER_SCRIPT.contains("IssuerName.Format($true)"));
+        assert!(!HELPER_SCRIPT.contains("SignerCertificate.Issuer\n"));
+        assert!(!HELPER_SCRIPT.contains("[string]$current.SignerCertificate.Issuer"));
         assert!(HELPER_SCRIPT.contains("$script:signature = 'unsigned'"));
         assert!(HELPER_SCRIPT.contains("$offered.Status -ne 'Valid'"));
 

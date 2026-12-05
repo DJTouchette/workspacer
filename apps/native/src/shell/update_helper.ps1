@@ -84,6 +84,17 @@ $signature = ''
 
 # On a signed build the installer must be signed, validly, by the same
 # signer; an unsigned build has nothing to compare and records that.
+# The O= (organization) of a certificate's issuer, from .NET's own parse of
+# the name (one component per line), without quotes; empty when it has none.
+function Get-IssuerOrganization($certificate) {
+    foreach ($line in ($certificate.IssuerName.Format($true) -split '\r?\n')) {
+        $part = $line.Trim()
+        if ($part.StartsWith('O=', [StringComparison]::OrdinalIgnoreCase)) {
+            return $part.Substring(2).Trim().Trim([char]34)
+        }
+    }
+    return ''
+}
 function Test-Signature {
     # Only a build with no signature at all skips the comparison; a running
     # build whose signature is present but not Valid (HashMismatch,
@@ -99,8 +110,12 @@ function Test-Signature {
         Write-Log ('this build has signature status ' + $current.Status + '; nothing is installed')
         return $false
     }
+    # Valid already means the chain ends at a trusted root. The issuing
+    # intermediate itself may change between releases (short-lived
+    # certificates from more than one CA), so only its organization has to
+    # stay the same, with the signer's subject.
     $subject = [string]$current.SignerCertificate.Subject
-    $issuer = [string]$current.SignerCertificate.Issuer
+    $issuer = Get-IssuerOrganization $current.SignerCertificate
     $offered = Get-AuthenticodeSignature -LiteralPath $plan.installer
     if ($offered.Status -ne 'Valid' -or -not $offered.SignerCertificate) {
         $script:signature = 'invalid'
@@ -108,16 +123,16 @@ function Test-Signature {
         return $false
     }
     $signer = [string]$offered.SignerCertificate.Subject
-    $signerIssuer = [string]$offered.SignerCertificate.Issuer
+    $signerIssuer = Get-IssuerOrganization $offered.SignerCertificate
     $sameSubject = [string]::Equals($signer, $subject, [StringComparison]::OrdinalIgnoreCase)
-    $sameIssuer = [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)
+    $sameIssuer = $issuer -ne '' -and [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)
     if (-not ($sameSubject -and $sameIssuer)) {
         $script:signature = 'other signer'
-        Write-Log ('installer signed by ' + $signer + ' (issuer ' + $signerIssuer + '), expected ' + $subject + ' (issuer ' + $issuer + ')')
+        Write-Log ('installer signed by ' + $signer + ' (issuer O=' + $signerIssuer + '), expected ' + $subject + ' (issuer O=' + $issuer + ')')
         return $false
     }
     $script:signature = 'valid'
-    Write-Log ('installer signed by ' + $signer + ' (issuer ' + $signerIssuer + ')')
+    Write-Log ('installer signed by ' + $signer + ' (issuer O=' + $signerIssuer + ')')
     return $true
 }
 $installDir = Normalize-ImagePath ([string]$plan.installDir)

@@ -95,7 +95,9 @@ Windows install: the constant PowerShell helper is run by the system
 app quits. After the app exits and nothing else runs from the install folder,
 it records `verifying` and runs `Test-Signature`: when the running exe has a
 `Valid` Authenticode signature, the installer must be `Valid` with the same
-signer subject and issuer (OrdinalIgnoreCase), else the state is `failed`, the
+signer subject and the same issuer organization (`O=` from
+`IssuerName.Format($true)`, OrdinalIgnoreCase; the intermediate CA may differ
+between releases), else the state is `failed`, the
 app is relaunched and the helper exits 9. Only a running build whose status is
 `NotSigned` records `signature: unsigned` and continues; any other non-`Valid`
 status of the running build fails closed (`invalid build`). The app treats a `verifying` state older

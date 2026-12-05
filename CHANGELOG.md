@@ -69,9 +69,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
-  validly signed by the same publisher (subject and issuer), and reports the
-  update as failed otherwise. A build with no signature records that no check
-  was made; a build whose own signature is not valid installs nothing.
+  validly signed by the same publisher (same subject, issued by the same
+  organization), and reports the update as failed otherwise. A build with no
+  signature records that no check was made; a build whose own signature is
+  not valid installs nothing.
 - On macOS and Linux, choosing Keep editing while closing for an update
   withdraws it instead of installing it at the next quit.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native

@@ -190,9 +190,12 @@ Download and install, Windows:
   and arguments passed in a JSON plan file, not interpolated into the script.
 - The helper waits for the app to exit and records `verifying`. When the
   running executable has a valid Authenticode signature, the installer must
-  have a `Valid` signature whose signer certificate has the same subject and
-  the same issuer (compared case-insensitively), or nothing is installed, the
-  outcome is `failed` and the helper exits 9. A running build with no
+  have a `Valid` signature (so its chain ends at a trusted root) whose signer
+  certificate has the same subject and whose issuer has the same organization
+  (`O=`), compared case-insensitively, or nothing is installed, the
+  outcome is `failed` and the helper exits 9. The issuing intermediate itself
+  may differ between releases (short-lived certificates from more than one
+  CA). A running build with no
   signature at all (`NotSigned`) records `unsigned` and continues, so an
   unsigned build gets no signature check; a running build whose signature is
   present but not `Valid` (a hash mismatch, an untrusted, revoked or expired

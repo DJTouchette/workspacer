@@ -1353,8 +1353,9 @@ be expanded, and attachment controls share the composer action row.
   preview folder until it has been renamed);
   the next launch reports the outcome under Settings → About. Before
   installing, the helper records `verifying`: on a signed build the installer
-  must have a `Valid` Authenticode signature from the same signer (subject and
-  issuer compared case-insensitively), or nothing is installed (exit 9); a
+  must have a `Valid` Authenticode signature from the same signer (same
+  subject, and an issuer from the same organization, compared
+  case-insensitively), or nothing is installed (exit 9); a
   build with no signature records `unsigned` and continues, and a build whose
   own signature is present but not valid installs nothing. A `verifying`
   state older than 120 seconds is reported as failed. On macOS and Linux an
