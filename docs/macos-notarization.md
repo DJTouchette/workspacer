@@ -3,8 +3,11 @@
 Stable macOS releases are signed with a **Developer ID Application**
 certificate, with the hardened runtime, then **notarized** by Apple and
 **stapled**, once the secrets below exist. Until then, and for every nightly,
-PR and manual build, the `.dmg` is signed ad hoc exactly as before and a
-downloaded copy needs `xattr -cr /Applications/Workspacer.app` once.
+PR build and manual run on a branch, the `.dmg` is signed ad hoc exactly as
+before and a downloaded copy needs `xattr -cr /Applications/Workspacer.app`
+once. The gate looks only at the ref, as Windows signing does, so a manual
+(`workflow_dispatch`) run started on a `v*` tag without `nightly` is signed
+and notarized like the tag push.
 
 Nothing here is provisioned yet: there is no Developer ID certificate or
 notary credential in the repository settings today.
@@ -45,8 +48,9 @@ by Gatekeeper, so it would gain nothing.
 
 `.github/workflows/release.yml`:
 
-1. The `gate` job decides `macos_signing`: `developer-id` on a `v*` tag that
-   is not a nightly, with the certificate secrets and one notary set present;
+1. The `gate` job decides `macos_signing`: `developer-id` when the ref is a
+   `v*` tag (a tag push, or a manual run on that tag) and the run is not a
+   nightly, with the certificate secrets and one notary set present;
    `adhoc` otherwise. It tests presence only and prints no secret.
 2. Each `native-macos` leg (arm64 and x64) imports the `.p12` into a throwaway
    keychain in `$RUNNER_TEMP` with a random password, finds the Developer ID

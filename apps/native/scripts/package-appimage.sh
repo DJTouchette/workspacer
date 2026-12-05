@@ -91,6 +91,9 @@ if [ -z "$runtime" ]; then
 fi
 verified "$tool" "$tool_sha256" || { echo "$tool is not appimagetool $appimagetool_version" >&2; exit 1; }
 verified "$runtime" "$runtime_sha256" || { echo "$runtime is not runtime $runtime_version" >&2; exit 1; }
+# A local --tool copy is checked, not modified: it must already be executable.
+# (The runtime is only read by appimagetool, so it needs no execute bit.)
+[ -x "$tool" ] || { echo "$tool is not executable (chmod +x it)" >&2; exit 1; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
