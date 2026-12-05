@@ -1537,3 +1537,158 @@ fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext
         "Save sits beside the field or wraps below it"
     );
 }
+
+#[gpui::test]
+fn usage_modal_reads_and_saves_the_routing_mode(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, LaunchRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1100.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.open_usage(cx);
+        })
+    });
+    visual.run_until_parked();
+    let opened = effects(&mut commands);
+    assert!(opened.iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Launch(LaunchRequest::RoutingMode {
+            set: None
+        }))
+    )));
+    assert!(visual.debug_bounds("usage-routing-mode").is_some());
+    // While it loads, the pills take no picks.
+    click(&mut visual, "routing-mode-2");
+    assert!(effects(&mut commands).is_empty());
+    let read = ContextRequest::Launch(LaunchRequest::RoutingMode { set: None });
+    request_state(
+        &workspace,
+        &mut visual,
+        read.clone(),
+        1,
+        serde_json::json!({"configurable":true,"revision":"r1",
+            "effective":{"modes":{"global":"auto"}}}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        let mode = this
+            .view
+            .launch
+            .routing_mode
+            .ready()
+            .expect("a parsed mode");
+        assert_eq!(mode.mode, "auto");
+        assert!(mode.configurable);
+    });
+    click(&mut visual, "routing-mode-2");
+    let saved = effects(&mut commands);
+    assert!(
+        saved.iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Launch(LaunchRequest::RoutingMode { set: Some(mode) }))
+                if mode == "conserve"
+        )),
+        "choosing Conserve saves it"
+    );
+    // A write is never superseded by a later read or write.
+    use wks_native::requests::Policy;
+    assert!(
+        LaunchRequest::RoutingMode {
+            set: Some("normal".into())
+        }
+        .never_superseded()
+    );
+    assert!(!LaunchRequest::RoutingMode { set: None }.never_superseded());
+    // A connection that may not configure routing sees the mode read only.
+    request_state(
+        &workspace,
+        &mut visual,
+        read,
+        2,
+        serde_json::json!({"configurable":false,"revision":"r2",
+            "effective":{"modes":{"global":"spend_down"}}}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        let mode = this
+            .view
+            .launch
+            .routing_mode
+            .ready()
+            .expect("a parsed mode");
+        assert_eq!(mode.mode, "spend_down");
+        assert!(!mode.configurable);
+    });
+    click(&mut visual, "routing-mode-1");
+    assert!(effects(&mut commands).is_empty());
+}
+
+#[gpui::test]
+fn providers_settings_switch_automatic_routing_and_cross_provider(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, ShellRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Providers;
+        })
+    });
+    visual.simulate_resize(size(px(1000.), px(2400.)));
+    visual.run_until_parked();
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Shell(ShellRequest::HubSettings { set: None }),
+        1,
+        wks_native::shell::hub_settings::hub_settings(&serde_json::json!({})),
+    );
+    if let Some(tab) = visual.debug_bounds("agents-tab-general") {
+        visual.simulate_click(tab.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+    workspace.read_with(&visual, |this, _| {
+        let hub = this
+            .extras
+            .hub_settings
+            .as_deref()
+            .expect("hub settings read");
+        assert!(hub.route_automatically, "routing.autoSelect defaults on");
+        assert!(
+            !hub.route_across_providers,
+            "routing.crossProvider defaults off"
+        );
+    });
+    effects(&mut commands);
+    for (selector, pointer, value) in [
+        ("auto-route-switch", "/routing/autoSelect", false),
+        ("cross-provider-switch", "/routing/crossProvider", true),
+    ] {
+        let switch = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on screen"));
+        visual.simulate_click(
+            gpui::point(switch.left() + px(12.), switch.center().y),
+            gpui::Modifiers::none(),
+        );
+        visual.run_until_parked();
+        let sent = effects(&mut commands);
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                Command::Request(ContextRequest::Shell(ShellRequest::HubSettings { set: Some(change) }))
+                    if change.pointer == pointer && change.value == value
+            )),
+            "{selector} saves {pointer}"
+        );
+        // Let the save settle before the next switch.
+        request_state(
+            &workspace,
+            &mut visual,
+            ContextRequest::Shell(ShellRequest::HubSettings { set: None }),
+            if value { 3 } else { 2 },
+            wks_native::shell::hub_settings::hub_settings(&serde_json::json!({})),
+        );
+    }
+}

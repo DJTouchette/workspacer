@@ -19,6 +19,9 @@ pub struct NewSession {
     /// Reasoning effort id; empty = the provider's default for the model.
     pub effort: String,
     pub resume_session_id: Option<String>,
+    /// The work role, when the launch asks the hub to route it ("Auto
+    /// (routing)": no model, so the hub chooses one).
+    pub role: Option<String>,
 }
 
 impl NewSession {
@@ -41,6 +44,18 @@ impl NewSession {
             "skipPermissions":self.permission == Permission::FullAccess,"permissionMode":mode});
         if let Some(id) = &self.resume_session_id {
             params["resumeSessionId"] = json!(id);
+        }
+        if let Some(role) = self
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            anyhow::ensure!(
+                self.model.trim().is_empty() && self.context_window.is_none(),
+                "A routed launch names no model"
+            );
+            params["role"] = json!(role);
         }
         if let Some(window) = self.context_window {
             anyhow::ensure!(

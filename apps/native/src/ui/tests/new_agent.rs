@@ -570,7 +570,8 @@ fn composer_menus_open_above_their_pill(cx: &mut TestAppContext) {
         (
             "launch-model-picker",
             "model-option-",
-            "model-option-__custom",
+            // A direct local launch offers "Auto (routing)" as the last row.
+            "model-option-__auto",
             |this| this.model_picker.clone(),
         ),
         (
@@ -2064,4 +2065,340 @@ fn model_menus_do_not_show_which_model_is_the_default() {
             );
         }
     }
+}
+
+/// `routing.preview`'s answer for an implementer on Claude under conserve.
+fn route_preview() -> serde_json::Value {
+    serde_json::json!({"eligible":true,"fresh":false,"provider":"claude",
+        "model":"claude-sonnet-4-5","effort":"high","capability":"balanced",
+        "mode":"conserve","reason":["conserve shifts implementer from frontier to balanced"]})
+}
+
+/// New Agent on Claude in /work/project, connected, with a draft effort.
+fn auto_form(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Workspace>,
+    gpui::VisualTestContext,
+    tokio::sync::mpsc::Receiver<Command>,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1100.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/project", window, cx);
+            this.effort = "high".into();
+        })
+    });
+    visual.run_until_parked();
+    effects(&mut commands);
+    (workspace, visual, commands)
+}
+
+/// The route previews asked for, oldest first.
+fn previews(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<LaunchRequest> {
+    effects(commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(ContextRequest::Launch(r @ LaunchRequest::RoutingPreview { .. })) => {
+                Some(r)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn auto_routing_sends_a_role_and_no_model_and_shows_the_route(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = auto_form(cx);
+    workspace.read_with(&visual, |this, _| assert!(this.extras.auto_route_offered));
+    pick(&mut visual, "launch-model-picker", "model-option-__auto");
+    let key = workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.model_choice, crate::ui::launch::AUTO_MODEL);
+        assert!(this.effort.is_empty(), "Auto leaves effort to the route");
+        this.extras.auto_route_key.clone()
+    });
+    let asked = previews(&mut commands);
+    let [preview] = asked.as_slice() else {
+        panic!("choosing Auto asks for its route once: {asked:?}")
+    };
+    assert!(matches!(
+        preview,
+        LaunchRequest::RoutingPreview { provider, cwd, key: asked }
+            if *provider == Provider::Claude && cwd == "/work/project" && *asked == key
+    ));
+    // Until the hub answers, the line says it is checking.
+    assert!(visual.debug_bounds("launch-auto-route").is_some());
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Launch(preview.clone()),
+        1,
+        route_preview(),
+    );
+    workspace.read_with(&visual, |this, _| {
+        let route = this
+            .view
+            .launch
+            .routing_preview
+            .ready()
+            .expect("a parsed route");
+        assert!(route.eligible);
+        assert_eq!(
+            (
+                route.provider.as_str(),
+                route.model.as_str(),
+                route.effort.as_str()
+            ),
+            ("claude", "claude-sonnet-4-5", "high")
+        );
+        assert_eq!(route.mode, "conserve");
+        assert_eq!(route.reasons.len(), 1);
+    });
+    assert!(visual.debug_bounds("launch-auto-route").is_some());
+    // An effort pick is refused while Auto is chosen.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let picker = this.effort_picker.clone();
+            this.on_effort_pick(
+                &picker,
+                &gpui_component::select::SelectEvent::Confirm(Some("max".into())),
+                window,
+                cx,
+            );
+            assert!(this.effort.is_empty());
+            this.create(window, cx);
+        })
+    });
+    let sent = effects(&mut commands);
+    let request = sent
+        .iter()
+        .find_map(|c| match c {
+            Command::Create(r) => Some(r),
+            _ => None,
+        })
+        .expect("Start creates the agent");
+    assert_eq!(request.role.as_deref(), Some("implementer"));
+    assert!(request.model.is_empty() && request.effort.is_empty());
+    assert_eq!(request.context_window, None);
+    let params = request.params().unwrap();
+    assert_eq!(params["role"], "implementer");
+    assert_eq!(params["provider"], "claude");
+    for pinned in ["model", "modelIdentity", "contextWindow", "effort"] {
+        assert!(
+            params.get(pinned).is_none_or(|v| v == "" || v.is_null()),
+            "Auto must not send {pinned}: {params}"
+        );
+    }
+}
+
+#[gpui::test]
+fn auto_route_preview_refreshes_when_its_inputs_change_and_on_reopen(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = auto_form(cx);
+    pick(&mut visual, "launch-model-picker", "model-option-__auto");
+    assert_eq!(previews(&mut commands).len(), 1);
+    // Nothing changed: the same route is not asked for again.
+    visual.run_until_parked();
+    assert!(previews(&mut commands).is_empty());
+    // The routing mode changed (Usage modal): ask again.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Launch(LaunchRequest::RoutingMode { set: None }),
+        1,
+        serde_json::json!({"configurable":true,"revision":"r1",
+            "effective":{"modes":{"global":"conserve"}}}),
+    );
+    let asked = previews(&mut commands);
+    assert!(
+        matches!(asked.as_slice(), [LaunchRequest::RoutingPreview { key, .. }] if key.contains("conserve")),
+        "{asked:?}"
+    );
+    // Readiness changed: ask again.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.launch.installed.insert("codex".into(), false);
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(previews(&mut commands).len(), 1);
+    // Another provider: ask for its route.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.choose_provider(Provider::Codex, window, cx);
+            this.model_choice = crate::ui::launch::AUTO_MODEL.into();
+        })
+    });
+    visual.run_until_parked();
+    let asked = previews(&mut commands);
+    assert!(matches!(
+        asked.as_slice(),
+        [LaunchRequest::RoutingPreview { provider, .. }] if *provider == Provider::Codex
+    ));
+    // Reopening New Agent reads the hub's switch and, once Auto is chosen
+    // again, the route, even with the same inputs.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Conversation, window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/project", window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let reopened = effects(&mut commands);
+    assert!(reopened.iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Shell(ShellRequest::HubSettings {
+            set: None
+        }))
+    )));
+    workspace.read_with(&visual, |this, _| {
+        assert!(
+            this.model_choice.is_empty(),
+            "a fresh form starts on Provider default"
+        )
+    });
+    pick(&mut visual, "launch-model-picker", "model-option-__auto");
+    assert_eq!(previews(&mut commands).len(), 1);
+}
+
+/// `queue.targets` naming this machine and a peer.
+fn queue_targets() -> serde_json::Value {
+    serde_json::json!({"targets": [
+        {"host": "local", "local": true, "connected": true, "dispatch": true,
+         "resources": null, "cwds": [], "eligible": true, "reasons": []},
+        {"host": "gpu-box", "connected": true, "dispatch": true, "resources": null,
+         "cwds": ["/srv/api"], "eligible": true, "reasons": []}
+    ], "best": "local"})
+}
+
+#[gpui::test]
+fn auto_routing_is_only_offered_for_a_direct_local_routed_launch(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands) = auto_form(cx);
+    let offered = |workspace: &Entity<Workspace>, visual: &mut gpui::VisualTestContext| {
+        workspace.read_with(visual, |this, _| this.extras.auto_route_offered)
+    };
+    assert!(offered(&workspace, &mut visual));
+    pick(&mut visual, "launch-model-picker", "model-option-__auto");
+    let targets = ContextRequest::Topology(TopologyRequest::QueueTargets {
+        provider: None,
+        cwd: None,
+    });
+    request_state(&workspace, &mut visual, targets.clone(), 1, queue_targets());
+    assert!(
+        offered(&workspace, &mut visual),
+        "a direct launch still offers Auto"
+    );
+    // "Queue if busy" goes through the work queue, which does not route:
+    // Auto is withdrawn and the choice returns to Provider default.
+    click(&mut visual, "launch-queue");
+    assert!(!offered(&workspace, &mut visual));
+    workspace.read_with(&visual, |this, _| assert!(this.model_choice.is_empty()));
+    // No row of the menu chooses Auto any more, whichever way it is walked.
+    for keys in ["enter up enter", "enter down down down enter"] {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.model_picker
+                    .update(cx, |picker, cx| picker.focus(window, cx))
+            })
+        });
+        visual.simulate_keystrokes(keys);
+        visual.run_until_parked();
+        workspace.read_with(&visual, |this, _| {
+            assert_ne!(this.model_choice, crate::ui::launch::AUTO_MODEL, "{keys}")
+        });
+    }
+    // Should "__auto" reach a queued launch anyway, it is sent as no model.
+    effects(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Tidy up", window, cx));
+            this.model_choice = crate::ui::launch::AUTO_MODEL.into();
+            this.create(window, cx);
+        })
+    });
+    let sent = effects(&mut commands);
+    assert!(!sent.iter().any(|c| matches!(c, Command::Create(_))));
+    let submitted = sent
+        .iter()
+        .find_map(|c| match c {
+            Command::Request(ContextRequest::Topology(TopologyRequest::QueueSubmit(p))) => {
+                Some(p.clone())
+            }
+            _ => None,
+        })
+        .expect("a queued launch submits to the queue");
+    assert_ne!(submitted["spawn"]["model"], "__auto", "{submitted}");
+    assert!(submitted["spawn"].get("role").is_none());
+
+    // A peer launch never offers it either.
+    let (workspace, mut visual, _commands) = auto_form(cx);
+    request_state(&workspace, &mut visual, targets, 1, queue_targets());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.launch_host =
+                wks_native::topology::hosts::HostChoice::Peer("gpu-box".into());
+            cx.notify();
+            let _ = window;
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.launch_peer().is_some());
+        assert!(!this.extras.auto_route_offered);
+    });
+
+    // Nor a provider the routing matrix does not place, nor a hub whose
+    // routing.autoSelect is off.
+    let (workspace, mut visual, _commands) = auto_form(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.choose_provider(Provider::Antigravity, window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(!offered(&workspace, &mut visual));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.choose_provider(Provider::Codex, window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(offered(&workspace, &mut visual));
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Shell(ShellRequest::HubSettings { set: None }),
+        1,
+        wks_native::shell::hub_settings::hub_settings(
+            &serde_json::json!({"routing":{"autoSelect":false}}),
+        ),
+    );
+    assert!(!offered(&workspace, &mut visual));
+}
+
+#[gpui::test]
+fn change_model_never_offers_auto_routing(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut view = state("a");
+            Arc::make_mut(&mut view.sessions.roster)[0].provider = "claude".into();
+            this.update_view(Arc::new(view), window, cx);
+            this.show_screen(Screen::Model, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.new_session);
+        assert!(!this.auto_route_offered());
+        assert!(!this.extras.auto_route_offered);
+    });
 }

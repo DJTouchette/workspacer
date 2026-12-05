@@ -84,7 +84,8 @@ pub(super) fn fixture(
     (workspace.unwrap(), visual, commands, updates)
 }
 
-/// Reads the launch form and project list issue on their own; none of
+/// Reads the launch form and project list issue on their own (including
+/// whether the hub routes new agents, and Auto's route preview); none of
 /// them launches, selects or writes anything.
 fn project_read(command: &Command) -> bool {
     use wks_native::requests::ContextRequest;
@@ -97,6 +98,8 @@ fn project_read(command: &Command) -> bool {
                     | ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)
                     | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
                     | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
+                    | ContextRequest::Shell(ShellRequest::HubSettings { set: None })
+                    | ContextRequest::Launch(LaunchRequest::RoutingPreview { .. })
             )
     )
 }

@@ -216,6 +216,12 @@ pub(in crate::ui) struct Extras {
     /// last read or saved (see `features::hub_settings`); `None` until read.
     pub hub_settings: Option<std::sync::Arc<wks_native::shell::hub_settings::HubSettings>>,
     pub hub_settings_receipt: u64,
+    /// Whether New Agent's model menu offers "Auto (routing)" as last built
+    /// (see `launch::sync_auto_route`).
+    pub auto_route_offered: bool,
+    /// The inputs the latest "Auto (routing)" preview was asked for; cleared
+    /// when New Agent reopens so the preview is read again.
+    pub auto_route_key: String,
     /// Jira (`tickets.jira`) Settings fields, and the last hub value copied
     /// into them so unrelated refreshes never overwrite edits in progress.
     pub jira_site: Entity<InputState>,
@@ -411,6 +417,8 @@ impl Extras {
             external_mcp_receipt: 0,
             hub_settings: None,
             hub_settings_receipt: 0,
+            auto_route_offered: false,
+            auto_route_key: String::new(),
             jira_site: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://acme.atlassian.net")),
             jira_email: cx

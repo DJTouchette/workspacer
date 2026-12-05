@@ -41,6 +41,18 @@ pub enum Request {
         at: Option<String>,
         label: Option<String>,
     },
+    /// The hub's global routing mode (`routing.preferences.get`); `set`
+    /// saves one of [`crate::launch::ROUTING_MODES`] against the revision
+    /// just read (`routing.preferences.save` with `baseRevision`).
+    RoutingMode { set: Option<String> },
+    /// What New Agent's "Auto (routing)" would launch (`routing.preview`):
+    /// the same policy, readiness and ceilings an implementer spawn on
+    /// `provider` in `cwd` meets. `key` names the inputs it answered.
+    RoutingPreview {
+        provider: Provider,
+        cwd: String,
+        key: String,
+    },
 }
 
 impl Policy for Request {
@@ -50,11 +62,16 @@ impl Policy for Request {
             Self::ProviderClis { .. } => "provider-clis",
             Self::ProviderCliUpdate { provider } => provider_cli_update_key(provider),
             Self::Fork { .. } => "fork",
+            Self::RoutingMode { .. } => "routing-mode",
+            Self::RoutingPreview { .. } => "routing-preview",
         }
     }
 
     fn never_superseded(&self) -> bool {
-        matches!(self, Self::ProviderCliUpdate { .. } | Self::Fork { .. })
+        matches!(
+            self,
+            Self::ProviderCliUpdate { .. } | Self::Fork { .. } | Self::RoutingMode { set: Some(_) }
+        )
     }
 
     fn method(&self) -> Option<&'static str> {
@@ -143,6 +160,47 @@ impl Request {
                     "The fork returned no session id; refresh before trying again"
                 );
                 Ok(value)
+            }
+            Self::RoutingMode { set } => {
+                let view = backend
+                    .call(methods::ROUTING_PREFERENCES_GET, json!({}))
+                    .await?;
+                let Some(mode) = set else {
+                    return Ok(view);
+                };
+                ensure!(
+                    crate::launch::ROUTING_MODES.contains(&mode.as_str()),
+                    "Choose auto, normal, conserve or spend down"
+                );
+                ensure!(
+                    view["configurable"] == true,
+                    "This connection cannot change the hub's routing policy"
+                );
+                let saved = backend
+                    .call(
+                        methods::ROUTING_PREFERENCES_SAVE,
+                        json!({"baseRevision":view["revision"],"patch":{"modes":{"global":mode}}}),
+                    )
+                    .await?;
+                match saved["status"].as_str() {
+                    Some("applied") => Ok(saved["view"].clone()),
+                    Some("conflict") => {
+                        anyhow::bail!("The routing policy changed meanwhile; try again")
+                    }
+                    _ => anyhow::bail!(
+                        "The hub did not save the routing mode: {}",
+                        saved["validation"]["issues"][0]["detail"]
+                            .as_str()
+                            .unwrap_or("invalid policy")
+                    ),
+                }
+            }
+            Self::RoutingPreview { provider, cwd, .. } => {
+                let mut params = json!({"role":crate::launch::AUTO_ROLE,"provider":provider});
+                if !cwd.trim().is_empty() {
+                    params["cwd"] = json!(cwd.trim());
+                }
+                backend.call(methods::ROUTING_PREVIEW, params).await
             }
         }
     }
