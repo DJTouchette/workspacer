@@ -105,6 +105,50 @@ pub enum PrAction {
     },
 }
 
+/// Open a pull request for the branch checked out in `cwd` (`pr.create`),
+/// as the user signed in to the provider's CLI on the hub's machine. The hub
+/// publishes the branch first when its remote lacks commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrCreate {
+    pub cwd: String,
+    /// The branch the form was opened on: sent as `branch`, so the hub
+    /// refuses when another one is checked out by now, and the answer is
+    /// attached to it when the provider's does not name one.
+    pub branch: String,
+    pub title: String,
+    pub body: String,
+    /// The branch to merge into; `None` is the repository's default branch.
+    pub base: Option<String>,
+    pub draft: bool,
+    /// The session to link the pull request to.
+    pub session: Option<String>,
+}
+
+impl PrCreate {
+    /// `pr.create`'s params.
+    pub fn params(&self) -> Value {
+        let mut params = json!({"cwd":self.cwd,"title":self.title.trim(),"body":self.body});
+        if !self.branch.is_empty() {
+            params["branch"] = json!(self.branch);
+        }
+        if let Some(base) = self
+            .base
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+        {
+            params["base"] = json!(base);
+        }
+        if self.draft {
+            params["draft"] = json!(true);
+        }
+        if let Some(session) = self.session.as_deref().filter(|s| !s.is_empty()) {
+            params["sessionId"] = json!(session);
+        }
+        params
+    }
+}
+
 impl PrAction {
     pub fn url(&self) -> &str {
         match self {
@@ -181,6 +225,18 @@ pub enum Request {
     },
     /// Reply, comment or resolve; answers with the refreshed threads.
     PrAction(PrAction),
+    /// A proposed title and description for the branch checked out in
+    /// `cwd` (`pr.draft`), for Review's Create pull request.
+    PrDraft {
+        cwd: String,
+    },
+    /// The open pull request for `cwd`'s branch as Review asks it
+    /// (`pr.forBranch`), in its own slot apart from the Pull request page's.
+    ReviewPrBranch {
+        cwd: String,
+    },
+    /// Open a pull request (`pr.create`). Never superseded.
+    PrCreate(PrCreate),
     /// The pull request provider a folder resolves to (`pr.detect`).
     PrDetect {
         cwd: String,
@@ -296,6 +352,9 @@ impl Policy for Request {
             Self::PrForBranch { .. } => "pr-branch",
             Self::PrLink { .. } => "pr-link",
             Self::PrAction(_) => "pr-action",
+            Self::PrDraft { .. } => "pr-draft",
+            Self::ReviewPrBranch { .. } => "review-pr-branch",
+            Self::PrCreate(_) => "pr-create",
             Self::PrDetect { .. } => "pr-detect",
             Self::PrProviders => "pr-providers",
             Self::PrSearch { .. } => "pr-search",
@@ -327,6 +386,7 @@ impl Policy for Request {
                 | Self::LinkAction(_)
                 | Self::PrLink { .. }
                 | Self::PrAction(_)
+                | Self::PrCreate(_)
                 | Self::Git(_)
                 | Self::SaveFile { .. }
                 | Self::SaveTicketAttachment { .. }
@@ -336,7 +396,9 @@ impl Policy for Request {
     fn method(&self) -> Option<&'static str> {
         match self {
             Self::PrThreads { .. } => Some(methods::PR_THREADS),
-            Self::PrForBranch { .. } => Some(methods::PR_FOR_BRANCH),
+            Self::PrForBranch { .. } | Self::ReviewPrBranch { .. } => Some(methods::PR_FOR_BRANCH),
+            Self::PrDraft { .. } => Some(methods::PR_DRAFT),
+            Self::PrCreate(_) => Some(methods::PR_CREATE),
             Self::PrLink { url: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
             Self::PrLink { url: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
             Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
@@ -380,6 +442,12 @@ impl Policy for Request {
             }
             // A refresh of the same pull request keeps its threads on screen.
             (Self::PrThreads { url }, Self::PrThreads { url: was }) => url == was,
+            // Review re-reads these when the branch moves; the last answer
+            // stays up for the same folder until the new one lands.
+            (Self::PrDraft { cwd }, Self::PrDraft { cwd: was })
+            | (Self::ReviewPrBranch { cwd }, Self::ReviewPrBranch { cwd: was }) => {
+                cwd == was && !before_failed
+            }
             // A refresh keeps the list, and the same ticket, on screen.
             (Self::TicketsMine, Self::TicketsMine) => !before_failed,
             (Self::Ticket { key }, Self::Ticket { key: was }) => key == was && !before_failed,
@@ -481,11 +549,13 @@ impl Request {
                 Ok(links)
             }
             Self::PrThreads { url } => backend.call(methods::PR_THREADS, json!({"url":url})).await,
-            Self::PrForBranch { cwd } => {
+            Self::PrForBranch { cwd } | Self::ReviewPrBranch { cwd } => {
                 backend
                     .call(methods::PR_FOR_BRANCH, json!({"cwd":cwd}))
                     .await
             }
+            Self::PrDraft { cwd } => backend.call(methods::PR_DRAFT, json!({"cwd":cwd})).await,
+            Self::PrCreate(create) => backend.create_pull_request(create.params()).await,
             Self::PrLink { session, url } => match url {
                 Some(url) => {
                     let value = backend

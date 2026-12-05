@@ -1088,8 +1088,16 @@ be expanded, and attachment controls share the composer action row.
   repository, and the commit box below commits what is staged (**Commit N
   staged** or Ctrl/Cmd+Enter; `git.commit`). **Push ↑N** appears when the
   branch is ahead of its upstream; a branch with none yet (an agent's fresh
-  worktree branch) offers **Publish branch**, which pushes and tracks it
-  (`git.push` runs with `push.autoSetupRemote` on both hubs). **Pull ↓N**
+  worktree branch) offers **Publish branch**, which pushes and tracks it.
+  `git.push` always publishes the checked-out branch under its own name
+  (`git push [-u] <remote> refs/heads/<b>:refs/heads/<b>`, never forced, the
+  same path as Create pull request), never to an upstream that names another
+  branch (a branch made from `origin/main` does not push onto main); the
+  remote is `branch.<b>.pushRemote`, `remote.pushDefault`, the upstream's
+  remote, `origin`, then the only remote, and `-u` is added unless the
+  upstream already names the branch, so a branch made from `origin/main`
+  tracks `origin/<b>` afterwards (the notice says "Now tracking …"). A
+  detached HEAD is refused. **Pull ↓N**
   appears when the branch is behind; it only fast-forwards (`git.pull`,
   `--ff-only`), so a branch that moved both ways is told to rebase or merge in
   a terminal. **Discard…** in a diff's header throws away that one file's

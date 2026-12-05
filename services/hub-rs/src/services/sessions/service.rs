@@ -148,6 +148,21 @@ pub(crate) async fn install(
         }));
     }
     handlers::install(registrar, &service);
+    // `pr.create {sessionId}` links what it opened through Sessions' checks.
+    if let Some(pull_requests) = &service.pull_requests {
+        let weak = Arc::downgrade(&service);
+        pull_requests.set_opened_linker(Arc::new(move |session, pull_request, source| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let service = weak
+                    .upgrade()
+                    .ok_or_else(|| anyhow!("the session service has stopped"))?;
+                service
+                    .link_opened_pull_request(session, pull_request, source)
+                    .await
+            })
+        }));
+    }
     // The titler shares the observer's task, so stopping the session service
     // (or dropping the runtime) also cancels any title call in flight.
     let titles =
@@ -1360,6 +1375,142 @@ mod projection_tests {
             .find(|row| row["sessionId"] == "evicted-old")
             .unwrap();
         assert_eq!(evicted["mode"], "stopped");
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// `pr.create`'s link goes through the same checks as
+    /// `sessions.linkPullRequest`.
+    #[tokio::test]
+    async fn an_opened_pull_request_links_only_with_the_link_checks() -> Result<()> {
+        use crate::services::workspace::pull_requests::{
+            Service as PullRequests,
+            links::{Link, Links, Source},
+            model::PullRequest,
+        };
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("state.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        engine.ready().await?;
+        let hub = crate::Hub::start(Options::default())?;
+        hub.ready().await?;
+        let pull_requests = Arc::new(PullRequests::for_tests(
+            "http://127.0.0.1:9",
+            Arc::new(Links::memory()),
+        ));
+        let rows: crate::services::Rows = Default::default();
+        rows.write().unwrap().insert(
+            workspacer_kernel::SessionId::new("local"),
+            json!({"sessionId": "local", "status": "idle"}),
+        );
+        let remote_proxies: crate::services::Rows = Default::default();
+        remote_proxies.write().unwrap().insert(
+            workspacer_kernel::SessionId::new("remote"),
+            json!({"sessionId": "remote", "hub": "peer"}),
+        );
+        let service = Arc::new(Sessions {
+            pull_requests: Some(pull_requests.clone()),
+            dismissals: Default::default(),
+            confirmed: Default::default(),
+            tokens: None,
+            config_dir: None,
+            mutations: tokio::sync::Mutex::new(()),
+            engine: engine.client(),
+            rows,
+            remote_proxies,
+            roster: Default::default(),
+            hub: hub.handle(),
+            lifecycle: None,
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
+            history: None,
+            lineage: None,
+            wakes: None,
+            workflow_artifacts: None,
+            enrichers: Default::default(),
+            titles: None,
+            queue: Default::default(),
+            announced: Default::default(),
+            idle_resumes: Default::default(),
+            evicted: Default::default(),
+        });
+        let pr = |number: u64| -> PullRequest {
+            serde_json::from_value(json!({
+                "provider": "github", "url": format!("https://github.com/o/r/pull/{number}"),
+                "repo": "o/r", "number": number, "title": "Add login", "state": "open",
+                "sourceBranch": "feature/login", "targetBranch": "main", "author": "dj",
+            }))
+            .unwrap()
+        };
+        let error = service
+            .link_opened_pull_request("missing".into(), pr(1), Source::Agent)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown session"), "{error}");
+        let error = service
+            .link_opened_pull_request("remote".into(), pr(1), Source::Agent)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("owning hub"), "{error}");
+
+        // The agent links its own session; the details come along.
+        let linked = service
+            .link_opened_pull_request("local".into(), pr(1), Source::Agent)
+            .await?;
+        assert_eq!(linked["ok"], true);
+        assert_eq!(
+            linked["pullRequest"]["url"],
+            "https://github.com/o/r/pull/1"
+        );
+        assert_eq!(
+            pull_requests
+                .links
+                .get("local")
+                .and_then(|l| l.pull_request)
+                .map(|p| p.number),
+            Some(1)
+        );
+
+        // A pull request the user chose is never replaced by the agent's.
+        pull_requests.links.set(
+            "local",
+            Link::new("https://github.com/o/r/pull/5".into(), Source::User, None),
+        )?;
+        let refused = service
+            .link_opened_pull_request("local".into(), pr(2), Source::Agent)
+            .await?;
+        assert_eq!(refused["ok"], false);
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("the user chose")
+        );
+        assert_eq!(
+            pull_requests.links.get("local").and_then(|l| l.url),
+            Some("https://github.com/o/r/pull/5".into())
+        );
+        // The user may replace their own choice.
+        let moved = service
+            .link_opened_pull_request("local".into(), pr(2), Source::User)
+            .await?;
+        assert_eq!(moved["ok"], true);
         hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())

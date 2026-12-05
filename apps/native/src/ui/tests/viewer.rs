@@ -1536,9 +1536,21 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
             {"path": "new.txt", "staged": "?", "unstaged": "?"},
         ]}),
     );
-    // The first change's diff is read at once.
-    let diff =
-        |commands: &mut tokio::sync::mpsc::Receiver<Command>| match effects(commands).as_slice() {
+    // The first change's diff is read at once (beside the pull request
+    // draft and lookup a new branch asks for; see tests/create_pr.rs).
+    let diff = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        let reads: Vec<Command> = effects(commands)
+            .into_iter()
+            .filter(|c| {
+                !matches!(
+                    c,
+                    Command::Request(ContextRequest::Workspace(
+                        WorkspaceRequest::PrDraft { .. } | WorkspaceRequest::ReviewPrBranch { .. }
+                    ))
+                )
+            })
+            .collect();
+        match reads.as_slice() {
             [
                 Command::Request(ContextRequest::Workspace(WorkspaceRequest::Diff {
                     cwd,
@@ -1551,7 +1563,8 @@ fn review_shows_git_diffs_beside_a_right_hand_file_explorer(cx: &mut TestAppCont
                 (path.clone(), *staged, *untracked)
             }
             other => panic!("expected one diff read, got {} commands", other.len()),
-        };
+        }
+    };
     assert_eq!(diff(&mut commands), ("src/lib.rs".into(), false, false));
     request_state(
         &workspace,
@@ -1772,6 +1785,20 @@ fn review_stages_commits_pushes_and_reads_commits(cx: &mut TestAppContext) {
             cwd: "/repo/sub".into()
         }
     );
+    // The push set the branch's upstream to its own name: the notice says so.
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::Git(GitAction::Push {
+            cwd: "/repo/sub".into(),
+        })),
+        5,
+        serde_json::json!({"ok": true, "output": "", "tracking": "origin/feature/x"}),
+    );
+    effects(&mut commands);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.extras.notice, "Pushed. Now tracking origin/feature/x.")
+    });
     // Commits: the log, and a commit's patch in the diff panel.
     click(&mut visual, "review-mode-commits");
     assert!(matches!(effects(&mut commands).as_slice(),

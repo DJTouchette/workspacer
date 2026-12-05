@@ -4,12 +4,14 @@ use std::{collections::VecDeque, sync::Arc};
 
 use crate::requests::{Done, Slot, WorkspaceRequest};
 use crate::workspace::files::{FilePreview, Pictures, SaveOutcome};
-use crate::workspace::git::{CardDiff, DiffText, GitLog, GitStatus, TurnChanges};
+use crate::workspace::git::{CardDiff, DiffText, GitDone, GitLog, GitStatus, TurnChanges};
 use crate::workspace::project_groups::Groups;
 use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
 use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
-use crate::workspace::pull_requests::{BranchLookup, Detected, ProviderClis, Threads};
+use crate::workspace::pull_requests::{
+    BranchLookup, Detected, Opened, Proposal, ProviderClis, Threads,
+};
 use crate::workspace::tickets::{AttachmentContent, SavedAttachment, Ticket, TicketList, Trackers};
 
 #[derive(Clone, Debug, Default)]
@@ -37,7 +39,7 @@ pub struct WorkspaceState {
     /// Recent commits for Review.
     pub git_log: Slot<GitLog, WorkspaceRequest>,
     /// A stage, unstage, commit, push, pull or discard.
-    pub git_action: Slot<Done, WorkspaceRequest>,
+    pub git_action: Slot<GitDone, WorkspaceRequest>,
     /// A finished turn's exact line counts.
     pub turn_changes: Slot<TurnChanges, WorkspaceRequest>,
     /// An HTML card's before/after text.
@@ -53,6 +55,13 @@ pub struct WorkspaceState {
     pub file_tree: Slot<DirListing, WorkspaceRequest>,
     /// The open pull request for a folder's branch.
     pub pr_branch: Slot<BranchLookup, WorkspaceRequest>,
+    /// The open pull request for the reviewed folder's branch, as Review
+    /// asks it (apart from the Pull request page's `pr_branch`).
+    pub review_pr_branch: Slot<BranchLookup, WorkspaceRequest>,
+    /// A proposed title and description for the reviewed branch.
+    pub pr_draft: Slot<Proposal, WorkspaceRequest>,
+    /// A pull request opened (or found open) from Review.
+    pub pr_create: Slot<Opened, WorkspaceRequest>,
     /// The pull request provider a folder resolves to.
     pub pr_detect: Slot<Detected, WorkspaceRequest>,
     /// Whether `gh` and `az` are installed and signed in on the hub.
@@ -112,6 +121,9 @@ crate::typed_slots!(WorkspaceState {
     "project-icons" => icons,
     "file-tree" => file_tree,
     "pr-branch" => pr_branch,
+    "review-pr-branch" => review_pr_branch,
+    "pr-draft" => pr_draft,
+    "pr-create" => pr_create,
     "pr-detect" => pr_detect,
     "pr-providers" => pr_providers,
     "ticket-providers" => ticket_providers,

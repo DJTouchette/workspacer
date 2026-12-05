@@ -2,7 +2,7 @@
 //! threads (which carry resolution, unlike REST review comments) and the
 //! general conversation.
 use super::{
-    GitProvider, PrQuery,
+    GitProvider, NewPullRequest, PrQuery,
     credentials::Credentials,
     http,
     model::{Comment, PullRequest, State, Thread, Threads},
@@ -101,16 +101,21 @@ impl GitProvider for GitHub {
     async fn for_branch(&self, repo: &Repo, branch: &str) -> Result<Option<PullRequest>> {
         let mut variables = Self::repo_vars(repo);
         variables["branch"] = json!(branch);
+        // `headRefName` matches a fork's branch of the same name too (every
+        // fork has its `patch-1` and `dev`): only a pull request whose head
+        // is this repository's own branch is the branch's.
         let data = self
             .query(
                 &repo.host,
-                &format!("query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{pullRequests(headRefName:$branch,first:1,states:[OPEN],orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{PR_FIELDS}}}}}}}}}"),
+                &format!("query($owner:String!,$name:String!,$branch:String!){{repository(owner:$owner,name:$name){{pullRequests(headRefName:$branch,first:20,states:[OPEN],orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{PR_FIELDS} isCrossRepository headRepositoryOwner {{ login }}}}}}}}}}"),
                 variables,
             )
             .await?;
         Ok(data["repository"]["pullRequests"]["nodes"]
             .as_array()
-            .and_then(|nodes| nodes.first())
+            .into_iter()
+            .flatten()
+            .find(|node| same_repository(repo, node))
             .map(|node| pull_request(repo, node)))
     }
 
@@ -229,6 +234,61 @@ impl GitProvider for GitHub {
         .await?;
         Ok(())
     }
+
+    async fn default_branch(&self, repo: &Repo) -> Result<Option<String>> {
+        let data = self
+            .query(
+                &repo.host,
+                "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name}}}",
+                Self::repo_vars(repo),
+            )
+            .await?;
+        Ok(data["repository"]["defaultBranchRef"]["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned))
+    }
+
+    async fn create(&self, repo: &Repo, request: &NewPullRequest<'_>) -> Result<PullRequest> {
+        let data = self
+            .query(
+                &repo.host,
+                "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id}}",
+                Self::repo_vars(repo),
+            )
+            .await?;
+        let id = data["repository"]["id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("GitHub has no repository {}", repo.display()))?;
+        let data = self
+            .query(
+                &repo.host,
+                &format!("mutation($repo:ID!,$base:String!,$head:String!,$title:String!,$body:String!,$draft:Boolean!){{createPullRequest(input:{{repositoryId:$repo,baseRefName:$base,headRefName:$head,title:$title,body:$body,draft:$draft}}){{pullRequest{{{PR_FIELDS}}}}}}}"),
+                json!({
+                    "repo": id,
+                    "base": request.base,
+                    "head": request.head,
+                    "title": request.title,
+                    "body": request.body,
+                    "draft": request.draft,
+                }),
+            )
+            .await?;
+        let node = &data["createPullRequest"]["pullRequest"];
+        if !node["number"].is_u64() {
+            bail!("GitHub did not return the new pull request");
+        }
+        Ok(pull_request(repo, node))
+    }
+}
+
+/// Whether a pull request's head branch lives in `repo` itself rather than
+/// in a fork.
+fn same_repository(repo: &Repo, node: &Value) -> bool {
+    node["isCrossRepository"] == false
+        || node["headRepositoryOwner"]["login"]
+            .as_str()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(&repo.owner))
 }
 
 fn login(node: &Value) -> String {

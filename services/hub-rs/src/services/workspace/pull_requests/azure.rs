@@ -3,7 +3,7 @@
 //! and `byDesign` count as resolved. Threads made only of system comments
 //! (votes, pushes, policy updates) are not discussion and are left out.
 use super::{
-    GitProvider, PrQuery,
+    GitProvider, NewPullRequest, PrQuery,
     credentials::Credentials,
     http,
     model::{Comment, PullRequest, State, Thread, Threads},
@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const API_VERSION: &str = "7.1";
+/// Azure DevOps' own limits on a new pull request's title and description.
+pub(crate) const TITLE_LIMIT: usize = 400;
+pub(crate) const DESCRIPTION_LIMIT: usize = 4000;
 
 pub(crate) struct Azure {
     client: reqwest::Client,
@@ -91,15 +94,58 @@ impl GitProvider for Azure {
                 &[
                     ("searchCriteria.sourceRefName", &source),
                     ("searchCriteria.status", "active"),
-                    ("$top", "1"),
+                    ("$top", "20"),
                 ],
                 None,
             )
             .await?;
+        // A pull request from a fork's branch of the same name carries
+        // `forkSource`: it is not this repository's branch.
         Ok(value["value"]
             .as_array()
-            .and_then(|prs| prs.first())
+            .into_iter()
+            .flatten()
+            .find(|pr| pr["forkSource"].is_null())
             .map(|pr| pull_request(repo, pr)))
+    }
+
+    async fn default_branch(&self, repo: &Repo) -> Result<Option<String>> {
+        let value = self.send(repo, reqwest::Method::GET, "", &[], None).await?;
+        Ok(value["defaultBranch"]
+            .as_str()
+            .map(branch)
+            .filter(|name| !name.is_empty()))
+    }
+
+    async fn create(&self, repo: &Repo, request: &NewPullRequest<'_>) -> Result<PullRequest> {
+        // Azure DevOps refuses longer ones; say so before asking.
+        if request.title.chars().count() > TITLE_LIMIT {
+            bail!("Azure DevOps pull request titles are at most {TITLE_LIMIT} characters");
+        }
+        if request.body.chars().count() > DESCRIPTION_LIMIT {
+            bail!(
+                "Azure DevOps pull request descriptions are at most {DESCRIPTION_LIMIT} characters"
+            );
+        }
+        let value = self
+            .send(
+                repo,
+                reqwest::Method::POST,
+                "/pullrequests",
+                &[],
+                Some(json!({
+                    "sourceRefName": format!("refs/heads/{}", request.head),
+                    "targetRefName": format!("refs/heads/{}", request.base),
+                    "title": request.title,
+                    "description": request.body,
+                    "isDraft": request.draft,
+                })),
+            )
+            .await?;
+        if !value["pullRequestId"].is_u64() {
+            bail!("Azure DevOps did not return the new pull request");
+        }
+        Ok(pull_request(repo, &value))
     }
 
     async fn threads(&self, pr: &PrRef) -> Result<Threads> {

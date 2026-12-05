@@ -346,6 +346,12 @@ async fn passive_request_shapes_preserve_foreground_activity() {
             true,
         ),
         ("sessions.snapshots", None, true),
+        // A mechanical draft reads git; a generated one runs a model.
+        ("pr.draft", Some(json!({"cwd": "/repo"})), true),
+        ("pr.draft", Some(json!({"generate": false})), true),
+        ("pr.draft", Some(json!({"generate": true})), false),
+        ("pr.draft", Some(json!({"generate": "true"})), false),
+        ("pr.create", Some(json!({"cwd": "/repo"})), false),
     ];
     assert!(!passive_request(
         "launch.providerReadiness",

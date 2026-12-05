@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -109,6 +109,9 @@ pub struct Settings {
     pub default_antigravity_access: crate::launch::Permission,
     /// Bookmarks are scoped to the hub endpoint so remote paths do not cross hosts.
     pub projects: BTreeMap<String, Vec<String>>,
+    /// Projects whose new agents start in an isolated git worktree, by hub
+    /// identity: the New session form's switch, remembered per project.
+    pub isolated_worktrees: BTreeMap<String, BTreeSet<String>>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -141,10 +144,34 @@ impl Default for Settings {
             default_codex_access: crate::launch::Permission::Ask,
             default_antigravity_access: crate::launch::Permission::Ask,
             projects: BTreeMap::new(),
+            isolated_worktrees: BTreeMap::new(),
         }
     }
 }
 impl Settings {
+    /// Whether new agents in `project` on hub `scope` start in an isolated
+    /// worktree.
+    pub fn isolated_worktree(&self, scope: &str, project: &str) -> bool {
+        self.isolated_worktrees
+            .get(scope)
+            .is_some_and(|projects| projects.contains(project))
+    }
+
+    /// Remember the isolated-worktree choice for `project` on hub `scope`.
+    pub fn set_isolated_worktree(&mut self, scope: &str, project: &str, on: bool) {
+        if on {
+            self.isolated_worktrees
+                .entry(scope.to_owned())
+                .or_default()
+                .insert(project.to_owned());
+        } else if let Some(projects) = self.isolated_worktrees.get_mut(scope) {
+            projects.remove(project);
+            if projects.is_empty() {
+                self.isolated_worktrees.remove(scope);
+            }
+        }
+    }
+
     pub fn default_access(&self, provider: &Provider) -> crate::launch::Permission {
         use crate::launch::Permission;
         let access = match provider {
@@ -255,6 +282,24 @@ pub fn projects(sessions: &[Session], saved: &[String]) -> Vec<Project> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn isolated_worktrees_are_remembered_per_hub_and_project() {
+        let mut settings = Settings::default();
+        settings.set_isolated_worktree("hub-a", "/work/api", true);
+        assert!(settings.isolated_worktree("hub-a", "/work/api"));
+        assert!(!settings.isolated_worktree("hub-b", "/work/api"));
+        assert!(!settings.isolated_worktree("hub-a", "/work/web"));
+        // Saved and loaded with the rest of the settings.
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert!(saved.isolated_worktree("hub-a", "/work/api"));
+        // Turning it off leaves nothing behind; older files have no field.
+        settings.set_isolated_worktree("hub-a", "/work/api", false);
+        assert!(settings.isolated_worktrees.is_empty());
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.isolated_worktree("hub-a", "/work/api"));
+    }
+
     #[test]
     fn window_layout_follows_the_window_shape_only_in_auto() {
         // A portrait 1080×1920 monitor, maximized, and the same at 125%.

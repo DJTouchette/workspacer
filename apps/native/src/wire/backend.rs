@@ -515,6 +515,23 @@ impl Backend {
             .await
     }
 
+    /// `pr.create`: it may publish the branch and then wait on the provider,
+    /// so it gets longer than a plain call. Refusals are errors.
+    pub async fn create_pull_request(&self, params: Value) -> Result<Value> {
+        let value = self
+            .hub
+            .call_with_timeout(methods::PR_CREATE, params, Duration::from_secs(200))
+            .await?;
+        anyhow::ensure!(
+            value.get("ok") != Some(&Value::Bool(false)),
+            "{}",
+            value["error"]
+                .as_str()
+                .unwrap_or("The pull request was not opened")
+        );
+        Ok(value)
+    }
+
     pub async fn spawn(&self, params: Value) -> Result<Value> {
         // Never bypass facade injection, worktrees, skills, or owner registration.
         self.hub

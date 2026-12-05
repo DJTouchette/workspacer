@@ -8,7 +8,7 @@ use super::decode::{lenient, object};
 use crate::requests::Reply;
 use crate::workspace::files::{FilePreview, Picture, Pictures, SaveOutcome};
 use crate::workspace::git::{
-    CardDiff, Commit, DiffText, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
+    CardDiff, Commit, DiffText, GitDone, GitLog, GitStatus, Numstat, StatusFile, TurnChanges,
 };
 use crate::workspace::project_groups::{self, Groups};
 use crate::workspace::project_links;
@@ -17,7 +17,7 @@ use crate::workspace::projects::{
     GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color,
 };
 use crate::workspace::pull_requests::{
-    BranchLookup, Detected, Link as PrLink, ProviderCli, ProviderClis, Threads,
+    BranchLookup, Detected, Link as PrLink, Opened, Proposal, ProviderCli, ProviderClis, Threads,
 };
 
 fn strings(value: &Value) -> Vec<String> {
@@ -128,6 +128,7 @@ impl Reply for GitStatus {
             upstream: text(&reply["upstream"]),
             ahead: reply["ahead"].as_u64().unwrap_or(0),
             behind: reply["behind"].as_u64().unwrap_or(0),
+            head: text(&reply["head"]).filter(|h| !h.is_empty()),
             files: reply["files"]
                 .as_array()
                 .into_iter()
@@ -213,6 +214,51 @@ impl Reply for BranchLookup {
             pull_request: PrLink::parse(&reply["pullRequest"]),
             branch: text(&reply["detected"]["branch"]),
             problem: text(&reply["detected"]["problem"]),
+        })
+    }
+}
+
+/// `pr.draft`: no answer unless an object.
+impl Reply for Proposal {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply.as_object()?;
+        Some(Proposal {
+            branch: text(&reply["branch"]),
+            base: text(&reply["base"]),
+            default_branch: text(&reply["defaultBranch"]),
+            remote: text(&reply["remote"]),
+            ahead: reply["ahead"].as_u64().unwrap_or(0),
+            problem: text(&reply["problem"]),
+            title: text(&reply["title"]).unwrap_or_default(),
+            body: reply["body"].as_str().unwrap_or_default().to_owned(),
+            model_error: text(&reply["modelError"]),
+        })
+    }
+}
+
+/// A git write: any answer is done; a push may name its new upstream.
+impl Reply for GitDone {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(GitDone {
+            tracking: text(&reply["tracking"]),
+        })
+    }
+}
+
+/// `pr.create`: no answer without the pull request's URL.
+impl Reply for Opened {
+    fn parse(reply: &Value) -> Option<Self> {
+        let mut pull_request =
+            PrLink::parse(&reply["pullRequest"]).or_else(|| PrLink::parse(reply))?;
+        if pull_request.number == 0 {
+            pull_request.number = reply["number"].as_u64().unwrap_or_default();
+        }
+        Some(Opened {
+            created: reply["created"] == true,
+            pull_request,
+            pushed: reply["pushed"] == true,
+            push_error: text(&reply["pushError"]),
+            link_error: text(&reply["linkError"]),
         })
     }
 }

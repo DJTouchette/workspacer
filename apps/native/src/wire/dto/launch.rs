@@ -19,6 +19,54 @@ pub struct Spawned {
     session_id: Option<SessionId>,
     #[serde(default, deserialize_with = "exactly_true")]
     pub message_queued: bool,
+    /// Present when an isolated worktree was asked for.
+    #[serde(default, deserialize_with = "lenient")]
+    pub worktree: Option<SpawnedWorktree>,
+}
+
+/// `launch.spawn`'s `worktree`: where the agent actually runs.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnedWorktree {
+    /// The worktree's folder, or the project folder after a fallback.
+    #[serde(default, deserialize_with = "lenient")]
+    pub execution_cwd: Option<String>,
+    #[serde(default, deserialize_with = "exactly_true")]
+    pub allocated: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    pub branch: Option<String>,
+    /// Why no worktree was made.
+    #[serde(default, deserialize_with = "lenient")]
+    pub error: Option<String>,
+}
+
+impl SpawnedWorktree {
+    /// The folder the agent runs in, when the hub named one.
+    pub fn execution_cwd(&self) -> Option<&str> {
+        self.execution_cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+    }
+
+    /// What the New session notice says about it.
+    pub fn notice(&self) -> String {
+        match (
+            self.allocated,
+            self.branch.as_deref().filter(|b| !b.is_empty()),
+        ) {
+            (true, Some(branch)) => format!("Session created in an isolated worktree on {branch}"),
+            (true, None) => "Session created in an isolated worktree".into(),
+            (false, _) => format!(
+                "Session created in the project folder: no isolated worktree ({})",
+                self.error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or("the hub could not make one")
+            ),
+        }
+    }
 }
 
 impl Spawned {

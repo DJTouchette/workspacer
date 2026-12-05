@@ -413,9 +413,17 @@ impl ControllerLoop {
                     None => (!request.message.trim().is_empty() && !spawned.message_queued)
                         .then(|| request.message.clone()),
                 };
+                // An isolated worktree is where the agent runs, not the
+                // project folder the form named.
+                let cwd = spawned
+                    .worktree
+                    .as_ref()
+                    .and_then(|w| w.execution_cwd())
+                    .unwrap_or(request.cwd.trim())
+                    .to_owned();
                 let row = SessionPatch {
                     session_id: Some(id.clone()),
-                    cwd: Some(request.cwd.trim().into()),
+                    cwd: Some(cwd.as_str().into()),
                     label: Some(request.label.trim().to_owned()),
                     transport: Some(Transport::Stream),
                     mode: Some(SessionMode::Unknown),
@@ -439,10 +447,17 @@ impl ControllerLoop {
                 }
                 self.created_row = Some(row);
                 self.select(Some(id.clone())).await;
+                let created = spawned
+                    .worktree
+                    .as_ref()
+                    .map(|w| w.notice())
+                    .unwrap_or_else(|| "Session created".into());
                 self.view.shell.notice = if unsent_message.is_some() {
-                    "Session created. Initial message delivery was not confirmed; check the conversation before sending the retained draft.".into()
+                    format!(
+                        "{created}. Initial message delivery was not confirmed; check the conversation before sending the retained draft."
+                    )
                 } else {
-                    "Session created".into()
+                    created
                 };
                 self.view.launch.spawn_receipt = Some(SpawnReceipt {
                     number,

@@ -199,7 +199,16 @@ impl Services {
                 host.home_dir
                     .clone()
                     .map(|home| workspace::worktrees::Worktrees::new(home, config.clone())),
-                Some(workspace::open_pull_requests(directory, config.clone())),
+                // `pr.draft {generate}` writes with the titles' cheap model.
+                Some(workspace::open_pull_requests(
+                    directory,
+                    config.clone(),
+                    provider_utilities.clone().map(
+                        |utilities| -> Arc<dyn workspace::pull_requests::create::DraftWriter> {
+                            utilities
+                        },
+                    ),
+                )),
             ),
             _ => (None, None),
         };

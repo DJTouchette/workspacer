@@ -481,6 +481,20 @@ impl Service {
             Err(failure) => outcome(Err(failure.reason())),
         }
     }
+    /// Write a pull request's title and description (`pr.draft {generate}`)
+    /// with the harness and model automatic titles resolve to
+    /// (`agents.autoTitle`): its configured provider, else the Fleet
+    /// Manager's, with that provider's title model. Shares the briefs'
+    /// tool-less limits and slots; the caller owns the deadline.
+    pub async fn write_pull_request(&self, prompt: &str) -> BriefOutcome {
+        let manager = self.config.get()["agents"]["managerProvider"]
+            .as_str()
+            .map(str::trim)
+            .filter(|provider| text::TITLE_PROVIDERS.contains(provider))
+            .unwrap_or("claude")
+            .to_owned();
+        self.summarize_handoff(&manager, prompt).await
+    }
     /// Explain an error the user is looking at (see [`diagnose`]). Shares
     /// the briefs' two slots and tool-less limits; the reply always names the
     /// harness and model that were asked, so the client can say who answered.

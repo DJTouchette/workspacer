@@ -1962,6 +1962,7 @@ impl Workspace {
             message: self.prompt.read(cx).value().to_string(),
             resume_session_id: self.extras.resume.clone(),
             acp_agent: self.acp_agent.clone(),
+            worktree: self.worktree_requested(),
             role: auto.then(|| wks_native::launch::AUTO_ROLE.to_owned()),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {

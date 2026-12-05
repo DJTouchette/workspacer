@@ -249,6 +249,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn drafts_and_opened_pull_requests_parse() {
+        use crate::requests::Reply;
+        let draft = Proposal::parse(&json!({"branch":"feature/x","base":"main",
+            "defaultBranch":"main","remote":"origin","ahead":2,"problem":null,
+            "title":"Add x","body":"Adds x.\n","modelError":"automatic titles are off"}))
+        .unwrap();
+        assert_eq!(draft.branch.as_deref(), Some("feature/x"));
+        assert_eq!(draft.default_branch.as_deref(), Some("main"));
+        assert_eq!((draft.ahead, draft.problem.as_ref()), (2, None));
+        assert_eq!(
+            (draft.title.as_str(), draft.body.as_str()),
+            ("Add x", "Adds x.\n")
+        );
+        assert!(draft.model_error.is_some());
+        assert_eq!(Proposal::parse(&json!(null)), None);
+        let refused =
+            Proposal::parse(&json!({"branch":"main","problem":"main is the default branch"}))
+                .unwrap();
+        assert!(refused.problem.is_some() && refused.title.is_empty());
+
+        let opened = Opened::parse(&json!({"created":false,"number":7,"pushed":false,
+            "linkError":"the user chose this session's pull request",
+            "pullRequest":{"provider":"azure-devops","url":"https://dev.azure.com/c/P/_git/r/pullrequest/7",
+                "repo":"c/P/r","number":7,"title":"T","state":"open","sourceBranch":"dev"}}))
+        .unwrap();
+        assert!(!opened.created && !opened.pushed);
+        assert_eq!(opened.pull_request.short(), "!7");
+        assert!(opened.link_error.is_some());
+        assert_eq!(
+            Opened::parse(&json!({"created":true})),
+            None,
+            "no URL, no answer"
+        );
+    }
+
+    #[test]
     fn references_resolve_in_the_linked_repository() {
         let github = Link::parse(&json!({"url":"https://github.com/o/r/pull/3","provider":"github","repo":"o/r","number":3})).unwrap();
         assert_eq!(
@@ -338,3 +374,37 @@ pub struct ProviderCli {
 /// `pr.providers`: whether `gh` and `az` are installed and signed in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProviderClis(pub Vec<ProviderCli>);
+
+/// `pr.draft`: a proposed title and description for the branch checked out
+/// in a folder, or why it cannot be proposed (`problem`: a detached HEAD,
+/// the default branch, nothing the base lacks, no remote).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proposal {
+    pub branch: Option<String>,
+    /// The base the draft compared against: the default branch unless asked.
+    pub base: Option<String>,
+    pub default_branch: Option<String>,
+    /// The remote the branch is published to.
+    pub remote: Option<String>,
+    /// Commits on the branch that the base lacks.
+    pub ahead: u64,
+    pub problem: Option<String>,
+    pub title: String,
+    pub body: String,
+    /// Why a generated draft fell back to the mechanical one.
+    pub model_error: Option<String>,
+}
+
+/// `pr.create`: the pull request opened, or the one already open for the
+/// branch (`created: false`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    pub created: bool,
+    pub pull_request: Link,
+    /// The branch was pushed first.
+    pub pushed: bool,
+    /// Why new commits were not pushed to an already open pull request.
+    pub push_error: Option<String>,
+    /// Why the session was not linked to it, when one was asked for.
+    pub link_error: Option<String>,
+}
