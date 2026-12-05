@@ -1428,10 +1428,12 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
     let claude = CatalogKey {
         provider: "claude".into(),
         cwd: String::new(),
+        agent: String::new(),
     };
     let codex = CatalogKey {
         provider: "codex".into(),
         cwd: "/remote/project".into(),
+        agent: String::new(),
     };
     controller
         .command(Command::LoadModels {
@@ -1510,6 +1512,7 @@ async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
             key: CatalogKey {
                 provider: "claude".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             refresh: false,
         })
@@ -1548,6 +1551,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: String::new(),
+                agent: String::new(),
             },
             refresh: false,
         })
@@ -1568,6 +1572,7 @@ async fn model_discovery_allows_hub_home_before_project_and_rejects_relative_cod
             key: CatalogKey {
                 provider: "codex".into(),
                 cwd: "relative".into(),
+                agent: String::new(),
             },
             refresh: false,
         })

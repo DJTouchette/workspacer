@@ -10,6 +10,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- ACP agents: list any agent that speaks the Agent Client Protocol under
+  `acp.agents` in the hub's `config.yaml` (`id`, `name`, `command`, `args`,
+  `env`) and start it from New Agent, `launch.spawn` (`provider: "acp"`,
+  `acpAgent`) or the MCP `spawn_agent` tool. Each agent gets approvals, plans,
+  tool cards, model and mode choices, stop and resume, and Workspacer's tools
+  when it accepts HTTP MCP servers. Commands run as argv, never through a
+  shell, and only the hub owner can change `acp` (a bus `config.save` drops
+  it). Only the hub owner reads `env` values: `config.get` and `get_config`
+  show anyone else each key as `<redacted>`, and saving that placeholder back
+  keeps the stored value. An agent that does not start its session within
+  45 seconds is stopped with an error that shows its last output; a resume
+  that loads the history is stopped only after 2 minutes with nothing from
+  the agent. In the native app an ACP agent starts in "Ask to approve". See
+  `docs/acp-agents.md`.
 - New agents that declare a work role or capability and name no model are
   now routed by the hub's limit-aware routing (`routing.autoSelect`, on by
   default). The hub picks the model and effort, keeps the provider you named
@@ -227,6 +241,28 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own, and the native app still imports its data.
 
 ### Fixed
+- Antigravity now runs on the shared ACP client. Stopping a turn also cancels
+  an approval it was waiting on. Error messages name Antigravity. An agent that
+  exits mid-turn shows an error, with its last stderr output when there is any.
+  The launch's model and access mode are compared with what the agent reports
+  at start, and changed only when they differ. Model and thinking-level
+  switches, resume and the protocol version are handled as before.
+- An ACP session (Antigravity or a configured agent) switched to "Ask to
+  approve" keeps asking after Workspacer restarts and picks the agent up
+  again; before, it could go back to approving everything if it had been
+  launched with full access. "Ask" chosen while the agent is still switching
+  to its launch mode now reaches the agent too. When the record of the
+  approval handling is missing or unreadable, a reattached session asks
+  before each tool call and says so, instead of returning to the launch's
+  full access. The record is now readable by your user only, written to disk
+  before it replaces the old one, and a record cut short keeps its session
+  id, so a resume still works.
+- An Antigravity resume that replays a long history is no longer stopped
+  after 45 seconds: a load is stopped only when the agent sends nothing for
+  2 minutes.
+- Approving an ACP permission request picks the agent's one-time option
+  only. An agent that offers none is answered "cancelled" with a notice, not
+  with an "always allow" option or whichever option came first.
 - Phone notifications are delivered more reliably. The hub keeps a
   needs-you notification for an offline phone for 6 hours (landed and ended
   1 hour, still-running 15 minutes, a test 10 minutes; it was 60 seconds),

@@ -519,6 +519,7 @@ async fn a_remote_execution_keeps_its_leased_selection() {
         Arc::new(super::RemoteExecution {
             coordinator: fixture.coordinator.clone(),
             cwd: fixture.project.clone(),
+            provider: "claude",
         }),
     )
     .unwrap();

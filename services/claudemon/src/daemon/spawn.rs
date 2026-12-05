@@ -770,6 +770,11 @@ pub struct SpawnManagedPayload {
     /// contract are prepended to this text, once, in one turn.
     #[serde(default)]
     pub first_message: Option<String>,
+    /// `provider: "acp"` only: the configured agent's id (`acp.agents[].id`).
+    /// The caller resolved its command into `bin`, its args into
+    /// `extra_args` and its env into `env`.
+    #[serde(default)]
+    pub acp_agent: Option<String>,
 }
 
 /// Put a session's history transcript copy back at the provider's path when
@@ -818,6 +823,11 @@ pub async fn handle_managed(
         )
             .into_response();
     };
+    if payload.provider == Provider::Acp {
+        if let Some(problem) = acp_spawn_problem(&payload) {
+            return (StatusCode::BAD_REQUEST, problem).into_response();
+        }
+    }
     // Before the session id is minted and registered: the 200 below is not a
     // statement that the agent started, so an unusable cwd has to be refused
     // here or it becomes a card nobody can talk to.
@@ -928,6 +938,22 @@ pub async fn handle_managed(
         "first_message_queued": first_message_queued,
     }))
     .into_response()
+}
+
+/// Why an ACP spawn cannot start: no agent id, or no usable command.
+fn acp_spawn_problem(payload: &SpawnManagedPayload) -> Option<String> {
+    if payload
+        .acp_agent
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        return Some("an acp spawn needs acp_agent".into());
+    }
+    match payload.bin.as_deref() {
+        None => Some("an acp spawn needs the agent's command in bin".into()),
+        Some(bin) => crate::providers::acp_agent::command_problem(bin),
+    }
 }
 
 /// What a fork starts from, resolved before the new session is published.
@@ -1246,6 +1272,10 @@ pub struct ProviderModelsQuery {
     /// start getting 400s; nothing reads it.
     #[serde(default)]
     pub bin: Option<String>,
+    /// `/providers/acp/models` only: the configured agent's id. Its command
+    /// comes from the host's config ([`super::ACP_AGENTS`]), never from here.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 /// Resolve a managed provider's launcher server-side, by the one rule every
@@ -1315,6 +1345,9 @@ async fn provider_models(
         )
             .into_response();
     };
+    if adapter.provider() == Provider::Acp {
+        return acp_models(q).await;
+    }
     if let Some(ignored) = q.bin.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
         tracing::debug!(%provider, ignored, "ignoring caller-supplied models binary");
     }
@@ -1325,6 +1358,31 @@ async fn provider_models(
         Ok(models) => Json(json!({ "models": models })).into_response(),
         Err(err) => {
             tracing::warn!(?err, %provider, "listing provider models failed");
+            (StatusCode::BAD_GATEWAY, format!("{err}")).into_response()
+        }
+    }
+}
+
+/// `GET /providers/acp/models?agent=<id>`: the agent comes from the host's
+/// configured list; an unknown id (or no host) is a 400.
+async fn acp_models(q: ProviderModelsQuery) -> axum::response::Response {
+    let id = q.agent.as_deref().map(str::trim).unwrap_or_default();
+    if id.is_empty() {
+        return (StatusCode::BAD_REQUEST, "acp models need ?agent=<id>").into_response();
+    }
+    let resolver = super::ACP_AGENTS.read().unwrap().clone();
+    let Some(def) = resolver.and_then(|resolve| resolve(id)) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!("no ACP agent `{id}` is configured"),
+        )
+            .into_response();
+    };
+    let cwd = q.cwd.unwrap_or_else(|| ".".to_string());
+    match crate::providers::acp_agent::list_models(def, cwd).await {
+        Ok(models) => Json(json!({ "models": models })).into_response(),
+        Err(err) => {
+            tracing::warn!(?err, agent = id, "listing ACP agent models failed");
             (StatusCode::BAD_GATEWAY, format!("{err}")).into_response()
         }
     }
@@ -1856,6 +1914,7 @@ mod tests {
         let query = || ProviderModelsQuery {
             cwd: Some(dir.to_string_lossy().into_owned()),
             bin: Some(attacker.to_string_lossy().into_owned()),
+            agent: None,
         };
         let resp = provider_models("opencode".to_string(), query(), Some(&configured)).await;
 
@@ -1940,6 +1999,7 @@ mod tests {
             Query(ProviderModelsQuery {
                 cwd: None,
                 bin: None,
+                agent: None,
             }),
         )
         .await

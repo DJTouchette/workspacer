@@ -47,7 +47,7 @@
     "status_line": { "$ref": "#/$defs/statusLine" },
     "provider": {
       "type": "string",
-      "description": "Kernel Provider: claude, codex, copilot, antigravity, pi, opencode, or an id a newer engine knows (kept verbatim)."
+      "description": "Kernel Provider: claude, codex, copilot, antigravity, pi, opencode, acp (a configured ACP agent; which one is the launch's acpAgent), or an id a newer engine knows (kept verbatim)."
     },
     "transport": { "enum": ["pty", "stream"], "description": "Kernel Transport." },
     "permission_mode": { "type": "string" },

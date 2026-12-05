@@ -19,6 +19,8 @@ pub struct NewSession {
     /// Reasoning effort id; empty = the provider's default for the model.
     pub effort: String,
     pub resume_session_id: Option<String>,
+    /// The configured ACP agent's id when `provider` is [`Provider::Acp`].
+    pub acp_agent: String,
     /// The work role, when the launch asks the hub to route it ("Auto
     /// (routing)": no model, so the hub chooses one).
     pub role: Option<String>,
@@ -26,9 +28,21 @@ pub struct NewSession {
 
 impl NewSession {
     pub fn params(&self) -> Result<Value> {
+        let acp = self.provider == Provider::Acp;
         anyhow::ensure!(
-            self.provider.launchable(),
-            "Choose Claude, Codex, or Antigravity"
+            self.provider.launchable() || acp,
+            "Choose Claude, Codex, Antigravity, or a configured ACP agent"
+        );
+        // A new ACP launch names its agent; a resume may leave it to the
+        // hub, which relaunches the agent the session was started with.
+        let agent = self.acp_agent.trim();
+        anyhow::ensure!(
+            if acp {
+                !agent.is_empty() || self.resume_session_id.is_some()
+            } else {
+                agent.is_empty()
+            },
+            "Choose one of the ACP agents configured on the hub"
         );
         let cwd = self.cwd.trim();
         anyhow::ensure!(
@@ -44,6 +58,9 @@ impl NewSession {
             "skipPermissions":self.permission == Permission::FullAccess,"permissionMode":mode});
         if let Some(id) = &self.resume_session_id {
             params["resumeSessionId"] = json!(id);
+        }
+        if !agent.is_empty() {
+            params["acpAgent"] = json!(agent);
         }
         if let Some(role) = self
             .role

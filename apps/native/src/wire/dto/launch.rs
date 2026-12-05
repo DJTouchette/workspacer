@@ -34,7 +34,8 @@ impl Spawned {
 
 /// The provider CLIs found on the hub's host (`agents.installed`, or a
 /// setup reply's `installed`): `(provider, found)`, rows missing either
-/// skipped; `None` unless an array.
+/// skipped; `None` unless an array. Configured ACP agents' rows (one per
+/// agent, all `provider:"acp"`) are [`acp_agents`]' and skipped here.
 pub fn installed<C: FromIterator<(String, bool)>>(rows: &Value) -> Option<C> {
     #[derive(Default, Deserialize)]
     struct Row {
@@ -48,7 +49,47 @@ pub fn installed<C: FromIterator<(String, bool)>>(rows: &Value) -> Option<C> {
             .iter()
             .filter_map(|row| {
                 let row: Row = object(row);
-                Some((row.provider?, row.found?))
+                Some((row.provider.filter(|p| p != "acp")?, row.found?))
+            })
+            .collect(),
+    )
+}
+
+/// The configured ACP agents in a `launch.providers` answer, in the hub's
+/// order: rows `{provider:"acp", acpAgent, name, found, problem?}`. A row
+/// without an id is skipped; `None` unless an array.
+pub fn acp_agents(rows: &Value) -> Option<Vec<crate::launch::AcpAgentChoice>> {
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        #[serde(default, deserialize_with = "lenient")]
+        provider: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        acp_agent: Option<String>,
+        #[serde(default, deserialize_with = "lenient")]
+        name: Option<String>,
+        #[serde(default, deserialize_with = "exactly_true")]
+        found: bool,
+        #[serde(default, deserialize_with = "lenient")]
+        problem: Option<String>,
+    }
+    Some(
+        rows.as_array()?
+            .iter()
+            .filter_map(|row| {
+                let row: Row = object(row);
+                let id = row
+                    .acp_agent
+                    .filter(|id| row.provider.as_deref() == Some("acp") && !id.trim().is_empty())?;
+                Some(crate::launch::AcpAgentChoice {
+                    name: row
+                        .name
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| id.clone()),
+                    id,
+                    found: row.found,
+                    problem: row.problem.filter(|p| !p.is_empty()),
+                })
             })
             .collect(),
     )

@@ -2,6 +2,7 @@
   "version": 1,
   "description": "Authoritative top-level spawn key spellings for the Rust bus gate. This registry rejects case aliases; it does not accept operations or grant authority. Historical Go snapshot remains unchanged.",
   "keys": [
+    "acpAgent",
     "afterDispatchId",
     "autoTitle",
     "capability",
@@ -71,7 +72,8 @@
     "difficulty": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
     "risk": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
     "decisionDensity": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
-    "ticketId": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority."
+    "ticketId": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority.",
+    "acpAgent": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing."
   },
   "vocabulary": {
     "blocks": {
@@ -155,6 +157,12 @@
       "key": "ticketId",
       "alias": "TICKETID",
       "why": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority."
+    },
+    {
+      "name": "acpAgent canonical spelling",
+      "key": "acpAgent",
+      "alias": "ACPAGENT",
+      "why": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing."
     }
   ]
 }

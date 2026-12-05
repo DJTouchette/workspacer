@@ -48,6 +48,7 @@ impl ControllerLoop {
             let key = CatalogKey {
                 provider: Provider::Claude,
                 cwd: String::new(),
+                agent: String::new(),
             };
             let result = backend
                 .models(&key)
@@ -58,7 +59,9 @@ impl ControllerLoop {
     }
 
     pub(crate) fn load_models(&mut self, key: CatalogKey, refresh: bool) {
-        if !key.provider.launchable() {
+        // An ACP catalog is one configured agent's: no agent, no request.
+        let acp = key.provider == Provider::Acp && !key.agent.is_empty();
+        if !key.provider.launchable() && !acp {
             return;
         }
         if self.view.launch.catalog.key != key {
@@ -66,7 +69,10 @@ impl ControllerLoop {
                 abort.abort();
             }
             self.catalog_number += 1;
-            self.view.launch.catalog = match self.catalogs.get(&key.provider) {
+            self.view.launch.catalog = match self
+                .catalogs
+                .get(&(key.provider.clone(), key.agent.clone()))
+            {
                 Some(known) => Catalog {
                     key: key.clone(),
                     loading: false,
@@ -277,8 +283,9 @@ impl ControllerLoop {
             Ok(models) if !models.is_empty() => {
                 self.view.launch.catalog.models = models;
                 self.view.launch.catalog.error = None;
+                let key = &self.view.launch.catalog.key;
                 self.catalogs.insert(
-                    self.view.launch.catalog.key.provider.clone(),
+                    (key.provider.clone(), key.agent.clone()),
                     self.view.launch.catalog.clone(),
                 );
             }
@@ -480,11 +487,14 @@ impl ControllerLoop {
     pub(crate) fn installed_read(&mut self, result: Result<Value>) -> bool {
         self.installed_pending = false;
         // A failed check keeps the last answer; unknown never nags.
-        if let Some(installed) = result
-            .ok()
-            .and_then(|rows| crate::wire::dto::launch::installed(&rows))
-        {
+        if let Some((installed, agents)) = result.ok().and_then(|rows| {
+            Some((
+                crate::wire::dto::launch::installed(&rows)?,
+                crate::wire::dto::launch::acp_agents(&rows)?,
+            ))
+        }) {
             self.view.launch.installed = installed;
+            self.view.launch.acp_agents = agents;
             self.dirty = true;
         }
         true

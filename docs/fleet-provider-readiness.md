@@ -25,6 +25,7 @@ a launch gate. CLI discovery and runtime/facade health retain their contracts.
 | OpenCode | Unsupported: `--pure` is not a no-tools boundary |
 | Copilot | Unsupported: tool filters do not establish isolation from all plugins/hooks, and CLI session state persists |
 | Pi | Unsupported: Pi is not an admitted Workspacer spawn because its CLI has no MCP bridge |
+| Configured ACP agents (`acp.agents`) | Not pinged: `launch.providers` reports one row per agent (`provider: "acp"`, `acpAgent`, `name`), found when its command is an existing absolute or `~/` path or is on `PATH`. See [acp-agents.md](acp-agents.md) |
 | Windows/script launchers except the exact verified Codex wrapper | Unsupported |
 | Adopted daemons, remote/web, missing owner/capabilities, selected profiles/integrations | Unsupported/unchecked; never borrow another account's result |
 

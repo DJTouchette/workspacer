@@ -338,6 +338,34 @@
       "surface": "get"
     },
     {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"acp\",\"session_id\":\"provider_acp\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "provider_acp",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "input",
+        "pending": null,
+        "provider": "acp",
+        "session_id": "provider_acp",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "stream",
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
       "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"provider_claude_stream\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"stream\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
       "name": "provider_claude_stream",
       "published": {

@@ -1,0 +1,1479 @@
+//! Pure Agent Client Protocol logic, shared by every ACP preset: version
+//! negotiation, the agent's advertised capabilities, `session/update`
+//! translation, permission requests, model and mode catalogs, and the
+//! notices a turn's `stopReason` earns. Nothing here does I/O; the live loop
+//! is [`super::driver`].
+//!
+//! Wire shapes follow the ACP schema (protocol version 1). Antigravity's
+//! extensions (`configOptions`, `usage_update`, `session_info_update`) are
+//! understood here too, because a generic agent may send the same shapes.
+
+use std::collections::HashSet;
+
+use serde_json::{json, Value};
+
+use crate::providers::{AgentUpdate, ModelInfo};
+use crate::session::slash_commands::{from_acp_commands, SlashCommand};
+use crate::session::state::{Plan, PlanStatus, PlanStep};
+use crate::session::store::{ManagedDecision, ManagedPrompt};
+
+/// The one ACP protocol version this client speaks.
+pub const PROTOCOL_VERSION: u64 = 1;
+
+/// What Workspacer offers the agent. No file-system or terminal methods: the
+/// agent runs its own tools in its own process.
+pub fn client_capabilities() -> Value {
+    json!({
+        "fs": { "readTextFile": false, "writeTextFile": false },
+        "terminal": false,
+    })
+}
+
+/// `initialize`'s params.
+pub fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "clientCapabilities": client_capabilities(),
+        "clientInfo": { "name": "workspacer", "version": env!("CARGO_PKG_VERSION") },
+    })
+}
+
+/// The protocol version the agent answered `initialize` with. An agent that
+/// names none is taken to speak version 1; any other version is refused with
+/// an error naming it.
+pub fn negotiate_version(result: &Value) -> Result<u64, String> {
+    match result.get("protocolVersion") {
+        None | Some(Value::Null) => Ok(PROTOCOL_VERSION),
+        Some(version) if version.as_u64() == Some(PROTOCOL_VERSION) => Ok(PROTOCOL_VERSION),
+        Some(version) => Err(format!(
+            "the agent speaks ACP protocol version {version}; Workspacer speaks version {PROTOCOL_VERSION}"
+        )),
+    }
+}
+
+/// What an agent advertised in its `initialize` result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentCaps {
+    /// `agentCapabilities.loadSession`: `session/load` replays a session.
+    pub load_session: bool,
+    /// `agentCapabilities.sessionCapabilities.resume`: `session/resume`
+    /// continues a session without replaying it.
+    pub resume_session: bool,
+    /// `agentCapabilities.sessionCapabilities.close`: `session/close`.
+    pub close_session: bool,
+    /// `agentCapabilities.mcpCapabilities.http`: HTTP MCP servers.
+    pub mcp_http: bool,
+    /// `agentCapabilities.promptCapabilities.image`: inline image blocks.
+    pub images: bool,
+}
+
+impl AgentCaps {
+    pub fn from_initialize(result: &Value) -> Self {
+        let caps = result.get("agentCapabilities").unwrap_or(&Value::Null);
+        let advertised = |pointer: &str| {
+            caps.pointer(pointer)
+                .is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
+        };
+        AgentCaps {
+            load_session: caps.get("loadSession") == Some(&Value::Bool(true)),
+            resume_session: advertised("/sessionCapabilities/resume"),
+            close_session: advertised("/sessionCapabilities/close"),
+            mcp_http: caps.pointer("/mcpCapabilities/http") == Some(&Value::Bool(true)),
+            images: caps.pointer("/promptCapabilities/image") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// How this agent continues an earlier session, if it can.
+    pub fn resume_method(&self) -> Option<&'static str> {
+        if self.load_session {
+            Some("session/load")
+        } else if self.resume_session {
+            Some("session/resume")
+        } else {
+            None
+        }
+    }
+}
+
+// ── JSON-RPC envelopes ───────────────────────────────────────────────────────
+
+pub fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+pub fn notification(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params })
+}
+
+/// Our answer to one of the agent's requests.
+pub fn reply(id: &Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+pub fn error_reply(id: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// `session/cancel`: a notification, never a request.
+pub fn cancel(acp_session: &str) -> Value {
+    notification("session/cancel", json!({ "sessionId": acp_session }))
+}
+
+pub fn format_rpc_error(err: &Value) -> String {
+    let msg = err
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("ACP error");
+    if let Some(data) = err
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        format!("{msg}: {data}")
+    } else {
+        msg.to_owned()
+    }
+}
+
+// ── Pure translation ─────────────────────────────────────────────────────────
+
+/// Per-session translation state for deduplicating tool cards and scoping
+/// streamed thought/reasoning blocks.
+#[derive(Debug, Default)]
+pub struct TranslateState {
+    /// The model the agent reported last. Never seeded from the launch
+    /// request: comparing the two is how the driver knows to switch.
+    pub current_model: Option<String>,
+    pub last_context_tokens: Option<u64>,
+    /// Ordered ACP `toolCallId`s of `invoke_subagent` calls, used to anchor
+    /// discovered subagent rows onto their spawning tool card in the UI.
+    pub subagent_tool_ids: Vec<String>,
+    /// Prefix of reasoning block ids (`acp-thought` when unset).
+    pub thought_prefix: Option<&'static str>,
+    /// The session's cumulative USD cost as the agent last reported it.
+    pub reported_cost_usd: f64,
+    pub(crate) thought_seq: u64,
+    pub(crate) active_thought_id: Option<String>,
+    pub(crate) emitted_tool_uses: HashSet<String>,
+    pub(crate) emitted_tool_results: HashSet<String>,
+}
+
+impl TranslateState {
+    pub fn with_thought_prefix(prefix: &'static str) -> Self {
+        TranslateState {
+            thought_prefix: Some(prefix),
+            ..Default::default()
+        }
+    }
+
+    fn next_thought_id(&mut self) -> String {
+        if let Some(id) = &self.active_thought_id {
+            return id.clone();
+        }
+        self.thought_seq += 1;
+        let id = format!(
+            "{}-{}",
+            self.thought_prefix.unwrap_or("acp-thought"),
+            self.thought_seq
+        );
+        self.active_thought_id = Some(id.clone());
+        id
+    }
+
+    pub fn close_thought_block(&mut self) {
+        self.active_thought_id = None;
+    }
+}
+
+/// Extract text from an ACP `content` payload (either `{type:"text", text:"..."}`
+/// or an array of content blocks).
+pub fn extract_content_text(content: &Value) -> String {
+    match content {
+        Value::Object(map) => map
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::String(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+pub fn extract_tool_input(update: &Value) -> Value {
+    if let Some(raw) = update.get("rawInput").filter(|v| !v.is_null()) {
+        return raw.clone();
+    }
+    if let Some(args) = update.get("args").filter(|v| !v.is_null()) {
+        return args.clone();
+    }
+    json!({})
+}
+
+pub fn extract_tool_output(update: &Value) -> String {
+    if let Some(raw) = update.get("rawOutput").filter(|v| !v.is_null()) {
+        if let Some(s) = raw.as_str() {
+            return s.to_owned();
+        }
+        for key in ["output", "error", "content"] {
+            if let Some(s) = raw.get(key).and_then(Value::as_str) {
+                return s.to_owned();
+            }
+        }
+        return raw.to_string();
+    }
+    if let Some(content) = update.get("content").filter(|v| !v.is_null()) {
+        // ACP `tool_call_update.content` may be `[{type:"content", content:{type:"text", text:"..."}}]`
+        if let Some(arr) = content.as_array() {
+            let parts: Vec<String> = arr
+                .iter()
+                .filter_map(|entry| {
+                    if let Some(inner) = entry.get("content") {
+                        let t = extract_content_text(inner);
+                        if !t.is_empty() {
+                            return Some(t);
+                        }
+                    }
+                    let t = extract_content_text(entry);
+                    (!t.is_empty()).then_some(t)
+                })
+                .collect();
+            if !parts.is_empty() {
+                return parts.join("\n");
+            }
+        }
+        let text = extract_content_text(content);
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    String::new()
+}
+
+/// Metadata side-effects observed on a `session/update` notification that
+/// update session state outside the `AgentUpdate` enum (such as observed
+/// permission mode or session title).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UpdateMeta {
+    /// The agent's own mode id (not yet mapped to Workspacer's spelling).
+    pub observed_mode: Option<String>,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub slash_commands: Option<Vec<SlashCommand>>,
+}
+
+/// Translate one ACP `session/update` payload (`params.update`) into
+/// [`AgentUpdate`]s and side-effect metadata.
+pub fn translate_update(
+    update: &Value,
+    state: &mut TranslateState,
+    replaying: bool,
+) -> (Vec<AgentUpdate>, UpdateMeta) {
+    let mut out = Vec::new();
+    let mut meta = UpdateMeta::default();
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    match kind {
+        "agent_message_chunk" => {
+            state.close_thought_block();
+            let text = update
+                .get("content")
+                .map(extract_content_text)
+                .unwrap_or_default();
+            if !text.is_empty() {
+                if !replaying {
+                    out.push(AgentUpdate::Busy);
+                }
+                out.push(AgentUpdate::AssistantText(text));
+            }
+        }
+        "agent_thought_chunk" => {
+            let text = update
+                .get("content")
+                .map(extract_content_text)
+                .unwrap_or_default();
+            if !text.is_empty() {
+                if !replaying {
+                    out.push(AgentUpdate::Busy);
+                }
+                let item_id = state.next_thought_id();
+                out.push(AgentUpdate::Reasoning {
+                    item_id,
+                    text,
+                    complete: false,
+                });
+            }
+        }
+        "user_message_chunk" => {
+            state.close_thought_block();
+            // Live user prompts are recorded immediately when sent;
+            // `user_message_chunk` only arrives during `session/load` replay.
+            if replaying {
+                let text = update
+                    .get("content")
+                    .map(extract_content_text)
+                    .unwrap_or_default();
+                if !text.is_empty() {
+                    out.push(AgentUpdate::UserText(text));
+                }
+            }
+        }
+        "tool_call" | "tool_call_update" => {
+            state.close_thought_block();
+            let id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if !id.is_empty() {
+                if !replaying {
+                    out.push(AgentUpdate::Busy);
+                }
+                if state.emitted_tool_uses.insert(id.clone()) {
+                    let name = update
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .or_else(|| update.get("title").and_then(Value::as_str))
+                        .or_else(|| update.get("kind").and_then(Value::as_str))
+                        .unwrap_or("tool")
+                        .to_owned();
+                    if name.eq_ignore_ascii_case("invoke_subagent") {
+                        state.subagent_tool_ids.push(id.clone());
+                    }
+                    out.push(AgentUpdate::ToolUse {
+                        id: id.clone(),
+                        name,
+                        input: extract_tool_input(update),
+                    });
+                }
+                let status = update.get("status").and_then(Value::as_str).unwrap_or("");
+                if matches!(status, "completed" | "failed")
+                    && state.emitted_tool_results.insert(id.clone())
+                {
+                    out.push(AgentUpdate::ToolResult {
+                        tool_use_id: id,
+                        content: extract_tool_output(update),
+                        is_error: status == "failed",
+                    });
+                }
+            }
+        }
+        "plan" => {
+            if let Some(entries) = update.get("entries").and_then(Value::as_array) {
+                let steps: Vec<PlanStep> = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let content = entry
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())?
+                            .to_owned();
+                        let status = entry
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .map(PlanStatus::from_wire)
+                            .unwrap_or(PlanStatus::Pending);
+                        Some(PlanStep {
+                            content,
+                            status,
+                            active_form: None,
+                        })
+                    })
+                    .collect();
+                if !steps.is_empty() {
+                    out.push(AgentUpdate::Plan(Plan {
+                        steps,
+                        updated_at: None,
+                    }));
+                }
+            }
+        }
+        "usage_update" => {
+            let used = update.get("used").and_then(Value::as_u64);
+            let size = update
+                .get("size")
+                .and_then(Value::as_u64)
+                .filter(|s| *s > 0);
+            if let Some(u) = used {
+                state.last_context_tokens = Some(u);
+            }
+            // `cost` is the session's running total; the accumulator adds,
+            // so hand it only what is new. Any currency but USD is unknown.
+            let cost = update
+                .get("cost")
+                .filter(|c| {
+                    c.get("currency")
+                        .and_then(Value::as_str)
+                        .is_some_and(|cur| cur.eq_ignore_ascii_case("USD"))
+                })
+                .and_then(|c| c.get("amount"))
+                .and_then(Value::as_f64)
+                .filter(|amount| amount.is_finite() && *amount >= 0.0)
+                .map(|total| {
+                    let delta = (total - state.reported_cost_usd).max(0.0);
+                    state.reported_cost_usd = state.reported_cost_usd.max(total);
+                    delta
+                });
+            if used.is_some() || size.is_some() || cost.is_some() {
+                out.push(AgentUpdate::Usage {
+                    model: state.current_model.clone(),
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_input_tokens: None,
+                    cost_usd: cost,
+                    context_tokens: used,
+                    context_window: size,
+                });
+            }
+        }
+        "available_commands_update" => {
+            meta.slash_commands = Some(from_acp_commands(update));
+        }
+        "current_mode_update" => {
+            if let Some(mode_id) = update
+                .get("currentModeId")
+                .or_else(|| update.get("modeId"))
+                .and_then(Value::as_str)
+            {
+                meta.observed_mode = Some(mode_id.to_owned());
+            }
+        }
+        "config_option_update" => {
+            if let Some(options) = update.get("configOptions").and_then(Value::as_array) {
+                observe_config_options(options, state, &mut out, &mut meta);
+            }
+        }
+        "session_info_update" => {
+            if let Some(title) = update
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                meta.title = Some(title.to_owned());
+            }
+        }
+        _ => {}
+    }
+
+    (out, meta)
+}
+
+/// A model the agent now runs, for the status line.
+pub fn model_update(model: &str) -> AgentUpdate {
+    AgentUpdate::Usage {
+        model: Some(model.to_owned()),
+        input_tokens: None,
+        output_tokens: None,
+        cached_input_tokens: None,
+        cost_usd: None,
+        context_tokens: None,
+        context_window: None,
+    }
+}
+
+/// Fold `configOptions` (`model`, `thought_level`, `mode`) into the state.
+pub fn observe_config_options(
+    options: &[Value],
+    state: &mut TranslateState,
+    out: &mut Vec<AgentUpdate>,
+    meta: &mut UpdateMeta,
+) {
+    for opt in options {
+        let id = opt.get("id").and_then(Value::as_str).unwrap_or("");
+        let val = opt
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (id, val) {
+            ("model", Some(model)) => {
+                state.current_model = Some(model.to_owned());
+                meta.model = Some(model.to_owned());
+                out.push(model_update(model));
+            }
+            ("thought_level", Some(effort)) => {
+                out.push(AgentUpdate::Effort(effort.to_owned()));
+            }
+            ("mode", Some(mode)) => {
+                meta.observed_mode = Some(mode.to_owned());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Extract per-turn token usage from a `session/prompt` JSON-RPC result.
+pub fn extract_prompt_usage(result: &Value, current_model: Option<&str>) -> Option<AgentUpdate> {
+    let usage = result.get("usage")?;
+    let input = usage.get("inputTokens").and_then(Value::as_u64);
+    let output = usage.get("outputTokens").and_then(Value::as_u64);
+    let cached = usage.get("cachedReadTokens").and_then(Value::as_u64);
+    let thought = usage
+        .get("thoughtTokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total_output = output.map(|o| o.saturating_add(thought));
+    if input.is_none() && total_output.is_none() && cached.is_none() {
+        return None;
+    }
+    Some(AgentUpdate::Usage {
+        model: current_model.map(str::to_owned),
+        input_tokens: input,
+        output_tokens: total_output,
+        cached_input_tokens: cached,
+        cost_usd: None,
+        context_tokens: None,
+        context_window: None,
+    })
+}
+
+/// The notice a turn's `stopReason` earns: the reasons that mean the agent
+/// stopped short of an answer. `end_turn` and `cancelled` say nothing.
+pub fn stop_reason_notice(result: &Value, label: &str) -> Option<String> {
+    match result.get("stopReason").and_then(Value::as_str)? {
+        "refusal" => Some(format!("{label} refused to continue this turn.")),
+        "max_tokens" => Some(format!(
+            "{label} stopped: the turn reached its token limit."
+        )),
+        "max_turn_requests" => Some(format!(
+            "{label} stopped: the turn reached its limit of model requests."
+        )),
+        _ => None,
+    }
+}
+
+/// The prompt blocks for one message. Images go inline when the agent takes
+/// them (`inline_images`); otherwise, and for any image without data, they
+/// become `[Image: <path>]` markers in the text.
+pub fn build_prompt_blocks(prompt: &ManagedPrompt, text: &str, inline_images: bool) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    let mut markers = Vec::new();
+    for img in &prompt.images {
+        if inline_images && !img.data.is_empty() && !img.media_type.is_empty() {
+            blocks.push(json!({
+                "type": "image",
+                "mimeType": img.media_type,
+                "data": img.data,
+            }));
+        } else {
+            markers.push(img.clone());
+        }
+    }
+    let text = crate::session::images::with_markers(text.to_owned(), &markers);
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    blocks
+}
+
+// ── Permission requests ──────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct AcpPermOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// A `session/request_permission` waiting for the user's decision.
+#[derive(Debug, Clone)]
+pub struct ParkedPermission {
+    pub rpc_id: Value,
+    pub pending_id: String,
+    pub tool: Option<String>,
+    pub summary: Option<String>,
+    pub raw: Value,
+    pub options: Vec<AcpPermOption>,
+    /// Mapping from `always_options[].id` (`"<pending_id>:<index>"`) to ACP `optionId`.
+    pub always_map: Vec<(String, String)>,
+}
+
+impl ParkedPermission {
+    /// The card this request shows.
+    pub fn card(&self) -> AgentUpdate {
+        AgentUpdate::PermissionPending {
+            id: Some(self.pending_id.clone()),
+            tool: self.tool.clone(),
+            summary: self.summary.clone(),
+            raw: self.raw.clone(),
+        }
+    }
+}
+
+pub fn parse_permission_request(rpc_id: Value, params: &Value) -> ParkedPermission {
+    let pending_id = match &rpc_id {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
+    let tool = tool_call
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| tool_call.get("kind").and_then(Value::as_str))
+        .map(str::to_owned);
+    let summary = tool_call
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let tool_input = extract_tool_input(tool_call);
+
+    let options: Vec<AcpPermOption> = params
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| {
+                    let option_id = o.get("optionId").and_then(Value::as_str)?.to_owned();
+                    let name = o
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&option_id)
+                        .to_owned();
+                    let kind = o
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some(AcpPermOption {
+                        option_id,
+                        name,
+                        kind,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut always_options = Vec::new();
+    let mut always_map = Vec::new();
+    for opt in options.iter().filter(|o| o.kind == "allow_always") {
+        let idx = always_options.len();
+        let id = format!("{pending_id}:{idx}");
+        always_options.push(json!({
+            "id": id,
+            "label": opt.name,
+            "scope": "session",
+            "kind": "allow_always",
+        }));
+        always_map.push((id, opt.option_id.clone()));
+    }
+
+    let raw = json!({
+        "pending_id": pending_id,
+        "tool_name": tool,
+        "tool_input": tool_input,
+        "title": summary,
+        "always_options": always_options,
+    });
+
+    ParkedPermission {
+        rpc_id,
+        pending_id,
+        tool,
+        summary,
+        raw,
+        options,
+        always_map,
+    }
+}
+
+/// The `outcome` for a decision: `{outcome:"selected", optionId}`, or
+/// `{outcome:"cancelled"}` when no option fits. Approving picks the
+/// one-time option only: an agent that offers none is answered cancelled
+/// (the driver says so), never with a standing "always" grant or whatever
+/// option happens to come first.
+pub fn permission_outcome(perm: &ParkedPermission, decision: &ManagedDecision) -> Value {
+    if decision.approve {
+        if let Some(always_id) = decision.always_option.as_deref() {
+            if let Some((_, opt_id)) = perm.always_map.iter().find(|(id, _)| id == always_id) {
+                return json!({ "outcome": "selected", "optionId": opt_id });
+            }
+        }
+        let chosen = perm.options.iter().find(|o| o.kind == "allow_once");
+        match chosen {
+            Some(opt) => json!({ "outcome": "selected", "optionId": opt.option_id }),
+            None => cancelled_outcome(),
+        }
+    } else {
+        let chosen = perm
+            .options
+            .iter()
+            .find(|o| o.kind == "reject_once")
+            .or_else(|| perm.options.iter().find(|o| o.kind == "reject_always"));
+        match chosen {
+            Some(opt) => json!({ "outcome": "selected", "optionId": opt.option_id }),
+            None => cancelled_outcome(),
+        }
+    }
+}
+
+pub fn cancelled_outcome() -> Value {
+    json!({ "outcome": "cancelled" })
+}
+
+/// An approval that had to be answered cancelled: the agent offered no
+/// one-time option for it.
+pub fn approval_unanswerable(decision: &ManagedDecision, outcome: &Value) -> bool {
+    decision.approve && *outcome == cancelled_outcome()
+}
+
+/// The JSON-RPC answer to a permission request: `{result:{outcome:…}}`.
+pub fn permission_reply(perm: &ParkedPermission, outcome: Value) -> Value {
+    reply(&perm.rpc_id, json!({ "outcome": outcome }))
+}
+
+// ── Model catalogs ───────────────────────────────────────────────────────────
+
+/// Known effort suffixes appended to Antigravity `availableModels` IDs.
+pub const EFFORT_SUFFIXES: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Parse `session/new`'s result into Workspacer's [`ModelInfo`] catalog.
+///
+/// Prefers `configOptions[id="model"]` (clean base model families) enriched
+/// with per-model `effort_levels` derived from `models.availableModels`
+/// (`<base>-<effort>` entries) and `default_effort` from
+/// `configOptions[id="thought_level"]`. Falls back to `models.availableModels`
+/// directly if `configOptions` omits the model selector. Empty when the
+/// agent reports neither.
+pub fn parse_acp_models(result: &Value) -> Vec<ModelInfo> {
+    let available: Vec<(&str, &str)> = result
+        .get("models")
+        .and_then(|m| m.get("availableModels"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|row| {
+                    let id = row.get("modelId").and_then(Value::as_str)?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = row
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(id);
+                    Some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let available_ids: HashSet<&str> = available.iter().map(|(id, _)| *id).collect();
+    let model_opt = config_option(result, "model");
+    let current_thought = config_option(result, "thought_level")
+        .and_then(|o| o.get("currentValue").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if let Some(options) = model_opt
+        .and_then(|o| o.get("options"))
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        let current_model = model_opt
+            .and_then(|o| o.get("currentValue").and_then(Value::as_str))
+            .unwrap_or("");
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for opt in options {
+            let Some(id) = opt
+                .get("value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            let label = opt
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_owned();
+            let is_default = id == current_model;
+            let effort_levels: Vec<String> = EFFORT_SUFFIXES
+                .iter()
+                .filter(|suffix| available_ids.contains(format!("{id}-{suffix}").as_str()))
+                .map(|s| (*s).to_owned())
+                .collect();
+            let default_effort = if is_default {
+                current_thought
+                    .as_ref()
+                    .filter(|e| effort_levels.iter().any(|l| l == *e))
+                    .cloned()
+            } else {
+                None
+            };
+            out.push(ModelInfo {
+                id: id.to_owned(),
+                label,
+                default: is_default,
+                effort_levels,
+                default_effort,
+                default_context_window: None,
+                max_context_window: None,
+                effective_context_window_percent: None,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // Fallback: flat list from `models.availableModels`.
+    let current_id = result
+        .get("models")
+        .and_then(|m| m.get("currentModelId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut seen = HashSet::new();
+    available
+        .into_iter()
+        .filter(|(id, _)| seen.insert((*id).to_owned()))
+        .map(|(id, name)| ModelInfo {
+            id: id.to_owned(),
+            label: name.to_owned(),
+            default: id == current_id,
+            effort_levels: Vec::new(),
+            default_effort: None,
+            default_context_window: None,
+            max_context_window: None,
+            effective_context_window_percent: None,
+        })
+        .collect()
+}
+
+fn config_option<'a>(result: &'a Value, id: &str) -> Option<&'a Value> {
+    result
+        .get("configOptions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|o| o.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// The model the agent runs, as a session result reports it:
+/// `configOptions[id="model"].currentValue`, else `models.currentModelId`.
+pub fn current_model(result: &Value) -> Option<String> {
+    config_option(result, "model")
+        .and_then(|o| o.get("currentValue"))
+        .or_else(|| result.pointer("/models/currentModelId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// The values a session result's `configOptions[id="model"]` offers.
+pub fn model_option_values(result: &Value) -> HashSet<String> {
+    config_option(result, "model")
+        .and_then(|o| o.get("options").and_then(Value::as_array))
+        .map(|opts| {
+            opts.iter()
+                .filter_map(|o| o.get("value").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Split a compound Antigravity model ID like `"gemini-4-neon-xhigh"` into
+/// `("gemini-4-neon", "xhigh")` when it ends with a known effort suffix.
+pub fn split_compound_model(model: &str) -> Option<(&str, &str)> {
+    for suffix in EFFORT_SUFFIXES {
+        let needle = format!("-{suffix}");
+        if let Some(base) = model.strip_suffix(&needle) {
+            if !base.is_empty() {
+                return Some((base, suffix));
+            }
+        }
+    }
+    None
+}
+
+/// How the agent takes a model choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelChannel {
+    /// `session/set_config_option {configId:"model"}`.
+    ConfigOption,
+    /// `session/set_model {modelId}`.
+    SetModel,
+    /// The agent offered no model choice.
+    #[default]
+    None,
+}
+
+/// The switches a session result offers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Channels {
+    pub model: ModelChannel,
+    /// `configOptions[id="thought_level"]`: reasoning effort.
+    pub effort: bool,
+}
+
+/// Which switches the agent offered in a `session/new`, `session/load` or
+/// `session/resume` result.
+pub fn model_channels(result: &Value) -> Channels {
+    let model = if config_option(result, "model").is_some() {
+        ModelChannel::ConfigOption
+    } else if result.get("models").is_some_and(|m| !m.is_null()) {
+        ModelChannel::SetModel
+    } else {
+        ModelChannel::None
+    };
+    Channels {
+        model,
+        effort: config_option(result, "thought_level").is_some(),
+    }
+}
+
+/// The request that selects `model` over `channel`.
+pub fn model_request(
+    channel: ModelChannel,
+    acp_session: &str,
+    model: &str,
+) -> Option<(&'static str, Value)> {
+    match channel {
+        ModelChannel::ConfigOption => Some((
+            "session/set_config_option",
+            json!({ "sessionId": acp_session, "configId": "model", "value": model }),
+        )),
+        ModelChannel::SetModel => Some((
+            "session/set_model",
+            json!({ "sessionId": acp_session, "modelId": model }),
+        )),
+        ModelChannel::None => None,
+    }
+}
+
+pub fn effort_request(acp_session: &str, effort: &str) -> (&'static str, Value) {
+    (
+        "session/set_config_option",
+        json!({ "sessionId": acp_session, "configId": "thought_level", "value": effort }),
+    )
+}
+
+// ── Modes ────────────────────────────────────────────────────────────────────
+
+/// One mode the agent advertised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// The agent's modes: what it offers, what it started in, and what it runs
+/// now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModeCatalog {
+    pub available: Vec<ModeInfo>,
+    /// The mode the session started in, as the agent reported it.
+    pub initial: Option<String>,
+    /// The mode it runs now, tracked from replies and `current_mode_update`.
+    pub current: Option<String>,
+}
+
+impl ModeCatalog {
+    /// Read `modes` (`availableModes`, `currentModeId`) from a session
+    /// result, falling back to `configOptions[id="mode"]`.
+    pub fn from_session(result: &Value) -> Self {
+        let mut available: Vec<ModeInfo> = result
+            .pointer("/modes/availableModes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let id = m.get("id").and_then(Value::as_str)?.trim();
+                        (!id.is_empty()).then(|| ModeInfo {
+                            id: id.to_owned(),
+                            name: m
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or(id)
+                                .to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mode_opt = config_option(result, "mode");
+        if available.is_empty() {
+            if let Some(options) = mode_opt
+                .and_then(|o| o.get("options"))
+                .and_then(Value::as_array)
+            {
+                available = options
+                    .iter()
+                    .filter_map(|o| {
+                        let id = o.get("value").and_then(Value::as_str)?.trim();
+                        (!id.is_empty()).then(|| ModeInfo {
+                            id: id.to_owned(),
+                            name: o
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or(id)
+                                .to_owned(),
+                        })
+                    })
+                    .collect();
+            }
+        }
+        let current = result
+            .pointer("/modes/currentModeId")
+            .or_else(|| mode_opt.and_then(|o| o.get("currentValue")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        ModeCatalog {
+            available,
+            initial: current.clone(),
+            current,
+        }
+    }
+}
+
+/// Where a permission-mode switch lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeTarget {
+    /// The agent mode to select; `None` leaves the agent's mode as it is.
+    pub acp_mode: Option<String>,
+    /// Workspacer answers the agent's permission requests itself.
+    pub yolo: bool,
+    /// Workspacer's spelling of the mode, reported to the UI.
+    pub canonical: String,
+}
+
+/// Workspacer's spelling of a requested permission mode.
+pub fn canonical_mode(requested: &str) -> Option<&'static str> {
+    match requested.trim() {
+        "default" | "ask" => Some("default"),
+        "acceptEdits" | "accept-edits" => Some("acceptEdits"),
+        "auto" => Some("auto"),
+        "plan" => Some("plan"),
+        "bypassPermissions" | "yolo" => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
+/// The agent mode ids each Workspacer mode answers to, compared without case.
+const MODE_ALIASES: [(&str, &[&str]); 5] = [
+    ("default", &["default", "ask", "normal", "manual"]),
+    (
+        "acceptEdits",
+        &[
+            "acceptEdits",
+            "accept-edits",
+            "accept_edits",
+            "edit",
+            "edits",
+        ],
+    ),
+    ("auto", &["auto", "agent"]),
+    (
+        "plan",
+        &["plan", "architect", "read-only", "readonly", "read_only"],
+    ),
+    (
+        "bypassPermissions",
+        &[
+            "bypassPermissions",
+            "bypass",
+            "yolo",
+            "full-access",
+            "full_access",
+            "dangerous",
+        ],
+    ),
+];
+
+fn aliases(canonical: &str) -> &'static [&'static str] {
+    MODE_ALIASES
+        .iter()
+        .find(|(name, _)| *name == canonical)
+        .map(|(_, list)| *list)
+        .unwrap_or(&[])
+}
+
+/// The advertised mode a Workspacer mode maps to: one whose id is the
+/// requested spelling itself, else the first alias the agent offers.
+fn advertised_mode<'a>(
+    requested: &str,
+    canonical: &str,
+    catalog: &'a ModeCatalog,
+) -> Option<&'a ModeInfo> {
+    catalog
+        .available
+        .iter()
+        .find(|m| m.id == requested.trim() || m.id == canonical)
+        .or_else(|| {
+            aliases(canonical).iter().find_map(|alias| {
+                catalog
+                    .available
+                    .iter()
+                    .find(|m| m.id.eq_ignore_ascii_case(alias))
+            })
+        })
+}
+
+/// Whether an agent mode id skips approvals.
+fn is_bypass_mode(mode_id: &str) -> bool {
+    aliases("bypassPermissions")
+        .iter()
+        .any(|alias| mode_id.eq_ignore_ascii_case(alias))
+}
+
+/// Where "Ask" goes on an agent with no `default`/`ask`/`normal`/`manual`
+/// mode: back to the mode the session started in. `Ok(None)` when the agent
+/// has no modes at all (nothing to change); an error when there is no way
+/// back: the starting mode is unknown or itself skips approvals.
+pub fn default_mode_fallback(catalog: &ModeCatalog, label: &str) -> Result<Option<String>, String> {
+    if catalog.available.is_empty() {
+        return Ok(None);
+    }
+    let restart = || {
+        format!("{label} offers no mode that asks for approval; restart the session to ask again")
+    };
+    match catalog.initial.as_deref() {
+        Some(initial) if !is_bypass_mode(initial) => Ok(Some(initial.to_owned())),
+        _ => Err(restart()),
+    }
+}
+
+/// Map a requested Workspacer permission mode onto a generic agent's
+/// advertised modes, by alias or by advertised id.
+pub fn resolve_mode(
+    requested: &str,
+    catalog: &ModeCatalog,
+    label: &str,
+) -> Result<ModeTarget, String> {
+    let Some(canonical) = canonical_mode(requested).or_else(|| {
+        // An advertised id the caller named directly.
+        catalog
+            .available
+            .iter()
+            .any(|m| m.id == requested.trim())
+            .then_some("")
+    }) else {
+        return Err(format!("unsupported permission mode '{requested}'"));
+    };
+    if canonical.is_empty() {
+        let id = requested.trim().to_owned();
+        return Ok(ModeTarget {
+            canonical: observed_mode(&id, false, catalog).to_owned(),
+            yolo: is_bypass_mode(&id),
+            acp_mode: Some(id),
+        });
+    }
+    let found = advertised_mode(requested, canonical, catalog).map(|m| m.id.clone());
+    match canonical {
+        "default" => {
+            let acp_mode = match found {
+                Some(id) => Some(id),
+                None => default_mode_fallback(catalog, label)?,
+            };
+            Ok(ModeTarget {
+                acp_mode,
+                yolo: false,
+                canonical: canonical.to_owned(),
+            })
+        }
+        // Without a mode of its own, Workspacer approves on the agent's behalf.
+        "bypassPermissions" => Ok(ModeTarget {
+            acp_mode: found,
+            yolo: true,
+            canonical: canonical.to_owned(),
+        }),
+        other => match found {
+            Some(id) => Ok(ModeTarget {
+                acp_mode: Some(id),
+                yolo: false,
+                canonical: other.to_owned(),
+            }),
+            None => Err(format!("{label} has no {other} mode")),
+        },
+    }
+}
+
+/// Workspacer's spelling of an agent mode id. With no `default` alias on
+/// offer, the starting mode reads as `default`: it is where "Ask" goes.
+pub fn observed_mode(mode_id: &str, yolo_live: bool, catalog: &ModeCatalog) -> &'static str {
+    let canonical = MODE_ALIASES
+        .iter()
+        .find(|(_, list)| list.iter().any(|alias| mode_id.eq_ignore_ascii_case(alias)))
+        .map(|(name, _)| *name);
+    if yolo_live && canonical != Some("plan") {
+        return "bypassPermissions";
+    }
+    let has_default = advertised_mode("default", "default", catalog).is_some();
+    if !has_default && catalog.initial.as_deref() == Some(mode_id) && !is_bypass_mode(mode_id) {
+        return "default";
+    }
+    canonical.unwrap_or("default")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(ids: &[&str], initial: Option<&str>) -> ModeCatalog {
+        ModeCatalog {
+            available: ids
+                .iter()
+                .map(|id| ModeInfo {
+                    id: (*id).into(),
+                    name: (*id).into(),
+                })
+                .collect(),
+            initial: initial.map(str::to_owned),
+            current: initial.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn versions_default_to_one_and_refuse_others() {
+        assert_eq!(negotiate_version(&json!({})), Ok(1));
+        assert_eq!(negotiate_version(&json!({"protocolVersion": 1})), Ok(1));
+        let err = negotiate_version(&json!({"protocolVersion": 2})).unwrap_err();
+        assert!(err.contains("version 2"), "{err}");
+    }
+
+    #[test]
+    fn capabilities_read_load_resume_mcp_and_images() {
+        let caps = AgentCaps::from_initialize(&json!({
+            "agentCapabilities": {
+                "loadSession": true,
+                "mcpCapabilities": {"http": true},
+                "promptCapabilities": {"image": true},
+                "sessionCapabilities": {"resume": {}}
+            }
+        }));
+        assert!(caps.load_session && caps.resume_session && caps.mcp_http && caps.images);
+        assert_eq!(caps.resume_method(), Some("session/load"));
+        let bare = AgentCaps::from_initialize(&json!({"protocolVersion": 1}));
+        assert_eq!(bare, AgentCaps::default());
+        assert_eq!(bare.resume_method(), None);
+    }
+
+    #[test]
+    fn modes_map_by_alias_or_advertised_id() {
+        let claude_like = catalog(
+            &["default", "acceptEdits", "plan", "bypassPermissions"],
+            Some("default"),
+        );
+        let t = resolve_mode("acceptEdits", &claude_like, "A").unwrap();
+        assert_eq!(t.acp_mode.as_deref(), Some("acceptEdits"));
+        let t = resolve_mode("bypassPermissions", &claude_like, "A").unwrap();
+        assert_eq!(
+            (t.acp_mode.as_deref(), t.yolo),
+            (Some("bypassPermissions"), true)
+        );
+        let codex_like = catalog(&["read-only", "auto", "full-access"], Some("auto"));
+        assert_eq!(
+            resolve_mode("plan", &codex_like, "A")
+                .unwrap()
+                .acp_mode
+                .as_deref(),
+            Some("read-only")
+        );
+        assert_eq!(
+            resolve_mode("yolo", &codex_like, "A")
+                .unwrap()
+                .acp_mode
+                .as_deref(),
+            Some("full-access")
+        );
+        assert!(resolve_mode("acceptEdits", &codex_like, "A").is_err());
+        // No modes at all: bypass is Workspacer's own, Ask changes nothing.
+        let none = ModeCatalog::default();
+        assert_eq!(
+            resolve_mode("bypassPermissions", &none, "A").unwrap(),
+            ModeTarget {
+                acp_mode: None,
+                yolo: true,
+                canonical: "bypassPermissions".into()
+            }
+        );
+        assert_eq!(resolve_mode("default", &none, "A").unwrap().acp_mode, None);
+        assert!(resolve_mode("plan", &none, "A").is_err());
+        assert!(resolve_mode("sideways", &codex_like, "A").is_err());
+        // Observed spelling: the starting mode is "Ask" when no alias is.
+        assert_eq!(observed_mode("auto", false, &codex_like), "default");
+        assert_eq!(
+            observed_mode("full-access", false, &codex_like),
+            "bypassPermissions"
+        );
+        assert_eq!(observed_mode("read-only", true, &codex_like), "plan");
+        assert_eq!(
+            observed_mode("acceptEdits", false, &claude_like),
+            "acceptEdits"
+        );
+    }
+
+    #[test]
+    fn ask_returns_to_the_starting_mode_or_refuses() {
+        // No Ask alias: back to where the session started.
+        let started_auto = catalog(&["read-only", "auto", "full-access"], Some("auto"));
+        let mut live = started_auto.clone();
+        live.current = Some("full-access".into());
+        assert_eq!(
+            default_mode_fallback(&live, "Agent"),
+            Ok(Some("auto".into()))
+        );
+        let t = resolve_mode("default", &live, "Agent").unwrap();
+        assert_eq!(
+            t,
+            ModeTarget {
+                acp_mode: Some("auto".into()),
+                yolo: false,
+                canonical: "default".into()
+            }
+        );
+        // A starting mode that itself skips approvals has no way back.
+        let started_full = catalog(&["read-only", "auto", "full-access"], Some("full-access"));
+        let err = resolve_mode("default", &started_full, "Agent").unwrap_err();
+        assert!(err.contains("restart the session"), "{err}");
+        // Neither has an unknown starting mode.
+        let unknown = catalog(&["read-only", "auto", "full-access"], None);
+        assert!(default_mode_fallback(&unknown, "Agent")
+            .unwrap_err()
+            .contains("restart the session"));
+        // An Ask alias always wins over the fallback.
+        let with_ask = catalog(&["ask", "code", "yolo"], Some("yolo"));
+        assert_eq!(
+            resolve_mode("default", &with_ask, "A")
+                .unwrap()
+                .acp_mode
+                .as_deref(),
+            Some("ask")
+        );
+    }
+
+    #[test]
+    fn stop_reasons_that_cut_a_turn_short_earn_a_notice() {
+        for (reason, expect) in [
+            ("refusal", Some("refused")),
+            ("max_tokens", Some("token limit")),
+            ("max_turn_requests", Some("model requests")),
+            ("end_turn", None),
+            ("cancelled", None),
+        ] {
+            let notice = stop_reason_notice(&json!({"stopReason": reason}), "Agent");
+            match expect {
+                Some(word) => assert!(notice.unwrap().contains(word), "{reason}"),
+                None => assert!(notice.is_none(), "{reason}"),
+            }
+        }
+    }
+
+    #[test]
+    fn channels_follow_what_the_session_offered() {
+        assert_eq!(
+            model_channels(&json!({"configOptions": [{"id": "model"}, {"id": "thought_level"}]})),
+            Channels {
+                model: ModelChannel::ConfigOption,
+                effort: true
+            }
+        );
+        assert_eq!(
+            model_channels(&json!({"models": {"currentModelId": "m1", "availableModels": []}})),
+            Channels {
+                model: ModelChannel::SetModel,
+                effort: false
+            }
+        );
+        assert_eq!(model_channels(&Value::Null), Channels::default());
+        assert_eq!(
+            current_model(&json!({"models": {"currentModelId": "m1"}})).as_deref(),
+            Some("m1")
+        );
+    }
+
+    #[test]
+    fn approving_picks_the_one_time_option_or_cancels() {
+        let request = |options: Value| {
+            parse_permission_request(
+                json!(7),
+                &json!({
+                    "sessionId": "s",
+                    "toolCall": {"toolCallId": "t", "title": "rm -rf build"},
+                    "options": options,
+                }),
+            )
+        };
+        let approve = ManagedDecision::from(true);
+        let both = request(json!([
+            {"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "once", "name": "Once", "kind": "allow_once"},
+        ]));
+        let outcome = permission_outcome(&both, &approve);
+        assert_eq!(outcome, json!({"outcome": "selected", "optionId": "once"}));
+        assert!(!approval_unanswerable(&approve, &outcome));
+
+        // Only a standing grant or an unknown kind on offer: never chosen
+        // for a one-time approval.
+        let standing = request(json!([
+            {"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "no", "name": "No", "kind": "reject_once"},
+        ]));
+        let outcome = permission_outcome(&standing, &approve);
+        assert_eq!(outcome, cancelled_outcome());
+        assert!(approval_unanswerable(&approve, &outcome));
+        let odd = request(json!([{"optionId": "x", "name": "X", "kind": "something"}]));
+        assert_eq!(permission_outcome(&odd, &approve), cancelled_outcome());
+
+        // The standing grant is still there when the user picks it.
+        let always = ManagedDecision {
+            approve: true,
+            always_option: Some(standing.always_map[0].0.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            permission_outcome(&standing, &always),
+            json!({"outcome": "selected", "optionId": "always"})
+        );
+        // A rejection with no reject option is cancelled too, and that is
+        // not an approval that went unanswered.
+        let reject = ManagedDecision::from(false);
+        let outcome = permission_outcome(&odd, &reject);
+        assert_eq!(outcome, cancelled_outcome());
+        assert!(!approval_unanswerable(&reject, &outcome));
+    }
+
+    #[test]
+    fn cumulative_usd_cost_is_handed_over_as_deltas() {
+        let mut st = TranslateState::default();
+        let usd = |amount: f64| json!({"sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": {"amount": amount, "currency": "USD"}});
+        let cost = |u: Vec<AgentUpdate>| match u.as_slice() {
+            [AgentUpdate::Usage { cost_usd, .. }] => *cost_usd,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            cost(translate_update(&usd(0.5), &mut st, false).0),
+            Some(0.5)
+        );
+        assert_eq!(
+            cost(translate_update(&usd(0.75), &mut st, false).0),
+            Some(0.25)
+        );
+        let eur =
+            json!({"sessionUpdate": "usage_update", "cost": {"amount": 3.0, "currency": "EUR"}});
+        assert!(translate_update(&eur, &mut st, false).0.is_empty());
+    }
+}

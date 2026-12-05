@@ -128,15 +128,23 @@ fn provider_request(
     home: Option<&Path>,
 ) -> anyhow::Result<(String, Command)> {
     let provider = params["provider"].as_str().unwrap_or("");
-    if !["codex", "copilot", "opencode", "pi", "antigravity"].contains(&provider) {
+    if !["codex", "copilot", "opencode", "pi", "antigravity", "acp"].contains(&provider) {
         anyhow::bail!(
-            "launch.models requires {{ provider: 'claude'|'codex'|'copilot'|'opencode'|'pi'|'antigravity' }}"
+            "launch.models requires {{ provider: 'claude'|'codex'|'copilot'|'opencode'|'pi'|'antigravity'|'acp' }}"
         );
     }
+    // An ACP agent is named by id; the engine looks its command up through
+    // the host's resolver, so the request never carries an argv.
+    let agent = if provider == "acp" {
+        let id = params["acpAgent"].as_str().unwrap_or("");
+        Some(super::acp_agents::configured_agent(config, id)?.id)
+    } else {
+        None
+    };
     let requested = params["cwd"].as_str().unwrap_or("");
-    // The initial Codex/Antigravity picker has no project yet. Resolve this explicit
+    // The initial Codex/Antigravity/ACP picker has no project yet. Resolve this explicit
     // discovery request on the hub, never against the client's filesystem.
-    let cwd = if matches!(provider, "codex" | "antigravity")
+    let cwd = if matches!(provider, "codex" | "antigravity" | "acp")
         && requested.is_empty()
         && params["useHomeDirectory"].as_bool() == Some(true)
     {
@@ -144,11 +152,13 @@ fn provider_request(
     } else {
         paths::canonicalize(Path::new(requested))?
     };
-    let binary = resolve_spawn_binary(provider, config);
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("cwd", &cwd.to_string_lossy())
-        .append_pair("bin", &binary)
-        .finish();
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("cwd", &cwd.to_string_lossy());
+    match &agent {
+        Some(agent) => query.append_pair("agent", agent),
+        None => query.append_pair("bin", &resolve_spawn_binary(provider, config)),
+    };
+    let query = query.finish();
     Ok((
         provider.into(),
         Command::Request {
@@ -291,14 +301,16 @@ async fn provider_models(
 ) -> anyhow::Result<Value> {
     let (provider, request) = provider_request(&params, &config, home.as_deref())?;
     let Some(engine) = engine else {
-        if let Some(routing) = routing {
+        if let Some(routing) = routing.filter(|_| provider != "acp") {
             routing.update_catalog(&provider, None);
         }
         anyhow::bail!("Provider model discovery is unavailable: no execution engine is connected");
     };
     let response = engine.request(request).await;
     let rows = response.as_ref().ok().cloned().and_then(provider_rows);
-    if let Some(routing) = routing {
+    // Routing keeps one catalog per provider; ACP agents share the provider
+    // id, so their per-agent catalogs stay out of it.
+    if let Some(routing) = routing.filter(|_| provider != "acp") {
         // Keep upstream metadata used by routing, but never cache a
         // response that failed the public typed-model contract.
         routing.update_catalog(
@@ -341,7 +353,18 @@ pub(crate) fn install(
     });
     registrar.handler(methods::LAUNCH_PROVIDERS, move |_, _| {
         let cfg = config.clone();
-        async move { tokio::task::spawn_blocking(move || Ok(check_all(&cfg.get()))).await? }
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let config = cfg.get();
+                let mut rows = check_all(&config);
+                // Then one row per configured ACP agent (`acpAgent` names it).
+                if let Some(rows) = rows.as_array_mut() {
+                    rows.extend(super::acp_agents::readiness(&config));
+                }
+                Ok(rows)
+            })
+            .await?
+        }
     });
 }
 
@@ -365,6 +388,8 @@ mod tests {
         assert!(provider_request(&params, &json!({}), None).is_err());
         for params in [
             json!({"provider":"codex", "cwd":""}),
+            json!({"provider":"acp", "cwd":"", "useHomeDirectory":true}),
+            json!({"provider":"acp", "acpAgent":"missing", "cwd":"", "useHomeDirectory":true}),
             json!({"provider":"codex", "cwd":"relative", "useHomeDirectory":true}),
             json!({"provider":"copilot", "cwd":"", "useHomeDirectory":true}),
         ] {
@@ -478,6 +503,36 @@ mod tests {
             json!({"provider":"codex","cwd":"relative"}),
         ] {
             assert!(provider_request(&params, &json!({}), None).is_err());
+        }
+    }
+
+    #[test]
+    fn acp_models_name_a_configured_agent_and_never_carry_its_command() {
+        let home = tempfile::tempdir().unwrap();
+        let config = json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":"/opt/gemini","args":["--acp"]}]}});
+        let (provider, command) = provider_request(
+            &json!({"provider":"acp","acpAgent":"gem","cwd":"","useHomeDirectory":true}),
+            &config,
+            Some(home.path()),
+        )
+        .unwrap();
+        assert_eq!(provider, "acp");
+        let Command::Request { path, .. } = command else {
+            panic!("wrong engine command")
+        };
+        let url = url::Url::parse(&format!("http://fixture{path}")).unwrap();
+        assert_eq!(url.path(), "/providers/acp/models");
+        let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["agent"], "gem");
+        assert!(!query.contains_key("bin"));
+        assert!(!path.contains("opt"));
+        // A caller cannot name an agent the config does not have, nor hand
+        // over a command of its own.
+        for params in [
+            json!({"provider":"acp","acpAgent":"other","cwd":home.path()}),
+            json!({"provider":"acp","command":"/bin/sh","cwd":home.path()}),
+        ] {
+            assert!(provider_request(&params, &config, Some(home.path())).is_err());
         }
     }
 }

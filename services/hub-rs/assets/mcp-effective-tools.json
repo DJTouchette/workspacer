@@ -1056,7 +1056,7 @@
       "name": "list_profiles"
     },
     {
-      "description": "List the coding-agent HARNESSES spawn_agent can use (claude, codex, antigravity, copilot, opencode, pi) and whether each is installed/available on this host — call before dispatching a worker on a non-default provider.",
+      "description": "List the coding-agent HARNESSES spawn_agent can use (claude, codex, antigravity, copilot, opencode, pi, then one acp row per agent configured under acp.agents) and whether each is installed/available on this host — call before dispatching a worker on a non-default provider.",
       "inputSchema": {
         "additionalProperties": false,
         "type": "object"
@@ -2971,10 +2971,14 @@
       "name": "signal"
     },
     {
-      "description": "Start a supported coding-agent session (Claude, Codex, Antigravity, Copilot, or OpenCode) with full Workspacer tools and all enabled plugin tools automatically. Pi is unavailable because it has no MCP bridge. Returns sessionId and any rendered dispatch message; see help topic spawn.",
+      "description": "Start a supported coding-agent session (Claude, Codex, Antigravity, Copilot, OpenCode, or an ACP agent configured under acp.agents) with full Workspacer tools and all enabled plugin tools automatically. Pi is unavailable because it has no MCP bridge. Returns sessionId and any rendered dispatch message; see help topic spawn.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "acpAgent": {
+            "description": "provider acp only: the id of an agent configured under acp.agents in the hub owner's config.yaml. Its command, args and env come from that config entry, never from this call; an unknown id is refused",
+            "type": "string"
+          },
           "afterDispatchId": {
             "description": "dispatchId returned by the preceding attempt in this same task; pass with taskId for continuations",
             "type": "string"
@@ -3061,7 +3065,7 @@
             "type": "string"
           },
           "provider": {
-            "description": "supported coding-agent backend: claude (default), codex, antigravity, copilot, or opencode. Pi is rejected because its CLI has no MCP bridge for the required Workspacer tools",
+            "description": "supported coding-agent backend: claude (default), codex, antigravity, copilot, opencode, or acp (an agent configured under acp.agents, named by acpAgent). Pi is rejected because its CLI has no MCP bridge for the required Workspacer tools",
             "type": "string"
           },
           "remoteCwd": {

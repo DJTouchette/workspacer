@@ -1123,6 +1123,14 @@ pub struct SpawnSubmit {
 impl SpawnSubmit {
     /// `queue.submit` params, `kind: "spawn"`, source `prompt`.
     pub fn params(&self) -> Result<Value, String> {
+        // An ACP agent is the hub owner's own config entry: the queue and
+        // a peer cannot name it, so it only starts here, right away.
+        if self.provider == crate::kernel::Provider::Acp {
+            return Err(
+                "ACP agents start only on this hub, right away; they cannot be queued or sent to a peer."
+                    .into(),
+            );
+        }
         if !self.provider.launchable() {
             return Err("Choose Claude, Codex, or Antigravity.".into());
         }

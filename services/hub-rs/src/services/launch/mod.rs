@@ -5,7 +5,8 @@
 //! **lifecycle** until ready (`agent_lifecycle`), the session MCP facade,
 //! **launch instructions** and skills, **Provider CLIs** (`harness_binaries`),
 //! dispatch templates, the result and escalation contracts a launch carries
-//! (`result_contracts`) and the **model catalog** (`models`).
+//! (`result_contracts`), the **model catalog** (`models`) and the configured
+//! ACP agents a launch may name (`acp_agents`).
 //!
 //! Launch does not depend on Fleet: what a spawn asks of the dispatch
 //! records and the manager replacement journal are ports it owns
@@ -14,6 +15,7 @@
 //! Bus namespace: `launch.*` (`spawn`, `fork`, `models`, `providers`, and
 //! the `handoff*Brief` methods, which the session live controls still
 //! register: exceptions in `services::namespaces`).
+pub mod acp_agents;
 pub mod agent_lifecycle;
 pub mod agent_spawn;
 mod auto_routing;
@@ -135,6 +137,7 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
         crate::services::shell::provider_utilities::install_readiness(registrar, utilities);
     }
     if let Some(engine) = &services.host.engine {
+        acp_agents::share_with_engine(engine, config.clone());
         harness_binaries::share_with_engine(engine, config);
     }
     registrar.leave();

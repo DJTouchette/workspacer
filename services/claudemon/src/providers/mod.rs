@@ -13,6 +13,8 @@
 //! that drives the stores. The live process/transport clients live in each
 //! provider module.
 
+pub mod acp;
+pub mod acp_agent;
 pub mod adapter;
 pub mod antigravity;
 pub mod antigravity_artifacts;
@@ -147,6 +149,7 @@ pub fn reattach_session(
         ("opencode", "serve") => Some(opencode::reattach_session(store, conv, found, companion)),
         ("claude", "stream") => Some(claude_stream::reattach_session(store, conv, found)),
         ("antigravity", "acp") => Some(antigravity::reattach_session(store, conv, found)),
+        ("acp", "acp") => Some(acp_agent::reattach_session(store, conv, found)),
         ("pi", "rpc") => Some(pi::reattach_session(store, conv, found)),
         ("pi", "tui") => Some(pi::reattach_tui_session(store, conv, found)),
         (crate::daemon::spawn::NATIVE_PTY_PROVIDER, "pty") => Some(

@@ -376,7 +376,7 @@ async fn rust_probe(directory: std::path::PathBuf) -> Result<()> {
         while !views.borrow_and_update().shell.connected {
             views.changed().await.context("Controller closed before connection")?;
         }
-        let key=CatalogKey{provider:wks_native::kernel::Provider::Claude,cwd:String::new()};
+        let key=CatalogKey{provider:wks_native::kernel::Provider::Claude,cwd:String::new(),agent:String::new()};
         controller.command(BackendCommand::LoadModels{key:key.clone(),refresh:true})?;
         // The controller's empty catalog already has this key (Claude, no
         // folder), so only an answer counts: models or an error, or anything

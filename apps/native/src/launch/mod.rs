@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::kernel::Provider;
 
-/// The providers native launches offer, in picker order.
+/// The built-in providers native launches offer, in picker order. Configured
+/// ACP agents ([`Provider::Acp`], one row each) follow them.
 pub const LAUNCH_PROVIDERS: [Provider; 3] =
     [Provider::Claude, Provider::Codex, Provider::Antigravity];
 
@@ -29,10 +30,16 @@ pub const ROUTED_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 /// Launch-side questions about a [`Provider`]; the kernel enum itself stays
 /// free of any one client's choices.
 pub trait LaunchProvider {
-    /// Native launches start this provider ([`LAUNCH_PROVIDERS`]).
+    /// A built-in provider native launches start ([`LAUNCH_PROVIDERS`]).
+    /// Configured ACP agents launch too, but only as the agent rows the hub
+    /// lists ([`Provider::Acp`] with an agent id), never as a default.
     fn launchable(&self) -> bool;
+    /// A stopped session of this provider can be resumed from native: the
+    /// built-ins, and ACP agents (the hub relaunches the recorded agent).
+    fn resumable(&self) -> bool;
     /// Speaks Claude Code's permission vocabulary (Claude, and Antigravity
-    /// through the same adapter): `default`, `acceptEdits`, `auto`, `plan`,
+    /// and ACP agents through the shared ACP client, which maps it onto the
+    /// agent's own modes): `default`, `acceptEdits`, `auto`, `plan`,
     /// `bypassPermissions`.
     fn claude_permissions(&self) -> bool;
     /// The launchable provider after this one, wrapping around.
@@ -44,8 +51,15 @@ impl LaunchProvider for Provider {
         LAUNCH_PROVIDERS.contains(self)
     }
 
+    fn resumable(&self) -> bool {
+        self.launchable() || *self == Provider::Acp
+    }
+
     fn claude_permissions(&self) -> bool {
-        matches!(self, Provider::Claude | Provider::Antigravity)
+        matches!(
+            self,
+            Provider::Claude | Provider::Antigravity | Provider::Acp
+        )
     }
 
     fn next_launchable(&self) -> Provider {
@@ -176,6 +190,8 @@ pub fn effort_levels(
     let row = model.or_else(|| catalog.iter().find(|m| m.is_default));
     match row {
         Some(row) if !row.efforts.is_empty() => row.efforts.clone(),
+        // An ACP agent's levels are only what its catalog says.
+        _ if *provider == Provider::Acp => Vec::new(),
         _ => CODEX_FALLBACK_EFFORTS
             .iter()
             .map(|s| (*s).to_owned())
@@ -218,6 +234,22 @@ impl ModelChoice {
 pub struct CatalogKey {
     pub provider: Provider,
     pub cwd: String,
+    /// The configured ACP agent whose catalog this is (`acpAgent`); empty
+    /// for every other provider. Each agent has its own models.
+    pub agent: String,
+}
+
+/// One configured ACP agent, from the hub's `launch.providers` rows
+/// (`{provider:"acp", acpAgent, name, found}`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AcpAgentChoice {
+    pub id: String,
+    pub name: String,
+    /// Its command exists on the hub's machine.
+    pub found: bool,
+    /// Why its config entry cannot launch (a relative command), when it
+    /// cannot.
+    pub problem: Option<String>,
 }
 
 /// No request: a catalog nobody asked for must not read as the answer for
@@ -228,6 +260,7 @@ impl Default for CatalogKey {
         Self {
             provider: Provider::Unknown(String::new()),
             cwd: String::new(),
+            agent: String::new(),
         }
     }
 }
@@ -397,9 +430,65 @@ mod tests {
         let first = CatalogKey {
             provider: Provider::Claude,
             cwd: String::new(),
+            agent: String::new(),
         };
         assert_ne!(Catalog::default().key, first);
         assert!(!Catalog::default().key.provider.launchable());
+    }
+
+    #[test]
+    fn acp_launches_name_their_agent_and_never_queue() {
+        use crate::controller::NewSession;
+        let launch = |agent: &str, resume: Option<&str>| NewSession {
+            provider: Provider::Acp,
+            cwd: "/project".into(),
+            acp_agent: agent.into(),
+            resume_session_id: resume.map(Into::into),
+            ..Default::default()
+        };
+        let params = launch("gem", None).params().unwrap();
+        assert_eq!(params["provider"], "acp");
+        assert_eq!(params["acpAgent"], "gem");
+        // ACP agents take Claude's access vocabulary, mapped by the engine.
+        assert_eq!(params["permissionMode"], "default");
+        assert!(launch("", None).params().is_err());
+        // A resume may leave the agent to the hub's launch record.
+        let resumed = launch("", Some("s")).params().unwrap();
+        assert!(resumed.get("acpAgent").is_none());
+        // An agent id rides only with provider acp.
+        let mut codex = launch("gem", None);
+        codex.provider = Provider::Codex;
+        assert!(codex.params().is_err());
+        // Built-in defaults only: an ACP agent is never the default provider.
+        assert!(!Provider::Acp.launchable());
+        assert!(Provider::Acp.resumable());
+        // Queued and peer launches refuse it.
+        let submit = crate::topology::hosts::SpawnSubmit {
+            host: crate::topology::hosts::HostChoice::Best,
+            provider: Provider::Acp,
+            cwd: "/project".into(),
+            prompt: "do it".into(),
+            model: String::new(),
+            effort: String::new(),
+            permission_mode: String::new(),
+            label: String::new(),
+        };
+        assert!(submit.params().unwrap_err().contains("cannot be queued"));
+        // The hub's rows: built-ins by provider, agents by id.
+        let rows = serde_json::json!([
+            {"provider":"claude","found":true},
+            {"provider":"acp","acpAgent":"gem","name":"Gemini","found":true},
+            {"provider":"acp","acpAgent":"rel","found":false,"problem":"relative"},
+            {"provider":"acp","name":"no id","found":true}
+        ]);
+        let installed: Vec<(String, bool)> = crate::wire::dto::launch::installed(&rows).unwrap();
+        assert_eq!(installed, [("claude".to_owned(), true)]);
+        let agents = crate::wire::dto::launch::acp_agents(&rows).unwrap();
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[0].name, "Gemini");
+        assert!(agents[0].found);
+        assert_eq!(agents[1].name, "rel");
+        assert_eq!(agents[1].problem.as_deref(), Some("relative"));
     }
 
     #[test]
