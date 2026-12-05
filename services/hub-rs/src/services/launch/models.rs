@@ -220,6 +220,20 @@ pub fn check_all(config: &Value) -> Value {
         json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
     }).collect())
 }
+/// Which providers can launch here, as routing reads it: the `launch.providers`
+/// rule above (a launcher was found), and never Pi, which has no MCP bridge
+/// and cannot be spawned as an agent.
+pub fn readiness(config: &Value) -> Value {
+    let mut ready = serde_json::Map::new();
+    for row in check_all(config).as_array().into_iter().flatten() {
+        let provider = row["provider"].as_str().unwrap_or_default();
+        ready.insert(
+            provider.to_owned(),
+            json!(row["found"] == true && provider != "pi"),
+        );
+    }
+    Value::Object(ready)
+}
 type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
 type Routing = Option<Arc<crate::services::usage::routing::RoutingService>>;
 

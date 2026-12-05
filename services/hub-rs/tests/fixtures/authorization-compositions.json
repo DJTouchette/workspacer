@@ -84,6 +84,7 @@
     "queue.cancel",
     "queue.setConfig",
     "queue.submit",
+    "remote.pairingCode",
     "remote.setSharing",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",
@@ -127,7 +128,9 @@
     "pr.reply",
     "pr.resolve",
     "sessions.unlinkPullRequest",
-    "usage.refresh"
+    "usage.refresh",
+    "federation.addPeer",
+    "federation.removePeer"
   ],
   "inert": [
     "sessions.close",
@@ -165,6 +168,7 @@
     "tickets.search",
     "tickets.get",
     "tickets.attachment",
+    "federation.peerConfig",
     "projectGroups.list",
     "projectLinks.matrix",
     "projectLinks.list",

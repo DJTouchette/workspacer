@@ -48,6 +48,11 @@ struct Args {
     /// Deprecated and ignored: the `/app` web client it served was removed.
     #[arg(long, hide = true, value_parser = clap::builder::OsStringValueParser::new().map(PathBuf::from))]
     webapp_dir: Option<PathBuf>,
+    /// Listen on a non-loopback, non-tailnet address over plain HTTP. This
+    /// program has no TLS; front it with a TLS proxy (or use `workspacer
+    /// serve --tls-cert/--tls-key`) before passing this.
+    #[arg(long)]
+    allow_insecure_remote: bool,
 }
 
 enum Owner {
@@ -85,6 +90,14 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    // The same rule as `workspacer serve`: credentials and session cookies
+    // never cross a network in cleartext unless the operator says so.
+    if !args.allow_insecure_remote && !workspacer_hub::cli::plain_listen_allowed(args.listen.ip()) {
+        anyhow::bail!(
+            "refusing to serve plain HTTP on {}: credentials and session cookies would cross the network unencrypted. Listen on loopback or a Tailscale address, front it with a TLS proxy and pass --allow-insecure-remote, or use `workspacer serve --tls-cert <pem> --tls-key <pem>`",
+            args.listen
+        );
+    }
     let token = std::fs::read_to_string(args.token_file.expect("clap requires token-file"))?
         .trim()
         .to_owned();
@@ -92,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
     options.listen = Some(args.listen);
     options.mcp_listen = args.mcp_listen;
     options.token = token;
+    options.behind_proxy = args.allow_insecure_remote;
     options.scoped_tokens = args.tokens_file;
     options.data_dir = args.data_dir;
     options.config_dir = args.config_dir;

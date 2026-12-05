@@ -9,6 +9,7 @@ mod launcher_paths;
 mod parent;
 mod presentation;
 mod serve;
+pub use serve::plain_listen_allowed;
 mod usage;
 use anyhow::Result;
 use clap::builder::TypedValueParser;
@@ -135,6 +136,18 @@ pub struct ServeArgs {
     pub uploads_to_worker: bool,
     #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
     pub peers_file: Option<PathBuf>,
+    /// PEM certificate chain to serve the hub over HTTPS/WSS. Needs
+    /// `--tls-key`; falls back to config `remote.tlsCert`.
+    #[arg(long,requires="tls_key",value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+    pub tls_cert: Option<PathBuf>,
+    /// PEM private key for `--tls-cert`; falls back to config `remote.tlsKey`.
+    #[arg(long,requires="tls_cert",value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+    pub tls_key: Option<PathBuf>,
+    /// Listen on a non-loopback, non-tailnet address without TLS. Only for a
+    /// hub behind a TLS-terminating proxy; otherwise credentials cross the
+    /// network in the clear.
+    #[arg(long)]
+    pub allow_insecure_remote: bool,
 }
 impl Default for ServeArgs {
     fn default() -> Self {
@@ -170,6 +183,9 @@ impl Default for ServeArgs {
             no_jobs: false,
             uploads_to_worker: false,
             peers_file: None,
+            tls_cert: None,
+            tls_key: None,
+            allow_insecure_remote: false,
         }
     }
 }
@@ -201,6 +217,16 @@ pub enum TokenCommand {
         full_access: Option<bool>,
     },
     List,
+    /// Mint a single-use pairing code (ten minutes) for a phone or browser.
+    Pair {
+        #[arg(long, default_value = "triage")]
+        scope: String,
+        /// The hub's HTTPS address (for example the `tailscale serve` URL);
+        /// with it, prints a ready-to-open `/m#pair=` link.
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Revoke by full token, token prefix, or id prefix (`token list`).
     Revoke {
         #[arg(allow_hyphen_values = true)]
         reference: String,

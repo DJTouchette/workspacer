@@ -42,6 +42,7 @@
     "queue.submit",
     "queue.targets",
     "remote.pairingInfo",
+    "remote.pairingCode",
     "remote.setSharing",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",

@@ -16,6 +16,7 @@
 //! register: exceptions in `services::namespaces`).
 pub mod agent_lifecycle;
 pub mod agent_spawn;
+mod auto_routing;
 pub mod dispatch_templates;
 pub mod fleet_hooks;
 pub mod harness_binaries;

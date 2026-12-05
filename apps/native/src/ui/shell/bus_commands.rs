@@ -124,10 +124,7 @@ impl Workspace {
                     self.ui_bus.notice = format!("The hub asks to show a web page: {url}");
                     self.ui_bus.offer = Some(Offer::Page(url));
                 }
-                Effect::Usage => {
-                    self.usage_open = true;
-                    cx.notify();
-                }
+                Effect::Usage => self.open_usage(cx),
                 Effect::FocusAgent(id) => {
                     if self.view.sessions.roster.iter().any(|s| s.id == id) {
                         self.project_filter = None;
@@ -152,6 +149,11 @@ impl Workspace {
                     }
                 }
                 Effect::Changes(cwd) => {
+                    // The selected session's path is on a linked machine
+                    // when it is a peer's: git here must not read it.
+                    if cwd.is_empty() && self.refuse_remote(cx) {
+                        continue;
+                    }
                     let cwd = if cwd.is_empty() {
                         self.selected_session()
                             .map(|s| s.cwd.to_string())

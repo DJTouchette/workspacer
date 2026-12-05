@@ -1173,6 +1173,17 @@ impl Workspace {
     ) -> Div {
         let selected = self.view.sessions.selected.is_some();
         let model_enabled = enabled && self.supported_session();
+        // Review, files and the terminal are on a linked machine's session's
+        // own machine: off here, saying so.
+        let remote = self.selected_remote();
+        let local = selected && !remote;
+        let here = |label: &'static str| {
+            if remote {
+                wks_native::topology::federation::REMOTE_ONLY_THERE
+            } else {
+                label
+            }
+        };
         div()
             .flex()
             .when(floating, |d| d.flex_col())
@@ -1180,9 +1191,9 @@ impl Workspace {
             .gap(px(2.))
             .flex_shrink_0()
             .child(
-                self.icon_button("open-changes", "Changes", IconName::Replace, selected)
+                self.icon_button("open-changes", here("Changes"), IconName::Replace, local)
                     .debug_selector(|| "open-changes".into())
-                    .when(selected, |d| {
+                    .when(local, |d| {
                         d.on_click(cx.listener(move |this, event, window, cx| {
                             if !(floating || this.title_action_allowed(event)) {
                                 return;
@@ -1194,12 +1205,12 @@ impl Workspace {
             .child(
                 self.icon_button(
                     "open-editor",
-                    "Files and editor (Ctrl+Shift+E)",
+                    here("Files and editor (Ctrl+Shift+E)"),
                     IconName::FolderOpen,
-                    selected,
+                    local,
                 )
                 .debug_selector(|| "open-editor".into())
-                .when(selected, |d| {
+                .when(local, |d| {
                     d.on_click(cx.listener(move |this, event, window, cx| {
                         if floating || this.title_action_allowed(event) {
                             this.open_selected_editor(window, cx)
@@ -1213,16 +1224,16 @@ impl Workspace {
                     if self.terminal.open {
                         "Hide terminal (Ctrl+`)"
                     } else {
-                        "Terminal in this session’s folder (Ctrl+`)"
+                        here("Terminal in this session’s folder (Ctrl+`)")
                     },
                     IconName::SquareTerminal,
-                    selected,
+                    local || self.terminal.open,
                 )
                 .debug_selector(|| "open-terminal".into())
                 .when(self.terminal.open, |d| {
                     d.text_color(rgb(self.palette().accent))
                 })
-                .when(selected, |d| {
+                .when(local || self.terminal.open, |d| {
                     d.on_click(cx.listener(move |this, event, window, cx| {
                         if floating || this.title_action_allowed(event) {
                             this.toggle_terminal(window, cx)
@@ -1288,7 +1299,14 @@ impl Workspace {
             Some(Provider::Claude) => "Continue with Codex…",
             _ => "Continue with another provider…",
         };
-        let enabled = self.supported_session() && self.view.shell.connected && !self.demo;
+        let remote = self.selected_remote();
+        let enabled =
+            self.supported_session() && self.view.shell.connected && !self.demo && !remote;
+        let label = if remote {
+            wks_native::topology::federation::REMOTE_ONLY_THERE
+        } else {
+            label
+        };
         self.icon_button("open-handoff", label, IconName::ArrowRight, enabled)
             .debug_selector(|| "open-handoff".into())
             .when(enabled, |d| {

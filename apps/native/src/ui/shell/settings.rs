@@ -685,7 +685,7 @@ impl Workspace {
             S::Remote,
             "pair-phone",
             "Pair a phone",
-            "Each access level has its own link. Choose the least access you need.",
+            "A pairing link works once, for ten minutes. Choose the least access you need.",
             "remote phone mobile pair qr code token scope link",
             Layout::Block,
             self.render_phone_pairing(cx),
@@ -693,11 +693,20 @@ impl Workspace {
         entries.push(Entry::new(
             S::Remote,
             "paired-devices",
-            "Pairing links",
-            "Links you've created on this machine.",
+            "Paired devices",
+            "Phones and browsers paired with this machine, and older long-lived links.",
             "remote phone devices tokens revoke pairing",
             Layout::Block,
             self.render_paired_devices(cx),
+        ));
+        entries.push(Entry::new(
+            S::Remote,
+            "linked-machines",
+            "Linked machines",
+            "Other machines' hubs this hub links to. Their sessions appear in the sidebar, labelled with the machine.",
+            "remote federation peers linked machines hosts hub token peers.json",
+            Layout::Block,
+            self.render_linked_machines(cx),
         ));
         entries.push(Entry::new(
             S::Remote,
@@ -1278,6 +1287,38 @@ impl Workspace {
         )
     }
 
+    fn auto_route_entry(&self, cx: &mut Context<Self>) -> Entry {
+        let (switch, note) = self.auto_route_parts(cx);
+        Entry::new(
+            SettingsSection::Providers,
+            "auto-route",
+            "Route new agents automatically",
+            "An agent started with a role (an agent's spawn, or New Agent's Auto) and no model gets the provider, model and effort limit-aware routing picks.",
+            "routing route automatic auto model select role limit usage quota conserve",
+            match note {
+                Some(note) => Layout::RowWithFooter(note.into_any_element()),
+                None => Layout::Row,
+            },
+            switch,
+        )
+    }
+
+    fn cross_provider_entry(&self, cx: &mut Context<Self>) -> Entry {
+        let (switch, note) = self.cross_provider_parts(cx);
+        Entry::new(
+            SettingsSection::Providers,
+            "cross-provider",
+            "Routing may change provider",
+            "When an agent names no provider, routing may start it on another provider (for example Codex instead of Claude). A named provider, a profile's provider, or library MCP servers always keep theirs.",
+            "routing route cross provider switch claude codex automatic",
+            match note {
+                Some(note) => Layout::RowWithFooter(note.into_any_element()),
+                None => Layout::Row,
+            },
+            switch,
+        )
+    }
+
     fn external_mcp_entry(&self, cx: &mut Context<Self>) -> Entry {
         let (switch, notice) = self.external_mcp_parts(cx);
         Entry::new(
@@ -1400,6 +1441,8 @@ impl Workspace {
         entries.push(self.job_access_entry(cx));
         entries.push(self.external_mcp_entry(cx));
         entries.push(self.fleet_access_entry(cx));
+        entries.push(self.auto_route_entry(cx));
+        entries.push(self.cross_provider_entry(cx));
         entries.push(Entry::new(
             S::Providers,
             "manager-provider",
@@ -1653,6 +1696,8 @@ impl Workspace {
                             self.child_access_entry(cx),
                             self.job_access_entry(cx),
                             self.fleet_access_entry(cx),
+                            self.auto_route_entry(cx),
+                            self.cross_provider_entry(cx),
                             Entry::new(
                                 S::Providers,
                                 "manager-provider",
@@ -2088,6 +2133,7 @@ impl Workspace {
     ) {
         if section == SettingsSection::Remote && self.settings_section != section {
             self.refresh_remote(cx);
+            self.refresh_peer_config(cx);
             self.refresh_push_devices(cx);
         }
         self.settings_section = section;

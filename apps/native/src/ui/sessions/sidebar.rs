@@ -1055,7 +1055,9 @@ impl Workspace {
         .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
         let control_focused = !self.focus.is_focused(window) && !editing;
         let visible_sessions = self.sidebar_rows(cx);
-        let filtered = !self.search.read(cx).value().is_empty() || self.project_filter.is_some();
+        let filtered = !self.search.read(cx).value().is_empty()
+            || self.project_filter.is_some()
+            || self.host_filtered();
         let no_visible_sessions = visible_sessions.is_empty();
         div()
             .id("sidebar")
@@ -1164,6 +1166,7 @@ impl Workspace {
                         self.visible_sessions(cx).len().to_string()
                     }),
             )
+            .children(self.render_host_filter(cx))
             .when_some(self.project_filter.clone(), |d, filter| {
                 // The filtered project, as the Projects page draws it: mark
                 // and name.
@@ -1263,6 +1266,7 @@ impl Workspace {
                                     .debug_selector(|| "clear-session-filters".into())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.project_filter = None;
+                                        this.linked.host_filter = Default::default();
                                         this.search.update(cx, |input, cx| {
                                             input.set_value("", window, cx)
                                         });
@@ -1315,10 +1319,19 @@ impl Workspace {
                                     == Some(&id)
                                     && (this.navigation_selected.is_some() || this.view.sessions.child.is_none());
                                 let title = this.session_title(session);
-                                let (status, color) = if this.view.shell.connected {
-                                    this.status_of(session, p)
-                                } else {
+                                // A linked machine's session: labelled with
+                                // it, and greyed while it cannot be reached.
+                                let host = wks_native::topology::federation::host_of(session.id.as_str())
+                                    .map(str::to_owned);
+                                let unreachable = host
+                                    .as_deref()
+                                    .is_some_and(|host| !this.host_reachable(host));
+                                let (status, color) = if !this.view.shell.connected {
                                     ("Offline", p.muted)
+                                } else if unreachable {
+                                    ("Unreachable", p.disabled)
+                                } else {
+                                    this.status_of(session, p)
                                 };
                                 let provider = match session.provider.label() {
                                     "" => "Agent",
@@ -1348,6 +1361,13 @@ impl Workspace {
                                     "{title}\n{}\n{model_info}{context} · {status}",
                                     session.cwd
                                 );
+                                let details = match &host {
+                                    Some(host) if unreachable => format!(
+                                        "{details}\nOn {host}, which can't be reached now; its last known state is shown"
+                                    ),
+                                    Some(host) => format!("{details}\nOn {host}"),
+                                    None => details,
+                                };
                                 let details = format!("{details}{}", child_limit_note(session));
                                 let details = if session.job_id.is_none() {
                                     details
@@ -1388,6 +1408,7 @@ impl Workspace {
                                         .justify_center()
                                         .gap_1()
                                         .when(active, |d| d.bg(rgb(p.selected)))
+                                        .when(unreachable, |d| d.text_color(rgb(p.disabled)))
                                         .hover(move |style| {
                                             style.bg(rgb(if active {
                                                 p.selected
@@ -1417,7 +1438,7 @@ impl Workspace {
                                                         .child(title),
                                                 )
                                                 .when(
-                                                    this.shows_working(session),
+                                                    this.shows_working(session) && !unreachable,
                                                     |d| {
                                                         d.child(brand_spinner(12., p))
                                                     },
@@ -1462,19 +1483,23 @@ impl Workspace {
                                                 } else {
                                                     this.icon_button(
                                                         SharedString::from(format!("archive-sidebar-{}", session.id)),
-                                                        "Archive · ends its agent and hides it in every client · restore from Session history → Archived",
+                                                        if host.is_some() {
+                                                            crate::ui::topology::federation::REMOTE_ARCHIVE
+                                                        } else {
+                                                            "Archive · ends its agent and hides it in every client · restore from Session history → Archived"
+                                                        },
                                                         IconName::Inbox,
-                                                        true,
+                                                        host.is_none(),
                                                     )
                                                     .debug_selector(move || format!("sidebar-archive-{ix}"))
                                                     .size(px(20.))
-                                                    .on_click(cx.listener({
+                                                    .when(host.is_none(), |d| d.on_click(cx.listener({
                                                         let id = id.clone();
                                                         move |this, _, window, cx| {
                                                             cx.stop_propagation();
                                                             this.archive_from_ui(id.as_str(), window, cx);
                                                         }
-                                                    }))
+                                                    })))
                                                 }),
                                         )
                                         // Model and folder share one line; the
@@ -1495,6 +1520,9 @@ impl Workspace {
                                                         .max_w(gpui::relative(0.55))
                                                         .child(badge),
                                                 )
+                                                .when_some(host.as_deref(), |d, host| {
+                                                    d.child(this.host_chip(host, ix))
+                                                })
                                                 .when(job, |d| {
                                                     d.child(
                                                         div()
@@ -1523,7 +1551,7 @@ impl Workspace {
                                                             .debug_selector(move || format!("sidebar-cold-{ix}")),
                                                     )
                                                 })
-                                                .when(!(working && this.view.shell.connected), |d| {
+                                                .when(!(working && this.view.shell.connected) || unreachable, |d| {
                                                     d.child(
                                                         div()
                                                             .flex_shrink_0()

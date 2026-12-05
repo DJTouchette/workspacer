@@ -12,6 +12,7 @@ pub mod elicitation;
 pub mod history;
 pub mod inventory;
 pub mod message_queue;
+pub mod peer_controller;
 pub mod provider_status;
 pub mod question_card;
 pub mod questions;

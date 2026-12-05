@@ -195,6 +195,11 @@ pub(in crate::ui) struct Extras {
     pub update_helper_ready: Option<wks_native::shell::updates::ReadyHelper>,
     /// Hand-off progress, failures and the last update's outcome.
     pub update_notice: String,
+    /// The kept previous version About offers to roll back to (macOS and
+    /// Linux), read at launch.
+    pub update_rollback: Option<wks_native::shell::updates::RollbackOffer>,
+    /// The handoff in progress is a rollback, not an update.
+    pub update_rolling_back: bool,
     /// Starts the installer helper (tests substitute a recorder).
     pub update_starter: std::sync::Arc<dyn UpdateStarter>,
     /// The session's model, context window and effort when Change model
@@ -216,6 +221,12 @@ pub(in crate::ui) struct Extras {
     /// last read or saved (see `features::hub_settings`); `None` until read.
     pub hub_settings: Option<std::sync::Arc<wks_native::shell::hub_settings::HubSettings>>,
     pub hub_settings_receipt: u64,
+    /// Whether New Agent's model menu offers "Auto (routing)" as last built
+    /// (see `launch::sync_auto_route`).
+    pub auto_route_offered: bool,
+    /// The inputs the latest "Auto (routing)" preview was asked for; cleared
+    /// when New Agent reopens so the preview is read again.
+    pub auto_route_key: String,
     /// Jira (`tickets.jira`) Settings fields, and the last hub value copied
     /// into them so unrelated refreshes never overwrite edits in progress.
     pub jira_site: Entity<InputState>,
@@ -401,6 +412,8 @@ impl Extras {
             update_handing_off: false,
             update_helper_ready: None,
             update_notice: String::new(),
+            update_rollback: None,
+            update_rolling_back: false,
             update_starter: std::sync::Arc::new(wks_native::shell::updates::hand_off),
             model_base: None,
             child_access: None,
@@ -411,6 +424,8 @@ impl Extras {
             external_mcp_receipt: 0,
             hub_settings: None,
             hub_settings_receipt: 0,
+            auto_route_offered: false,
+            auto_route_key: String::new(),
             jira_site: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://acme.atlassian.net")),
             jira_email: cx
@@ -635,6 +650,15 @@ impl Workspace {
         }
         if self.new_session && screen == Screen::Setup {
             self.extras.return_launch = true;
+        }
+        // Review, handoff and pull requests work on the session's checkout,
+        // which for a linked machine's session is on that machine.
+        if matches!(
+            screen,
+            Screen::Changes | Screen::Handoff | Screen::PullRequest
+        ) && self.refuse_remote(cx)
+        {
+            return;
         }
         self.show_screen(screen, window, cx);
         self.extras.notice.clear();

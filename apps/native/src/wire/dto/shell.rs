@@ -80,6 +80,8 @@ impl Reply for HubSettings {
                 .unwrap_or(Provider::Claude),
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
+            route_automatically: reply["routing"]["autoSelect"] == true,
+            route_across_providers: reply["routing"]["crossProvider"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {
@@ -119,6 +121,10 @@ impl Reply for UpdateCheck {
             release_url: text("release_url"),
             download_url: text("download_url"),
             asset: reply["asset"].clone(),
+            install: text("install").unwrap_or_default(),
+            package_hint: text("package_hint"),
+            manual_reason: text("manual_reason"),
+            skipped: text("skipped"),
         })
     }
 }

@@ -41,6 +41,44 @@ use crate::{
 };
 
 pub(crate) const MAX_SESSIONS: usize = 10_000;
+
+/// How a request that cannot serve a linked machine's session is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Sent on the user's behalf (a turn's changes, a seen mark): skipped.
+    Quiet,
+    /// The user asked: its slot says why.
+    Explained,
+}
+
+/// A request that would run on this machine (its files, its git, its
+/// uploads, its archive and seen marks, a fork launched here) for a linked
+/// machine's session. Calls that name the session reach that machine through
+/// [`crate::topology::federation::route`]; these name a path or run a local
+/// method, so they are refused here instead.
+pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
+    use crate::requests::LaunchRequest;
+    let (session, refusal) = match request {
+        ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, .. })
+        | ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
+            (session, Refusal::Quiet)
+        }
+        ContextRequest::Workspace(
+            WorkspaceRequest::FilePreview { session, .. }
+            | WorkspaceRequest::SaveFile { session, .. }
+            | WorkspaceRequest::CardDiff { session, .. }
+            | WorkspaceRequest::PrLink { session, .. },
+        )
+        | ContextRequest::Sessions(
+            SessionsRequest::Upload { session, .. } | SessionsRequest::SetArchive { session, .. },
+        )
+        | ContextRequest::Launch(LaunchRequest::Fork { session, .. }) => {
+            (session, Refusal::Explained)
+        }
+        _ => return None,
+    };
+    crate::topology::federation::host_of(session).map(|_| refusal)
+}
 /// How often a changed view is published to the UI (20 a second): each
 /// publish clones the view and re-renders the window.
 pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(50);
@@ -164,6 +202,10 @@ pub(crate) enum Completion {
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::launch::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
+    /// The connected hub's links (`federation.peers`).
+    Peers(u64, Result<Value>),
+    /// (epoch, peer, its `sessions.snapshots`).
+    PeerFleet(u64, String, Result<Value>),
     Usage(u64, Result<Value>),
     Installed(u64, Result<Value>),
     Child(u64, u64, Result<Value>),
@@ -184,7 +226,16 @@ pub(crate) struct ControllerLoop {
     /// Snapshot events that arrived while a fleet read was in flight, laid
     /// over its reply so it cannot roll them back.
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
+    /// Linked machines whose roster read is in flight.
+    pub(crate) peer_seeds: BTreeSet<String>,
     pub(crate) conversation_pending: bool,
+    /// The read in flight is a linked machine's poll from this cursor: only
+    /// what changed after it, folded onto the transcript held.
+    pub(crate) conversation_since: Option<u64>,
+    /// The open linked-machine session was busy at the last tick.
+    pub(crate) remote_was_busy: bool,
+    /// The next linked-machine read takes the window whole.
+    pub(crate) remote_resync: bool,
     /// The (epoch, selection) an older-page read is in flight for.
     pub(crate) older_read: Option<(u64, u64)>,
     /// False once a hub answered a `beforeSeq` read without the echo: it has
@@ -260,7 +311,11 @@ impl ControllerLoop {
             selection: 0,
             fleet_pending: false,
             fleet_overlay: BTreeMap::new(),
+            peer_seeds: BTreeSet::new(),
             conversation_pending: false,
+            conversation_since: None,
+            remote_was_busy: false,
+            remote_resync: false,
             older_read: None,
             cursor_paging: true,
             conversation_limit: CONVERSATION_PAGE,
@@ -526,7 +581,18 @@ impl ControllerLoop {
         self.keep_terminals_alive();
         // Ready suppresses fast polling. A slow reconciliation also repairs
         // a provider restart behind an otherwise healthy hub.
-        let pace = if self.push_ready {
+        if let Some(busy) = self.remote_busy()
+            && std::mem::replace(&mut self.remote_was_busy, busy)
+            && !busy
+            && self.remote_pace() != Some(Duration::MAX)
+        {
+            // A turn just ended: read the window whole once, so what a poll
+            // from the cursor cannot see (a log rebuilt past it) heals.
+            self.remote_resync = true;
+        }
+        let pace = if let Some(pace) = self.remote_pace() {
+            pace
+        } else if self.push_ready {
             Duration::from_secs(30)
         } else {
             Duration::from_secs(1)
@@ -536,9 +602,33 @@ impl ControllerLoop {
             if self.child_running() && self.last_child.elapsed() >= Duration::from_secs(2) {
                 self.fetch_child();
             }
-        } else if self.last_conversation.elapsed() >= pace {
+        } else if self.remote_resync || self.last_conversation.elapsed() >= pace {
             self.fetch_conversation();
         }
+    }
+
+    /// How often to poll a linked machine's open conversation, which has no
+    /// push feed here: every read is a hop through the connected hub. Fast
+    /// only while that session works or holds a card; `Duration::MAX` (no
+    /// poll) while its machine is unreachable. `None` for a local selection.
+    pub(crate) fn remote_pace(&self) -> Option<Duration> {
+        let id = self.view.sessions.selected.as_ref()?;
+        let host = crate::topology::federation::host_of(id.as_str())?;
+        Some(if !self.view.topology.peers.reachable(host) {
+            Duration::MAX
+        } else if self.remote_busy() == Some(true) {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(15)
+        })
+    }
+
+    /// Whether the open linked-machine session works or holds a card;
+    /// `None` for a local selection.
+    fn remote_busy(&self) -> Option<bool> {
+        let id = self.view.sessions.selected.as_ref()?;
+        crate::topology::federation::host_of(id.as_str())?;
+        Some(self.sessions.get(id).is_some_and(|session| session.busy()))
     }
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
@@ -561,6 +651,25 @@ impl ControllerLoop {
             return;
         }
         let key = request.key();
+        // Files, git and uploads of a linked machine's session are on that
+        // machine: never read or write this one's under its paths.
+        if let Some(local) = remote_runs_here(&request) {
+            self.action_number += 1;
+            let number = self.action_number;
+            if local == Refusal::Quiet {
+                return;
+            }
+            if let Some(slot) = self.view.slot_mut(key) {
+                slot.finish(
+                    number,
+                    request,
+                    &Value::Null,
+                    Some(crate::topology::federation::REMOTE_ONLY_THERE.into()),
+                );
+            }
+            self.dirty = true;
+            return;
+        }
         // Every request settles in a slot on its context's slice.
         let Some(slot) = self.view.slot(key) else {
             debug_assert!(false, "request {key} has no slot");
@@ -637,6 +746,8 @@ impl ControllerLoop {
             && self.view.conversation.transcript.rows.is_empty();
         self.view.conversation.loading_older = false;
         self.conversation_pending = false;
+        self.remote_was_busy = false;
+        self.remote_resync = false;
         self.push_ready = false;
         self.buffered.clear();
         self.subscribe().await;
@@ -652,6 +763,7 @@ impl ControllerLoop {
                     self.request(WorkspaceRequest::ProjectLinks);
                 }
             }
+            FollowUp::PeersChanged => self.fetch_peers(),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
                     self.sessions.remove(id.as_str());
@@ -743,6 +855,8 @@ impl ControllerLoop {
                 self.conversation_pending = false;
                 self.usage_pending = false;
                 self.installed_pending = false;
+                self.peer_seeds.clear();
+                self.view.topology.peers = Default::default();
                 self.fetch_fleet();
                 self.fetch_usage(false);
                 self.fetch_installed();
@@ -803,9 +917,24 @@ impl ControllerLoop {
                     }
                     return;
                 }
-                // This first client operates on the connected hub only. Never
-                // interpret a federated session as locally owned.
-                if hub.is_some() || crate::wire::dto::session::relayed(&data) {
+                // Links coming and going on the connected hub itself.
+                if topic == events::HUB_PEER_CONNECTED || topic == events::HUB_PEER_DISCONNECTED {
+                    if hub.as_deref().is_none_or(str::is_empty) {
+                        self.peer_event(&topic, &data);
+                    }
+                    return;
+                }
+                // A linked machine's session, republished stamped with its
+                // name: keyed to that machine, never taken as this one's.
+                // Its other events (conversation feeds included) are not
+                // followed; the open conversation is polled instead.
+                if let Some(host) = hub.as_deref().filter(|h| !h.is_empty()) {
+                    if topic == events::SESSIONS_SNAPSHOT {
+                        self.peer_snapshot(host, data);
+                    }
+                    return;
+                }
+                if crate::wire::dto::session::relayed(&data) {
                     return;
                 }
                 if let Some(shell) = topic.strip_prefix(events::PTY_BYTES_PREFIX) {
@@ -950,6 +1079,19 @@ impl ControllerLoop {
                     return;
                 }
             }
+            Completion::Peers(epoch, result) if epoch == self.epoch => {
+                if !self.peers_read(result) {
+                    return;
+                }
+            }
+            Completion::PeerFleet(epoch, host, result) => {
+                if epoch != self.epoch {
+                    return;
+                }
+                if !self.peer_fleet_read(host, result) {
+                    return;
+                }
+            }
             Completion::Older(epoch, selection, before, result)
                 if epoch == self.epoch && selection == self.selection =>
             {
@@ -1000,6 +1142,8 @@ impl ControllerLoop {
             events::SESSION_ARCHIVE_CHANGED.into(),
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
+            events::HUB_PEER_CONNECTED.into(),
+            events::HUB_PEER_DISCONNECTED.into(),
         ]);
         topics.extend(
             crate::shell::ui_requests::TOPICS
@@ -1014,7 +1158,10 @@ impl ControllerLoop {
             topics.insert("queue.*".into());
             topics.insert("projectLinks.*".into());
         }
-        if let Some(id) = &self.view.sessions.selected {
+        // A linked machine's conversation is polled: its key is no topic here.
+        if let Some(id) = &self.view.sessions.selected
+            && crate::topology::federation::host_of(id.as_str()).is_none()
+        {
             topics.insert(format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX));
         }
         let mut streaming = false;

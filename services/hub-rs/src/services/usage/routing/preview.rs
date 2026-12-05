@@ -10,7 +10,7 @@ pub(super) fn validate_request(params: &Value) -> Result<()> {
         .context("routing.preview requires an object")?
     {
         match key.as_str() {
-            "ticketId" | "role" | "difficulty" | "risk" | "decisionDensity"
+            "ticketId" | "role" | "capability" | "difficulty" | "risk" | "decisionDensity"
             | "previousProvider" | "profile" | "provider" | "preferredProvider" | "account"
             | "profileId" | "cwd" => {
                 if !value.is_string() {
@@ -47,8 +47,9 @@ pub(super) fn validate_request(params: &Value) -> Result<()> {
             _ => bail!("unknown routing.preview field {key}"),
         }
     }
-    if word(&params["role"]).is_empty() {
-        bail!("role is required");
+    // An explicit capability is a starting point of its own.
+    if word(&params["role"]).is_empty() && word(&params["capability"]).is_empty() {
+        bail!("role or capability is required");
     }
     Ok(())
 }

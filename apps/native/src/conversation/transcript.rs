@@ -401,6 +401,87 @@ impl Transcript {
         true
     }
 
+    /// Fold a `sinceSeq` read onto the rows held: a linked machine's poll,
+    /// where no push feed exists. The daemon returns the items whose last
+    /// update is after `since` (the cursor this transcript holds), and it
+    /// folds streamed assistant text and reasoning into its newest item
+    /// whatever the session's transport, so the first item returned may be
+    /// the newest row grown rather than a new one: it then takes that row's
+    /// place instead of adding a row, even when that row was clipped to the
+    /// row budget.
+    ///
+    /// False, leaving the transcript as it was, when the read cannot be
+    /// folded: the cursor moved meanwhile, the daemon's counter went back
+    /// (its log restarted), or `limit` items came back, so older unseen ones
+    /// may be missing. The caller then reads the window whole.
+    pub fn fold_since(
+        &mut self,
+        page: ConversationSnapshot,
+        since: u64,
+        limit: usize,
+        streaming: bool,
+    ) -> bool {
+        if self.seq != Some(since) || page.seq < since || page.items.len() >= limit {
+            return false;
+        }
+        if page.seq == since {
+            return page.items.is_empty();
+        }
+        let holding = self.window_first_seq.is_some();
+        for (ix, item) in page.items.into_iter().enumerate() {
+            if ix == 0 && self.grow_tail(&item) {
+                if holding && let Some(last) = self.raw.last_mut() {
+                    *last = item;
+                }
+                continue;
+            }
+            if holding {
+                self.raw.push(item.clone());
+            }
+            self.push(item, streaming);
+        }
+        if holding && self.trimmed {
+            self.raw = Vec::new();
+            self.window_first_seq = None;
+        }
+        self.seq = Some(page.seq);
+        self.revision += 1;
+        true
+    }
+
+    /// Whether `item` is the newest row grown by fragments the daemon folded
+    /// into it (assistant text, or the same reasoning block: the daemon
+    /// matches `item_id` exactly, an empty one included); its text then
+    /// replaces the row's, which keeps its key. A row clipped to its newest
+    /// [`MAX_ROW_BYTES`] cannot be matched by prefix, and only the newest
+    /// item grows, so a clipped newest row of the same kind is that item.
+    fn grow_tail(&mut self, item: &Item) -> bool {
+        let Some((role, text)) = item.clone().display() else {
+            return false;
+        };
+        let item_id = crate::conversation::presentation::head(&item.item_id, 256);
+        let Some(last) = self.rows.back_mut() else {
+            return false;
+        };
+        let same = last.role == role
+            && match role {
+                "Assistant" => true,
+                "Thinking" => last.item_id == item_id,
+                _ => false,
+            };
+        if !same || !(last.truncated || text.starts_with(&last.text)) {
+            return false;
+        }
+        self.bytes -= last.bytes();
+        let last = Arc::make_mut(last);
+        let mut text = text;
+        last.truncated = !self.history && truncate(&mut text, MAX_ROW_BYTES);
+        last.text = text;
+        self.bytes += last.bytes();
+        self.enforce_bounds();
+        true
+    }
+
     pub fn delta(&mut self, delta: Delta, streaming: bool) -> Fold {
         if delta.ready {
             return Fold::Unchanged;
@@ -841,6 +922,155 @@ mod tests {
             transcript.bytes,
             transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
         );
+    }
+
+    /// A held transcript of eight tool rows and a reply streamed as
+    /// fragments the daemon folded into one item.
+    fn polled(seq: u64, reply: &str) -> Transcript {
+        let mut items: Vec<Item> = (0..8)
+            .map(|i| {
+                serde_json::from_value(
+                    json!({"kind":"tool_use","id":format!("t{i}"),"name":"Read"}),
+                )
+                .unwrap()
+            })
+            .collect();
+        items.push(assistant(reply));
+        let mut transcript = Transcript::default();
+        transcript.snapshot_page(
+            ConversationSnapshot {
+                seq,
+                first_seq: 1,
+                items,
+            },
+            None,
+            true,
+        );
+        transcript
+    }
+
+    fn texts(transcript: &Transcript) -> Vec<String> {
+        transcript.rows.iter().map(|r| r.text.clone()).collect()
+    }
+
+    fn since(seq: u64, items: Vec<Item>) -> ConversationSnapshot {
+        ConversationSnapshot {
+            seq,
+            first_seq: 1,
+            items,
+        }
+    }
+
+    /// Sequence numbers count fragments, not items: a poll from the held
+    /// cursor gets only what changed after it, and nothing held repeats.
+    #[test]
+    fn a_since_poll_folds_coalesced_fragments_without_repeating_rows() {
+        // "done" arrived as 4 fragments: 8 tools + 4 = seq 12.
+        let mut transcript = polled(12, "done");
+        let tool: Item =
+            serde_json::from_value(json!({"kind":"tool_use","id":"x","name":"Bash"})).unwrap();
+        // Then tool x (13) and "finished" in 3 fragments (14..16).
+        assert!(transcript.fold_since(since(16, vec![tool, assistant("finished")]), 12, 200, true));
+        let rows = texts(&transcript);
+        assert_eq!(rows.len(), 11);
+        assert_eq!(rows[8..], ["done", "Bash", "finished"]);
+        assert_eq!(transcript.seq, Some(16));
+        // Caught up: nothing changes.
+        let revision = transcript.revision;
+        assert!(transcript.fold_since(since(16, vec![]), 16, 200, true));
+        assert_eq!(transcript.revision, revision);
+    }
+
+    /// The newest item grown by more fragments replaces its row, keeping
+    /// its key; so does the same reasoning block.
+    #[test]
+    fn a_since_poll_grows_the_trailing_item_in_place() {
+        let mut transcript = polled(10, "do");
+        let key = transcript.rows.back().unwrap().key;
+        assert!(transcript.fold_since(since(12, vec![assistant("done")]), 10, 200, true));
+        assert_eq!(texts(&transcript).len(), 9);
+        let last = transcript.rows.back().unwrap();
+        assert_eq!((last.text.as_str(), last.key), ("done", key));
+
+        let think = |text: &str| -> Item {
+            serde_json::from_value(json!({"kind":"reasoning","item_id":"r1","text":text})).unwrap()
+        };
+        assert!(transcript.fold_since(since(13, vec![think("Let me")]), 12, 200, true));
+        assert!(transcript.fold_since(since(15, vec![think("Let me look")]), 13, 200, true));
+        assert_eq!(texts(&transcript)[9..], ["Let me look"]);
+        assert_eq!(
+            transcript.bytes,
+            transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
+        );
+    }
+
+    /// The daemon folds fragments whatever the transport, so a session
+    /// that does not stream here still grows its newest row in place.
+    #[test]
+    fn a_since_poll_grows_the_trailing_item_without_a_stream_transport() {
+        let mut transcript = Transcript::default();
+        transcript.snapshot_page(since(3, vec![assistant("do")]), None, false);
+        let key = transcript.rows[0].key;
+        assert!(transcript.fold_since(since(5, vec![assistant("done")]), 3, 200, false));
+        assert_eq!(texts(&transcript), ["done"]);
+        assert_eq!(transcript.rows[0].key, key);
+    }
+
+    /// A newest row clipped to the row budget comes back whole and longer:
+    /// it is updated in place, keeping the new end, never repeated.
+    #[test]
+    fn a_since_poll_updates_a_clipped_trailing_row_in_place() {
+        let long = "a".repeat(MAX_ROW_BYTES + 1000);
+        let mut transcript = polled(10, &long);
+        let rows = transcript.rows.len();
+        let key = transcript.rows.back().unwrap().key;
+        assert!(transcript.rows.back().unwrap().truncated);
+        let grown = format!("{long} and the end");
+        assert!(transcript.fold_since(since(14, vec![assistant(&grown)]), 10, 200, true));
+        assert_eq!(transcript.rows.len(), rows);
+        let last = transcript.rows.back().unwrap();
+        assert_eq!(last.key, key);
+        assert!(last.truncated);
+        assert!(last.text.ends_with(" and the end"));
+        assert!(last.text.len() <= MAX_ROW_BYTES);
+        assert_eq!(
+            transcript.bytes,
+            transcript.rows.iter().map(|r| r.bytes()).sum::<usize>()
+        );
+    }
+
+    /// Reasoning without an `item_id` is folded by the daemon all the same
+    /// (it matches ids exactly), so it grows the previous reasoning row.
+    #[test]
+    fn a_since_poll_grows_reasoning_without_an_item_id() {
+        let think = |text: &str| -> Item {
+            serde_json::from_value(json!({"kind":"reasoning","text":text})).unwrap()
+        };
+        let mut transcript = Transcript::default();
+        transcript.snapshot_page(since(2, vec![think("Let me")]), None, true);
+        assert!(transcript.fold_since(since(4, vec![think("Let me look")]), 2, 200, true));
+        assert_eq!(texts(&transcript), ["Let me look"]);
+        // A reasoning block with its own id stays its own row.
+        let other: Item =
+            serde_json::from_value(json!({"kind":"reasoning","item_id":"r2","text":"Next"}))
+                .unwrap();
+        assert!(transcript.fold_since(since(5, vec![other]), 4, 200, true));
+        assert_eq!(texts(&transcript), ["Let me look", "Next"]);
+    }
+
+    /// A read that cannot be folded leaves the rows held, older pages
+    /// included, for the caller to re-read the window: more than a page went
+    /// by, the counter went back, or the cursor moved.
+    #[test]
+    fn a_since_poll_that_does_not_join_changes_nothing() {
+        let mut transcript = polled(12, "done");
+        let before = texts(&transcript);
+        let page: Vec<Item> = (0..3).map(|i| assistant(&format!("p{i}"))).collect();
+        assert!(!transcript.fold_since(since(400, page.clone()), 12, 3, true));
+        assert!(!transcript.fold_since(since(5, vec![]), 12, 200, true));
+        assert!(!transcript.fold_since(since(20, page), 11, 200, true));
+        assert_eq!(texts(&transcript), before);
+        assert_eq!(transcript.seq, Some(12));
     }
 
     fn assistant(text: &str) -> Item {

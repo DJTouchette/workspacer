@@ -213,20 +213,19 @@ pub(super) async fn run(
         })
     });
     let mut server = listener.map(|listener| {
-        let token = options.token.clone();
+        let listen = crate::server::Listen {
+            token: options.token.clone(),
+            scoped_tokens: options.scoped_tokens.clone(),
+            legacy: options.legacy_token_links.unwrap_or_else(|| {
+                crate::server::LegacyLinks::configured(options.config_dir.as_deref())
+            }),
+            tls: options.tls.clone(),
+            behind_proxy: options.behind_proxy,
+        };
         let handle = handle.clone();
-        let scoped_tokens = options.scoped_tokens.clone();
         let plugins = plugin_routes;
         tokio::spawn(async move {
-            crate::server::serve(
-                listener,
-                handle,
-                token,
-                scoped_tokens,
-                plugins,
-                trusted_hosts,
-            )
-            .await
+            crate::server::serve(listener, handle, listen, plugins, trusted_hosts).await
         })
     });
     let provider_utilities = services.provider_utilities.clone();

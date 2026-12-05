@@ -10,6 +10,44 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- New agents that declare a work role or capability and name no model are
+  now routed by the hub's limit-aware routing (`routing.autoSelect`, on by
+  default). The hub picks the model and effort, keeps the provider you named
+  (or the default provider unless `routing.crossProvider` is on), logs one
+  decision joined to the spawn, and reports it as `routing.auto` on the spawn
+  result. An explicit model, a resume, a workflow step, the Fleet Manager,
+  jobs and the work queue are not routed. A selected profile counts only
+  where the launch would apply it, so a Codex profile with no provider named
+  never moves a spawn. An effort the routed provider does not offer, or one
+  above the directory ceiling, gives way to the routed effort, and routing
+  never proposes an effort step the ceiling would remove. `routing.auto`
+  reports what actually launched. A spawn waits at most 2 seconds for
+  usage, then routes on the last reading if it is under 5 minutes old, or
+  with capacity unknown otherwise.
+  New Agent's model menu has an "Auto (routing)" choice for direct local
+  launches with a live preview of the route; the Usage window has a "Routing
+  mode" row; Settings → Providers has "Route new agents automatically" and
+  "Routing may change provider".
+- Routing now acts on `difficulty`, `risk` and `decisionDensity` through a
+  `signal_floors:` table that only raises the capability (ceilings still cap
+  it), accepts an explicit `capability` in the `routing.select` and
+  `routing.preview` bus methods (the MCP `select_model` and `routing_preview`
+  tools still take a role), and passes over providers whose CLI the host
+  cannot find. At spawn time the signals reach routing only through a bus
+  `launch.spawn`; `spawn_agent` does not carry them.
+- Phones and browsers pair with a single-use pairing link that works for ten
+  minutes (Settings → Remote, or `workspacer token pair --scope triage --url
+  https://<node>`). The code travels in the link's `#` fragment, so it never
+  reaches a server, proxy or log. Opening it gives the phone its own device
+  session, held in an HttpOnly cookie that no page script can read. A session
+  lasts 30 days from last use. Each one is listed under Settings → Remote →
+  Paired devices and in `workspacer token list`, and can be revoked there or
+  with `workspacer token revoke <id>`.
+- `workspacer serve --tls-cert <pem> --tls-key <pem>` (or `remote.tlsCert` and
+  `remote.tlsKey` in `config.yaml`) serves the hub over HTTPS and WSS and
+  prints the certificate's SHA-256 fingerprint. The same port still answers
+  plain HTTP from this machine, so the TUI and plugins are unaffected.
+- Settings → Remote says whether the share path is encrypted.
 - Turn checkpoints, for every provider. When an agent's turn starts and when
   it ends, Workspacer snapshots the session's git work tree into refs under
   `refs/workspacer/checkpoints/`, without touching your index, HEAD, branch
@@ -35,6 +73,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Settings → Remote → Phone notifications lists the phones subscribed to
   notifications with their push service, access level, last delivery and the
   reason deliveries fail, and sends a test notification to one of them.
+- Workspacer updates itself on macOS and Linux. An archive installed with
+  `./install.sh`, an AppImage, or a `Workspacer.app` in a folder you can write
+  gets Install and restart under Settings → About: the update is checked
+  against the release's SHA-256 (and, for a `.dmg`, with `codesign`), staged
+  beside the install, and swapped in when the app closes. The replaced
+  version is kept for 14 days. If the new one fails to start it is rolled
+  back automatically, and About offers Roll back by hand; a rollback does not
+  undo data or config upgrades, and is refused when the session database is
+  already in a newer format. A copy installed by a package manager is never
+  replaced; About shows its update command (`yay -Syu workspacer-bin` for the
+  AUR package). An interrupted update is finished or undone at the next
+  start.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`
@@ -78,8 +128,71 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   and under `workspacer serve`. Both were Electron main-process features until
   now. Keep-warm stays off unless enabled; cleanup is on by default, and on
   Windows it reports what it would skip and removes nothing.
+- The native app lists sessions on linked machines (hub federation peers)
+  beside this machine's, each labelled with its machine. A filter above the
+  list shows all hosts, this machine, or one linked machine. A machine that
+  goes offline keeps its sessions in the list, greyed and marked Unreachable.
+  Opening one shows its conversation, and replies, approvals, interrupt and
+  stop go to that machine. Its files, terminal, Review, attachments and
+  archive stay on that machine and are turned off here, with a tooltip.
+- Settings → Remote → Linked machines lists the hub's peers with their link
+  state, and adds (name, address, token file) or removes one. Changes apply
+  without a restart. The token stays in a file in the config folder; the
+  editor names the file and never shows its contents, and refuses the hub's
+  own files there (its pairing token, trust list and stores). Only the hub's
+  own owner can change peers.
 
 ### Changed
+- On Windows the update helper now checks the downloaded installer's
+  signature before running it: a signed build installs only an installer
+  validly signed by the same publisher (same subject, issued by the same
+  organization), and reports the update as failed otherwise. A build with no
+  signature records that no check was made; a build whose own signature is
+  not valid installs nothing.
+- On macOS and Linux, choosing Keep editing while closing for an update
+  withdraws it instead of installing it at the next quit.
+- A new pairing link defaults to triage access, the lowest level that can
+  approve and reply from a phone. Full control asks for confirmation and shows
+  a warning first. Links created before this release keep their access level.
+  Triage's description no longer says it can answer an agent's questions:
+  answering a multiple-choice question has always needed full control.
+- The phone and browser clients and the TUI no longer put a credential in a
+  URL. The phone and browser clients authenticate the bus with their session
+  cookie, and the TUI sends an `Authorization` header. Old `?token=` links
+  still work by default: they are redirected to a clean URL, given a session
+  cookie, and logged as a warning that never includes the token. Set
+  `remote.legacyTokenLinks: reject` to refuse them. Plugin webviews and
+  sidecars still carry their own plugin token in a URL, and the agents' MCP
+  facade still accepts `?t=` on loopback; `docs/remote-sharing-security.md` §5
+  lists these.
+- `workspacer serve` no longer prints the host token in a URL. Its Mobile and
+  Remote lines are the bare page addresses, followed by two single-use
+  full-control pairing links (`/m#pair=…`, `/remote#pair=…`) that each work
+  once within ten minutes. The JSON banner's `mobileUrl` and `remoteUrl` are
+  those links, and it adds `mobilePageUrl`, `remotePageUrl` and
+  `pairingExpires`. The host token itself is still printed on its own line.
+- A phone added to the Home Screen keeps its own sign-in, separate from the
+  browser. The `/m` and `/m-next` pairing screens say to paste a fresh link
+  there, and Settings → Remote says so too. An expired pairing link disappears
+  from Settings → Remote when it expires.
+- `workspacer serve` and the low-level `wks-hub` refuse to listen on a
+  non-loopback address over plain HTTP unless you pass
+  `--allow-insecure-remote`. Addresses in `100.64.0.0/10` (the CGNAT range,
+  which includes every Tailscale address), Tailscale's IPv6 range and
+  `tailscale serve` (which fronts a loopback hub) are unaffected. The Fly
+  deployments pass the flag, because they are reached only through the Fly
+  proxy or WireGuard.
+- `/auth/pair` refuses a client's pairing attempts after ten failures in a
+  minute, counted per client address, with a ceiling of 200 failures a
+  minute for all clients together. Behind Tailscale Serve, or behind a remote
+  TLS proxy when `serve` runs with `--allow-insecure-remote` (as on Fly), the
+  client address is the one the proxy forwards (`Fly-Client-IP`, else the
+  last `X-Forwarded-For` hop). An IPv6 client counts as its /64.
+- A browser's session cookie is accepted only from a page of exactly this
+  hub's origin, scheme included: on HTTPS, an `http://` page of the same host
+  and port is refused.
+- The `remote` config section can be changed only on the host. A `config.save`
+  sent over the bus drops it.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native
   Rust Preview". Installing over a preview upgrades it in place and leaves one
   entry in Windows Settings → Apps.

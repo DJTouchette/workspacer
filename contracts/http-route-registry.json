@@ -796,6 +796,21 @@
     },
     {
       "server": "hub",
+      "pattern": "/auth/pair",
+      "file": "services/hub-rs/src/server/web.rs",
+      "verbs": {
+        "GET": "session::status",
+        "POST": "session::pair"
+      },
+      "proofs": {
+        "GET": "session-cookie",
+        "POST": "pairing-exchange"
+      },
+      "disposition": "tiered-payload",
+      "reason": "the browser pairing exchange. POST redeems a single-use, ten-minute pairing code (or trades a long-lived bearer a page still holds) for a hashed, expiring device session in an HttpOnly SameSite=Strict cookie; a browser request must come from this exact origin, failures are rate limited, and the response never echoes a credential. GET answers only whether this browser's own cookie is a live session (scope and expiry), sliding it forward; without one it says {paired:false} and nothing else"
+    },
+    {
+      "server": "hub",
       "pattern": "/bus",
       "file": "services/hub-rs/src/server.rs",
       "verbs": {

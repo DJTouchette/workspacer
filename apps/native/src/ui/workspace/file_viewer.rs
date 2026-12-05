@@ -851,9 +851,12 @@ impl PreviewPane {
         self.resolve(pending, window, cx);
     }
 
-    /// Unsaved-changes prompt: keep editing; a waiting chat link is dropped.
+    /// Unsaved-changes prompt: keep editing; a waiting chat link is dropped,
+    /// and an update armed to install on quit is withdrawn.
     fn pending_cancel(&mut self, cx: &mut Context<Self>) {
-        self.pending = None;
+        if matches!(self.pending.take(), Some(Pending::FinishUpdate)) {
+            self.workspace_call_app(cx, |ws, cx| ws.cancel_update(cx));
+        }
         if let Some(state) = self.deferred.take() {
             // Mark it handled so it does not come back on the next update.
             let number = state.number;
@@ -2125,6 +2128,9 @@ impl Workspace {
             }
             Link::File(target) => {
                 if self.view.selected_id() != Some(owner) {
+                    return;
+                }
+                if self.refuse_remote(cx) {
                     return;
                 }
                 if let Err(message) = self.request_preview(owner, target, cx) {
