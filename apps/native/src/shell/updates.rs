@@ -344,7 +344,12 @@ pub async fn check(installed: &str) -> Result<Value> {
     #[cfg(not(unix))]
     let skipped: Option<String> = None;
     let kind = tokio::task::spawn_blocking(kind::current).await?;
-    Ok(check_result_with(installed, &release, &kind, skipped.as_deref()))
+    Ok(check_result_with(
+        installed,
+        &release,
+        &kind,
+        skipped.as_deref(),
+    ))
 }
 
 /// `bytes` random bytes as hex, for folder names and nonces.
@@ -510,7 +515,9 @@ fn package_name(version: &str, kind: &kind::InstallKind) -> Option<String> {
         _ => return None,
     };
     match kind {
-        kind::InstallKind::Archive { .. } => Some(format!("workspacer-{version}-linux-{arch}.tar.gz")),
+        kind::InstallKind::Archive { .. } => {
+            Some(format!("workspacer-{version}-linux-{arch}.tar.gz"))
+        }
         kind::InstallKind::AppImage { .. } => {
             Some(format!("Workspacer-{version}-linux-{arch}.AppImage"))
         }
@@ -605,7 +612,10 @@ async fn download_package(asset: &Value) -> Result<PathBuf> {
             _ => bail!("This install cannot update itself"),
         }
     }
-    let name = asset["name"].as_str().context("The update has no name")?.to_owned();
+    let name = asset["name"]
+        .as_str()
+        .context("The update has no name")?
+        .to_owned();
     let version = asset["version"]
         .as_str()
         .context("The update has no version")?
@@ -1657,7 +1667,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     #[test]
     fn the_helper_checks_signatures_while_verifying_and_a_stuck_check_fails() {
         let verifying = HELPER_SCRIPT.find("Set-State 'verifying'").unwrap();
@@ -1665,7 +1674,10 @@ mod tests {
         let checked = HELPER_SCRIPT.find("if (-not (Test-Signature))").unwrap();
         assert!(verifying < checked && checked < installing);
         assert!(HELPER_SCRIPT.contains("exit 9"));
-        assert!(HELPER_SCRIPT.contains("OrdinalIgnoreCase)) {\n        $script:signature = 'other signer'"));
+        assert!(
+            HELPER_SCRIPT
+                .contains("OrdinalIgnoreCase)) {\n        $script:signature = 'other signer'")
+        );
         assert!(HELPER_SCRIPT.contains("$script:signature = 'unsigned'"));
         assert!(HELPER_SCRIPT.contains("$offered.Status -ne 'Valid'"));
 
@@ -1729,7 +1741,12 @@ mod tests {
         let result = check_result_with("0.170.1", &release, &archive, None);
         assert_eq!(result["installable"], true);
         assert_eq!(result["install"], "archive");
-        assert!(result["asset"]["name"].as_str().unwrap().ends_with(".tar.gz"));
+        assert!(
+            result["asset"]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with(".tar.gz")
+        );
         assert_eq!(result["asset"]["sha256"], "a".repeat(64));
         // An AppImage gets the AppImage, checked by its .sha256 file.
         let image = InstallKind::AppImage {
@@ -1737,9 +1754,19 @@ mod tests {
         };
         let result = check_result_with("0.170.1", &release, &image, None);
         assert_eq!(result["installable"], true);
-        assert!(result["asset"]["name"].as_str().unwrap().ends_with(".AppImage"));
+        assert!(
+            result["asset"]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with(".AppImage")
+        );
         assert!(result["asset"]["sha256"].is_null());
-        assert!(result["asset"]["sha256_url"].as_str().unwrap().ends_with(".AppImage.sha256"));
+        assert!(
+            result["asset"]["sha256_url"]
+                .as_str()
+                .unwrap()
+                .ends_with(".AppImage.sha256")
+        );
         assert_eq!(result["latest"], "0.171.0");
         // A package manager's copy never installs itself and says how.
         let aur = InstallKind::PackageManager {
@@ -1754,7 +1781,10 @@ mod tests {
         assert_eq!(result["update_available"], false);
         assert_eq!(result["skipped"], "0.171.0");
         let result = check_result_with("0.170.1", &release, &archive, Some("0.170.5"));
-        assert_eq!(result["update_available"], true, "only that version is skipped");
+        assert_eq!(
+            result["update_available"], true,
+            "only that version is skipped"
+        );
         assert!(result["skipped"].is_null());
     }
 
@@ -1781,15 +1811,21 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             let mut release = linux_release();
-            release["assets"].as_array_mut().unwrap().retain(|a| {
-                !a["name"].as_str().unwrap().ends_with(".sha256")
-            });
+            release["assets"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|a| !a["name"].as_str().unwrap().ends_with(".sha256"));
             let image = kind::InstallKind::AppImage {
                 target: "/home/u/Workspacer.AppImage".into(),
             };
             let result = check_result_with("0.170.1", &release, &image, None);
             assert_eq!(result["installable"], false);
-            assert!(result["manual_reason"].as_str().unwrap().contains("no checksum"));
+            assert!(
+                result["manual_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no checksum")
+            );
         }
     }
 
@@ -1804,8 +1840,14 @@ mod tests {
         assert_eq!(buffer.len(), MAX_SIDECAR_BYTES);
         let digest = "b".repeat(64);
         let name = "Workspacer-0.171.0-linux-x64.AppImage";
-        assert_eq!(parse_sidecar(&format!("{digest}  {name}\n"), name).unwrap(), digest);
-        assert_eq!(parse_sidecar(&format!("{digest} *{name}"), name).unwrap(), digest);
+        assert_eq!(
+            parse_sidecar(&format!("{digest}  {name}\n"), name).unwrap(),
+            digest
+        );
+        assert_eq!(
+            parse_sidecar(&format!("{digest} *{name}"), name).unwrap(),
+            digest
+        );
         assert_eq!(parse_sidecar(&digest, name).unwrap(), digest);
         assert!(parse_sidecar(&format!("{digest}  other.AppImage"), name).is_err());
         assert!(parse_sidecar("not a checksum", name).is_err());

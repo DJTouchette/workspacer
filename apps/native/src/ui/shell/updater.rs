@@ -32,9 +32,7 @@ impl Workspace {
         // A version on trial is healthy once its window stays up.
         updates::window_came_up();
         cx.spawn(async move |_, cx| {
-            cx.background_executor()
-                .timer(updates::HEALTHY_AFTER)
-                .await;
+            cx.background_executor().timer(updates::HEALTHY_AFTER).await;
             cx.background_executor()
                 .spawn(async { updates::mark_healthy() })
                 .await;
@@ -502,8 +500,7 @@ fn package_hint_line(hint: &str) -> String {
 
 const UNSAVED_BEFORE_UPDATE: &str =
     "Save or discard your unsaved edits, then choose Install and restart.";
-const UNSAVED_BEFORE_ROLLBACK: &str =
-    "Save or discard your unsaved edits, then choose Roll back.";
+const UNSAVED_BEFORE_ROLLBACK: &str = "Save or discard your unsaved edits, then choose Roll back.";
 const UNSAVED_DURING_UPDATE: &str = "Save or discard your unsaved edits to finish the update. \
      It installs when Workspacer closes.";
 

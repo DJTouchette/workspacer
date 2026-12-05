@@ -310,9 +310,10 @@ pub fn classify(status: std::process::ExitStatus) -> Ended {
     match (status.code(), status.signal()) {
         (Some(0 | 130), _) => Ended::Clean,
         (Some(_), _) => Ended::Failed,
-        (None, Some(libc::SIGTERM | libc::SIGHUP | libc::SIGINT | libc::SIGKILL | libc::SIGPIPE)) => {
-            Ended::Stopped
-        }
+        (
+            None,
+            Some(libc::SIGTERM | libc::SIGHUP | libc::SIGINT | libc::SIGKILL | libc::SIGPIPE),
+        ) => Ended::Stopped,
         _ => Ended::Failed,
     }
 }
@@ -348,12 +349,15 @@ pub fn watch_main(plan_file: &Path) -> i32 {
     }
     log(&format!(
         "waiting to {} {}",
-        if plan.rollback { "roll back to" } else { "install" },
+        if plan.rollback {
+            "roll back to"
+        } else {
+            "install"
+        },
         plan.version
     ));
-    let deadline = Duration::from_secs(
-        (plan.expires - chrono::Utc::now().timestamp()).max(0) as u64 + 120,
-    );
+    let deadline =
+        Duration::from_secs((plan.expires - chrono::Utc::now().timestamp()).max(0) as u64 + 120);
     let message = match wait_for_exit(std::io::stdin(), deadline) {
         Waited::Exited(message) => message,
         Waited::TimedOut => {
@@ -366,7 +370,9 @@ pub fn watch_main(plan_file: &Path) -> i32 {
         return 0;
     };
     if let Some(reason) = message.strip_prefix("fail ") {
-        log(&format!("the swap failed ({reason}); starting the app as it is"));
+        log(&format!(
+            "the swap failed ({reason}); starting the app as it is"
+        ));
         let _ = start(&plan);
         return 0;
     }
@@ -583,18 +589,34 @@ mod tests {
         assert_eq!(code, 1, "the kept version failing too ends the watch");
         assert_eq!(*rollbacks.lock().unwrap(), vec![Why::Crashing]);
         let lines = std::fs::read_to_string(&starts).unwrap();
-        assert_eq!(lines.lines().count(), 6, "three starts, a rollback, three more");
-        assert!(lines.lines().all(|l| l == "--local|two words|none|none"), "{lines}");
+        assert_eq!(
+            lines.lines().count(),
+            6,
+            "three starts, a rollback, three more"
+        );
+        assert!(
+            lines.lines().all(|l| l == "--local|two words|none|none"),
+            "{lines}"
+        );
 
         // A clean exit (say, "already running") is not a failure.
         let clean = plan(&root, "exit 0");
         let none = |_| -> Result<()> { panic!("no rollback") };
-        assert_eq!(watch_with(&clean, &|_| {}, &none, Duration::from_secs(5)), 0);
+        assert_eq!(
+            watch_with(&clean, &|_| {}, &none, Duration::from_secs(5)),
+            0
+        );
         let stopped = plan(&root, "kill -TERM $$");
-        assert_eq!(watch_with(&stopped, &|_| {}, &none, Duration::from_secs(5)), 0);
+        assert_eq!(
+            watch_with(&stopped, &|_| {}, &none, Duration::from_secs(5)),
+            0
+        );
         // Still running when the window ends: healthy enough to leave.
         let running = plan(&root, "sleep 2");
-        assert_eq!(watch_with(&running, &|_| {}, &none, Duration::from_millis(300)), 0);
+        assert_eq!(
+            watch_with(&running, &|_| {}, &none, Duration::from_millis(300)),
+            0
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -621,7 +643,11 @@ mod tests {
         let mut command = std::process::Command::new("/bin/sh");
         command.args([
             "-c",
-            &format!("echo waiting; cat > {}; echo eof >> {}", out.display(), out.display()),
+            &format!(
+                "echo waiting; cat > {}; echo eof >> {}",
+                out.display(),
+                out.display()
+            ),
         ]);
         command
     }
@@ -679,11 +705,14 @@ mod tests {
         let ready = arm_with(kind.clone(), &helper(&root), &mut shell_watcher(&out)).unwrap();
         let armed_now = armed().take().unwrap();
         let swapped = std::cell::Cell::new(false);
-        let (result, _armed) =
-            perform(armed_now, Instant::now() + ARM_FOR + Duration::from_secs(1), |_| {
+        let (result, _armed) = perform(
+            armed_now,
+            Instant::now() + ARM_FOR + Duration::from_secs(1),
+            |_| {
                 swapped.set(true);
                 Ok(())
-            });
+            },
+        );
         assert!(result.unwrap_err().is::<Expired>());
         assert!(!swapped.get());
         assert_eq!(wait_for(&out, "eof"), "eof\n");
@@ -717,8 +746,9 @@ mod tests {
         // A failed swap tells the watcher to start the app as it is.
         let out = root.join("fail");
         let _ready = arm_with(kind, &helper(&root), &mut shell_watcher(&out)).unwrap();
-        let (result, armed_after) =
-            perform(armed().take().unwrap(), Instant::now(), |_| anyhow::bail!("disk\nfull"));
+        let (result, armed_after) = perform(armed().take().unwrap(), Instant::now(), |_| {
+            anyhow::bail!("disk\nfull")
+        });
         assert!(result.is_err());
         drop(armed_after);
         assert_eq!(wait_for(&out, "eof"), "fail disk full\neof\n");

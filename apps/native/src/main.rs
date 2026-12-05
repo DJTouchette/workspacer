@@ -627,7 +627,10 @@ fn restart_as(exe: &std::path::Path) -> Result<()> {
         .env_remove("APPIMAGE")
         .env_remove("APPDIR")
         .exec();
-    eprintln!("Could not start the kept version {}: {error}", exe.display());
+    eprintln!(
+        "Could not start the kept version {}: {error}",
+        exe.display()
+    );
     Ok(())
 }
 

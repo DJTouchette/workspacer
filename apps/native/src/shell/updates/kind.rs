@@ -86,7 +86,8 @@ pub fn stamp(target: &Path) -> Option<PathBuf> {
 
 /// The version a copy at `target` reports in its build stamp.
 pub fn stamped_version(target: &Path) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(stamp(target)?).ok()?).ok()?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(stamp(target)?).ok()?).ok()?;
     value["version"].as_str().map(str::to_owned)
 }
 
@@ -384,7 +385,11 @@ mod tests {
         std::fs::write(lib.join("wks-native"), "bin").unwrap();
         std::fs::write(
             lib.join("installed-files"),
-            format!("{}\n{}\n", lib.join("wks-native").display(), lib.join("build-stamp.json").display()),
+            format!(
+                "{}\n{}\n",
+                lib.join("wks-native").display(),
+                lib.join("build-stamp.json").display()
+            ),
         )
         .unwrap();
         lib
@@ -446,7 +451,8 @@ mod tests {
         ));
 
         // Another program's image is never ours to replace.
-        let (foreign, foreign_mount, foreign_exe) = mounted(&root.join("x"), "Krita-5.2-x86_64.AppImage");
+        let (foreign, foreign_mount, foreign_exe) =
+            mounted(&root.join("x"), "Krita-5.2-x86_64.AppImage");
         let other_app = Probe {
             exe: foreign_exe,
             appimage: Some(foreign),
@@ -517,10 +523,7 @@ mod tests {
             })
         };
         assert_eq!(
-            detect(
-                &probe("/usr/lib/workspacer-native/wks-native".into()),
-                &aur
-            ),
+            detect(&probe("/usr/lib/workspacer-native/wks-native".into()), &aur),
             InstallKind::PackageManager {
                 hint: AUR_HINT.into()
             }
@@ -571,7 +574,9 @@ mod tests {
     #[test]
     fn macos_bundles_are_found_from_their_executable() {
         assert_eq!(
-            app_bundle(Path::new("/Applications/Workspacer.app/Contents/MacOS/wks-native")),
+            app_bundle(Path::new(
+                "/Applications/Workspacer.app/Contents/MacOS/wks-native"
+            )),
             Some(PathBuf::from("/Applications/Workspacer.app"))
         );
         assert_eq!(app_bundle(Path::new("/opt/workspacer/wks-native")), None);

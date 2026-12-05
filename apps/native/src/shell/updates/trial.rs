@@ -149,7 +149,9 @@ fn now() -> String {
 
 fn older_than(time: Option<&str>, days: i64) -> bool {
     time.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .is_some_and(|t| chrono::Utc::now().signed_duration_since(t) > chrono::TimeDelta::days(days))
+        .is_some_and(|t| {
+            chrono::Utc::now().signed_duration_since(t) > chrono::TimeDelta::days(days)
+        })
 }
 
 pub fn load(dir: &Path) -> Option<Trial> {
@@ -222,9 +224,11 @@ pub fn database_format(path: &Path) -> Option<i64> {
     let mut header = [0u8; 100];
     let mut file = std::fs::File::open(path).ok()?;
     std::io::Read::read_exact(&mut file, &mut header).ok()?;
-    header
-        .starts_with(b"SQLite format 3\0")
-        .then(|| i64::from(i32::from_be_bytes([header[60], header[61], header[62], header[63]])))
+    header.starts_with(b"SQLite format 3\0").then(|| {
+        i64::from(i32::from_be_bytes([
+            header[60], header[61], header[62], header[63],
+        ]))
+    })
 }
 
 /// Why rolling back to `trial.from` would leave a database it cannot read.
@@ -323,7 +327,10 @@ fn finish(dir: &Path, journal: &Journal) -> Result<()> {
     match journal.op {
         Op::Update => {
             let trial: Trial = serde_json::from_value(
-                journal.record.clone().context("The update journal has no trial")?,
+                journal
+                    .record
+                    .clone()
+                    .context("The update journal has no trial")?,
             )?;
             save(dir, &trial)?;
             write_outcome(dir, "succeeded", &journal.to, "");
@@ -423,7 +430,10 @@ pub fn recover(dir: &Path) -> Result<Option<String>> {
     match resolved {
         Resolved::Finished => {
             finish(dir, &journal)?;
-            Ok(Some(format!("An interrupted {what} to {} was finished.", journal.to)))
+            Ok(Some(format!(
+                "An interrupted {what} to {} was finished.",
+                journal.to
+            )))
         }
         Resolved::Undone => {
             swap::remove_journal(dir)?;
@@ -451,7 +461,10 @@ fn alive(pid: u32) -> bool {
         return false;
     };
     // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
 }
 
 /// What `on_launch` decided.
@@ -459,7 +472,9 @@ fn alive(pid: u32) -> bool {
 pub enum Launch {
     Continue,
     /// The new version was rolled back; start this instead.
-    RolledBack { exe: PathBuf },
+    RolledBack {
+        exe: PathBuf,
+    },
 }
 
 /// Count this start of a version on trial; roll back after two unhealthy
@@ -522,7 +537,8 @@ pub fn on_launch(
                 // Do not retry on every launch: say why and keep both.
                 if let Some(mut trial) = load(dir) {
                     trial.state = TrialState::Blocked;
-                    trial.detail = Some(format!("Rolling back to {} failed: {error:#}", trial.from));
+                    trial.detail =
+                        Some(format!("Rolling back to {} failed: {error:#}", trial.from));
                     trial.settled_at = Some(now());
                     trial.announced = false;
                     let _ = save(dir, &trial);
@@ -692,7 +708,15 @@ mod tests {
             kind::stamped_version(self.target()).unwrap()
         }
         fn update(&self, databases: Vec<PathBuf>) -> Trial {
-            install(&self.state, &self.kind, "1.0.0", "2.0.0", databases, Steps::default()).unwrap()
+            install(
+                &self.state,
+                &self.kind,
+                "1.0.0",
+                "2.0.0",
+                databases,
+                Steps::default(),
+            )
+            .unwrap()
         }
     }
 
@@ -711,10 +735,22 @@ mod tests {
         assert!(swap::read_journal(&case.state).unwrap().is_none());
         // A dead pid stands for a start that crashed before it was healthy.
         let dead = 0x7fff_fff0;
-        assert_eq!(on_launch(&case.state, "2.0.0", None, dead, Steps::default()), Launch::Continue);
-        assert_eq!(on_launch(&case.state, "2.0.0", None, dead - 1, Steps::default()), Launch::Continue);
+        assert_eq!(
+            on_launch(&case.state, "2.0.0", None, dead, Steps::default()),
+            Launch::Continue
+        );
+        assert_eq!(
+            on_launch(&case.state, "2.0.0", None, dead - 1, Steps::default()),
+            Launch::Continue
+        );
         assert_eq!(load(&case.state).unwrap().unhealthy, 1);
-        let launch = on_launch(&case.state, "2.0.0", None, std::process::id(), Steps::default());
+        let launch = on_launch(
+            &case.state,
+            "2.0.0",
+            None,
+            std::process::id(),
+            Steps::default(),
+        );
         assert_eq!(
             launch,
             Launch::RolledBack {
@@ -723,12 +759,19 @@ mod tests {
         );
         assert_eq!(case.installed(), "1.0.0");
         let previous = swap::previous_path(case.target());
-        assert_eq!(kind::stamped_version(&previous).as_deref(), Some("2.0.0"), "kept, not deleted");
+        assert_eq!(
+            kind::stamped_version(&previous).as_deref(),
+            Some("2.0.0"),
+            "kept, not deleted"
+        );
         let trial = load(&case.state).unwrap();
         assert_eq!(trial.state, TrialState::RolledBack);
         assert_eq!(skipped(&case.state).as_deref(), Some("2.0.0"));
         let notice = take_notice(&case.state).unwrap();
-        assert!(notice.contains("Rolled back from 2.0.0 to 1.0.0"), "{notice}");
+        assert!(
+            notice.contains("Rolled back from 2.0.0 to 1.0.0"),
+            "{notice}"
+        );
         assert!(take_notice(&case.state).is_none(), "reported once");
         assert!(rollback_offer(&case.state, "1.0.0").is_none());
     }
@@ -788,7 +831,15 @@ mod tests {
         let case = Case::new("next");
         case.update(vec![]);
         folder(&swap::staged_path(case.target()), "3.0.0");
-        install(&case.state, &case.kind, "2.0.0", "3.0.0", vec![], Steps::default()).unwrap();
+        install(
+            &case.state,
+            &case.kind,
+            "2.0.0",
+            "3.0.0",
+            vec![],
+            Steps::default(),
+        )
+        .unwrap();
         assert_eq!(case.installed(), "3.0.0");
         assert_eq!(
             kind::stamped_version(&swap::previous_path(case.target())).as_deref(),
@@ -802,8 +853,12 @@ mod tests {
         #[cfg(feature = "rust-hub")]
         {
             let connection = rusqlite::Connection::open(path).unwrap();
-            connection.execute_batch("CREATE TABLE IF NOT EXISTS t(x)").unwrap();
-            connection.pragma_update(None, "user_version", version).unwrap();
+            connection
+                .execute_batch("CREATE TABLE IF NOT EXISTS t(x)")
+                .unwrap();
+            connection
+                .pragma_update(None, "user_version", version)
+                .unwrap();
         }
         #[cfg(not(feature = "rust-hub"))]
         {
@@ -827,7 +882,13 @@ mod tests {
         trial.previous_formats = Some(supported);
         save(&case.state, &trial).unwrap();
         // The new version opens it and migrates it forward.
-        on_launch(&case.state, "2.0.0", Some(&custom), std::process::id(), Steps::default());
+        on_launch(
+            &case.state,
+            "2.0.0",
+            Some(&custom),
+            std::process::id(),
+            Steps::default(),
+        );
         assert_eq!(load(&case.state).unwrap().databases, vec![custom.clone()]);
         assert_eq!(rollback_offer(&case.state, "2.0.0").unwrap().blocked, None);
         database(&custom, supported + 1);
@@ -842,9 +903,18 @@ mod tests {
         let trial = load(&case.state).unwrap();
         assert_eq!(trial.state, TrialState::Blocked);
         assert!(skipped(&case.state).is_none());
-        assert!(take_notice(&case.state).unwrap().contains("Could not roll back to 1.0.0"));
+        assert!(
+            take_notice(&case.state)
+                .unwrap()
+                .contains("Could not roll back to 1.0.0")
+        );
         // Still explained, never offered as a button.
-        assert!(rollback_offer(&case.state, "2.0.0").unwrap().blocked.is_some());
+        assert!(
+            rollback_offer(&case.state, "2.0.0")
+                .unwrap()
+                .blocked
+                .is_some()
+        );
         // Blocked trials are never pruned by the 14-day clock.
         let mut trial = load(&case.state).unwrap();
         trial.settled_at = Some((chrono::Utc::now() - chrono::TimeDelta::days(30)).to_rfc3339());
@@ -868,7 +938,13 @@ mod tests {
         });
         save(&case.state, &trial).unwrap();
         assert_eq!(
-            on_launch(&case.state, "2.0.0", None, std::process::id(), Steps::default()),
+            on_launch(
+                &case.state,
+                "2.0.0",
+                None,
+                std::process::id(),
+                Steps::default()
+            ),
             Launch::Continue
         );
         assert_eq!(case.installed(), "2.0.0");
@@ -884,7 +960,11 @@ mod tests {
         header[60..64].copy_from_slice(&42i32.to_be_bytes());
         std::fs::write(&path, &header).unwrap();
         assert_eq!(database_format(&path), Some(42));
-        std::fs::write(&path, b"not a database at all, not even close to one........................................").unwrap();
+        std::fs::write(
+            &path,
+            b"not a database at all, not even close to one........................................",
+        )
+        .unwrap();
         assert_eq!(database_format(&path), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -912,7 +992,10 @@ mod tests {
             )
             .unwrap_err();
             assert!(error.is::<swap::Stopped>());
-            assert!(load(&case.state).is_none(), "no trial before the swap is recorded");
+            assert!(
+                load(&case.state).is_none(),
+                "no trial before the swap is recorded"
+            );
             // Housekeeping keeps its hands off while the journal exists.
             housekeeping(&case.state, &case.kind, false);
             assert!(swap::read_journal(&case.state).unwrap().is_some());
@@ -929,7 +1012,10 @@ mod tests {
             } else {
                 assert!(notice.contains("undone"), "{notice}");
                 assert!(load(&case.state).is_none());
-                assert_eq!(super::super::take_outcome(&case.state).unwrap()["state"], "failed");
+                assert_eq!(
+                    super::super::take_outcome(&case.state).unwrap()["state"],
+                    "failed"
+                );
             }
             assert_eq!(recover(&case.state).unwrap(), None);
         }
@@ -952,7 +1038,10 @@ mod tests {
             assert!(error.is::<swap::Stopped>());
             recover(&case.state).unwrap().unwrap();
             let rolled_back = load(&case.state).unwrap().state == TrialState::RolledBack;
-            assert_eq!(case.installed(), if rolled_back { "1.0.0" } else { "2.0.0" });
+            assert_eq!(
+                case.installed(),
+                if rolled_back { "1.0.0" } else { "2.0.0" }
+            );
             assert_eq!(rolled_back, stop > 1, "stop {stop}");
             assert_eq!(skipped(&case.state).is_some(), rolled_back);
             assert!(swap::previous_path(case.target()).exists());
@@ -967,7 +1056,10 @@ mod tests {
         std::fs::write(downloads.join("abc/file"), "x").unwrap();
         housekeeping(&case.state, &case.kind, true);
         assert!(downloads.join("abc/file").exists());
-        assert!(swap::staged_path(case.target()).exists(), "staged copy in use");
+        assert!(
+            swap::staged_path(case.target()).exists(),
+            "staged copy in use"
+        );
         housekeeping(&case.state, &case.kind, false);
         assert!(!downloads.join("abc").exists());
         assert!(!swap::staged_path(case.target()).exists());

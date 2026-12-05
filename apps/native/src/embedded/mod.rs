@@ -25,7 +25,11 @@ pub fn keep_agents_through_restart() -> bool {
     #[cfg(feature = "rust-hub")]
     {
         use std::sync::atomic::Ordering;
-        let before = if claudemon::agent_shim::detaching() { 2 } else { 1 };
+        let before = if claudemon::agent_shim::detaching() {
+            2
+        } else {
+            1
+        };
         let _ = KEPT_FROM.compare_exchange(0, before, Ordering::SeqCst, Ordering::SeqCst);
         claudemon::agent_shim::set_detach_on_shutdown(true);
         claudemon::agent_shim::settings().is_some()

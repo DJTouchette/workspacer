@@ -131,7 +131,10 @@ pub fn stage_archive(
     let mut seen = std::collections::HashSet::new();
     let (mut entries, mut bytes) = (0usize, 0u64);
     let mut uninstaller: Option<Vec<u8>> = None;
-    for entry in archive.entries().context("The update archive is unreadable")? {
+    for entry in archive
+        .entries()
+        .context("The update archive is unreadable")?
+    {
         let mut entry = entry.context("The update archive is unreadable")?;
         entries += 1;
         ensure!(
@@ -140,7 +143,10 @@ pub fn stage_archive(
         );
         let size = entry.header().size()?;
         bytes = bytes.saturating_add(size);
-        ensure!(bytes <= MAX_BYTES, "The update archive is larger than 2 GiB");
+        ensure!(
+            bytes <= MAX_BYTES,
+            "The update archive is larger than 2 GiB"
+        );
         let kind = entry.header().entry_type();
         let is_dir = kind == tar::EntryType::Directory;
         ensure!(
@@ -184,7 +190,9 @@ pub fn stage_archive(
                     ensure!(is_dir, "lib/workspacer-native is not a folder");
                     continue;
                 }
-                let destination = inner.iter().fold(staged.to_path_buf(), |p, part| p.join(part));
+                let destination = inner
+                    .iter()
+                    .fold(staged.to_path_buf(), |p, part| p.join(part));
                 if let Some(parent) = destination.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
@@ -386,7 +394,9 @@ fn stage_dmg(
         }
     }
     let run = |command: &mut Command, what: &str| -> Result<String> {
-        let output = command.output().with_context(|| format!("Could not run {what}"))?;
+        let output = command
+            .output()
+            .with_context(|| format!("Could not run {what}"))?;
         let text = String::from_utf8_lossy(&output.stderr).into_owned();
         ensure!(output.status.success(), "{what} failed: {}", text.trim());
         Ok(text)
@@ -410,7 +420,13 @@ fn stage_dmg(
     let mounted = Mounted(mount.clone());
     run(
         Command::new("/usr/bin/hdiutil")
-            .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+            .args([
+                "attach",
+                "-nobrowse",
+                "-readonly",
+                "-noautoopen",
+                "-mountpoint",
+            ])
             .arg(&mount)
             .arg(download),
         "hdiutil attach",
@@ -445,14 +461,7 @@ fn stage_dmg(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn stage_dmg(
-    _: std::fs::File,
-    _: &Path,
-    _: &str,
-    _: &Path,
-    _: &Path,
-    _: &str,
-) -> Result<()> {
+fn stage_dmg(_: std::fs::File, _: &Path, _: &str, _: &Path, _: &Path, _: &str) -> Result<()> {
     bail!("A disk image can only be installed on macOS")
 }
 
@@ -500,15 +509,54 @@ pub(crate) mod tests {
         let top = format!("workspacer-{version}-linux-x64");
         vec![
             (format!("{top}/"), tar::EntryType::Directory, 0o755, vec![]),
-            (format!("{top}/lib/"), tar::EntryType::Directory, 0o755, vec![]),
-            (format!("{top}/lib/workspacer-native/"), tar::EntryType::Directory, 0o755, vec![]),
-            (format!("{top}/lib/workspacer-native/wks-native"), tar::EntryType::Regular, 0o4777, b"new binary".to_vec()),
-            (format!("{top}/lib/workspacer-native/wks-shim"), tar::EntryType::Regular, 0o775, b"shim".to_vec()),
-            (format!("{top}/lib/workspacer-native/build-stamp.json"), tar::EntryType::Regular, 0o666,
-                format!(r#"{{"version":"{version}"}}"#).into_bytes()),
-            (format!("{top}/install.sh"), tar::EntryType::Regular, 0o755, b"#!/bin/sh\n".to_vec()),
-            (format!("{top}/uninstall.sh"), tar::EntryType::Regular, 0o755, b"#!/bin/sh\n# new uninstaller\n".to_vec()),
-            (format!("{top}/README.txt"), tar::EntryType::Regular, 0o644, b"readme".to_vec()),
+            (
+                format!("{top}/lib/"),
+                tar::EntryType::Directory,
+                0o755,
+                vec![],
+            ),
+            (
+                format!("{top}/lib/workspacer-native/"),
+                tar::EntryType::Directory,
+                0o755,
+                vec![],
+            ),
+            (
+                format!("{top}/lib/workspacer-native/wks-native"),
+                tar::EntryType::Regular,
+                0o4777,
+                b"new binary".to_vec(),
+            ),
+            (
+                format!("{top}/lib/workspacer-native/wks-shim"),
+                tar::EntryType::Regular,
+                0o775,
+                b"shim".to_vec(),
+            ),
+            (
+                format!("{top}/lib/workspacer-native/build-stamp.json"),
+                tar::EntryType::Regular,
+                0o666,
+                format!(r#"{{"version":"{version}"}}"#).into_bytes(),
+            ),
+            (
+                format!("{top}/install.sh"),
+                tar::EntryType::Regular,
+                0o755,
+                b"#!/bin/sh\n".to_vec(),
+            ),
+            (
+                format!("{top}/uninstall.sh"),
+                tar::EntryType::Regular,
+                0o755,
+                b"#!/bin/sh\n# new uninstaller\n".to_vec(),
+            ),
+            (
+                format!("{top}/README.txt"),
+                tar::EntryType::Regular,
+                0o644,
+                b"readme".to_vec(),
+            ),
         ]
     }
 
@@ -556,9 +604,16 @@ pub(crate) mod tests {
         let (root, staged, result) = run(&release("2.0.0"));
         result.unwrap();
         let mode = |name: &str| {
-            std::fs::metadata(staged.join(name)).unwrap().permissions().mode() & 0o7777
+            std::fs::metadata(staged.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
         };
-        assert_eq!(std::fs::read(staged.join("wks-native")).unwrap(), b"new binary");
+        assert_eq!(
+            std::fs::read(staged.join("wks-native")).unwrap(),
+            b"new binary"
+        );
         // setuid and group/other write are dropped.
         assert_eq!(mode("wks-native"), 0o755);
         assert_eq!(mode("wks-shim"), 0o755);
@@ -574,10 +629,15 @@ pub(crate) mod tests {
         assert!(!staged.join("README.txt").exists());
         let record = std::fs::read_to_string(staged.join(RECORD)).unwrap();
         let lib = root.join("prefix/lib/workspacer-native");
-        assert!(record.contains(&format!("{}/wks-shim\n", lib.display())), "{record}");
+        assert!(
+            record.contains(&format!("{}/wks-shim\n", lib.display())),
+            "{record}"
+        );
         assert!(record.contains("/bin/wks-native-uninstall\n"), "{record}");
         assert_eq!(
-            record.matches(&format!("{}/uninstall.sh", lib.display())).count(),
+            record
+                .matches(&format!("{}/uninstall.sh", lib.display()))
+                .count(),
             1
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -608,16 +668,52 @@ pub(crate) mod tests {
             )
         };
         let cases: Vec<(&str, Vec<(String, tar::EntryType, u32, Vec<u8>)>)> = vec![
-            ("symlink", vec![lib_entry("link", tar::EntryType::Symlink, b"")]),
-            ("hard link", vec![lib_entry("link", tar::EntryType::Link, b"")]),
+            (
+                "symlink",
+                vec![lib_entry("link", tar::EntryType::Symlink, b"")],
+            ),
+            (
+                "hard link",
+                vec![lib_entry("link", tar::EntryType::Link, b"")],
+            ),
             ("device", vec![lib_entry("dev", tar::EntryType::Char, b"")]),
             ("block", vec![lib_entry("blk", tar::EntryType::Block, b"")]),
             ("fifo", vec![lib_entry("fifo", tar::EntryType::Fifo, b"")]),
-            ("sparse", vec![lib_entry("sparse", tar::EntryType::GNUSparse, b"")]),
-            ("dotdot", vec![(format!("{TOP}/lib/workspacer-native/../../../escape"), tar::EntryType::Regular, 0o644, b"x".to_vec())]),
-            ("absolute", vec![("/tmp/escape".into(), tar::EntryType::Regular, 0o644, b"x".to_vec())]),
-            ("duplicate", vec![lib_entry("wks-native", tar::EntryType::Regular, b"again")]),
-            ("other top", vec![("elsewhere/x".into(), tar::EntryType::Regular, 0o644, b"x".to_vec())]),
+            (
+                "sparse",
+                vec![lib_entry("sparse", tar::EntryType::GNUSparse, b"")],
+            ),
+            (
+                "dotdot",
+                vec![(
+                    format!("{TOP}/lib/workspacer-native/../../../escape"),
+                    tar::EntryType::Regular,
+                    0o644,
+                    b"x".to_vec(),
+                )],
+            ),
+            (
+                "absolute",
+                vec![(
+                    "/tmp/escape".into(),
+                    tar::EntryType::Regular,
+                    0o644,
+                    b"x".to_vec(),
+                )],
+            ),
+            (
+                "duplicate",
+                vec![lib_entry("wks-native", tar::EntryType::Regular, b"again")],
+            ),
+            (
+                "other top",
+                vec![(
+                    "elsewhere/x".into(),
+                    tar::EntryType::Regular,
+                    0o644,
+                    b"x".to_vec(),
+                )],
+            ),
         ];
         for (label, extra) in cases {
             let mut entries = release("2.0.0");
@@ -647,7 +743,12 @@ pub(crate) mod tests {
     fn too_many_entries_are_refused() {
         let mut entries = release("2.0.0");
         for n in 0..=MAX_ENTRIES {
-            entries.push((format!("{TOP}/share/{n}"), tar::EntryType::Regular, 0o644, vec![]));
+            entries.push((
+                format!("{TOP}/share/{n}"),
+                tar::EntryType::Regular,
+                0o644,
+                vec![],
+            ));
         }
         let (root, _, result) = run(&entries);
         assert!(format!("{:#}", result.unwrap_err()).contains("entries"));
@@ -672,7 +773,9 @@ pub(crate) mod tests {
         let lib = installed(&root.join("prefix"));
         let tarball = root.join(format!("{TOP}.tar.gz"));
         write_release(&tarball, &release("2.0.0"));
-        let kind = InstallKind::Archive { target: lib.clone() };
+        let kind = InstallKind::Archive {
+            target: lib.clone(),
+        };
         let wrong = "0".repeat(64);
         let error = stage(&kind, &tarball, &wrong, "2.0.0", &format!("{TOP}.tar.gz")).unwrap_err();
         assert!(format!("{error:#}").contains("checksum"));
@@ -699,7 +802,11 @@ pub(crate) mod tests {
             0o755
         );
         let elf = root.join("plain");
-        std::fs::write(&elf, b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00").unwrap();
+        std::fs::write(
+            &elf,
+            b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        )
+        .unwrap();
         assert!(stage_appimage(open_download(&elf).unwrap(), &root.join("other")).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -716,7 +823,10 @@ pub(crate) mod tests {
             "-R=anchor apple generic and certificate leaf[subject.OU] = \"AB12CD34EF\""
         );
         // Ad hoc: no Developer ID, so only integrity is checked.
-        assert_eq!(developer_team("Signature=adhoc\nTeamIdentifier=not set\n"), None);
+        assert_eq!(
+            developer_team("Signature=adhoc\nTeamIdentifier=not set\n"),
+            None
+        );
         assert!(team_requirement("AB12\" or 1").is_err());
         assert!(!valid_team("AB12CD34E"));
         assert!(!valid_team("AB12CD34EF1"));

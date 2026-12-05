@@ -217,7 +217,8 @@ folder of the install is writable by this user; `kind.rs`):
 - From a `.tar.gz` only `lib/workspacer-native/` is taken: regular files and
   folders only (no links, devices, FIFOs, sparse entries, `..`, absolute paths
   or duplicates), at most 10,000 entries and 2 GiB, archive permissions
-  ignored (files at most 0755, no setuid), and the build stamp must name the
+  not trusted (folders 0755, files at most 0755 with only the archive's execute
+  bits kept, no setuid or group/other write), and the build stamp must name the
   release version.
 - A `.dmg` is re-hashed, attached with `hdiutil attach -nobrowse -readonly`,
   and its app must pass `codesign --verify --deep --strict`. When the running

@@ -911,11 +911,14 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     assert!(notice(&mut visual).contains("download it again"));
 }
 
-/// Settings → About on macOS and Linux: the kept version is offered as a
-/// rollback through the same handoff as an update (and withdrawn by Keep
-/// editing), a blocked rollback is explained without a button, a package
-/// manager's copy says how to update it, and a skipped version says why it
-/// is not offered.
+/// Settings → About on macOS and Linux: a blocked rollback is explained
+/// without a button, the kept version is otherwise offered as a rollback
+/// through the same handoff as an update (and withdrawn by Keep editing), a
+/// package manager's copy says how to update it, and a skipped version says
+/// why it is not offered.
+///
+/// gpui keeps a selector's bounds once any frame painted it, so every
+/// "not shown" check here is on something no earlier step drew.
 #[gpui::test]
 fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut TestAppContext) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -926,6 +929,11 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
     let started: Arc<std::sync::Mutex<Vec<InstallerHelper>>> = Default::default();
     let cancelled = Arc::new(AtomicBool::new(false));
     let previous = "/home/u/.local/lib/.workspacer-native.previous";
+    let offer = |blocked: Option<&str>| RollbackOffer {
+        version: "0.170.0".into(),
+        previous: previous.into(),
+        blocked: blocked.map(str::to_owned),
+    };
     workspace.update(&mut visual, |this, _| {
         let (started, cancelled) = (started.clone(), cancelled.clone());
         this.extras.update_starter = Arc::new(move |handoff| {
@@ -936,11 +944,10 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
                 move || cancelled.store(true, Ordering::SeqCst),
             ))
         });
-        this.extras.update_rollback = Some(RollbackOffer {
-            version: "0.170.0".into(),
-            previous: previous.into(),
-            blocked: None,
-        });
+        // A database the kept version cannot read.
+        this.extras.update_rollback = Some(offer(Some(
+            "0.171.0 upgraded the session database to format 9.",
+        )));
     });
     let checked = |number: u64, value: serde_json::Value| {
         let mut next = state("a");
@@ -969,11 +976,29 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
         })
     });
     visual.run_until_parked();
-    assert!(visual.debug_bounds("rollback-update").is_some());
-    assert!(visual.debug_bounds("rollback-caption").is_some());
-    assert!(visual.debug_bounds("rollback-blocked").is_none());
+    // Blocked: explained, no button, and asking anyway starts nothing.
+    assert!(visual.debug_bounds("rollback-blocked").is_some());
+    assert!(visual.debug_bounds("rollback-update").is_none());
+    assert!(visual.debug_bounds("rollback-caption").is_none());
     assert!(visual.debug_bounds("update-package-hint").is_none());
     assert!(visual.debug_bounds("update-skipped").is_none());
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.roll_back_update(window, cx)));
+    visual.run_until_parked();
+    assert!(
+        started.lock().unwrap().is_empty(),
+        "a blocked rollback never starts"
+    );
+
+    // Not blocked: offered, and it hands off as a rollback.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.update_rollback = Some(offer(None));
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("rollback-update").is_some());
+    assert!(visual.debug_bounds("rollback-caption").is_some());
     click(&mut visual, "rollback-update");
     visual.run_until_parked();
     {
@@ -996,22 +1021,6 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
     });
     assert_eq!(notice(&mut visual), "Roll back cancelled.");
 
-    // A database the kept version cannot read: explained, no button.
-    workspace.update(&mut visual, |this, cx| {
-        this.extras.update_rollback = Some(RollbackOffer {
-            version: "0.170.0".into(),
-            previous: previous.into(),
-            blocked: Some("0.171.0 upgraded the session database to format 9.".into()),
-        });
-        cx.notify();
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("rollback-update").is_none());
-    assert!(visual.debug_bounds("rollback-blocked").is_some());
-    visual.update(|window, cx| workspace.update(cx, |this, cx| this.roll_back_update(window, cx)));
-    visual.run_until_parked();
-    assert_eq!(started.lock().unwrap().len(), 1, "a blocked rollback never starts");
-
     // A package manager's copy: its own command, no Install button.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1031,7 +1040,6 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
     visual.run_until_parked();
     assert!(visual.debug_bounds("update-package-hint").is_some());
     assert!(visual.debug_bounds("install-update").is_none());
-    assert!(visual.debug_bounds("rollback-update").is_none());
 
     // A version rolled back here is not offered, and About says why.
     visual.update(|window, cx| {
@@ -1051,7 +1059,6 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
     visual.run_until_parked();
     assert!(visual.debug_bounds("update-skipped").is_some());
     assert!(visual.debug_bounds("install-update").is_none());
-    assert!(visual.debug_bounds("update-package-hint").is_none());
 }
 
 #[gpui::test]

@@ -300,7 +300,9 @@ fn run_steps(journal: &Journal, steps: Steps) -> Result<Method> {
         exchanging.display(),
         target.display()
     );
-    if !steps.no_atomic && exchange_atomic(target, other).context("Could not exchange the install")? {
+    if !steps.no_atomic
+        && exchange_atomic(target, other).context("Could not exchange the install")?
+    {
         runner.counted()?;
         if other != park {
             runner.step("keep the previous version", || std::fs::rename(other, park))?;
@@ -321,8 +323,12 @@ fn run_steps(journal: &Journal, steps: Steps) -> Result<Method> {
         })?;
         Method::Renames
     };
-    runner.step("put the new version in place", || std::fs::rename(other, target))?;
-    runner.step("keep the previous version", || std::fs::rename(&exchanging, park))?;
+    runner.step("put the new version in place", || {
+        std::fs::rename(other, target)
+    })?;
+    runner.step("keep the previous version", || {
+        std::fs::rename(&exchanging, park)
+    })?;
     Ok(method)
 }
 
@@ -446,9 +452,8 @@ pub fn clear(path: &Path, target: &Path) -> Result<()> {
         if std::fs::symlink_metadata(&stale).is_ok() {
             continue;
         }
-        std::fs::rename(path, &stale).with_context(|| {
-            format!("Could not remove or set aside {}", path.display())
-        })?;
+        std::fs::rename(path, &stale)
+            .with_context(|| format!("Could not remove or set aside {}", path.display()))?;
         let _ = sync_parent(target);
         return Ok(());
     }
@@ -647,7 +652,10 @@ mod tests {
                 } else {
                     Resolved::Finished
                 };
-                assert_eq!(resolved, expected, "file {file} fallback {no_atomic} stop {stop}");
+                assert_eq!(
+                    resolved, expected,
+                    "file {file} fallback {no_atomic} stop {stop}"
+                );
                 // Resolving again changes nothing.
                 assert_eq!(resolve(&read).unwrap(), resolved);
             }
@@ -661,7 +669,8 @@ mod tests {
             perform(&case.state, &case.journal(), Steps::default()).unwrap();
             remove_journal(&case.state).unwrap();
             let previous = previous_path(&case.target);
-            let back = Journal::new(Op::Rollback, &case.target, &previous, &previous, file).unwrap();
+            let back =
+                Journal::new(Op::Rollback, &case.target, &previous, &previous, file).unwrap();
             perform(
                 &case.state,
                 &back,
@@ -678,9 +687,14 @@ mod tests {
                 // And interrupted at each step, then resolved.
                 let case = Case::new("rollback-crash", file);
                 perform(&case.state, &case.journal(), Steps::default()).unwrap();
-                let back =
-                    Journal::new(Op::Rollback, &case.target, &previous_path(&case.target), &previous_path(&case.target), file)
-                        .unwrap();
+                let back = Journal::new(
+                    Op::Rollback,
+                    &case.target,
+                    &previous_path(&case.target),
+                    &previous_path(&case.target),
+                    file,
+                )
+                .unwrap();
                 let _ = perform(
                     &case.state,
                     &back,
@@ -755,7 +769,11 @@ mod tests {
         assert_eq!(id.version.as_deref(), Some("1.0.0"));
         assert!(is(&case.target, &id));
         // Same inode, different stamp: not the same version.
-        std::fs::write(case.target.join("build-stamp.json"), r#"{"version":"9.9.9"}"#).unwrap();
+        std::fs::write(
+            case.target.join("build-stamp.json"),
+            r#"{"version":"9.9.9"}"#,
+        )
+        .unwrap();
         assert!(!is(&case.target, &id));
         let json = serde_json::to_value(&id).unwrap();
         assert!(json.get("dev").is_none());
