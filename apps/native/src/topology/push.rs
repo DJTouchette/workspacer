@@ -15,9 +15,10 @@ pub struct Device {
     pub service: String,
     /// Which phone client on which kind of device, e.g. `/m · iPhone`.
     pub client: String,
-    /// The pairing's scope (`view`, `triage`, `operator`); empty for this
-    /// machine's own token.
+    /// The pairing's scope (`view`, `triage`, `operator`).
     pub scope: String,
+    /// Subscribed with the hub's own host token rather than a pairing.
+    pub host: bool,
     /// The pairing was revoked: nothing is sent to it.
     pub revoked: bool,
     pub last_success: String,
@@ -41,6 +42,7 @@ impl Device {
             service: text(&value["service"]),
             client: text(&value["client"]),
             scope: text(&value["scope"]),
+            host: value["host"] == true,
             revoked: value["revoked"] == true,
             last_success: text(&delivery["lastSuccess"]),
             last_failure: text(&delivery["lastFailure"]),
@@ -63,7 +65,7 @@ impl Device {
 
     /// What the device may do on this hub.
     pub fn access(&self) -> &'static str {
-        if self.scope.is_empty() {
+        if self.host {
             "This machine's token"
         } else {
             super::remote::scope_label(&self.scope)
@@ -208,7 +210,7 @@ mod tests {
              "client":"/m-next · Android","scope":"triage","revoked":false,
              "delivery":{"lastSuccess":"2026-12-05T10:00:00Z","delivered":4,"failures":0,"lastStatus":201}},
             {"endpoint":"https://web.push.apple.com/b","service":"web.push.apple.com","client":"",
-             "scope":"","revoked":false,
+             "scope":"operator","host":true,"revoked":false,
              "delivery":{"lastSuccess":"2026-12-04T10:00:00Z","lastFailure":"2026-12-05T09:00:00Z",
                  "lastError":"the push service refused this hub's VAPID credentials (403)","lastStatus":403,
                  "failures":2,"delivered":1}},
@@ -226,6 +228,9 @@ mod tests {
         assert_eq!(devices[0].problem(), None);
         assert_eq!(devices[1].name(), "Phone (Apple push · web.push.apple.com)");
         assert_eq!(devices[1].access(), "This machine's token");
+        let mut paired = devices[1].clone();
+        paired.host = false;
+        assert_eq!(paired.access(), "Full control");
         assert!(devices[1].problem().unwrap().contains("VAPID"));
         assert_eq!(
             service_label("updates.push.services.mozilla.com"),

@@ -549,8 +549,9 @@ the same tailnet; nothing is published to the internet.
 3. **Pairing links** lists every link created on that machine. Revoking one
    disconnects that phone immediately.
 4. **Phone notifications** lists every device that turned notifications on in
-   the phone client: its push service (Apple, Google, Mozilla…), access level,
-   last delivery and, when deliveries fail, the push service's reason. **Send
+   the phone client: its push service (Apple, Google, Mozilla…), access level
+   (or "This machine's token" for a browser using the owner token), last
+   delivery and, when deliveries fail, the push service's reason. **Send
    test notification** sends a test to that one device and shows how it went.
    The list is read each time Remote opens (**Refresh** reads it again).
 

@@ -26,6 +26,7 @@ impl Workspace {
         self.request(TopologyRequest::PushTest(endpoint), cx);
     }
 
+    /// Plain metadata under a device; status uses `chrome::notice_line`.
     fn push_note(&self, text: impl Into<SharedString>, color: u32) -> Div {
         div()
             .text_size(px(scale::META))
@@ -54,7 +55,11 @@ impl Workspace {
                 d.on_click(cx.listener(|this, _, _, cx| this.refresh_push_devices(cx)))
             });
         let body = match devices {
-            None if busy => div().child(self.push_note("Reading devices…", p.muted)),
+            None if busy => div().child(chrome::notice_line(
+                "Reading devices…",
+                chrome::Tone::Loading,
+                p,
+            )),
             None => div().child(self.push_note("Not read yet.", p.muted)),
             Some(devices) if devices.devices.is_empty() => div().child(self.push_note(
                 "No phone has turned notifications on yet. Open a pairing link on the phone, add it to the home screen, then turn notifications on in its settings.",
@@ -124,16 +129,17 @@ impl Workspace {
                     ))
                     .child(self.push_note(device.last_delivery(), p.muted))
                     .when_some(problem, |d, problem| {
-                        d.child(self.push_note(problem, p.warning))
+                        d.child(chrome::notice_line(problem, chrome::Tone::Warning, p))
                     })
                     .when_some(result, |d, result| {
-                        d.child(self.push_note(
+                        d.child(chrome::notice_line(
                             result.message.clone(),
                             if result.delivered {
-                                p.success
+                                chrome::Tone::Success
                             } else {
-                                p.warning
+                                chrome::Tone::Error
                             },
+                            p,
                         ))
                     }),
             )
