@@ -65,7 +65,7 @@ fn click(visual: &mut VisualTestContext, selector: &str) {
 }
 
 fn requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<ContextRequest> {
-    std::iter::from_fn(|| commands.try_recv().ok())
+    std::iter::from_fn(|| commands.try_effect().ok())
         .filter_map(|c| match c {
             Command::Request(request) => Some(request),
             _ => None,

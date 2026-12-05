@@ -39,6 +39,12 @@ pub fn valid_restore_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// A git object id: the `previewTree` a preview names and its confirm
+/// sends back.
+pub fn valid_tree_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// One recorded turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckpointTurn {
@@ -95,6 +101,8 @@ pub struct CheckpointList {
     pub working: bool,
     /// Why there are none (not a git work tree...).
     pub reason: Option<String>,
+    /// Captures keep being skipped: how many in a row, and the last reason.
+    pub stalled: Option<(u64, String)>,
     /// Oldest first; only finished turns that changed something.
     pub turns: Vec<CheckpointTurn>,
 }
@@ -116,8 +124,26 @@ impl CheckpointList {
             available: reply["available"].as_bool().unwrap_or(false),
             working: reply["working"].as_bool().unwrap_or(false),
             reason: reply["reason"].as_str().map(|r| head(r, 300)),
+            stalled: reply["stalled"]["count"].as_u64().map(|count| {
+                (
+                    count,
+                    head(
+                        reply["stalled"]["reason"].as_str().unwrap_or("unknown"),
+                        300,
+                    ),
+                )
+            }),
             turns,
         })
+    }
+
+    /// The notice for captures that keep being skipped, so the feature does
+    /// not go quietly off.
+    pub fn stalled_notice(&self) -> Option<String> {
+        let (count, reason) = self.stalled.as_ref()?;
+        Some(format!(
+            "Turn changes are not being recorded for this chat: the last {count} captures were skipped ({reason})."
+        ))
     }
 
     pub fn turn(&self, turn: u64) -> Option<&CheckpointTurn> {
@@ -216,6 +242,9 @@ pub struct RestorePlan {
     pub head_moved: bool,
     /// The safety snapshot an applied restore took: what Undo puts back.
     pub undo: Option<String>,
+    /// The snapshot a preview compared: its confirm names it, and the
+    /// engine refuses the confirm if the files changed since.
+    pub preview_tree: Option<String>,
 }
 
 impl RestorePlan {
@@ -256,6 +285,10 @@ impl RestorePlan {
             undo: reply["undo"]
                 .as_str()
                 .filter(|u| valid_restore_id(u))
+                .map(str::to_owned),
+            preview_tree: reply["previewTree"]
+                .as_str()
+                .filter(|t| valid_tree_id(t))
                 .map(str::to_owned),
         })
     }
@@ -413,6 +446,19 @@ mod tests {
             "Changes in this turn · 1 file +1 −0"
         );
         assert!(CheckpointList::parse(&json!({"turns": []})).is_none());
+        assert_eq!(list.stalled_notice(), None);
+        let stalled = CheckpointList::parse(&json!({
+            "sessionId": "s1", "turns": [],
+            "stalled": {"count": 4, "reason": "a merge is in progress"}
+        }))
+        .unwrap();
+        assert_eq!(stalled.stalled, Some((4, "a merge is in progress".into())));
+        assert_eq!(
+            stalled.stalled_notice().as_deref(),
+            Some(
+                "Turn changes are not being recorded for this chat: the last 4 captures were skipped (a merge is in progress)."
+            )
+        );
     }
 
     #[test]
@@ -442,6 +488,22 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(odd.undo, None);
+        assert_eq!(plan.preview_tree, None);
+        let previewed = RestorePlan::parse(&json!({
+            "applied": false, "restore": [], "delete": [], "recreate": [],
+            "previewTree": "0123456789abcdef0123456789abcdef01234567"
+        }))
+        .unwrap();
+        assert_eq!(
+            previewed.preview_tree.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        let bad = RestorePlan::parse(&json!({
+            "applied": false, "restore": [], "delete": [], "recreate": [],
+            "previewTree": "--upload-pack=x"
+        }))
+        .unwrap();
+        assert_eq!(bad.preview_tree, None);
         assert_eq!(
             odd.summary(),
             "Nothing to restore: the files already match."

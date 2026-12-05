@@ -31,14 +31,16 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
         assert!(this.requested_session.is_none());
         assert_eq!(this.projects.cwd.as_str(), "/work/project");
     });
-    while let Ok(command) = commands.try_recv() {
+    while let Ok(command) = commands.try_effect() {
         assert!(
             matches!(command, Command::Refresh) || project_read(&command),
             "opening the form must not launch anything"
         );
     }
     visual.simulate_keystrokes("ctrl-enter");
-    let Command::Create(request) = commands.try_recv().expect("create from the pinned window")
+    let Command::Create(request) = commands
+        .try_effect()
+        .expect("create from the pinned window")
     else {
         panic!("expected create")
     };
@@ -62,13 +64,13 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     // exactly once, and does nothing else.
     let Ok(Command::Request(ContextRequest::Workspace(
         wks_native::requests::WorkspaceRequest::TouchProject { path, at },
-    ))) = commands.try_recv()
+    ))) = commands.try_effect()
     else {
         panic!("an acknowledged launch records its project")
     };
     assert_eq!(path, "/work/project");
     assert!(at > 0);
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     // A failed launch keeps nothing: a later receipt for a launch this
     // window did not start (another window's) records no project.
     visual.update(|window, cx| {
@@ -94,7 +96,7 @@ fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
         })
     });
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).all(|c| !matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).all(|c| !matches!(
             c,
             Command::Request(ContextRequest::Workspace(
                 wks_native::requests::WorkspaceRequest::TouchProject { .. }
@@ -162,14 +164,14 @@ fn guided_launch_keeps_options_and_start_action_accessible(cx: &mut TestAppConte
     assert!(start.bottom() <= px(480.) && start.right() <= px(720.));
     assert!(start.top() >= px(0.));
     visual.simulate_click(start.center(), gpui::Modifiers::default());
-    let Command::Create(request) = commands.try_recv().unwrap() else {
+    let Command::Create(request) = commands.try_effect().unwrap() else {
         panic!("expected launch")
     };
     assert_eq!(request.provider, "codex");
     assert_eq!(request.cwd, "/work/beta");
     assert_eq!(request.label, "Test repair");
     assert_eq!(request.message, "Fix the tests");
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 /// Harness, model and access are three menus side by side in the composer,
@@ -232,7 +234,7 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
         })
     });
     visual.run_until_parked();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     pick(&mut visual, "launch-harness", "harness-option-codex");
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.provider, "codex");
@@ -247,7 +249,7 @@ fn composer_menus_pick_harness_and_access_in_place(cx: &mut TestAppContext) {
         assert!(!this.launch_details_open);
     });
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::LoadModels { key, .. } if key.provider == "codex"
         )),
@@ -724,7 +726,7 @@ fn uncertain_launch_error_keeps_recovery_and_full_text_reachable(cx: &mut TestAp
         panic!("expected one create command")
     };
     assert_eq!(request.cwd, "/work/api");
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 /// New Agent is a conversation that has not started: the title capsule on
@@ -801,7 +803,7 @@ fn new_agent_is_laid_out_like_a_conversation(cx: &mut TestAppContext) {
         panic!("expected one create command")
     };
     assert_eq!(request.cwd, "/work/api");
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 /// The middle of the page answers one question at a time: which project
@@ -898,7 +900,7 @@ fn new_session_form_creates_once_and_keeps_failed_input(cx: &mut TestAppContext)
     assert_eq!(request.cwd, "/work/project");
     assert_eq!(request.provider, "codex");
     assert_eq!(request.message, "Hello");
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut failed = state("a");
@@ -995,7 +997,7 @@ fn first_message_grows_and_follows_send_with_enter(cx: &mut TestAppContext) {
         panic!("Enter starts the agent")
     };
     assert_eq!(request.message, "Fix\nthe tests");
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     // Ctrl/Cmd+Enter (send now in a chat) starts it in either mode.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -1323,7 +1325,7 @@ fn model_picker_keyboard_selection_and_provider_reset(cx: &mut TestAppContext) {
             assert!(this.spawn_error.contains("Enter a custom model"));
         });
     });
-    let requests: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+    let requests: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok())
         .filter_map(|command| match command {
             Command::Create(request) => Some(request),
             _ => None,
@@ -1507,7 +1509,7 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
         );
     });
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Request(ContextRequest::Workspace(WorkspaceRequest::Projects))
         )),
@@ -1528,7 +1530,7 @@ fn project_chooser_is_keyboard_first_and_never_launches_without_a_folder(cx: &mu
         assert!(!this.projects.picker_open);
         assert!(this.spawn_error.is_empty());
     });
-    let inspected = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let inspected = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Workspace(WorkspaceRequest::InspectProject { path })) => {
             Some(path)
         }
@@ -1707,7 +1709,7 @@ fn setup_round_trip_preserves_resume_and_model_picker_tracks_actual_choice(
         })
     });
     let mut resumed = false;
-    while let Ok(command) = commands.try_recv() {
+    while let Ok(command) = commands.try_effect() {
         if let Command::Create(request) = command {
             assert_eq!(request.resume_session_id.as_deref(), Some("past"));
             resumed = true;
@@ -1733,7 +1735,7 @@ fn unsupported_provider_is_never_silently_resumed_as_claude(cx: &mut TestAppCont
             assert!(this.extras.notice.contains("cannot be resumed"));
         })
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -1870,12 +1872,12 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
         });
     });
     visual.run_until_parked();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
 
     pick(&mut visual, "launch-harness", "harness-option-antigravity");
     visual.run_until_parked();
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::LoadModels { key, .. } if key.provider == "antigravity"
         )),
@@ -1924,7 +1926,7 @@ fn antigravity_launch_selects_provider_model_effort_and_auto_mode(cx: &mut TestA
     click(&mut visual, "launch-start");
     visual.run_until_parked();
 
-    let created = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let created = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Create(req) => Some(req),
         _ => None,
     });
@@ -1962,7 +1964,7 @@ fn claude_launch_selects_auto_mode(cx: &mut TestAppContext) {
     click(&mut visual, "launch-start");
     visual.run_until_parked();
 
-    let created = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let created = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Create(req) => Some(req),
         _ => None,
     });

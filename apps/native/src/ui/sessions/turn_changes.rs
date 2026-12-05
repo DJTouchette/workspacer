@@ -3,8 +3,11 @@
 //! with the turn's files and diff (from the engine's git snapshots, for every
 //! provider) and, where the provider has no rewind of its own, "Restore files
 //! to before this turn": a preview first, a warning when later edits would
-//! be lost too, a confirm, and Undo. Claude stream keeps "Rewind files to
-//! here" and Codex "Undo from here" instead.
+//! be lost too, a confirm (refused by the engine if the files changed since
+//! the preview), and Undo. Undo previews too: it goes straight through when
+//! nothing changed since the restore, and otherwise shows what would be lost
+//! and asks. Undo is withdrawn once the agent's next turn starts. Claude
+//! stream keeps "Rewind files to here" and Codex "Undo from here" instead.
 use super::*;
 use crate::ui::workspace::review;
 use std::collections::BTreeMap;
@@ -41,12 +44,17 @@ fn mid_turn(session: &wks_native::sessions::session::Session) -> bool {
     !session.at_rest() && !session.stopped()
 }
 
-/// The same restore call: session, target and preview.
+/// The same restore call: session, target, preview and confirmed tree.
 fn same_restore(a: &SessionsRequest, b: &SessionsRequest) -> bool {
     matches!((a, b), (
-        SessionsRequest::RestoreCheckpoint { session: s1, target: t1, preview: p1 },
-        SessionsRequest::RestoreCheckpoint { session: s2, target: t2, preview: p2 },
-    ) if s1 == s2 && t1 == t2 && p1 == p2)
+        SessionsRequest::RestoreCheckpoint { session: s1, target: t1, preview: p1, confirms: c1 },
+        SessionsRequest::RestoreCheckpoint { session: s2, target: t2, preview: p2, confirms: c2 },
+    ) if s1 == s2 && t1 == t2 && p1 == p2 && c1 == c2)
+}
+
+/// The engine's refusal of a confirm whose preview is out of date.
+fn stale_preview(error: &str) -> bool {
+    error.contains("since the preview")
 }
 
 /// What the chat keeps between frames for turn checkpoints.
@@ -65,6 +73,8 @@ pub(in crate::ui) struct TurnChangesUi {
     parsed: Option<(u64, Arc<diff::Diff>)>,
     /// The delayed second read after a turn ends.
     reread: Option<Task<()>>,
+    /// The agent started a turn since the last restore: its Undo is gone.
+    pub undo_withdrawn: bool,
 }
 
 impl Workspace {
@@ -85,6 +95,15 @@ impl Workspace {
                 was.is_some_and(|s| !s.at_rest() && !s.stopped())
                     && now.is_some_and(|s| s.at_rest() || s.stopped())
             });
+        let turn_started = !changed_selection
+            && selected.as_ref().is_some_and(|id| {
+                let was = self.view.sessions.roster.iter().find(|s| &s.id == id);
+                let now = next.sessions.roster.iter().find(|s| &s.id == id);
+                was.is_some_and(|s| s.at_rest() || s.stopped()) && now.is_some_and(mid_turn)
+            });
+        if turn_started {
+            self.turn_changes.undo_withdrawn = true;
+        }
         let readable = next.shell.connected
             && next.may_call(methods::SESSIONS_CHECKPOINTS)
             && next.sessions.child.is_none();
@@ -189,9 +208,61 @@ impl Workspace {
                 Arc::new(diff::parse(&state.patch)),
             ));
         }
+        self.undo_when_nothing_changed(next, cx);
         if before != self.turn_changes_fingerprint(next) {
             self.remeasure_for(next, cx);
         }
+    }
+
+    /// An Undo previews first. When its preview finds nothing changed since
+    /// the restore (no `outsideChanges`), it goes ahead at once with that
+    /// preview's tree; otherwise the panel shows what would be lost.
+    fn undo_when_nothing_changed(&mut self, next: &View, cx: &mut Context<Self>) {
+        let Some(asked) = self.turn_changes.asked.clone() else {
+            return;
+        };
+        let SessionsRequest::RestoreCheckpoint {
+            session,
+            target: target @ RestoreTarget::Undo(_),
+            preview: true,
+            ..
+        } = &asked
+        else {
+            return;
+        };
+        let slot = &next.sessions.restore_checkpoint;
+        let answered = slot
+            .status()
+            .is_some_and(|s| same_restore(s.request, &asked) && !s.loading && s.error.is_none());
+        let working = next
+            .sessions
+            .roster
+            .iter()
+            .find(|s| &s.id == session)
+            .is_none_or(mid_turn);
+        let Some(plan) = slot.ready().filter(|_| answered) else {
+            return;
+        };
+        if self.turn_changes.undo_withdrawn
+            || working
+            || plan.applied
+            || plan.count() == 0
+            || !plan.outside_changes.is_empty()
+            || !next.shell.connected
+        {
+            return;
+        }
+        let Some(tree) = plan.preview_tree.clone() else {
+            return;
+        };
+        let request = SessionsRequest::RestoreCheckpoint {
+            session: session.clone(),
+            target: target.clone(),
+            preview: false,
+            confirms: Some(tree),
+        };
+        self.turn_changes.asked = Some(request.clone());
+        self.request(request, cx);
     }
 
     /// What decides the height of rows carrying turn checkpoints.
@@ -249,14 +320,24 @@ impl Workspace {
         self.remeasure_turn_changes(cx);
     }
 
-    fn ask_restore(&mut self, target: RestoreTarget, preview: bool, cx: &mut Context<Self>) {
+    fn ask_restore(
+        &mut self,
+        target: RestoreTarget,
+        preview: bool,
+        confirms: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((session, _)) = self.turn_changes.open.clone() else {
             return;
         };
+        if matches!(target, RestoreTarget::Turn(_)) {
+            self.turn_changes.undo_withdrawn = false;
+        }
         let request = SessionsRequest::RestoreCheckpoint {
             session,
             target,
             preview,
+            confirms,
         };
         self.turn_changes.asked = Some(request.clone());
         self.request(request, cx);
@@ -518,7 +599,7 @@ impl Workspace {
             .debug_selector(|| "turn-restore".into())
             .when(enabled && !working, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.ask_restore(RestoreTarget::Turn(number), true, cx)
+                    this.ask_restore(RestoreTarget::Turn(number), true, None, cx)
                 }))
             });
         let section = div()
@@ -537,12 +618,15 @@ impl Workspace {
                     this.remeasure_turn_changes(cx);
                 }))
         };
+        // Undo previews first (and goes straight on when nothing changed
+        // since the restore); gone once the agent's next turn has started.
+        let withdrawn = self.turn_changes.undo_withdrawn;
         let undo_button = |id: String| {
             self.button("turn-restore-undo", "Undo", enabled && !working)
                 .debug_selector(|| "turn-restore-undo".into())
                 .when(enabled && !working, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.ask_restore(RestoreTarget::Undo(id.clone()), false, cx)
+                        this.ask_restore(RestoreTarget::Undo(id.clone()), true, None, cx)
                     }))
                 })
         };
@@ -569,6 +653,17 @@ impl Workspace {
             return section;
         };
         let undoing = matches!(target, RestoreTarget::Undo(_));
+        let again_target = target.clone();
+        let check_again = || {
+            let target = again_target.clone();
+            self.button("turn-restore-again", "Check again", enabled && !working)
+                .debug_selector(|| "turn-restore-again".into())
+                .when(enabled && !working, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask_restore(target.clone(), true, None, cx)
+                    }))
+                })
+        };
         let slot = &self.view.sessions.restore_checkpoint;
         let state = slot
             .status()
@@ -577,14 +672,16 @@ impl Workspace {
         match state {
             None | Some((true, _)) => section.child(line(
                 match (undoing, preview) {
-                    (true, _) => "Undoing the restore…".into(),
+                    (true, true) => "Checking what Undo would change…".into(),
+                    (true, false) => "Undoing the restore…".into(),
                     (false, true) => "Checking what would change…".into(),
                     (false, false) => "Restoring files…".into(),
                 },
                 chrome::Tone::Loading,
             )),
             Some((false, Some(error))) => {
-                let undo = undo_in_error(&error);
+                let undo = undo_in_error(&error).filter(|_| !withdrawn);
+                let again = !*preview && stale_preview(&error);
                 section
                     .child(line(refusal(&error), chrome::Tone::Error))
                     .child(
@@ -593,6 +690,7 @@ impl Workspace {
                             .justify_end()
                             .gap_2()
                             .child(close())
+                            .when(again, |d| d.child(check_again()))
                             .when_some(undo, |d, id| d.child(undo_button(id))),
                     )
             }
@@ -620,10 +718,29 @@ impl Workspace {
                                 .justify_end()
                                 .gap_2()
                                 .child(close())
-                                .when_some(plan.undo.clone(), |d, id| d.child(undo_button(id))),
+                                .when_some(plan.undo.clone().filter(|_| !withdrawn), |d, id| {
+                                    d.child(undo_button(id))
+                                }),
                         );
                 }
-                let can = plan.count() > 0 && enabled && !working;
+                // An Undo with nothing changed since the restore goes on by
+                // itself (`undo_when_nothing_changed`).
+                if undoing
+                    && plan.count() > 0
+                    && plan.outside_changes.is_empty()
+                    && plan.preview_tree.is_some()
+                    && !withdrawn
+                    && !working
+                {
+                    return section
+                        .child(line("Undoing the restore…".into(), chrome::Tone::Loading));
+                }
+                let can = plan.count() > 0
+                    && enabled
+                    && !working
+                    && plan.preview_tree.is_some()
+                    && !(undoing && withdrawn);
+                let tree = plan.preview_tree.clone();
                 let listed: Vec<String> = plan
                     .restore
                     .iter()
@@ -638,7 +755,11 @@ impl Workspace {
                         div()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
-                            .child("Restore files to before this turn?"),
+                            .child(if undoing {
+                                "Undo the restore?"
+                            } else {
+                                "Restore files to before this turn?"
+                            }),
                     )
                     .child(line(plan.summary(), chrome::Tone::Info))
                     .children(listed.into_iter().take(8).map(|text| {
@@ -661,15 +782,24 @@ impl Workspace {
                     .when(!plan.outside_changes.is_empty(), |d| {
                         d.child(
                             chrome::notice_line(
-                                format!(
-                                    "Changed again after this turn: {}. Restoring loses those later edits too.",
-                                    plan.outside_changes
+                                {
+                                    let names = plan
+                                        .outside_changes
                                         .iter()
                                         .take(5)
                                         .cloned()
                                         .collect::<Vec<_>>()
-                                        .join(", ")
-                                ),
+                                        .join(", ");
+                                    if undoing {
+                                        format!(
+                                            "Changed since the restore: {names}. Undoing loses those edits."
+                                        )
+                                    } else {
+                                        format!(
+                                            "Changed again after this turn: {names}. Restoring loses those later edits too."
+                                        )
+                                    }
+                                },
                                 chrome::Tone::Warning,
                                 p,
                             )
@@ -682,6 +812,12 @@ impl Workspace {
                     .child(div().text_color(rgb(p.muted)).child(
                         "Only files are restored; the conversation stays as it is. A snapshot is taken first, so this can be undone.",
                     ))
+                    .when(undoing && withdrawn, |d| {
+                        d.child(line(
+                            "The agent has worked since; this Undo is no longer offered.".into(),
+                            chrome::Tone::Info,
+                        ))
+                    })
                     .child(
                         div()
                             .flex()
@@ -689,13 +825,17 @@ impl Workspace {
                             .gap_2()
                             .child(close())
                             .child(
-                                self.danger_button("turn-restore-confirm", "Restore files", can)
-                                    .debug_selector(|| "turn-restore-confirm".into())
-                                    .when(can, |d| {
-                                        d.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ask_restore(target.clone(), false, cx)
-                                        }))
-                                    }),
+                                self.danger_button(
+                                    "turn-restore-confirm",
+                                    if undoing { "Undo restore" } else { "Restore files" },
+                                    can,
+                                )
+                                .debug_selector(|| "turn-restore-confirm".into())
+                                .when(can, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_restore(target.clone(), false, tree.clone(), cx)
+                                    }))
+                                }),
                             ),
                     )
             }

@@ -1,7 +1,7 @@
 //! The Sessions context's requests: history, the hub's shared
 //! archive/open/seen sets, attachments, background tasks and the session
 //! settings the hub keeps (titles, the terminal shell).
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -12,6 +12,7 @@ use crate::sessions::attachments::{
 };
 use crate::sessions::checkpoints::{
     CheckpointList, RestorePlan, RestoreTarget, TurnDiff, valid_restore_id, valid_session_id,
+    valid_tree_id,
 };
 use crate::sessions::history::HistoryList;
 use crate::sessions::history::{HISTORY_PAGE, history_page};
@@ -106,12 +107,15 @@ pub enum Request {
     },
     /// Put the session's files back to before a recorded turn, or undo such
     /// a restore (`sessions.restoreCheckpoint`). `preview` only reports what
-    /// would change. Never superseded, a preview included: the answer it
-    /// shows is the one the confirm acts on.
+    /// would change; applying names the preview's `previewTree` in
+    /// `confirms`, and the engine refuses it if the files changed since.
+    /// Never superseded, a preview included: the answer it shows is the one
+    /// the confirm acts on.
     RestoreCheckpoint {
         session: String,
         target: crate::sessions::checkpoints::RestoreTarget,
         preview: bool,
+        confirms: Option<String>,
     },
     /// One read of a background task's log (`sessions.taskOutput`): from
     /// `offset` when following, else the tail. The daemon resolves the file
@@ -381,12 +385,21 @@ impl Request {
                 session,
                 target,
                 preview,
+                confirms,
             } => {
                 ensure!(
                     valid_session_id(session),
                     "This session cannot have checkpoints."
                 );
                 let mut params = json!({"sessionId": session, "preview": preview});
+                match confirms {
+                    Some(tree) if !*preview => {
+                        ensure!(valid_tree_id(tree), "Preview the restore again.");
+                        params["previewTree"] = json!(tree);
+                    }
+                    None if !*preview => bail!("Preview the restore first."),
+                    _ => {}
+                }
                 match target {
                     RestoreTarget::Turn(turn) => params["turn"] = json!(turn),
                     RestoreTarget::Undo(id) => {
@@ -656,6 +669,7 @@ mod tests {
                 session: "s1".into(),
                 target: RestoreTarget::Turn(2),
                 preview,
+                confirms: (!preview).then(|| "a".repeat(40)),
             };
             assert_eq!(restore.key(), "restore-checkpoint");
             assert_eq!(restore.method(), Some("sessions.restoreCheckpoint"));

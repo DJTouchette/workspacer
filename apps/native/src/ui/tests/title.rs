@@ -202,7 +202,7 @@ fn title_notice_dismiss_supports_tab_enter_and_space_without_sending(cx: &mut Te
             );
             assert_eq!(this.composer.read(cx).value().as_str(), "KEEP_DRAFT");
         });
-        assert!(commands.try_recv().is_err());
+        assert!(effects(&mut commands).is_empty());
     }
 }
 
@@ -339,9 +339,9 @@ fn title_notices_grow_the_capsule_into_one_island(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| {
         assert!(this.extras.dismissed_notices.is_empty())
     });
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     visual.simulate_click(retry.center(), gpui::Modifiers::default());
-    assert!(matches!(commands.try_recv(), Ok(Command::Refresh)));
+    assert!(matches!(commands.try_effect(), Ok(Command::Refresh)));
 
     // Local feature notices share the island, each with its own tone row.
     visual.update(|window, cx| {
@@ -1126,13 +1126,13 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
                 vec!["low", "medium", "high"],
                 "efforts come from the provider's report for this model"
             );
-            while commands.try_recv().is_ok() {}
+            while commands.try_effect().is_ok() {}
             this.apply_model_change(cx);
             assert!(this.extras.notice.contains("already uses"));
         })
     });
     assert!(
-        commands.try_recv().is_err(),
+        commands.try_effect().is_err(),
         "an unchanged form sends nothing"
     );
     visual.run_until_parked();
@@ -1143,7 +1143,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
             this.apply_model_change(cx);
         })
     });
-    match commands.try_recv() {
+    match commands.try_effect() {
         Ok(Command::Act {
             session,
             action: Action::SetEffort(effort),
@@ -1165,7 +1165,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
             this.apply_model_change(cx);
         })
     });
-    match commands.try_recv() {
+    match commands.try_effect() {
         Ok(Command::Act {
             action:
                 Action::SetModel {
@@ -1190,7 +1190,7 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
             assert_eq!(this.composer.read(cx).value().as_ref(), "draft stays");
         })
     });
-    match commands.try_recv() {
+    match commands.try_effect() {
         Ok(Command::Act {
             action: Action::SetModel { model, effort, .. },
             ..
@@ -1281,10 +1281,10 @@ fn an_error_notice_offers_diagnose(cx: &mut TestAppContext) {
         .debug_bounds("diagnose-status")
         .expect("an error carries Diagnose")
         .center();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     visual.simulate_click(at, gpui::Modifiers::default());
     visual.run_until_parked();
-    let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let sent = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(wks_native::requests::ContextRequest::Shell(
             wks_native::requests::ShellRequest::Diagnose(subject),
         )) => Some(subject),

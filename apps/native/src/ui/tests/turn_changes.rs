@@ -1,7 +1,8 @@
 //! Turn checkpoints in the chat: the badge under each recorded turn, its
 //! files and diff, and "Restore files to before this turn" (preview, the
-//! later-edits warning, confirm, Undo) for providers without a rewind of
-//! their own; when the list is read.
+//! later-edits warning, a confirm bound to the preview, Undo through a
+//! preview, Undo withdrawn once the agent works again) for providers without
+//! a rewind of their own; when the list is read; the stalled notice.
 use super::*;
 use serde_json::json;
 use wks_native::sessions::checkpoints::RestoreTarget;
@@ -10,6 +11,9 @@ const T1: &str = "2026-12-01T10:00:00Z";
 const T1_END: &str = "2026-12-01T10:00:05Z";
 const T2: &str = "2026-12-01T10:01:00Z";
 const T2_END: &str = "2026-12-01T10:01:03Z";
+const TREE: &str = "1111111111111111111111111111111111111111";
+const TREE2: &str = "2222222222222222222222222222222222222222";
+const UNDO: &str = "1764583265000";
 
 fn ms(stamp: &str) -> i64 {
     wks_native::conversation::timing::parse_timestamp(stamp).unwrap()
@@ -64,9 +68,9 @@ fn answer(
     visual.run_until_parked();
 }
 
+/// Every Sessions request sent, the checkpoint list reads included.
 fn sessions_requests(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<SessionsRequest> {
-    effects(commands)
-        .into_iter()
+    std::iter::from_fn(|| commands.try_recv().ok())
         .filter_map(|c| match c {
             Command::Request(ContextRequest::Sessions(request)) => Some(request),
             _ => None,
@@ -98,10 +102,56 @@ fn reads_list(requests: &[SessionsRequest]) -> bool {
         .any(|r| matches!(r, SessionsRequest::Checkpoints { session } if session == "a"))
 }
 
-/// `requests` is exactly one restore of session "a" with this target.
-fn one_restore(requests: &[SessionsRequest], want: &RestoreTarget, want_preview: bool) -> bool {
-    matches!(requests, [SessionsRequest::RestoreCheckpoint { session, target, preview }]
-        if session == "a" && target == want && *preview == want_preview)
+/// `requests` is exactly one restore of session "a" with this target,
+/// confirming `want_tree` (an apply) or not (a preview).
+fn one_restore(
+    requests: &[SessionsRequest],
+    want: &RestoreTarget,
+    want_tree: Option<&str>,
+) -> bool {
+    matches!(requests, [SessionsRequest::RestoreCheckpoint { session, target, preview, confirms }]
+        if session == "a" && target == want && *preview == want_tree.is_none()
+            && confirms.as_deref() == want_tree)
+}
+
+fn restore(target: RestoreTarget, confirms: Option<&str>) -> SessionsRequest {
+    SessionsRequest::RestoreCheckpoint {
+        session: "a".into(),
+        target,
+        preview: confirms.is_none(),
+        confirms: confirms.map(str::to_owned),
+    }
+}
+
+/// Session "a" with turn 1's panel open and its restore applied, Undo
+/// offered.
+fn restored(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) {
+    show(workspace, visual, chat("opencode", "stream", "input"));
+    answer(workspace, visual, list_request(), 1, list());
+    tap(visual, "turn-changes-badge-1");
+    tap(visual, "turn-restore");
+    answer(
+        workspace,
+        visual,
+        restore(RestoreTarget::Turn(1), None),
+        2,
+        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],
+            "skipped":[],"previewTree":TREE}),
+    );
+    tap(visual, "turn-restore-confirm");
+    answer(
+        workspace,
+        visual,
+        restore(RestoreTarget::Turn(1), Some(TREE)),
+        3,
+        json!({"applied":true,"restore":["a.txt"],"delete":[],"recreate":[],
+            "skipped":[],"undo":UNDO}),
+    );
+    sessions_requests(commands);
 }
 
 #[gpui::test]
@@ -153,15 +203,11 @@ fn a_recorded_turn_opens_its_diff_and_restores_with_preview_confirm_and_undo(
 
     // Restore: a preview first, nothing changes until it is confirmed.
     tap(&mut visual, "turn-restore");
-    let preview = SessionsRequest::RestoreCheckpoint {
-        session: "a".into(),
-        target: RestoreTarget::Turn(1),
-        preview: true,
-    };
+    let preview = restore(RestoreTarget::Turn(1), None);
     assert!(one_restore(
         &sessions_requests(&mut commands),
         &RestoreTarget::Turn(1),
-        true
+        None
     ));
     assert!(visual.debug_bounds("turn-restore-confirm").is_none());
     answer(
@@ -170,38 +216,175 @@ fn a_recorded_turn_opens_its_diff_and_restores_with_preview_confirm_and_undo(
         preview,
         3,
         json!({"applied":false,"restore":["a.txt"],"delete":["new.txt"],"recreate":[],
-            "skipped":[],"outsideChanges":["a.txt"],"headMoved":true}),
+            "skipped":[],"outsideChanges":["a.txt"],"headMoved":true,"previewTree":TREE}),
     );
     assert!(
         visual.debug_bounds("turn-restore-outside").is_some(),
         "later edits that would be lost are named"
     );
     tap(&mut visual, "turn-restore-confirm");
-    let apply = SessionsRequest::RestoreCheckpoint {
-        session: "a".into(),
-        target: RestoreTarget::Turn(1),
-        preview: false,
-    };
-    assert!(one_restore(
-        &sessions_requests(&mut commands),
-        &RestoreTarget::Turn(1),
-        false
-    ));
+    assert!(
+        one_restore(
+            &sessions_requests(&mut commands),
+            &RestoreTarget::Turn(1),
+            Some(TREE)
+        ),
+        "the confirm names the tree its preview compared"
+    );
     answer(
         &workspace,
         &mut visual,
-        apply,
+        restore(RestoreTarget::Turn(1), Some(TREE)),
         4,
         json!({"applied":true,"restore":["a.txt"],"delete":["new.txt"],"recreate":[],
-            "skipped":[],"outsideChanges":["a.txt"],"undo":"1764583265000"}),
+            "skipped":[],"outsideChanges":["a.txt"],"undo":UNDO}),
     );
     assert!(visual.debug_bounds("turn-restore-status").is_some());
+
+    // Undo previews first; with nothing changed since, it goes straight on.
     tap(&mut visual, "turn-restore-undo");
+    let undo = RestoreTarget::Undo(UNDO.into());
+    assert!(one_restore(&sessions_requests(&mut commands), &undo, None));
+    answer(
+        &workspace,
+        &mut visual,
+        restore(undo.clone(), None),
+        5,
+        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":["new.txt"],
+            "skipped":[],"outsideChanges":[],"previewTree":TREE2}),
+    );
     assert!(one_restore(
         &sessions_requests(&mut commands),
-        &RestoreTarget::Undo("1764583265000".into()),
-        false
+        &undo,
+        Some(TREE2)
     ));
+}
+
+#[gpui::test]
+fn an_undo_after_later_edits_shows_them_and_waits_for_a_confirm(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    restored(&workspace, &mut visual, &mut commands);
+    tap(&mut visual, "turn-restore-undo");
+    let undo = RestoreTarget::Undo(UNDO.into());
+    sessions_requests(&mut commands);
+    answer(
+        &workspace,
+        &mut visual,
+        restore(undo.clone(), None),
+        4,
+        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],
+            "skipped":[],"outsideChanges":["a.txt"],"previewTree":TREE2}),
+    );
+    assert!(
+        sessions_requests(&mut commands).is_empty(),
+        "nothing applied without a confirm"
+    );
+    assert!(visual.debug_bounds("turn-restore-outside").is_some());
+    tap(&mut visual, "turn-restore-confirm");
+    assert!(one_restore(
+        &sessions_requests(&mut commands),
+        &undo,
+        Some(TREE2)
+    ));
+}
+
+#[gpui::test]
+fn undo_is_withdrawn_once_the_agent_starts_its_next_turn(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    restored(&workspace, &mut visual, &mut commands);
+    assert!(visual.debug_bounds("turn-restore-undo").is_some());
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.turn_changes.undo_withdrawn)
+    });
+    show(
+        &workspace,
+        &mut visual,
+        chat("opencode", "stream", "responding"),
+    );
+    show(&workspace, &mut visual, chat("opencode", "stream", "input"));
+    workspace.read_with(&visual, |this, _| {
+        assert!(
+            this.turn_changes.undo_withdrawn,
+            "the next turn withdrew it"
+        )
+    });
+    sessions_requests(&mut commands);
+    // (The test platform keeps a removed element's debug bounds: a click
+    // there must not reach an Undo.)
+    tap(&mut visual, "turn-restore-undo");
+    assert!(
+        !sessions_requests(&mut commands)
+            .iter()
+            .any(|r| matches!(r, SessionsRequest::RestoreCheckpoint { .. })),
+        "no Undo after the agent worked again"
+    );
+}
+
+#[gpui::test]
+fn a_confirm_refused_as_stale_offers_to_check_again(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, chat("opencode", "stream", "input"));
+    answer(&workspace, &mut visual, list_request(), 1, list());
+    tap(&mut visual, "turn-changes-badge-1");
+    tap(&mut visual, "turn-restore");
+    answer(
+        &workspace,
+        &mut visual,
+        restore(RestoreTarget::Turn(1), None),
+        2,
+        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],
+            "skipped":[],"previewTree":TREE}),
+    );
+    tap(&mut visual, "turn-restore-confirm");
+    sessions_requests(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.put_request(RequestState {
+                request: restore(RestoreTarget::Turn(1), Some(TREE)).into(),
+                number: 3,
+                loading: false,
+                error: Some(
+                    "the files changed since the preview; preview the restore again".into(),
+                ),
+                value: Arc::new(serde_json::Value::Null),
+            });
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    tap(&mut visual, "turn-restore-again");
+    assert!(one_restore(
+        &sessions_requests(&mut commands),
+        &RestoreTarget::Turn(1),
+        None
+    ));
+}
+
+#[gpui::test]
+fn captures_that_keep_being_skipped_are_said_once(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1600.)));
+    show(&workspace, &mut visual, chat("opencode", "stream", "input"));
+    let mut stalled = list();
+    stalled["stalled"] = json!({"count":3,"reason":"a merge is in progress"});
+    answer(&workspace, &mut visual, list_request(), 1, stalled);
+    assert!(visual.debug_bounds("dismiss-checkpoints-notice").is_some());
+    tap(&mut visual, "dismiss-checkpoints-notice");
+    workspace.read_with(&visual, |this, _| {
+        assert!(
+            this.extras
+                .dismissed_notices
+                .iter()
+                .any(|(slot, text)| *slot == "checkpoints" && text.contains("merge")),
+            "dismissed, it stays away while the same reason holds"
+        )
+    });
 }
 
 #[gpui::test]
@@ -212,31 +395,22 @@ fn a_failed_restore_offers_the_undo_it_names(cx: &mut TestAppContext) {
     answer(&workspace, &mut visual, list_request(), 1, list());
     tap(&mut visual, "turn-changes-badge-2");
     tap(&mut visual, "turn-restore");
-    let preview = SessionsRequest::RestoreCheckpoint {
-        session: "a".into(),
-        target: RestoreTarget::Turn(2),
-        preview: true,
-    };
     answer(
         &workspace,
         &mut visual,
-        preview,
+        restore(RestoreTarget::Turn(2), None),
         2,
-        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],"skipped":[]}),
+        json!({"applied":false,"restore":["a.txt"],"delete":[],"recreate":[],"skipped":[],
+            "previewTree":TREE}),
     );
     assert!(visual.debug_bounds("turn-restore-outside").is_none());
     tap(&mut visual, "turn-restore-confirm");
-    effects(&mut commands);
+    sessions_requests(&mut commands);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
             view.put_request(RequestState {
-                request: SessionsRequest::RestoreCheckpoint {
-                    session: "a".into(),
-                    target: RestoreTarget::Turn(2),
-                    preview: false,
-                }
-                .into(),
+                request: restore(RestoreTarget::Turn(2), Some(TREE)).into(),
                 number: 3,
                 loading: false,
                 error: Some("restoring stopped part way: disk full (undo: 1764583265000)".into()),
@@ -252,8 +426,8 @@ fn a_failed_restore_offers_the_undo_it_names(cx: &mut TestAppContext) {
     tap(&mut visual, "turn-restore-undo");
     assert!(one_restore(
         &sessions_requests(&mut commands),
-        &RestoreTarget::Undo("1764583265000".into()),
-        false
+        &RestoreTarget::Undo(UNDO.into()),
+        None
     ));
 }
 
@@ -291,7 +465,7 @@ fn restoring_waits_while_the_agent_works(cx: &mut TestAppContext) {
     );
     answer(&workspace, &mut visual, list_request(), 1, list());
     tap(&mut visual, "turn-changes-badge-1");
-    effects(&mut commands);
+    sessions_requests(&mut commands);
     tap(&mut visual, "turn-restore");
     assert!(
         !sessions_requests(&mut commands)

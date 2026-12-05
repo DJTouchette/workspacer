@@ -16,7 +16,7 @@ fn keyboard_send_preserves_unicode_and_failed_drafts(cx: &mut TestAppContext) {
         session,
         action: Action::Send(text),
     } = commands
-        .try_recv()
+        .try_effect()
         .expect("send shortcut reaches controller")
     else {
         panic!("wrong action");
@@ -69,7 +69,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
     });
     visual.simulate_keystrokes("enter");
     assert!(
-        commands.try_recv().is_err(),
+        commands.try_effect().is_err(),
         "composition Enter never sends"
     );
     visual.update(|window, cx| {
@@ -96,7 +96,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
         })
     });
     visual.simulate_keystrokes("enter");
-    match commands.try_recv() {
+    match commands.try_effect() {
         Ok(Command::Act {
             session,
             action: Action::Send(text),
@@ -118,7 +118,7 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
         })
     });
     visual.simulate_keystrokes("enter");
-    assert!(commands.try_recv().is_err(), "busy: nothing sent");
+    assert!(commands.try_effect().is_err(), "busy: nothing sent");
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "held")
     });
@@ -135,13 +135,13 @@ fn enter_sends_setting_swaps_send_and_newline_in_the_composer_only(cx: &mut Test
     });
     visual.run_until_parked();
     visual.simulate_keystrokes("end enter");
-    assert!(commands.try_recv().is_err(), "plain Enter does not send");
+    assert!(commands.try_effect().is_err(), "plain Enter does not send");
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "first\n")
     });
     visual.simulate_keystrokes("ctrl-enter");
     assert!(matches!(
-        commands.try_recv(),
+        commands.try_effect(),
         Ok(Command::Act {
             action: Action::Send(_),
             ..
@@ -176,7 +176,7 @@ fn draft_images_preview_as_thumbnails_and_stay_removable(cx: &mut TestAppContext
     });
     visual.run_until_parked();
     let mut requested = None;
-    while let Ok(command) = commands.try_recv() {
+    while let Ok(command) = commands.try_effect() {
         if let Command::Request(ContextRequest::Sessions(SessionsRequest::Previews { paths })) =
             command
         {
@@ -299,7 +299,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
     assert!(visual.debug_bounds("state-conversation-error").is_some());
     let retry = visual.debug_bounds("retry-empty").unwrap();
     visual.simulate_click(retry.center(), gpui::Modifiers::default());
-    assert!(matches!(commands.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Refresh));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx)
@@ -320,7 +320,7 @@ fn conversation_retry_and_first_message_keep_the_draft(cx: &mut TestAppContext) 
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_str(), "Retain my draft")
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -685,7 +685,7 @@ fn response_actions_preserve_drafts_and_validate_worker_ownership(cx: &mut TestA
         });
     });
     assert!(
-        commands.try_recv().is_err(),
+        commands.try_effect().is_err(),
         "prefills do not send and unrelated workers do not open"
     );
 }
@@ -704,8 +704,8 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
             assert!(this.view.sessions.selected.is_none());
         })
     });
-    assert!(matches!(commands.try_recv().unwrap(),Command::Select(id) if id == "b"));
-    assert!(commands.try_recv().is_err());
+    assert!(matches!(commands.try_effect().unwrap(),Command::Select(id) if id == "b"));
+    assert!(commands.try_effect().is_err());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("b")), window, cx);
@@ -720,7 +720,7 @@ fn an_explicit_target_never_sends_to_the_default_session(cx: &mut TestAppContext
             assert_eq!(this.view.selected_id(), Some("b"));
         })
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -739,12 +739,12 @@ fn secondary_views_preserve_drafts_and_only_request_reads(cx: &mut TestAppContex
         })
     });
     assert!(matches!(
-        commands.try_recv().unwrap(),
+        commands.try_effect().unwrap(),
         Command::Request(wks_native::requests::ContextRequest::Workspace(
             wks_native::requests::WorkspaceRequest::Changes { .. }
         ))
     ));
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -777,7 +777,7 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
         })
     });
     assert!(
-        matches!(commands.try_recv().unwrap(), Command::Act { session, action:Action::Send(text) } if session == "a" && text.contains("[Image: /remote/screen.png]"))
+        matches!(commands.try_effect().unwrap(), Command::Act { session, action:Action::Send(text) } if session == "a" && text.contains("[Image: /remote/screen.png]"))
     );
 }
 
@@ -827,7 +827,7 @@ fn normal_text_paste_still_reaches_the_composer(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "ordinary paste")
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -984,7 +984,7 @@ fn composer_value(workspace: &Entity<Workspace>, visual: &mut VisualTestContext)
 
 fn sent_actions(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Action> {
     let mut out = Vec::new();
-    while let Ok(command) = commands.try_recv() {
+    while let Ok(command) = commands.try_effect() {
         if let Command::Act { action, .. } = command {
             out.push(action);
         }

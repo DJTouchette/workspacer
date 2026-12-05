@@ -35,7 +35,7 @@ fn click(visual: &mut VisualTestContext, selector: &str) {
 }
 
 fn drain(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Command> {
-    std::iter::from_fn(|| commands.try_recv().ok()).collect()
+    std::iter::from_fn(|| commands.try_effect().ok()).collect()
 }
 
 fn log_request(commands: &[Command]) -> Option<Option<u64>> {

@@ -64,7 +64,7 @@ fn sidebar_model_metadata_stays_inside_clickable_session_rows(cx: &mut TestAppCo
     assert!(row.contains(&model.bottom_right()));
     let second = visual.debug_bounds("sidebar-session-1").unwrap();
     visual.simulate_click(second.center(), gpui::Modifiers::default());
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "b"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "b"));
 }
 
 #[gpui::test]
@@ -95,7 +95,7 @@ fn empty_sidebar_filters_can_be_cleared_without_switching_sessions(cx: &mut Test
         assert_eq!(this.visible_sessions(cx), vec![0, 1]);
         assert_eq!(this.view.selected_id(), Some("a"));
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -107,22 +107,22 @@ fn vim_navigation_never_steals_composer_text(cx: &mut TestAppContext) {
         })
     });
     visual.simulate_keystrokes("j k");
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "b"));
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "a"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "b"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "a"));
     visual.simulate_keystrokes("shift-g g g");
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "b"));
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "a"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "b"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "a"));
     visual.simulate_keystrokes("ctrl-d ctrl-u i");
     visual.simulate_input("jkgn/hello");
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "jkgn/hello")
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.simulate_keystrokes("escape g s");
     workspace.read_with(&visual, |this, _| assert_eq!(this.screen, Screen::Settings));
     visual.simulate_keystrokes("ctrl-enter");
     assert!(
-        commands.try_recv().is_err(),
+        commands.try_effect().is_err(),
         "settings must never send a hidden draft"
     );
     visual.simulate_keystrokes("escape i");
@@ -142,7 +142,7 @@ fn search_and_disabled_vim_keep_input_and_modifier_shortcuts(cx: &mut TestAppCon
     visual.simulate_keystrokes("/");
     visual.simulate_input("Beta");
     visual.simulate_keystrokes("escape j");
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "b"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "b"));
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             this.settings.vim_navigation = false;
@@ -153,7 +153,7 @@ fn search_and_disabled_vim_keep_input_and_modifier_shortcuts(cx: &mut TestAppCon
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.screen, Screen::Conversation)
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.simulate_keystrokes("ctrl-,");
     workspace.read_with(&visual, |this, _| assert_eq!(this.screen, Screen::Settings));
     visual.simulate_keystrokes("ctrl-p");
@@ -191,8 +191,8 @@ fn keyboard_session_selection_uses_one_explicit_command(cx: &mut TestAppContext)
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     visual.run_until_parked();
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "a"));
-    assert!(commands.try_recv().is_err());
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "a"));
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -225,7 +225,7 @@ fn sidebar_collapse_preserves_draft_filter_and_search_focus(cx: &mut TestAppCont
         assert_eq!(this.visible_sessions(cx), vec![0]);
         assert_eq!(this.view.selected_id(), Some("a"));
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     let search = visual.debug_bounds("sidebar-search").unwrap();
     visual.simulate_click(search.center(), gpui::Modifiers::default());
     visual.run_until_parked();
@@ -268,8 +268,8 @@ fn collapsed_sidebar_selects_the_explicit_session(cx: &mut TestAppContext) {
     let row = visual.debug_bounds("sidebar-session-1").unwrap();
     visual.simulate_click(row.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "b"));
-    assert!(commands.try_recv().is_err());
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "b"));
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -312,7 +312,7 @@ fn sidebar_shows_measured_usage_windows_per_account(cx: &mut TestAppContext) {
     visual.simulate_click(usage.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| assert!(this.usage_open));
-    assert!(matches!(commands.try_recv(), Ok(Command::RefreshUsage)));
+    assert!(matches!(commands.try_effect(), Ok(Command::RefreshUsage)));
     // Clicks inside the card do not dismiss it; the close button does.
     let modal = visual.debug_bounds("usage-modal").unwrap();
     visual.simulate_click(modal.center(), gpui::Modifiers::default());
@@ -405,7 +405,7 @@ fn ending_a_session_asks_first_and_cancel_sends_nothing(cx: &mut TestAppContext)
         })
     });
     visual.run_until_parked();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     let click = |visual: &mut VisualTestContext, selector: &'static str| {
         let bounds = visual
             .debug_bounds(selector)
@@ -426,13 +426,14 @@ fn ending_a_session_asks_first_and_cancel_sends_nothing(cx: &mut TestAppContext)
     click(&mut visual, "cancel-end");
     assert_eq!(confirming(&mut visual), None);
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).all(|c| !matches!(c, Command::Act { .. })),
+        std::iter::from_fn(|| commands.try_effect().ok())
+            .all(|c| !matches!(c, Command::Act { .. })),
         "cancelling never reaches the agent"
     );
     click(&mut visual, "end-session");
     click(&mut visual, "confirm-end");
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|c| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|c| matches!(
             c,
             Command::Act { ref session, action: Action::Terminate } if session == "a"
         )),

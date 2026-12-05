@@ -131,7 +131,7 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
     visual
         .update(|window, cx| workspace.update(cx, |this, cx| this.send(&SendMessage, window, cx)));
     visual.run_until_parked();
-    let request = std::iter::from_fn(|| commands.try_recv().ok())
+    let request = std::iter::from_fn(|| commands.try_effect().ok())
         .find_map(|c| match c {
             Command::Create(request) => Some(request),
             Command::Act { .. } => panic!("a paused session must not be sent to as ended"),
@@ -188,7 +188,7 @@ fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut Tes
             assert_eq!(this.screen, Screen::Conversation);
         })
     });
-    let selected = std::iter::from_fn(|| commands.try_recv().ok())
+    let selected = std::iter::from_fn(|| commands.try_effect().ok())
         .any(|c| matches!(c, Command::Select(id) if id == "b"));
     assert!(selected, "the transcript is requested at once");
     visual.update(|window, cx| {
@@ -201,7 +201,7 @@ fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut Tes
             this.send(&SendMessage, window, cx);
         })
     });
-    let request = std::iter::from_fn(|| commands.try_recv().ok())
+    let request = std::iter::from_fn(|| commands.try_effect().ok())
         .find_map(|c| match c {
             Command::Create(request) => Some(request),
             _ => None,
@@ -261,7 +261,7 @@ fn resuming_a_paused_claude_auto_session_keeps_auto_mode(cx: &mut TestAppContext
     visual
         .update(|window, cx| workspace.update(cx, |this, cx| this.send(&SendMessage, window, cx)));
     visual.run_until_parked();
-    let request = std::iter::from_fn(|| commands.try_recv().ok())
+    let request = std::iter::from_fn(|| commands.try_effect().ok())
         .find_map(|c| match c {
             Command::Create(request) => Some(request),
             _ => None,

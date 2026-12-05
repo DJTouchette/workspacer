@@ -67,7 +67,7 @@ fn projects_with_running_agents_can_start_another(cx: &mut TestAppContext) {
     });
     visual.simulate_keystrokes("g p");
     visual.run_until_parked();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     let button = visual
         .debug_bounds("new-agent-in-project-0")
         .expect("New agent on a project that already has agents");
@@ -170,7 +170,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
         })
     });
     visual.run_until_parked();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     let edit = visual
         .debug_bounds("edit-project-0")
         .expect("edit identity");
@@ -191,7 +191,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     });
     let save = visual.debug_bounds("project-identity-save").unwrap();
     visual.simulate_click(save.center(), gpui::Modifiers::none());
-    let sent = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let sent = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
             path,
             change,
@@ -234,7 +234,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
             assert_eq!(this.project_name("/work/app/"), "My App");
         })
     });
-    let wanted = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let wanted = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Workspace(WorkspaceRequest::ProjectIcons { files })) => {
             Some(files)
         }
@@ -275,7 +275,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.open_identity_editor("/work/app".into(), window, cx);
-            while commands.try_recv().is_ok() {}
+            while commands.try_effect().is_ok() {}
             this.save_identity(false, cx);
             assert_eq!(this.projects.notice, "No changes to save.");
             let editor = this.projects.editor.as_ref().unwrap();
@@ -285,7 +285,7 @@ fn project_identity_edits_the_shared_registry_and_shows_everywhere(cx: &mut Test
             this.save_identity(false, cx);
         })
     });
-    let kept = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+    let kept = std::iter::from_fn(|| commands.try_effect().ok()).find_map(|c| match c {
         Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
             change: Patch::Identity(identity),
             ..
@@ -453,11 +453,11 @@ fn project_snapshot_revisions_beat_request_order_in_every_window(cx: &mut TestAp
         });
     }
     visual.run_until_parked();
-    while commands.try_recv().is_ok() {}
+    while commands.try_effect().is_ok() {}
     let pin = visual.debug_bounds("launch-project-pin").unwrap();
     visual.simulate_click(pin.center(), gpui::Modifiers::default());
     assert!(
-        std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
+        std::iter::from_fn(|| commands.try_effect().ok()).any(|command| matches!(
             command,
             Command::Request(ContextRequest::Workspace(WorkspaceRequest::SaveProject {
                 change: Patch::Pin(false),
