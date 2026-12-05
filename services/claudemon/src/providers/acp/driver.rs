@@ -88,6 +88,10 @@ pub trait Preset: Send + Sync + 'static {
     fn pinned_channels(&self) -> Option<Channels> {
         None
     }
+    /// How long the agent may take to start its session.
+    fn handshake_timeout(&self) -> Duration {
+        HANDSHAKE_TIMEOUT
+    }
     /// `_meta` for `session/new`, if the agent takes any.
     fn session_new_meta(&self) -> Option<Value> {
         None
@@ -163,6 +167,67 @@ pub trait Preset: Send + Sync + 'static {
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// How long an exit report waits for the agent's last stderr.
 const STDERR_GRACE: Duration = Duration::from_millis(500);
+/// How long `initialize` and `session/new` (or `load`/`resume`) may take
+/// together before the session fails instead of hanging.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(45);
+/// The longest JSON-RPC line read from an agent; a longer one is dropped.
+const MAX_STDOUT_LINE: usize = 8 * 1024 * 1024;
+/// Stderr lines are cut to this, for the log and the exit report.
+const MAX_STDERR_LINE: usize = 4 * 1024;
+
+/// Lines from an agent's pipe, each kept to at most `max` bytes: a longer
+/// line is cut there and the rest skipped up to its newline, so a flood
+/// with no newline cannot grow the engine's memory without bound. Reading
+/// is cancel-safe (a partial line stays here), as `select!` needs.
+pub(crate) struct BoundedLines<R> {
+    reader: R,
+    max: usize,
+    line: Vec<u8>,
+    cut: bool,
+}
+
+impl<R: AsyncBufRead + Unpin> BoundedLines<R> {
+    pub(crate) fn new(reader: R, max: usize) -> Self {
+        BoundedLines {
+            reader,
+            max,
+            line: Vec::new(),
+            cut: false,
+        }
+    }
+
+    /// The next line without its line ending, and whether it was cut;
+    /// `None` at end of input.
+    pub(crate) async fn next_line(&mut self) -> std::io::Result<Option<(String, bool)>> {
+        loop {
+            let buf = self.reader.fill_buf().await?;
+            if buf.is_empty() {
+                if self.line.is_empty() && !self.cut {
+                    return Ok(None);
+                }
+                break;
+            }
+            let newline = buf.iter().position(|b| *b == b'\n');
+            let chunk = &buf[..newline.unwrap_or(buf.len())];
+            let room = self.max.saturating_sub(self.line.len());
+            if chunk.len() > room {
+                self.cut = true;
+            }
+            self.line.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            let used = newline.map_or(buf.len(), |at| at + 1);
+            self.reader.consume(used);
+            if newline.is_some() {
+                break;
+            }
+        }
+        let mut line = std::mem::take(&mut self.line);
+        let cut = std::mem::take(&mut self.cut);
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Ok(Some((String::from_utf8_lossy(&line).into_owned(), cut)))
+    }
+}
 
 /// Spawn a managed ACP session and drive it until it ends.
 pub fn spawn<P: Preset>(store: SessionStore, conv: ConversationStore, preset: Arc<P>) {
@@ -347,7 +412,7 @@ enum Incoming {
 
 async fn next_incoming<R: AsyncBufRead + Unpin>(
     replay: &mut VecDeque<(Stream, Vec<u8>)>,
-    lines: &mut tokio::io::Lines<R>,
+    lines: &mut BoundedLines<R>,
 ) -> std::io::Result<Option<Incoming>> {
     if let Some((stream, line)) = replay.pop_front() {
         return Ok(Some(match stream {
@@ -355,7 +420,17 @@ async fn next_incoming<R: AsyncBufRead + Unpin>(
             _ => Incoming::Received(String::from_utf8_lossy(&line).trim_end().to_owned()),
         }));
     }
-    Ok(lines.next_line().await?.map(Incoming::Received))
+    Ok(lines.next_line().await?.map(|(line, cut)| {
+        if cut {
+            tracing::warn!(
+                limit = MAX_STDOUT_LINE,
+                "dropping an ACP message longer than the limit"
+            );
+            Incoming::Received(String::new())
+        } else {
+            Incoming::Received(line)
+        }
+    }))
 }
 
 /// A JSON-RPC message's identity on the wire: our request `n` or our answer
@@ -548,10 +623,28 @@ impl<P: Preset> Driver<P> {
     async fn approve_parked(&mut self, out: &mut Out) -> bool {
         let had = !self.parked.is_empty();
         while let Some(perm) = self.parked.pop_front() {
-            let outcome = p::permission_outcome(&perm, &ManagedDecision::from(true));
+            let outcome = self.outcome(&perm, &ManagedDecision::from(true));
             let _ = write_json_line(out, &p::permission_reply(&perm, outcome)).await;
         }
         had
+    }
+
+    /// The answer to a permission request, and a notice when an approval
+    /// could only be answered cancelled.
+    fn outcome(&mut self, perm: &ParkedPermission, decision: &ManagedDecision) -> Value {
+        let outcome = p::permission_outcome(perm, decision);
+        if p::approval_unanswerable(decision, &outcome) {
+            let what = perm
+                .summary
+                .as_deref()
+                .or(perm.tool.as_deref())
+                .unwrap_or("a tool call");
+            self.apply(vec![AgentUpdate::Notice(format!(
+                "{} offered no one-time approval for {what}, so it was cancelled.",
+                self.label()
+            ))]);
+        }
+        outcome
     }
 
     // ── Session start ────────────────────────────────────────────────────
@@ -824,7 +917,7 @@ impl<P: Preset> Driver<P> {
                 let params = msg.get("params").unwrap_or(&Value::Null);
                 let perm = p::parse_permission_request(req_id.clone(), params);
                 if self.yolo() && !self.journal_replay {
-                    let outcome = p::permission_outcome(&perm, &ManagedDecision::from(true));
+                    let outcome = self.outcome(&perm, &ManagedDecision::from(true));
                     write_json_line(out, &p::permission_reply(&perm, outcome)).await?;
                 } else {
                     let was_empty = self.parked.is_empty();
@@ -1184,7 +1277,7 @@ impl<P: Preset> Driver<P> {
         let Some(head) = self.parked.pop_front() else {
             return Ok(());
         };
-        let outcome = p::permission_outcome(&head, &decision);
+        let outcome = self.outcome(&head, &decision);
         write_json_line(out, &p::permission_reply(&head, outcome)).await?;
         if !decision.approve {
             if let Some(note) = decision
@@ -1557,8 +1650,8 @@ async fn drive<P: Preset>(
     let stderr_task = io.stderr.map(|stderr| {
         let tail = stderr_tail.clone();
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BoundedLines::new(BufReader::new(stderr), MAX_STDERR_LINE);
+            while let Ok(Some((line, _))) = reader.next_line().await {
                 tracing::debug!(target: "acp_agent_stderr", "{line}");
                 if let Ok(mut buf) = tail.lock() {
                     if !buf.is_empty() {
@@ -1675,7 +1768,12 @@ async fn drive<P: Preset>(
         .await?;
     }
 
-    let mut stdout_lines = BufReader::new(io.stdout).lines();
+    let mut stdout_lines = BoundedLines::new(BufReader::new(io.stdout), MAX_STDOUT_LINE);
+    // A fresh agent must start its session in time; a reattached one did.
+    let handshake = preset.handshake_timeout();
+    let handshake_deadline = tokio::time::Instant::now() + handshake;
+    let mut handshake_pending = live_stdin.is_none();
+    let mut timed_out = false;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let ticks = preset.ticks();
@@ -1701,6 +1799,9 @@ async fn drive<P: Preset>(
             }
         }
         let live = live_stdin.is_none();
+        if d.ready {
+            handshake_pending = false;
+        }
         d.dispatch_next_prompt(&mut out).await?;
 
         tokio::select! {
@@ -1757,6 +1858,11 @@ async fn drive<P: Preset>(
                 }
             }
 
+            _ = tokio::time::sleep_until(handshake_deadline), if handshake_pending && !d.ready => {
+                timed_out = true;
+                break;
+            }
+
             _ = tick.tick(), if live && ticks && d.acp_session.is_some() => {
                 if let Some(sid) = d.acp_session.clone() {
                     let ids = d.ts.subagent_tool_ids.clone();
@@ -1801,6 +1907,17 @@ async fn drive<P: Preset>(
     } else {
         format!("{teardown:?}: {tail}")
     };
+    if timed_out {
+        let said = if tail.is_empty() {
+            String::new()
+        } else {
+            format!("; its last output: {tail}")
+        };
+        anyhow::bail!(
+            "{label} did not start its session within {} seconds, so it was stopped{said}",
+            handshake.as_secs_f64()
+        );
+    }
     if !d.ready {
         anyhow::bail!("{label} exited before its session started ({detail})");
     }
@@ -1819,6 +1936,7 @@ pub async fn probe_session(
     cwd: &str,
     label: &str,
     close: bool,
+    check_version: bool,
 ) -> anyhow::Result<Value> {
     cmd.current_dir(cwd)
         .scrub_host_authority()
@@ -1838,14 +1956,14 @@ pub async fn probe_session(
         .stdout
         .take()
         .ok_or_else(|| anyhow::anyhow!("{label} stdout unavailable"))?;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = BoundedLines::new(BufReader::new(stdout), MAX_STDOUT_LINE);
 
     async fn read_reply(
-        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        lines: &mut BoundedLines<BufReader<tokio::process::ChildStdout>>,
         expected_id: u64,
         label: &str,
     ) -> anyhow::Result<Value> {
-        while let Some(line) = lines.next_line().await? {
+        while let Some((line, _)) = lines.next_line().await? {
             let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
@@ -1869,7 +1987,9 @@ pub async fn probe_session(
             anyhow::bail!("{label} initialize failed: {}", p::format_rpc_error(err));
         }
         let init = init.get("result").cloned().unwrap_or(Value::Null);
-        p::negotiate_version(&init).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+        if check_version {
+            p::negotiate_version(&init).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+        }
         let caps = AgentCaps::from_initialize(&init);
         write_json_line(
             &mut stdin,

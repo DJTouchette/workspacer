@@ -344,6 +344,7 @@ fn ask_survives_a_restart(sid: &str, modes: &str) {
         resume: None,
         yolo: true,
         facade: Facade::default(),
+        handshake_timeout_ms: None,
     };
 
     // Engine one: launched with Full access, switched to Ask, then gone.

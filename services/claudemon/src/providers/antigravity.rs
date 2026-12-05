@@ -192,7 +192,8 @@ pub async fn list_models(bin: &str, cwd: &str) -> anyhow::Result<Vec<ModelInfo>>
     super::cached_or_refresh(key, async move {
         let mut cmd = Command::new(&bin);
         cmd.arg("acp");
-        let result = super::acp::driver::probe_session(cmd, &cwd, "Antigravity", true).await?;
+        let result =
+            super::acp::driver::probe_session(cmd, &cwd, "Antigravity", true, false).await?;
         Ok(parse_acp_models(&result))
     })
     .await

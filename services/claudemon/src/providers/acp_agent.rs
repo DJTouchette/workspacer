@@ -138,6 +138,10 @@ pub struct SpawnConfig {
     pub resume: Option<String>,
     pub yolo: bool,
     pub facade: Facade,
+    /// How long `initialize` and `session/new` (or `load`) may take, in
+    /// milliseconds; `None` is [`super::acp::driver::HANDSHAKE_TIMEOUT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handshake_timeout_ms: Option<u64>,
 }
 
 /// One configured agent on the shared ACP driver.
@@ -228,6 +232,13 @@ impl Preset for AgentPreset {
 
     fn tools_need_http_mcp(&self) -> bool {
         true
+    }
+
+    fn handshake_timeout(&self) -> std::time::Duration {
+        self.cfg
+            .handshake_timeout_ms
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(super::acp::driver::HANDSHAKE_TIMEOUT)
     }
 
     fn mcp_servers(&self, caps: &AgentCaps) -> Value {
@@ -331,7 +342,7 @@ pub async fn list_models(def: AcpAgentDef, cwd: String) -> anyhow::Result<Vec<Mo
         } else {
             def.name.clone()
         };
-        let result = super::acp::driver::probe_session(cmd, &cwd, &label, false).await?;
+        let result = super::acp::driver::probe_session(cmd, &cwd, &label, false, true).await?;
         let models = acp::parse_acp_models(&result);
         Ok(if models.is_empty() {
             default_catalog()
@@ -388,6 +399,7 @@ impl super::adapter::ProviderAdapter for AcpAgentAdapter {
                 resume: payload.resume.clone(),
                 yolo: payload.yolo,
                 facade: launch.facade,
+                handshake_timeout_ms: None,
             },
         );
     }

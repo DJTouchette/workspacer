@@ -21,6 +21,10 @@ use claudemon::session::{ConversationStore, MessageOutcome, SessionStore};
 const AGENT: &str = r#"#!/bin/sh
 [ -n "$IGNORE_TERM" ] && trap '' TERM
 [ -n "$PIDFILE" ] && echo $$ > "$PIDFILE"
+if [ -n "$SILENT" ]; then
+  echo "waiting for a login that never comes" >&2
+  while :; do sleep 1; done
+fi
 [ -z "$CAPS" ] && CAPS='{}'
 emit() { printf '%s\n' "$1"; }
 reply() { emit "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
@@ -77,6 +81,13 @@ while IFS= read -r line; do
         *DIE*)
           echo "boom: the agent fell over" >&2
           exit 3 ;;
+        *FLOOD*)
+          # A 9 MiB line with no JSON-RPC meaning, then an ordinary reply.
+          head -c 9437184 /dev/zero | tr '\0' 'x'
+          printf '\n'
+          say "after the flood"
+          reply "$id" '{"stopReason":"end_turn"}'
+          prompt="" ;;
         *FOREIGN*)
           emit '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"leaked"}}}}'
           say "mine"
@@ -154,6 +165,7 @@ fn config(sid: &str, dir: &Path, env: &[(&str, &str)]) -> SpawnConfig {
         resume: None,
         yolo: false,
         facade: Facade::default(),
+        handshake_timeout_ms: None,
     }
 }
 
@@ -580,6 +592,28 @@ async fn a_refused_load_starts_fresh_with_instructions_and_a_notice() {
     fx.pane_has("echo: ROLE BRIEF").await;
     let prompt = &fx.sent_method("session/prompt")[0];
     assert!(prompt.contains(r#"ROLE BRIEF\n\nnext"#), "{prompt}");
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_never_starts_its_session_fails_in_time_with_its_output() {
+    let fx = start("acp-silent", &[("SILENT", "1")], |cfg| {
+        cfg.handshake_timeout_ms = Some(700);
+    });
+    fx.pane_has("Fake Agent did not start its session within 0.7 seconds")
+        .await;
+    fx.pane_has("waiting for a login that never comes").await;
+    assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_longer_than_the_limit_is_dropped_and_the_session_goes_on() {
+    let fx = start("acp-flood", &[], |_| {});
+    fx.send("FLOOD").await;
+    fx.pane_has("after the flood").await;
+    fx.idle().await;
+    fx.send("hi").await;
+    fx.pane_has("echo: hi").await;
     fx.stop().await;
 }
 

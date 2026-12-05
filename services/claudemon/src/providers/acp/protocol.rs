@@ -689,7 +689,10 @@ pub fn parse_permission_request(rpc_id: Value, params: &Value) -> ParkedPermissi
 }
 
 /// The `outcome` for a decision: `{outcome:"selected", optionId}`, or
-/// `{outcome:"cancelled"}` when no option fits.
+/// `{outcome:"cancelled"}` when no option fits. Approving picks the
+/// one-time option only: an agent that offers none is answered cancelled
+/// (the driver says so), never with a standing "always" grant or whatever
+/// option happens to come first.
 pub fn permission_outcome(perm: &ParkedPermission, decision: &ManagedDecision) -> Value {
     if decision.approve {
         if let Some(always_id) = decision.always_option.as_deref() {
@@ -697,12 +700,7 @@ pub fn permission_outcome(perm: &ParkedPermission, decision: &ManagedDecision) -
                 return json!({ "outcome": "selected", "optionId": opt_id });
             }
         }
-        let chosen = perm
-            .options
-            .iter()
-            .find(|o| o.kind == "allow_once")
-            .or_else(|| perm.options.iter().find(|o| o.kind == "allow_always"))
-            .or_else(|| perm.options.first());
+        let chosen = perm.options.iter().find(|o| o.kind == "allow_once");
         match chosen {
             Some(opt) => json!({ "outcome": "selected", "optionId": opt.option_id }),
             None => cancelled_outcome(),
@@ -722,6 +720,12 @@ pub fn permission_outcome(perm: &ParkedPermission, decision: &ManagedDecision) -
 
 pub fn cancelled_outcome() -> Value {
     json!({ "outcome": "cancelled" })
+}
+
+/// An approval that had to be answered cancelled: the agent offered no
+/// one-time option for it.
+pub fn approval_unanswerable(decision: &ManagedDecision, outcome: &Value) -> bool {
+    decision.approve && *outcome == cancelled_outcome()
 }
 
 /// The JSON-RPC answer to a permission request: `{result:{outcome:…}}`.
@@ -1399,6 +1403,57 @@ mod tests {
             current_model(&json!({"models": {"currentModelId": "m1"}})).as_deref(),
             Some("m1")
         );
+    }
+
+    #[test]
+    fn approving_picks_the_one_time_option_or_cancels() {
+        let request = |options: Value| {
+            parse_permission_request(
+                json!(7),
+                &json!({
+                    "sessionId": "s",
+                    "toolCall": {"toolCallId": "t", "title": "rm -rf build"},
+                    "options": options,
+                }),
+            )
+        };
+        let approve = ManagedDecision::from(true);
+        let both = request(json!([
+            {"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "once", "name": "Once", "kind": "allow_once"},
+        ]));
+        let outcome = permission_outcome(&both, &approve);
+        assert_eq!(outcome, json!({"outcome": "selected", "optionId": "once"}));
+        assert!(!approval_unanswerable(&approve, &outcome));
+
+        // Only a standing grant or an unknown kind on offer: never chosen
+        // for a one-time approval.
+        let standing = request(json!([
+            {"optionId": "always", "name": "Always", "kind": "allow_always"},
+            {"optionId": "no", "name": "No", "kind": "reject_once"},
+        ]));
+        let outcome = permission_outcome(&standing, &approve);
+        assert_eq!(outcome, cancelled_outcome());
+        assert!(approval_unanswerable(&approve, &outcome));
+        let odd = request(json!([{"optionId": "x", "name": "X", "kind": "something"}]));
+        assert_eq!(permission_outcome(&odd, &approve), cancelled_outcome());
+
+        // The standing grant is still there when the user picks it.
+        let always = ManagedDecision {
+            approve: true,
+            always_option: Some(standing.always_map[0].0.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            permission_outcome(&standing, &always),
+            json!({"outcome": "selected", "optionId": "always"})
+        );
+        // A rejection with no reject option is cancelled too, and that is
+        // not an approval that went unanswered.
+        let reject = ManagedDecision::from(false);
+        let outcome = permission_outcome(&odd, &reject);
+        assert_eq!(outcome, cancelled_outcome());
+        assert!(!approval_unanswerable(&reject, &outcome));
     }
 
     #[test]
