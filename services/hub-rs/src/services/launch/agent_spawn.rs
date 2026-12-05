@@ -575,7 +575,10 @@ impl SpawnCoordinator {
             }
             for (key, value) in [
                 ("provider", json!(previous.provider)),
-                ("acpAgent", previous.metadata["settings"]["acpAgent"].clone()),
+                (
+                    "acpAgent",
+                    previous.metadata["settings"]["acpAgent"].clone(),
+                ),
                 (
                     "profileId",
                     previous.metadata["settings"]["profileId"].clone(),

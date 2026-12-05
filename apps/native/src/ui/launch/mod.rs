@@ -251,8 +251,9 @@ pub(super) struct LaunchMenus {
 
 impl LaunchMenus {
     pub(super) fn new(p: Palette, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let harness =
-            cx.new(|cx| SelectState::new(SearchableVec::new(harness_items(p, &[])), None, window, cx));
+        let harness = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(harness_items(p, &[])), None, window, cx)
+        });
         let access = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(access_items(&Provider::Claude)),

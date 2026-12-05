@@ -93,10 +93,8 @@ fi
 fn home() -> &'static Path {
     static HOME: OnceLock<PathBuf> = OnceLock::new();
     HOME.get_or_init(|| {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "acp-conformance-home-{}",
-            std::process::id()
-        ));
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("acp-conformance-home-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("HOME", &dir);
         dir
@@ -214,7 +212,8 @@ impl Fake {
     async fn send_with(&self, text: &str, delivery: Delivery) {
         assert!(
             settles(|| matches!(
-                self.store.submit_message_with(&self.sid, text.into(), delivery),
+                self.store
+                    .submit_message_with(&self.sid, text.into(), delivery),
                 MessageOutcome::Sent
             ))
             .await,
@@ -289,7 +288,10 @@ async fn handshake_sends_version_capabilities_mcp_servers_and_instructions_once(
     );
     let new = &fx.sent_method("session/new")[0];
     assert!(new.contains(r#""name":"workspacer""#), "{new}");
-    assert!(new.contains(r#""type":"http""#) && new.contains(r#""headers":[]"#), "{new}");
+    assert!(
+        new.contains(r#""type":"http""#) && new.contains(r#""headers":[]"#),
+        "{new}"
+    );
     assert!(new.contains("http://127.0.0.1:9/mcp"), "{new}");
     let first = &fx.sent_method("session/prompt")[0];
     assert!(first.contains(r#"ROLE BRIEF\n\nhello"#), "{first}");
@@ -297,7 +299,10 @@ async fn handshake_sends_version_capabilities_mcp_servers_and_instructions_once(
     fx.send("again").await;
     fx.pane_has("echo: again").await;
     let second = &fx.sent_method("session/prompt")[1];
-    assert!(!second.contains("ROLE BRIEF"), "instructions go once: {second}");
+    assert!(
+        !second.contains("ROLE BRIEF"),
+        "instructions go once: {second}"
+    );
     fx.stop().await;
 }
 
@@ -454,9 +459,15 @@ async fn ask_after_full_access_returns_to_the_starting_mode() {
     let fx = start("acp-ask-back", &[("EXTRA", modes)], |_| {});
     fx.send("hi").await;
     fx.pane_has("echo: hi").await;
-    assert!(fx.sent_method("session/set_mode").is_empty(), "already where the launch asked");
+    assert!(
+        fx.sent_method("session/set_mode").is_empty(),
+        "already where the launch asked"
+    );
 
-    assert_eq!(fx.switch_mode("bypassPermissions").await.unwrap(), "bypassPermissions");
+    assert_eq!(
+        fx.switch_mode("bypassPermissions").await.unwrap(),
+        "bypassPermissions"
+    );
     assert!(fx.sent_method("session/set_mode")[0].contains(r#""modeId":"full-access""#));
     assert_eq!(fx.switch_mode("default").await.unwrap(), "default");
     let back = &fx.sent_method("session/set_mode")[1];
@@ -479,14 +490,10 @@ fn write_sidecar(sid: &str, acp_id: &str) {
 async fn resume_loads_the_session_without_resending_instructions() {
     let sid = "acp-resume-load";
     write_sidecar(sid, "acp-old");
-    let fx = start(
-        sid,
-        &[("CAPS", r#"{"loadSession":true}"#)],
-        |cfg| {
-            cfg.resume = Some(sid.into());
-            cfg.facade.instructions = Some("ROLE BRIEF".into());
-        },
-    );
+    let fx = start(sid, &[("CAPS", r#"{"loadSession":true}"#)], |cfg| {
+        cfg.resume = Some(sid.into());
+        cfg.facade.instructions = Some("ROLE BRIEF".into());
+    });
     fx.pane_has("old question").await;
     fx.pane_has("old answer").await;
     let load = &fx.sent_method("session/load")[0];
@@ -558,7 +565,11 @@ async fn an_agent_exiting_mid_turn_shows_an_error() {
     let fx = start("acp-dies", &[], |_| {});
     fx.send("DIE now").await;
     fx.pane_has("exited mid-turn").await;
-    assert!(fx.pane().contains("boom"), "stderr is in the error: {}", fx.pane());
+    assert!(
+        fx.pane().contains("boom"),
+        "stderr is in the error: {}",
+        fx.pane()
+    );
     assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
 }
 

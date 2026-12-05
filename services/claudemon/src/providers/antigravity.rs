@@ -48,8 +48,8 @@ use crate::agent_shim::EngineRecord;
 use crate::session::{ConversationStore, SessionStore};
 
 pub use super::acp::protocol::{
-    extract_prompt_usage, parse_acp_models, split_compound_model, translate_update,
-    TranslateState, UpdateMeta,
+    extract_prompt_usage, parse_acp_models, split_compound_model, translate_update, TranslateState,
+    UpdateMeta,
 };
 #[cfg(test)]
 use super::acp::protocol::{parse_permission_request, permission_outcome};
@@ -59,7 +59,6 @@ use super::AgentUpdate;
 use crate::session::state::PlanStatus;
 #[cfg(test)]
 use crate::session::store::ManagedDecision;
-
 
 /// Spawn-time configuration for an Antigravity ACP session. Serialized beside
 /// an agent shim so a later engine can drive the same `agy acp` again.
@@ -84,7 +83,6 @@ pub struct SpawnConfig {
     pub facade: Facade,
 }
 
-
 // ── Session sidecar (Workspacer session_id → ACP sessionId) ──────────────────
 
 /// Persist which ACP session ID backs a Workspacer session (for resume).
@@ -96,7 +94,6 @@ pub fn record_acp_session(session_id: &str, acp_session_id: &str) {
 pub fn acp_session_for(session_id: &str) -> Option<String> {
     Sidecar::antigravity().lookup(session_id)
 }
-
 
 /// Materialize an app-owned wrapper directory containing `.agents/skills.json`
 /// pointing at `skill_roots`, so `agy acp --add-dir <wrapper>` natively loads
@@ -388,7 +385,12 @@ impl Preset for AntigravityPreset {
     /// launch mode leaves the agent's own.
     fn launch_target(&self, _modes: &ModeCatalog) -> Result<ModeTarget, String> {
         Ok(
-            match self.cfg.permission_mode.as_deref().and_then(map_permission_mode) {
+            match self
+                .cfg
+                .permission_mode
+                .as_deref()
+                .and_then(map_permission_mode)
+            {
                 Some((acp_mode, yolo, canonical)) => ModeTarget {
                     acp_mode: Some(acp_mode.to_owned()),
                     yolo: yolo || self.cfg.yolo,

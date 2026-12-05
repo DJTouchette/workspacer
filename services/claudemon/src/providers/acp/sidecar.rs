@@ -62,8 +62,7 @@ impl Sidecar {
         if let Some(agent) = &self.agent {
             body["agent"] = json!(agent);
         }
-        if std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, &path).is_err()
-        {
+        if std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }

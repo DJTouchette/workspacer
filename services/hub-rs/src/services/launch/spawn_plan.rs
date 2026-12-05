@@ -203,13 +203,25 @@ pub fn resolve(
             "Pi is not supported for Workspacer agent spawning: Pi has no MCP bridge, so it cannot receive the required Workspacer tools"
         );
     }
-    if !["claude", "codex", "antigravity", "copilot", "opencode", "acp"].contains(&provider.as_str()) {
+    if ![
+        "claude",
+        "codex",
+        "antigravity",
+        "copilot",
+        "opencode",
+        "acp",
+    ]
+    .contains(&provider.as_str())
+    {
         bail!("unknown provider");
     }
     // An ACP launch names a configured agent; its command, argv and env come
     // only from `acp.agents`, never from the caller.
     let acp = if provider == "acp" {
-        Some(super::acp_agents::configured_agent(config, text(params, "acpAgent"))?)
+        Some(super::acp_agents::configured_agent(
+            config,
+            text(params, "acpAgent"),
+        )?)
     } else {
         if !text(params, "acpAgent").trim().is_empty() {
             bail!("acpAgent only applies to provider acp");
@@ -377,8 +389,10 @@ pub fn resolve(
                 extras.extend(["-p".into(), profile.preset.clone()]);
             }
         }
-        if matches!(provider.as_str(), "claude" | "codex" | "antigravity" | "acp")
-            && !resume.is_empty()
+        if matches!(
+            provider.as_str(),
+            "claude" | "codex" | "antigravity" | "acp"
+        ) && !resume.is_empty()
         {
             request["resume"] = json!(resume);
         }

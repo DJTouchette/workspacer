@@ -116,7 +116,10 @@ pub fn readiness(config: &Value) -> Vec<Value> {
 
 /// Let the owned engine look configured agents up by id (the model probe).
 /// The config is read on every lookup, so an edited agent applies at once.
-pub fn share_with_engine(engine: &claudemon::daemon::embedded::EmbeddedClient, config: Arc<Config>) {
+pub fn share_with_engine(
+    engine: &claudemon::daemon::embedded::EmbeddedClient,
+    config: Arc<Config>,
+) {
     let resolver: claudemon::providers::acp_agent::AcpAgentResolver =
         Arc::new(move |id: &str| configured_agent(&config.get(), id).ok());
     if let Err(error) = engine.set_acp_agents(Some(resolver)) {

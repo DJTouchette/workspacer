@@ -594,13 +594,34 @@ fn acp_launches_take_the_agent_from_config_and_never_from_the_caller() {
     assert_eq!(resumed.request["session_id"], "old");
 
     for (params, needle) in [
-        (json!({"provider":"acp","cwd":root.path()}), "needs acpAgent"),
-        (json!({"provider":"acp","acpAgent":"","cwd":root.path()}), "needs acpAgent"),
-        (json!({"provider":"acp","acpAgent":"nope","cwd":root.path()}), "no ACP agent `nope`"),
-        (json!({"provider":"acp","acpAgent":"rel","cwd":root.path()}), "relative"),
-        (json!({"provider":"acp","acpAgent":7,"cwd":root.path()}), "acpAgent must be a string"),
-        (json!({"provider":"codex","acpAgent":"gem","cwd":root.path()}), "only applies to provider acp"),
-        (json!({"provider":"acp:gem","cwd":root.path()}), "unknown provider"),
+        (
+            json!({"provider":"acp","cwd":root.path()}),
+            "needs acpAgent",
+        ),
+        (
+            json!({"provider":"acp","acpAgent":"","cwd":root.path()}),
+            "needs acpAgent",
+        ),
+        (
+            json!({"provider":"acp","acpAgent":"nope","cwd":root.path()}),
+            "no ACP agent `nope`",
+        ),
+        (
+            json!({"provider":"acp","acpAgent":"rel","cwd":root.path()}),
+            "relative",
+        ),
+        (
+            json!({"provider":"acp","acpAgent":7,"cwd":root.path()}),
+            "acpAgent must be a string",
+        ),
+        (
+            json!({"provider":"codex","acpAgent":"gem","cwd":root.path()}),
+            "only applies to provider acp",
+        ),
+        (
+            json!({"provider":"acp:gem","cwd":root.path()}),
+            "unknown provider",
+        ),
     ] {
         let error = resolve(&params, &config, None, root.path(), "new-id", false)
             .unwrap_err()

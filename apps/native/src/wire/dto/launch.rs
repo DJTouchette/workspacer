@@ -80,7 +80,10 @@ pub fn acp_agents(rows: &Value) -> Option<Vec<crate::launch::AcpAgentChoice>> {
                     .acp_agent
                     .filter(|id| row.provider.as_deref() == Some("acp") && !id.trim().is_empty())?;
                 Some(crate::launch::AcpAgentChoice {
-                    name: row.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| id.clone()),
+                    name: row
+                        .name
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| id.clone()),
                     id,
                     found: row.found,
                     problem: row.problem.filter(|p| !p.is_empty()),

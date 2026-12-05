@@ -69,7 +69,10 @@ impl ControllerLoop {
                 abort.abort();
             }
             self.catalog_number += 1;
-            self.view.launch.catalog = match self.catalogs.get(&(key.provider.clone(), key.agent.clone())) {
+            self.view.launch.catalog = match self
+                .catalogs
+                .get(&(key.provider.clone(), key.agent.clone()))
+            {
                 Some(known) => Catalog {
                     key: key.clone(),
                     loading: false,

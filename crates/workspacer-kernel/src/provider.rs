@@ -108,7 +108,10 @@ mod tests {
         assert_eq!(Provider::OpenCode.label(), "OpenCode");
         assert_eq!(Provider::Pi.label(), "Pi");
         assert_eq!(Provider::Acp.label(), "ACP agent");
-        assert_eq!(Provider::from("acp:gemini"), Provider::Unknown("acp:gemini".into()));
+        assert_eq!(
+            Provider::from("acp:gemini"),
+            Provider::Unknown("acp:gemini".into())
+        );
         assert_eq!(Provider::from(String::from("codex")), Provider::Codex);
         assert_eq!(String::from(Provider::Unknown("x".into())), "x");
         assert_eq!(Provider::Codex, "codex");

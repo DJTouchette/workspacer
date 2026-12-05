@@ -940,7 +940,11 @@ pub fn model_channels(result: &Value) -> Channels {
 }
 
 /// The request that selects `model` over `channel`.
-pub fn model_request(channel: ModelChannel, acp_session: &str, model: &str) -> Option<(&'static str, Value)> {
+pub fn model_request(
+    channel: ModelChannel,
+    acp_session: &str,
+    model: &str,
+) -> Option<(&'static str, Value)> {
     match channel {
         ModelChannel::ConfigOption => Some((
             "session/set_config_option",
@@ -1069,10 +1073,19 @@ const MODE_ALIASES: [(&str, &[&str]); 5] = [
     ("default", &["default", "ask", "normal", "manual"]),
     (
         "acceptEdits",
-        &["acceptEdits", "accept-edits", "accept_edits", "edit", "edits"],
+        &[
+            "acceptEdits",
+            "accept-edits",
+            "accept_edits",
+            "edit",
+            "edits",
+        ],
     ),
     ("auto", &["auto", "agent"]),
-    ("plan", &["plan", "architect", "read-only", "readonly", "read_only"]),
+    (
+        "plan",
+        &["plan", "architect", "read-only", "readonly", "read_only"],
+    ),
     (
         "bypassPermissions",
         &[
@@ -1096,7 +1109,11 @@ fn aliases(canonical: &str) -> &'static [&'static str] {
 
 /// The advertised mode a Workspacer mode maps to: one whose id is the
 /// requested spelling itself, else the first alias the agent offers.
-fn advertised_mode<'a>(requested: &str, canonical: &str, catalog: &'a ModeCatalog) -> Option<&'a ModeInfo> {
+fn advertised_mode<'a>(
+    requested: &str,
+    canonical: &str,
+    catalog: &'a ModeCatalog,
+) -> Option<&'a ModeInfo> {
     catalog
         .available
         .iter()
@@ -1127,9 +1144,7 @@ pub fn default_mode_fallback(catalog: &ModeCatalog, label: &str) -> Result<Optio
         return Ok(None);
     }
     let restart = || {
-        format!(
-            "{label} offers no mode that asks for approval; restart the session to ask again"
-        )
+        format!("{label} offers no mode that asks for approval; restart the session to ask again")
     };
     match catalog.initial.as_deref() {
         Some(initial) if !is_bypass_mode(initial) => Ok(Some(initial.to_owned())),
@@ -1139,7 +1154,11 @@ pub fn default_mode_fallback(catalog: &ModeCatalog, label: &str) -> Result<Optio
 
 /// Map a requested Workspacer permission mode onto a generic agent's
 /// advertised modes, by alias or by advertised id.
-pub fn resolve_mode(requested: &str, catalog: &ModeCatalog, label: &str) -> Result<ModeTarget, String> {
+pub fn resolve_mode(
+    requested: &str,
+    catalog: &ModeCatalog,
+    label: &str,
+) -> Result<ModeTarget, String> {
     let Some(canonical) = canonical_mode(requested).or_else(|| {
         // An advertised id the caller named directly.
         catalog
@@ -1250,18 +1269,30 @@ mod tests {
 
     #[test]
     fn modes_map_by_alias_or_advertised_id() {
-        let claude_like = catalog(&["default", "acceptEdits", "plan", "bypassPermissions"], Some("default"));
+        let claude_like = catalog(
+            &["default", "acceptEdits", "plan", "bypassPermissions"],
+            Some("default"),
+        );
         let t = resolve_mode("acceptEdits", &claude_like, "A").unwrap();
         assert_eq!(t.acp_mode.as_deref(), Some("acceptEdits"));
         let t = resolve_mode("bypassPermissions", &claude_like, "A").unwrap();
-        assert_eq!((t.acp_mode.as_deref(), t.yolo), (Some("bypassPermissions"), true));
+        assert_eq!(
+            (t.acp_mode.as_deref(), t.yolo),
+            (Some("bypassPermissions"), true)
+        );
         let codex_like = catalog(&["read-only", "auto", "full-access"], Some("auto"));
         assert_eq!(
-            resolve_mode("plan", &codex_like, "A").unwrap().acp_mode.as_deref(),
+            resolve_mode("plan", &codex_like, "A")
+                .unwrap()
+                .acp_mode
+                .as_deref(),
             Some("read-only")
         );
         assert_eq!(
-            resolve_mode("yolo", &codex_like, "A").unwrap().acp_mode.as_deref(),
+            resolve_mode("yolo", &codex_like, "A")
+                .unwrap()
+                .acp_mode
+                .as_deref(),
             Some("full-access")
         );
         assert!(resolve_mode("acceptEdits", &codex_like, "A").is_err());
@@ -1269,16 +1300,26 @@ mod tests {
         let none = ModeCatalog::default();
         assert_eq!(
             resolve_mode("bypassPermissions", &none, "A").unwrap(),
-            ModeTarget { acp_mode: None, yolo: true, canonical: "bypassPermissions".into() }
+            ModeTarget {
+                acp_mode: None,
+                yolo: true,
+                canonical: "bypassPermissions".into()
+            }
         );
         assert_eq!(resolve_mode("default", &none, "A").unwrap().acp_mode, None);
         assert!(resolve_mode("plan", &none, "A").is_err());
         assert!(resolve_mode("sideways", &codex_like, "A").is_err());
         // Observed spelling: the starting mode is "Ask" when no alias is.
         assert_eq!(observed_mode("auto", false, &codex_like), "default");
-        assert_eq!(observed_mode("full-access", false, &codex_like), "bypassPermissions");
+        assert_eq!(
+            observed_mode("full-access", false, &codex_like),
+            "bypassPermissions"
+        );
         assert_eq!(observed_mode("read-only", true, &codex_like), "plan");
-        assert_eq!(observed_mode("acceptEdits", false, &claude_like), "acceptEdits");
+        assert_eq!(
+            observed_mode("acceptEdits", false, &claude_like),
+            "acceptEdits"
+        );
     }
 
     #[test]
@@ -1287,19 +1328,37 @@ mod tests {
         let started_auto = catalog(&["read-only", "auto", "full-access"], Some("auto"));
         let mut live = started_auto.clone();
         live.current = Some("full-access".into());
-        assert_eq!(default_mode_fallback(&live, "Agent"), Ok(Some("auto".into())));
+        assert_eq!(
+            default_mode_fallback(&live, "Agent"),
+            Ok(Some("auto".into()))
+        );
         let t = resolve_mode("default", &live, "Agent").unwrap();
-        assert_eq!(t, ModeTarget { acp_mode: Some("auto".into()), yolo: false, canonical: "default".into() });
+        assert_eq!(
+            t,
+            ModeTarget {
+                acp_mode: Some("auto".into()),
+                yolo: false,
+                canonical: "default".into()
+            }
+        );
         // A starting mode that itself skips approvals has no way back.
         let started_full = catalog(&["read-only", "auto", "full-access"], Some("full-access"));
         let err = resolve_mode("default", &started_full, "Agent").unwrap_err();
         assert!(err.contains("restart the session"), "{err}");
         // Neither has an unknown starting mode.
         let unknown = catalog(&["read-only", "auto", "full-access"], None);
-        assert!(default_mode_fallback(&unknown, "Agent").unwrap_err().contains("restart the session"));
+        assert!(default_mode_fallback(&unknown, "Agent")
+            .unwrap_err()
+            .contains("restart the session"));
         // An Ask alias always wins over the fallback.
         let with_ask = catalog(&["ask", "code", "yolo"], Some("yolo"));
-        assert_eq!(resolve_mode("default", &with_ask, "A").unwrap().acp_mode.as_deref(), Some("ask"));
+        assert_eq!(
+            resolve_mode("default", &with_ask, "A")
+                .unwrap()
+                .acp_mode
+                .as_deref(),
+            Some("ask")
+        );
     }
 
     #[test]
@@ -1323,11 +1382,17 @@ mod tests {
     fn channels_follow_what_the_session_offered() {
         assert_eq!(
             model_channels(&json!({"configOptions": [{"id": "model"}, {"id": "thought_level"}]})),
-            Channels { model: ModelChannel::ConfigOption, effort: true }
+            Channels {
+                model: ModelChannel::ConfigOption,
+                effort: true
+            }
         );
         assert_eq!(
             model_channels(&json!({"models": {"currentModelId": "m1", "availableModels": []}})),
-            Channels { model: ModelChannel::SetModel, effort: false }
+            Channels {
+                model: ModelChannel::SetModel,
+                effort: false
+            }
         );
         assert_eq!(model_channels(&Value::Null), Channels::default());
         assert_eq!(
@@ -1344,9 +1409,16 @@ mod tests {
             [AgentUpdate::Usage { cost_usd, .. }] => *cost_usd,
             other => panic!("{other:?}"),
         };
-        assert_eq!(cost(translate_update(&usd(0.5), &mut st, false).0), Some(0.5));
-        assert_eq!(cost(translate_update(&usd(0.75), &mut st, false).0), Some(0.25));
-        let eur = json!({"sessionUpdate": "usage_update", "cost": {"amount": 3.0, "currency": "EUR"}});
+        assert_eq!(
+            cost(translate_update(&usd(0.5), &mut st, false).0),
+            Some(0.5)
+        );
+        assert_eq!(
+            cost(translate_update(&usd(0.75), &mut st, false).0),
+            Some(0.25)
+        );
+        let eur =
+            json!({"sessionUpdate": "usage_update", "cost": {"amount": 3.0, "currency": "EUR"}});
         assert!(translate_update(&eur, &mut st, false).0.is_empty());
     }
 }

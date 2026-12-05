@@ -499,7 +499,8 @@ impl<P: Preset> Driver<P> {
         p::negotiate_version(result).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
         self.caps = p::AgentCaps::from_initialize(result);
         let run = self.preset.run().clone();
-        if self.preset.tools_need_http_mcp() && !self.caps.mcp_http && run.facade.mcp_url.is_some() {
+        if self.preset.tools_need_http_mcp() && !self.caps.mcp_http && run.facade.mcp_url.is_some()
+        {
             self.apply(vec![AgentUpdate::Notice(format!(
                 "{label} does not accept HTTP MCP servers, so Workspacer's tools are not available in this session."
             ))]);
@@ -520,8 +521,13 @@ impl<P: Preset> Driver<P> {
                     "cwd": run.cwd,
                     "mcpServers": self.preset.mcp_servers(&self.caps),
                 });
-                self.send(out, method, params, PendingRpc::SessionLoad { acp_id, replays })
-                    .await
+                self.send(
+                    out,
+                    method,
+                    params,
+                    PendingRpc::SessionLoad { acp_id, replays },
+                )
+                .await
             }
             (Some(_), None) => {
                 self.apply(vec![AgentUpdate::Notice(format!(
@@ -565,7 +571,12 @@ impl<P: Preset> Driver<P> {
 
     /// The session exists: read what the agent reports (mode, model,
     /// switches), then bring it to what the launch asked for.
-    async fn bootstrap(&mut self, out: &mut Out, result: &Value, sid: String) -> anyhow::Result<()> {
+    async fn bootstrap(
+        &mut self,
+        out: &mut Out,
+        result: &Value,
+        sid: String,
+    ) -> anyhow::Result<()> {
         self.acp_session = Some(sid.clone());
         self.preset.sidecar().record(&self.session_id, &sid);
         self.channels = p::model_channels(result);
@@ -647,8 +658,13 @@ impl<P: Preset> Driver<P> {
                         "sessionId": sid,
                         "modeId": target.acp_mode.clone().unwrap_or_default(),
                     });
-                    self.send(out, "session/set_mode", params, PendingRpc::InitialMode { target })
-                        .await?;
+                    self.send(
+                        out,
+                        "session/set_mode",
+                        params,
+                        PendingRpc::InitialMode { target },
+                    )
+                    .await?;
                 }
             }
             Err(err) => {
@@ -748,7 +764,11 @@ impl<P: Preset> Driver<P> {
                 // Workspacer offers no client methods (no fs, no terminal).
                 let _ = write_json_line(
                     out,
-                    &p::error_reply(req_id, -32601, &format!("unsupported client method: {method}")),
+                    &p::error_reply(
+                        req_id,
+                        -32601,
+                        &format!("unsupported client method: {method}"),
+                    ),
                 )
                 .await;
             }
@@ -1033,7 +1053,11 @@ impl<P: Preset> Driver<P> {
         }
     }
 
-    async fn on_decision(&mut self, out: &mut Out, decision: ManagedDecision) -> anyhow::Result<()> {
+    async fn on_decision(
+        &mut self,
+        out: &mut Out,
+        decision: ManagedDecision,
+    ) -> anyhow::Result<()> {
         let Some(head) = self.parked.front() else {
             return Ok(());
         };
@@ -1164,7 +1188,10 @@ impl<P: Preset> Driver<P> {
             }
         };
         let Some(sid) = self.acp_session.clone() else {
-            let _ = reply.send(Err(format!("the {} session is still starting", self.label())));
+            let _ = reply.send(Err(format!(
+                "the {} session is still starting",
+                self.label()
+            )));
             return Ok(());
         };
         match target.acp_mode.clone() {
@@ -1359,8 +1386,8 @@ impl<P: Preset> Driver<P> {
                 // not on the wire: assume the one that keeps asking unless
                 // the mode itself skips them or the agent started bypassing.
                 let plain = self.preset.observed_mode(&mode_id, false, &self.modes);
-                let yolo = plain == "bypassPermissions"
-                    || (plain != "plan" && self.preset.run().yolo);
+                let yolo =
+                    plain == "bypassPermissions" || (plain != "plan" && self.preset.run().yolo);
                 let canonical = self.preset.observed_mode(&mode_id, yolo, &self.modes);
                 PendingRpc::PermissionMode {
                     target: ModeTarget {
@@ -1496,8 +1523,13 @@ async fn drive<P: Preset>(
         out = Box::new(capture.clone());
     } else {
         out = io.stdin;
-        d.send(&mut out, "initialize", p::initialize_params(), PendingRpc::Initialize)
-            .await?;
+        d.send(
+            &mut out,
+            "initialize",
+            p::initialize_params(),
+            PendingRpc::Initialize,
+        )
+        .await?;
     }
 
     let mut stdout_lines = BufReader::new(io.stdout).lines();

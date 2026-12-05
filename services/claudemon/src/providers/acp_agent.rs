@@ -185,7 +185,8 @@ pub fn mcp_servers(facade: &Facade, ask: Option<String>, caps: &AgentCaps) -> Va
         servers.push(json!({ "name": "workspacer", "type": "http", "url": url, "headers": [] }));
     }
     if let Some(url) = ask {
-        servers.push(json!({ "name": "workspacer_ask", "type": "http", "url": url, "headers": [] }));
+        servers
+            .push(json!({ "name": "workspacer_ask", "type": "http", "url": url, "headers": [] }));
     }
     Value::Array(servers)
 }
@@ -416,10 +417,23 @@ mod tests {
 
     #[test]
     fn commands_are_names_absolute_paths_or_home_relative() {
-        for ok in ["gemini", "claude-code-acp", "/usr/local/bin/agent", "~/bin/agent"] {
+        for ok in [
+            "gemini",
+            "claude-code-acp",
+            "/usr/local/bin/agent",
+            "~/bin/agent",
+        ] {
             assert_eq!(command_problem(ok), None, "{ok}");
         }
-        for bad in ["./agent", "bin/agent", "../agent", "", "  ", ".", "sub\\agent"] {
+        for bad in [
+            "./agent",
+            "bin/agent",
+            "../agent",
+            "",
+            "  ",
+            ".",
+            "sub\\agent",
+        ] {
             assert!(command_problem(bad).is_some(), "{bad:?}");
         }
         assert_eq!(
