@@ -467,6 +467,9 @@ fn stage_dmg(_: std::fs::File, _: &Path, _: &str, _: &Path, _: &Path, _: &str) -
 
 #[cfg(test)]
 pub(crate) mod tests {
+    /// One archive entry: path, type, mode and contents.
+    pub(crate) type OwnedEntry = (String, tar::EntryType, u32, Vec<u8>);
+
     use super::*;
 
     pub(crate) fn scratch(name: &str) -> PathBuf {
@@ -505,7 +508,7 @@ pub(crate) mod tests {
 
     pub(crate) const TOP: &str = "workspacer-2.0.0-linux-x64";
 
-    pub(crate) fn release(version: &str) -> Vec<(String, tar::EntryType, u32, Vec<u8>)> {
+    pub(crate) fn release(version: &str) -> Vec<OwnedEntry> {
         let top = format!("workspacer-{version}-linux-x64");
         vec![
             (format!("{top}/"), tar::EntryType::Directory, 0o755, vec![]),
@@ -560,7 +563,7 @@ pub(crate) mod tests {
         ]
     }
 
-    pub(crate) fn write_release(path: &Path, entries: &[(String, tar::EntryType, u32, Vec<u8>)]) {
+    pub(crate) fn write_release(path: &Path, entries: &[OwnedEntry]) {
         let borrowed: Vec<Entry> = entries
             .iter()
             .map(|(n, k, m, d)| (n.as_str(), *k, *m, d.as_slice()))
@@ -587,7 +590,7 @@ pub(crate) mod tests {
         lib
     }
 
-    fn run(entries: &[(String, tar::EntryType, u32, Vec<u8>)]) -> (PathBuf, PathBuf, Result<()>) {
+    fn run(entries: &[OwnedEntry]) -> (PathBuf, PathBuf, Result<()>) {
         let root = scratch("archive");
         let lib = installed(&root.join("prefix"));
         let tarball = root.join(format!("{TOP}.tar.gz"));
@@ -667,7 +670,7 @@ pub(crate) mod tests {
                 data.to_vec(),
             )
         };
-        let cases: Vec<(&str, Vec<(String, tar::EntryType, u32, Vec<u8>)>)> = vec![
+        let cases: Vec<(&str, Vec<OwnedEntry>)> = vec![
             (
                 "symlink",
                 vec![lib_entry("link", tar::EntryType::Symlink, b"")],
