@@ -134,6 +134,25 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::revert,
     );
+    // Turn checkpoints (the engine's `session::checkpoints`).
+    route(
+        registrar,
+        methods::SESSIONS_CHECKPOINTS,
+        service,
+        Sessions::checkpoints,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_TURN_DIFF,
+        service,
+        Sessions::turn_diff,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_RESTORE_CHECKPOINT,
+        service,
+        Sessions::restore_checkpoint,
+    );
     route(
         registrar,
         methods::SESSIONS_MCP_STATUS,
@@ -503,6 +522,30 @@ struct Revert {
     before_turn_id: Option<String>,
 }
 
+/// `sessions.turnDiff { sessionId, turn }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct TurnDiff {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    turn: Option<u64>,
+}
+
+/// `sessions.restoreCheckpoint { sessionId, turn | undo, preview? }`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RestoreCheckpoint {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    turn: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    undo: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    preview: Option<bool>,
+}
+
 /// `sessions.mcpReconnect { sessionId, server }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -781,6 +824,40 @@ impl Sessions {
         .await
     }
 
+    // Turn checkpoints, for every provider: the engine snapshots each turn's
+    // work tree into git refs. The two reads change nothing; a restore
+    // previews unless `preview: false`.
+
+    async fn checkpoints(self: Arc<Self>, params: Target) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        self.request("GET", format!("{root}/checkpoints"), None)
+            .await
+            .map_err(checkpoint_error)
+    }
+
+    async fn turn_diff(self: Arc<Self>, params: TurnDiff) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let turn = params
+            .turn
+            .ok_or_else(|| anyhow!("sessions.turnDiff requires {{ sessionId, turn }}"))?;
+        self.request("GET", format!("{root}/checkpoints/{turn}/diff"), None)
+            .await
+            .map_err(checkpoint_error)
+    }
+
+    async fn restore_checkpoint(self: Arc<Self>, params: RestoreCheckpoint) -> Result<Value> {
+        let root = root(session(&params.session_id)?);
+        let mut payload = json!({"apply": !params.preview.unwrap_or(true)});
+        match (params.turn, non_empty(&params.undo)) {
+            (Some(turn), None) => payload["turn"] = json!(turn),
+            (None, Some(undo)) => payload["undo"] = json!(undo),
+            _ => bail!("sessions.restoreCheckpoint requires {{ sessionId, turn | undo }}"),
+        }
+        self.request("POST", format!("{root}/checkpoints/restore"), Some(payload))
+            .await
+            .map_err(checkpoint_error)
+    }
+
     async fn revert(self: Arc<Self>, params: Revert) -> Result<Value> {
         let root = root(session(&params.session_id)?);
         let mut payload = json!({});
@@ -851,6 +928,27 @@ impl Sessions {
             }
         }
         Ok(json!({"ok":true}))
+    }
+}
+
+/// The engine's own words for a refused checkpoint call (`{"error": ...}`)
+/// rather than the transport's "daemon returned 409 ..." wrapping. A restore
+/// that stopped part way keeps its `undo` id in the message.
+fn checkpoint_error(error: anyhow::Error) -> anyhow::Error {
+    let Some(rejected) = error.downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
+    else {
+        return error;
+    };
+    let body = rejected
+        .message
+        .find('{')
+        .and_then(|at| serde_json::from_str::<Value>(&rejected.message[at..]).ok());
+    match body.as_ref().and_then(|b| b["error"].as_str()) {
+        Some(text) => match body.as_ref().and_then(|b| b["undo"].as_str()) {
+            Some(undo) => anyhow!("{text} (undo: {undo})"),
+            None => anyhow!("{text}"),
+        },
+        None => error,
     }
 }
 

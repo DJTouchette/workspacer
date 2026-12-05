@@ -154,6 +154,35 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     {
         bail!("sessions.revert requires {{ sessionId, userMessageId | beforeTurnId }}");
     }
+    if matches!(method, "sessions.turnDiff" | "sessions.restoreCheckpoint")
+        && params
+            .get("turn")
+            .is_some_and(|value| !value.is_null() && value.as_u64().is_none())
+    {
+        bail!("turn must be a non-negative integer");
+    }
+    if method == "sessions.turnDiff" && params.get("turn").is_none_or(Value::is_null) {
+        bail!("sessions.turnDiff requires {{ sessionId, turn }}");
+    }
+    if method == "sessions.restoreCheckpoint" {
+        if params
+            .get("preview")
+            .is_some_and(|value| !value.is_null() && !value.is_boolean())
+        {
+            bail!("preview must be a boolean");
+        }
+        let undo = params.get("undo").filter(|value| !value.is_null());
+        if undo.is_some_and(|value| {
+            !value.as_str().is_some_and(|id| {
+                !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+            })
+        }) {
+            bail!("undo must be a restore id");
+        }
+        if params.get("turn").is_some_and(|value| !value.is_null()) == undo.is_some() {
+            bail!("sessions.restoreCheckpoint requires {{ sessionId, turn | undo }}");
+        }
+    }
     if method == "sessions.answer" {
         for key in ["answers", "answerKinds"] {
             if let Some(value) = params.get(key).filter(|value| !value.is_null()) {

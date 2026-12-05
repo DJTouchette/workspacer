@@ -182,7 +182,8 @@
     "queue.cancel": "marks one QUEUED item, selected by its hub-minted `id`, cancelled in the hub's own queue.json. Owner only, or the federation credential that submitted that remote item. A `host` naming a peer forwards the same cancel over the federation link (owner only). A running item is refused; nothing is executed, killed or deleted",
     "queue.setConfig": "writes bounded numbers (slot counts 0..64, pressure percentages 0..100, MB floors) under the `queue` section of the shared config through the config lock; owner only (is_owner). Unknown keys are refused. They only change when queued work is admitted; no path, argv or permission reaches anything",
     "projects.setLink": "saves one project link (localPath, peer, peerPath) in the hub's own 0600 project-links.json beside queue.json; owner only (is_owner). localPath is an absolute path STRING canonicalized once as the lookup key, peer a federation-peer-shaped name, peerPath an absolute path STRING on that peer kept as given. All three are stored as data: the hub never opens, lists, joins, spawns in or grants anything for them here. Later, queue.submit/queue.targets and jobs with a peer host use peerPath only as the translated cwd they forward to that peer, where the peer's own queue.submit re-checks that the directory exists and its own authority. No argv, config, permission or local launch input",
-    "projects.removeLink": "deletes the saved link for (localPath, peer) from the hub's own project-links.json; owner only (is_owner). localPath is an absolute path STRING used only as the lookup key and peer a peer-shaped name; nothing is opened, deleted on disk, executed or stopped, and removing an absent link changes nothing"
+    "projects.removeLink": "deletes the saved link for (localPath, peer) from the hub's own project-links.json; owner only (is_owner). localPath is an absolute path STRING used only as the lookup key and peer a peer-shaped name; nothing is opened, deleted on disk, executed or stopped, and removing an absent link changes nothing",
+    "sessions.restoreCheckpoint": "puts a session's work tree back to how it was before one of its own recorded turns (or undoes such a restore), for any provider, with sessions.rewindFiles as its authority. The caller names the session and a turn number or a digits-only restore id: which files and what content come from the session's own git snapshots. preview (default) only reports. Applying is refused while the session works, takes a safety snapshot first, and never touches ignored files, submodules, .git, paths below a symbolic link or nested repository, or anything outside the work tree"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -248,7 +249,9 @@
     "pr.providers": "no params; reports whether the gh and az CLIs are on the hub's PATH (with that binary path) and signed in, by running their fixed token commands with hub-chosen argv. The token is held only in the hub's memory and never returned; nothing the caller supplies reaches a process",
     "tickets.providers": "no params; reads tickets.jira from config and reports which Jira transport is available (an API token or acli on the hub's PATH), asking Jira who the user is with fixed hub-chosen requests or argv; the token is never persisted or returned",
     "usage.refresh": "no params; the hub's daemon re-reads every configured Claude login's plan usage by running the installed claude CLI with daemon-chosen argv and one get_usage control request (no prompt), coalesced to one refresh per ten seconds, and returns the usage.report projection. Nothing the caller supplies reaches a process",
-    "pr.session": "sessionId only, validated as one segment; returns that session's stored pull request link from the hub's own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access"
+    "pr.session": "sessionId only, validated as one segment; returns that session's stored pull request link from the hub's own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access",
+    "sessions.checkpoints": "sessionId only, validated as one segment; the engine lists that session's own checkpoint refs in the work tree of the session's own cwd with fixed read-only git commands. No caller path, argv or provider value",
+    "sessions.turnDiff": "sessionId plus a non-negative integer turn selecting one of that session's own recorded turns; the engine diffs that turn's two snapshots with fixed read-only git commands (no external diff or textconv) in the session's own work tree. No caller path, argv or provider value"
   },
   "parameterDecisions": {
     "fleet.selectDispatchModel": {
@@ -1176,7 +1179,14 @@
     "regex": "regex",
     "glob": "regex"
   },
-  "pathNamespaces": ["fs.", "search.", "library.", "git.", "providers.", "brief."],
+  "pathNamespaces": [
+    "fs.",
+    "search.",
+    "library.",
+    "git.",
+    "providers.",
+    "brief."
+  ],
   "opaqueDecisions": {
     "agents.spawn": {
       "$": "Authenticated spawn payload is transformed into a provider launch plan by agent_spawn::spawn_owned. Internal project/reservation claims are removed and recomposed by host admission. Dynamic templateParams are validated against the selected template and used as prompt substitutions, never as shell argv; explicit executable, permission and cwd decisions remain separately required."

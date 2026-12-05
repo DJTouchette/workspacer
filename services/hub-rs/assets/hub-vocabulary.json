@@ -146,6 +146,9 @@
     "sessions.revert",
     "sessions.review",
     "sessions.rewindFiles",
+    "sessions.checkpoints",
+    "sessions.turnDiff",
+    "sessions.restoreCheckpoint",
     "layoutPresets.save",
     "sessions.sendMessage",
     "sessions.forDirectory",
@@ -316,6 +319,42 @@
       "Reason": "summarizes the session's conversation now: claudemon hands it to that session's live driver, which sends the CLI's own /compact user message (Claude stream) or codex's thread/compact/start. sessions.compact is FULL-tier on the bus; the only caller value besides the session is optional focus text for the summary, never a path, argv or policy value",
       "Twin": "sessions.compact",
       "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints",
+      "Disposition": "loopback-confined",
+      "Reason": "lists a session's turn checkpoints: per-turn file counts, line counts and times read from its own git refs, plus recent capture skips. sessions.checkpoints is FULL-tier on the bus; the caller names a session only, never a path",
+      "Twin": "sessions.checkpoints",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints/:turn/diff",
+      "Disposition": "loopback-confined",
+      "Reason": "one recorded turn's changed files and unified patch (capped at 1 MiB), read with git from the session's own work tree and refs. sessions.turnDiff is FULL-tier on the bus; the caller names a session and a turn number only",
+      "Twin": "sessions.turnDiff",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints/restore",
+      "Disposition": "loopback-confined",
+      "Reason": "previews, or applies, putting a session's work tree back to how it was before one of its recorded turns (or undoing such a restore) after taking a safety snapshot; refused while the session works. Ignored files, submodules, .git and paths below links or outside the work tree are never touched. sessions.restoreCheckpoint is FULL-tier on the bus with sessions.rewindFiles as its authority; the caller names a session and a turn number or restore id only, never a path",
+      "Twin": "sessions.restoreCheckpoint",
+      "TwinKind": "bus-method",
+      "Gate": ""
+    },
+    {
+      "Server": "claudemon-api",
+      "Pattern": "/sessions/:id/checkpoints/prune",
+      "Disposition": "loopback-confined",
+      "Reason": "trims a session's turn checkpoint refs to the configured bound, or (all) drops them. The hub calls it when a session is hidden (sessionArchive.set/setMany, sessionOpen.cleanup) and the daemon itself when a session is forgotten; it deletes only refs under refs/workspacer/checkpoints/<session>, never a file",
+      "Twin": "",
+      "TwinKind": "",
       "Gate": ""
     },
     {
@@ -835,7 +874,7 @@
       "Server": "hub",
       "Pattern": "/plugins/sdk.js",
       "Disposition": "public-by-decision",
-      "Reason": "the host-owned plugin SDK (window.workspacer): static library code with no host state, injected into every plugin webview by a \u003cscript\u003e tag that cannot carry a token",
+      "Reason": "the host-owned plugin SDK (window.workspacer): static library code with no host state, injected into every plugin webview by a <script> tag that cannot carry a token",
       "Twin": "",
       "TwinKind": "",
       "Gate": ""
@@ -871,7 +910,7 @@
       "Server": "hub",
       "Pattern": "/plugins/ui/",
       "Disposition": "tiered-payload",
-      "Reason": "a webview-only plugin's static assets. The FILES are public (they are the plugin's own front-end, and a \u003cscript\u003e/webview URL cannot carry a token), but the injected window.__WKS_SETTINGS__ is not: it is the merged non-secret setting values, which the guard()ed /plugins/settings refuses and which plugin.settings.changed is host-only for. AuthorizedForPlugin gates that block on the host token or the plugin's own bus/pane token. The served ROOT is confined by ValidateUIDir — the `ui` field was unchecked, and `..` or `.` moved that root onto the host filesystem or onto the plugin's own .bus-token",
+      "Reason": "a webview-only plugin's static assets. The FILES are public (they are the plugin's own front-end, and a <script>/webview URL cannot carry a token), but the injected window.__WKS_SETTINGS__ is not: it is the merged non-secret setting values, which the guard()ed /plugins/settings refuses and which plugin.settings.changed is host-only for. AuthorizedForPlugin gates that block on the host token or the plugin's own bus/pane token. The served ROOT is confined by ValidateUIDir — the `ui` field was unchecked, and `..` or `.` moved that root onto the host filesystem or onto the plugin's own .bus-token",
       "Twin": "plugin.settings.changed",
       "TwinKind": "event-topic",
       "Gate": "AuthorizedForPlugin"
@@ -907,7 +946,7 @@
       "Server": "hub",
       "Pattern": "/xterm.css",
       "Disposition": "public-by-decision",
-      "Reason": "vendored xterm stylesheet; a \u003clink\u003e tag cannot carry the bus token and the file is content-pinned to a vendored version",
+      "Reason": "vendored xterm stylesheet; a <link> tag cannot carry the bus token and the file is content-pinned to a vendored version",
       "Twin": "",
       "TwinKind": "",
       "Gate": ""
@@ -916,7 +955,7 @@
       "Server": "hub",
       "Pattern": "/xterm.js",
       "Disposition": "public-by-decision",
-      "Reason": "vendored xterm library bytes for the remote terminal mirror; a \u003cscript\u003e tag cannot carry the bus token and the file is content-pinned to a vendored version",
+      "Reason": "vendored xterm library bytes for the remote terminal mirror; a <script> tag cannot carry the bus token and the file is content-pinned to a vendored version",
       "Twin": "",
       "TwinKind": "",
       "Gate": ""
@@ -1284,7 +1323,7 @@
       "Pattern": "pty.desync",
       "Disposition": "guarded-by-capability",
       "Method": "sessions.attachTerminal",
-      "Reason": "synthesized from a DROPPED pty.bytes.\u003cid\u003e topic, so its payload is the identity of a stream mayConsume refused this same connection — the guarded topic's own bookkeeping, leaking as a side channel. The bus also stops recording a desync for a stream the connection may not consume; both halves are needed, since the row alone would still cost the denied subscriber its buffer",
+      "Reason": "synthesized from a DROPPED pty.bytes.<id> topic, so its payload is the identity of a stream mayConsume refused this same connection — the guarded topic's own bookkeeping, leaking as a side channel. The bus also stops recording a desync for a stream the connection may not consume; both halves are needed, since the row alone would still cost the denied subscriber its buffer",
       "Publisher": ""
     },
     {
@@ -1340,7 +1379,7 @@
       "Pattern": "sessions.snapshot",
       "Disposition": "open-by-decision",
       "Method": "",
-      "Reason": "the fleet feed the view tier exists for — /m, the web renderer and the TUI are all projections of it, and sessions.snapshot / sessions.snapshots are in the view tier already, so the event discloses nothing the call plane withholds. It is filtered by the SAME fleet-visibility rule as those reads before publication (cmd/brain/events.go store.onChange -\u003e vis.visible)",
+      "Reason": "the fleet feed the view tier exists for — /m, the web renderer and the TUI are all projections of it, and sessions.snapshot / sessions.snapshots are in the view tier already, so the event discloses nothing the call plane withholds. It is filtered by the SAME fleet-visibility rule as those reads before publication (cmd/brain/events.go store.onChange -> vis.visible)",
       "Publisher": "sessions.snapshots"
     },
     {

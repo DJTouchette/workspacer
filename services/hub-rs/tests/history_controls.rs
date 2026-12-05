@@ -3,7 +3,9 @@
 //! a deterministic fake Claude stream CLI (no model calls): the conversation
 //! carries reasoning and user-message uuids, `sessions.compact` marks a
 //! compaction boundary, `sessions.rewindFiles` returns the CLI's own verdict, and
-//! `sessions.revert` is refused for Claude with the alternative named.
+//! `sessions.revert` is refused for Claude with the alternative named. Turn
+//! checkpoints (`sessions.checkpoints`, `sessions.turnDiff`,
+//! `sessions.restoreCheckpoint`) record, show and restore a turn's edit.
 use claudemon::{
     child_env::SanitizeChildEnvironment,
     daemon::{ServeConfig, embedded::Options as EngineOptions},
@@ -426,6 +428,8 @@ async fn run(root: PathBuf) {
         );
     }
 
+    turn_checkpoints(&client, &project, &id).await;
+
     // A fork is never more permissive than its source.
     // (a) A plan-mode source in a worktree: plan-mode fork, run in the same
     //     worktree, routed and recorded against the source's PROJECT.
@@ -491,6 +495,131 @@ async fn run(root: PathBuf) {
     }
     drop(client);
     backend.shutdown().await.unwrap();
+}
+
+/// Turn checkpoints through the bus and the embedded engine: a turn that
+/// writes a file is listed with its count, `sessions.turnDiff` shows it, and
+/// `sessions.restoreCheckpoint` previews by default, applies, and undoes.
+async fn turn_checkpoints(client: &Client, project: &Path, id: &str) {
+    client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId":id,"text":"write notes.txt"}),
+        )
+        .await
+        .unwrap();
+    let mut turn = 0;
+    until("turn checkpoint recorded", async || {
+        let list = client
+            .call("sessions.checkpoints", json!({"sessionId":id}))
+            .await
+            .unwrap();
+        if list["working"] != false {
+            return false;
+        }
+        match list["turns"]
+            .as_array()
+            .and_then(|turns| turns.iter().max_by_key(|t| t["turn"].as_u64()))
+        {
+            Some(last) if last["files"].as_u64() >= Some(1) => {
+                turn = last["turn"].as_u64().unwrap();
+                true
+            }
+            _ => false,
+        }
+    })
+    .await;
+    let diff = client
+        .call("sessions.turnDiff", json!({"sessionId":id,"turn":turn}))
+        .await
+        .unwrap();
+    assert!(
+        diff["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "notes.txt"),
+        "{diff}"
+    );
+    assert!(
+        diff["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+written by the agent"),
+        "{diff}"
+    );
+    let notes = project.join("notes.txt");
+    let preview = client
+        .call(
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview["applied"], false, "previews by default: {preview}");
+    assert!(
+        preview["delete"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("notes.txt")),
+        "{preview}"
+    );
+    assert!(notes.exists());
+    let applied = client
+        .call(
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn,"preview":false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied["applied"], true, "{applied}");
+    assert!(!notes.exists(), "the turn's new file is gone");
+    let undo = applied["undo"].as_str().unwrap().to_owned();
+    client
+        .call(
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"undo":undo,"preview":false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&notes).unwrap(),
+        "written by the agent\n",
+        "Undo put it back"
+    );
+    let missing = client
+        .call("sessions.turnDiff", json!({"sessionId":id,"turn":9999}))
+        .await
+        .unwrap_err();
+    assert!(
+        !missing.to_string().contains("daemon returned"),
+        "{missing}"
+    );
+    for (method, bad) in [
+        ("sessions.turnDiff", json!({"sessionId":id})),
+        ("sessions.turnDiff", json!({"sessionId":id,"turn":-1})),
+        ("sessions.turnDiff", json!({"sessionId":"../x","turn":1})),
+        ("sessions.restoreCheckpoint", json!({"sessionId":id})),
+        (
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn,"undo":undo}),
+        ),
+        (
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"undo":"../x"}),
+        ),
+        (
+            "sessions.restoreCheckpoint",
+            json!({"sessionId":id,"turn":turn,"preview":"no"}),
+        ),
+        ("sessions.checkpoints", json!({"sessionId":"a/b"})),
+    ] {
+        assert!(
+            client.call(method, bad.clone()).await.is_err(),
+            "{method} {bad}"
+        );
+    }
+    assert!(notes.exists(), "no refused call touched the work tree");
 }
 
 struct Forked {
