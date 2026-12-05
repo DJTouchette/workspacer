@@ -118,7 +118,16 @@ async fn remote(
         return moved;
     }
     if !state.operator(&headers) {
-        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        // Not (yet) an operator in this browser: the small pairing page,
+        // which redeems a `#pair=` code or `#token=` from the address bar
+        // and comes back here. Still a 401 for anything but a person.
+        let mut page = asset(
+            include_bytes!("../../assets/web/pair.html"),
+            "text/html; charset=utf-8",
+            "no-store",
+        );
+        *page.status_mut() = StatusCode::UNAUTHORIZED;
+        return page;
     }
     asset(
         include_bytes!("../../assets/web/remote.html"),

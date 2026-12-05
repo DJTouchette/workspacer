@@ -233,6 +233,21 @@ pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     host.host().eq_ignore_ascii_case(origin_host) && host_port == origin_port
 }
 
+/// A cookie-carrying page load that this origin (or the person, typing the
+/// address) started. A top-level navigation sends no `Origin`, so this is
+/// looser than [`same_origin`]: with an `Origin` it must be ours, and a
+/// browser's `Sec-Fetch-Site` must not say another site or another port
+/// started it. Used only to decide whether to serve static page HTML.
+pub(crate) fn navigation(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return same_origin(headers);
+    }
+    !headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|site| matches!(site.trim(), "cross-site" | "same-site"))
+}
+
 /// Every diagnostic this module writes goes through here, so tests can prove
 /// none of them carries a credential.
 pub(crate) fn log(line: String) {
@@ -286,9 +301,11 @@ impl Auth {
         }
         self.store()?.lookup(secret).filter(Record::is_session)
     }
-    /// Operator authority for an HTTP page: the host token or an operator
-    /// record as a bearer, or an operator device session cookie sent from
-    /// this origin. A hub with no token admits everyone, as before.
+    /// Operator authority to load a page: the host token or an operator
+    /// record as a bearer, or an operator device session cookie on a
+    /// [`navigation`] from this origin. A hub with no token admits everyone,
+    /// as before. Only for serving static page HTML: the bus, not the page,
+    /// is where authority is exercised.
     pub(crate) fn operator(&self, headers: &HeaderMap) -> bool {
         if self.token.is_empty() {
             return true;
@@ -302,7 +319,7 @@ impl Auth {
                         .is_some_and(|r| r.scope() == Some(Scope::Operator))
             }
             Source::Cookie(secret) => {
-                same_origin(headers)
+                navigation(headers)
                     && self
                         .session(&secret)
                         .is_some_and(|r| r.scope() == Some(Scope::Operator))
@@ -383,6 +400,11 @@ pub(crate) async fn status(
     headers: HeaderMap,
 ) -> Response {
     let secure = secure(&headers, tls.is_some());
+    // A hub started without a token admits every bus client: say so, so
+    // the page connects instead of asking for a pairing it cannot use.
+    if auth.token.is_empty() {
+        return no_store(Json(json!({"paired":false,"open":true})).into_response());
+    }
     let Some(secret) = cookie(&headers) else {
         return no_store(Json(json!({"paired":false})).into_response());
     };

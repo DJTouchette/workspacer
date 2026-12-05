@@ -1,20 +1,26 @@
-// The two states before any data: no token yet (pair this phone), and a
+// The two states before any data: not paired yet (pair this phone), and a
 // server whose stop was requested (reconnect paused until Wake). Native's
 // "Connecting to your workspace" empty state.
-import { bus, setToken, wakeMachine } from '../bus.js';
+import { bus, pairWith, wakeMachine } from '../bus.js';
 import { brand } from '../util.js';
 
 export function tokenGate(root) {
   root.innerHTML = `<div class="screen gate">
     <div class="gatebox">${brand}
       <h1>Connect to your workspace</h1>
-      <p>Paste the remote token from Workspacer on your computer (Settings → Remote).</p>
-      <input data-token type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Token" aria-label="Token">
-      <button class="btn block primary" data-go>Connect</button>
+      <p>Open a pairing link from Workspacer on your computer (Settings → Remote), or paste the link or its code here.</p>
+      <input data-token type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pairing link or code" aria-label="Pairing link or code">
+      <button class="btn block primary" data-go>Pair</button>
+      <p class="muted small" data-error role="status"></p>
     </div>
   </div>`;
   const input = root.querySelector('[data-token]');
-  const go = () => { const v = input.value.trim(); if (v) setToken(v); };
+  const error = root.querySelector('[data-error]');
+  const go = async () => {
+    if (!input.value.trim()) return;
+    error.textContent = 'Pairing…';
+    error.textContent = await pairWith(input.value);
+  };
   root.querySelector('[data-go]').onclick = go;
   input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
 }

@@ -206,5 +206,47 @@ fire('document', 'visibilitychange');
 check('and nothing reconnects until Wake', sockets.length === before && pendingDials().length === 0);
 
 mock.timers.reset();
+
+// 6. No credential in a URL, and an old stored token does not outlive load.
+check('every handshake dials the bare bus URL (the cookie authenticates)', sockets.every((s) => s.url === 'wss://hub.example/bus'), sockets.map((s) => s.url).join(' '));
+check('an older page\'s stored token is wiped at load', !store.has('hubToken'));
+
+// 7. A pairing link: the code leaves the address bar before anything else
+//    reads it, and is redeemed once, in a POST body.
+const replaced = [];
+const posts = [];
+globalThis.location = { search: '?token=old&agent=a1', hash: '#pair=ABCDEFGHIJKLMNOPQRSTUVWX', pathname: '/m-next/', protocol: 'https:', host: 'hub.example' };
+globalThis.history = { replaceState: (_, __, url) => replaced.push(url) };
+globalThis.fetch = async (url, init = {}) => {
+  posts.push({ url, method: init.method || 'GET', body: init.body, authorization: init.headers?.authorization, credentials: init.credentials });
+  return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ paired: true, scope: 'triage' }), text: async () => '' };
+};
+const arrival = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?arrival');
+check('the fragment and ?token= are stripped at module load, other parameters kept', replaced.length === 1 && replaced[0] === '/m-next/?agent=a1', JSON.stringify(replaced));
+check('nothing is sent before the page asks', posts.length === 0);
+await arrival.authenticate();
+check('the code is redeemed once, in a same-origin POST body', posts.length === 1 && posts[0].url === '/auth/pair' && posts[0].method === 'POST' && JSON.parse(posts[0].body).code === 'ABCDEFGHIJKLMNOPQRSTUVWX' && posts[0].credentials === 'same-origin' && !posts[0].authorization, JSON.stringify(posts));
+check('and leaves the page paired', arrival.bus.token === 'session');
+check('a pasted link, code or old token is told apart', JSON.stringify([
+  arrival.credentialFrom('https://hub.example/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX'),
+  arrival.credentialFrom('ABCDEFGHIJKLMNOPQRSTUVWX'),
+  arrival.credentialFrom('https://hub.example/m?token=old'),
+  arrival.credentialFrom('a-much-longer-legacy-token-value-0123456789'),
+  arrival.credentialFrom('https://hub.example/m'),
+]) === JSON.stringify([{ code: 'ABCDEFGHIJKLMNOPQRSTUVWX' }, { code: 'ABCDEFGHIJKLMNOPQRSTUVWX' }, { token: 'old' }, { token: 'a-much-longer-legacy-token-value-0123456789' }, null]));
+// Not paired, and no credential in hand: the gate, not a dial loop.
+globalThis.location = { search: '', hash: '#/settings', pathname: '/m-next/', protocol: 'https:', host: 'hub.example' };
+globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ paired: false }) });
+replaced.length = 0;
+const unpaired = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?unpaired');
+check('a route hash is left alone', replaced.length === 0);
+await unpaired.authenticate();
+check('an unpaired browser is sent to the gate', unpaired.bus.token === '');
+// The hub unreachable at start: keep trying rather than demanding a pairing.
+globalThis.fetch = async () => { throw new Error('offline'); };
+const offline = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?offline');
+await offline.authenticate();
+check('an unreachable hub is not taken as signed out', offline.bus.token === 'session');
+
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
 console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold');

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>workspacer remote — pair this browser</title>
+<style>
+  :root { --bg: #0c0d10; --panel: #16181d; --line: #2a2e37; --fg: #e6e8ec;
+    --dim: #8b919c; --accent: #6ea8fe; --bad: #e06c75; --radius: 12px; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 420px; margin: 12vh auto 0; padding: 0 20px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { color: var(--dim); margin: 0 0 14px; }
+  .row { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; background: var(--bg); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px; font: inherit; }
+  button { background: var(--accent); color: #0c0d10; border: 0; border-radius: 8px; padding: 10px 14px;
+    font: inherit; font-weight: 600; }
+  #msg { margin-top: 12px; min-height: 1.4em; color: var(--dim); }
+  #msg.bad { color: var(--bad); }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Pair this browser</h1>
+    <p>Open a pairing link from workspacer (Settings → Remote, or <code>workspacer token pair</code>), or paste the link or its code here.</p>
+    <div class="row">
+      <input id="code" placeholder="pairing link or code" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button id="go">Pair</button>
+    </div>
+    <div id="msg" role="status"></div>
+  </div>
+</main>
+<script>
+(() => {
+  // The remote's sign-in. A pairing code (`#pair=`) or an old link's token
+  // (`#token=`, or one an older page left in storage) is sent ONCE in a POST
+  // body or Authorization header; the hub answers with an HttpOnly session
+  // cookie this page can never read. The fragment is wiped from the address
+  // bar and history before anything else happens.
+  const $ = (id) => document.getElementById(id);
+  const msg = (text, bad) => { $('msg').textContent = text; $('msg').className = bad ? 'bad' : ''; };
+  const CODE = /^[A-Za-z0-9_-]{24}$/;
+
+  function credentialFrom(text) {
+    text = (text || '').trim();
+    if (!text) return null;
+    let params = null;
+    try {
+      const url = new URL(text, location.href);
+      if (/^https?:$/.test(url.protocol) && (text.includes('#') || text.includes('?'))) {
+        params = new URLSearchParams(url.hash.replace(/^#/, ''));
+        const query = new URLSearchParams(url.search);
+        if (!params.get('pair') && !params.get('token') && query.get('token')) params = query;
+      }
+    } catch {}
+    if (params) {
+      if (params.get('pair')) return { code: params.get('pair') };
+      if (params.get('token')) return { token: params.get('token') };
+      return null;
+    }
+    return CODE.test(text) ? { code: text } : { token: text };
+  }
+
+  async function pair(credential) {
+    const init = { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' } };
+    if (credential.code) init.body = JSON.stringify({ code: credential.code });
+    else { init.headers.authorization = 'Bearer ' + credential.token; init.body = '{}'; }
+    const response = await fetch('/auth/pair', init);
+    if (response.status === 429) {
+      throw new Error(`Too many failed attempts. Try again in ${response.headers.get('retry-after') || 60} seconds.`);
+    }
+    if (!response.ok) throw new Error((await response.text()) || 'Pairing failed.');
+    return response.json();
+  }
+
+  function arrived(state) {
+    if (state.scope === 'operator') {
+      // Never a reload loop: if the remote turned this session away a moment
+      // ago, say so instead of trying again.
+      const last = Number(sessionStorage.getItem('pairReload') || 0);
+      if (Date.now() - last > 5000) {
+        sessionStorage.setItem('pairReload', String(Date.now()));
+        location.replace(location.pathname + location.search);
+        return;
+      }
+      msg('Paired, but the remote did not accept this browser. Reload the page to try again.', true);
+      return;
+    }
+    msg(`This browser is paired with ${state.scope} access. The full remote needs operator access; the phone client works with yours.`);
+    const link = document.createElement('a'); link.href = '/m'; link.textContent = ' Open the phone client.';
+    $('msg').append(link);
+  }
+
+  async function attempt(credential) {
+    if (!credential) { msg('That is not a pairing link or code.', true); return; }
+    msg('Pairing…');
+    try { arrived(await pair(credential)); } catch (error) { msg(String(error.message || error), true); }
+  }
+
+  $('go').onclick = () => attempt(credentialFrom($('code').value));
+  $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('go').click(); });
+
+  const fragment = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const fromLink = fragment.get('pair') ? { code: fragment.get('pair') } : fragment.get('token') ? { token: fragment.get('token') } : null;
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  const stored = sessionStorage.getItem('hubToken');
+  sessionStorage.removeItem('hubToken');
+  if (fromLink) attempt(fromLink);
+  else if (stored) attempt({ token: stored });
+  else fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })
+    .then((r) => r.json()).then((state) => { if (state.paired) arrived(state); }).catch(() => {});
+})();
+</script>
+</body>
+</html>
