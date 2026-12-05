@@ -122,6 +122,37 @@ async fn a_provider_pin_keeps_the_provider() {
     fixture.coordinator.close().await;
 }
 
+/// A configured ACP agent is outside the routing matrix: even with
+/// crossProvider on, a role does not move the launch to a routed provider
+/// or pick it a model, and the receipt says why.
+#[tokio::test]
+async fn an_acp_agent_with_a_role_is_not_routed() {
+    let fixture = fixture(
+        None,
+        &["claude", "codex"],
+        json!({"routing":{"crossProvider":true},
+            "acp":{"agents":[{"id":"gem","name":"Gemini","command":"/opt/gemini","args":["--acp"]}]}}),
+    );
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"acp","acpAgent":"gem","role":"implementer"}),
+    )
+    .await;
+    assert_eq!(
+        receipt["routing"]["auto"],
+        json!({"applied":false,"skipped":"acp is outside the routing matrix"}),
+        "{receipt}"
+    );
+    assert_eq!(plan.provider, "acp");
+    assert_eq!(plan.request["acp_agent"], "gem");
+    assert!(model(&plan).is_empty(), "no routed model: {}", plan.request);
+    assert!(
+        rows(&fixture, "decision").is_empty(),
+        "no routing decision is logged"
+    );
+    fixture.coordinator.close().await;
+}
+
 #[tokio::test]
 async fn an_unready_provider_falls_back_and_an_unready_pin_is_not_routed() {
     let fixture = fixture(None, &["claude"], cross());

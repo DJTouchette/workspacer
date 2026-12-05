@@ -127,8 +127,11 @@ in force (and a mode switch on its way to the agent) in the session's
 `~/.workspacer/acp-sessions/` file, so after Workspacer restarts and picks a
 running agent up again, a session switched to "Ask to approve" keeps asking.
 If that record is missing, unreadable or was never written (for example by
-an older release), the session asks before each tool call, shows a notice
-saying so, and does not fall back to the launch's access level. The record
+an older release), Workspacer approves nothing on its own and does not fall
+back to the launch's access level. It shows a notice: the session asks
+before each tool call, or, when the agent is in its own full-access mode
+(such as `full-access` or `bypassPermissions`), the notice names that mode,
+because the agent then runs tool calls without asking. The record
 is readable by your user only (`0600`, in a `0700` directory). If it was cut
 short, Workspacer keeps the agent session id it can still read, so a resume
 still finds the session.
