@@ -645,3 +645,40 @@ async fn a_caller_effort_above_the_ceiling_falls_back_to_the_rows_min_effort() {
     assert_eq!(receipt["routing"]["auto"]["effortClampedFrom"], "max");
     fixture.coordinator.close().await;
 }
+
+#[tokio::test]
+async fn opus_at_xhigh_ranks_like_max_under_the_frontier_ceiling() {
+    // No matrix row names opus at xhigh; it ranks like opus max
+    // (frontier_max), above the shipped frontier ceiling.
+    let fixture = fixture(None, &["claude", "codex"], json!({}));
+    // Routed: the caller's xhigh gives way to the decision's effort.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"role":"implementer","provider":"claude","effort":"xhigh"}),
+    )
+    .await;
+    assert_receipt_is_the_launch(&receipt, &plan);
+    assert_eq!(model(&plan), "opus");
+    assert_eq!(plan.request["effort"], "high", "{receipt}");
+    assert_eq!(receipt["routing"]["auto"]["effortClampedFrom"], "xhigh");
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    // Explicit, not routed: the ceiling scrub replaces the effort.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"opus","effort":"xhigh"}),
+    )
+    .await;
+    assert!(receipt["routing"]["auto"].is_null(), "{receipt}");
+    assert_eq!(plan.request["effort"], "high", "{receipt}");
+    let scrubbed = plan.metadata["escalationScrubbed"].as_array().unwrap();
+    assert!(scrubbed.iter().any(|f| f == "effort"), "{receipt}");
+    // sonnet at max still ranks with sonnet's strongest row and passes.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"sonnet","effort":"max"}),
+    )
+    .await;
+    assert_eq!(plan.request["effort"], "max", "{receipt}");
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    fixture.coordinator.close().await;
+}

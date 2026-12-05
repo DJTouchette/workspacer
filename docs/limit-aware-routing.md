@@ -153,10 +153,10 @@ opus under the shipped `frontier` ceiling) gives way to the decision's effort,
 with `effortClampedFrom`. When the route lands on Claude the configured
 `claude.contextWindow` is kept, as "Provider default" gets it.
 
-The ceiling test matches only efforts that some matrix row names for that
-model. An effort no row names for it (Claude opus at `xhigh`; the matrix lists
-opus only at `high` and `max`) ranks 0 and passes the ceiling, for routed and
-explicit spawns alike. This is a known gap in the ceiling, not in routing.
+An effort no matrix row names for its model is ranked by the provider's effort
+ladder (see [Ceilings](#ceilings)). So Claude opus at `xhigh` ranks like opus at
+`max` and is held to `high` under a `frontier` ceiling, for routed and explicit
+spawns alike.
 
 **The record.** Each routed spawn writes exactly one `kind:"decision"` row with
 `auto:true` and a fresh `decisionId`, and that id is ALWAYS written onto the
@@ -946,6 +946,26 @@ strongest (`opus` with no effort could be `frontier`, `deep_reviewer` or
 `frontier_max`, so under a `frontier` ceiling it is refused, and naming
 `effort: high` narrows the reading and admits it); and the model the clamp leaves
 behind. A model the matrix never mentions is not judged at all.
+
+A named effort that no row lists for that model is ranked by the provider's
+effort ladder (`named_rank` in `routing.rs`). It takes the rank of the weakest
+row for the same model whose effort is at or above it. If no row is at or above
+it, it takes the model's strongest row. A row with no effort matches any effort
+named for its model. Examples under the shipped matrix:
+
+- opus `xhigh` ranks like opus `max` (`frontier_max`), so under a `frontier`
+  ceiling it is scrubbed to opus `high`;
+- opus `medium` ranks like opus `high` (`frontier`);
+- sonnet `max` takes sonnet's strongest row (`balanced`/`reviewer`, rank 2) and
+  passes.
+
+An effort the provider's ladder does not know, and providers with no ladder,
+keep the exact match or rank 0. This changed behaviour: an **explicit** spawn in
+a capped directory that names an unlisted effort (e.g. opus `xhigh` under the
+default `frontier` ceiling) used to pass and is now scrubbed, with
+`escalationScrubbed` naming what was taken. The ceiling scrub (`sanitize`),
+routing's own check (`within_ceiling`) and `routing.select` all rank through
+`named_rank`, so they agree.
 
 A **context-window suffix is not another model**. `opus[1m]` is `opus` with a 1M
 window instead of the standard 200K, so it is judged as `opus`, and either

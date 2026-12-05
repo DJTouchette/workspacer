@@ -143,6 +143,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own owner can change peers.
 
 ### Changed
+- Directory ceilings now rank an effort the routing matrix does not list for
+  a model by the provider's effort ladder: it counts as the nearest listed
+  effort at or above it, or the model's strongest entry. Claude opus at
+  `xhigh` now counts as opus at `max`. Under the default `frontier` ceiling
+  it is held to `high`, so explicit spawns in a capped directory that name
+  such an effort may now be scrubbed (`escalationScrubbed` says what was
+  taken).
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
   validly signed by the same publisher (same subject, issued by the same

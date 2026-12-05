@@ -121,8 +121,13 @@ Non-obvious rules, learned while fixing review findings:
   Claude window). `routing.auto` is rebuilt from the final plan via
   `auto_routing::launched`; `proposed` and `escalationScrubbed` appear only if
   the launch still differs.
-- Known ceiling gap: `named_rank` matches exact efforts only, so an effort no
-  row names for that model (opus `xhigh`) ranks 0 and passes any ceiling.
+- `named_rank` (the one ranking `sanitize`, `within_ceiling` and `select` share)
+  ranks an effort no row names for its model by the provider's effort ladder.
+  It takes the weakest row at or above that effort, else the model's strongest
+  row; rows with no effort match any effort. So opus `xhigh` ranks like opus
+  `max`, and explicit spawns are scrubbed by it too. Off-ladder efforts,
+  ladderless providers and unknown models stay exact-or-0. Before this, opus
+  `xhigh` ranked 0 and passed every ceiling.
 - A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
   `Sampler::report_for_spawn`, then uses a cached reading younger than
   `SPAWN_READING_LIMIT` (5 min), else routes with capacity unknown and says so
