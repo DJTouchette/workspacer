@@ -995,7 +995,7 @@
   <div class="tile tree get-rows" id="source">
     <div class="row"><span class="name">windows</span><span class="desc">An installer, <code>Workspacer-Setup-…-x64.exe</code>. It is unsigned, so SmartScreen warns and lets you through. It updates in place from Settings → About.</span></div>
     <div class="row"><span class="name">macos</span><span class="desc">An Apple Silicon <code>.dmg</code>, <code>Workspacer-…-macos-arm64.dmg</code>. It is signed ad hoc and not notarized: after dragging it to Applications, run <code>xattr -cr /Applications/Workspacer.app</code> once.</span></div>
-    <div class="row"><span class="name">linux</span><span class="desc">An archive, <code>workspacer-…-linux-x64.tar.gz</code>. Unpack it and run <code>./install.sh</code>: it installs for your user, and <code>wks-native-uninstall</code> removes exactly what it wrote.</span></div>
+    <div class="row"><span class="name">linux</span><span class="desc">An archive, <code>workspacer-…-linux-x64.tar.gz</code>. Unpack it and run <code>./install.sh</code>: it installs for your user, and <code>wks-native-uninstall</code> removes exactly what it wrote. Or the AppImage, <code>Workspacer-…-linux-x64.AppImage</code>: make it executable and run it.</span></div>
   </div>
   <div class="dl-alts" id="dl-alts">every download is on <a href="https://github.com/DJTouchette/workspacer/releases">the releases page</a>; the deprecated Electron app's final build is <a href="https://github.com/DJTouchette/workspacer/releases/tag/v0.170.0">v0.170.0</a>.</div>
 </div></section>
@@ -1147,21 +1147,24 @@
       // installer "Workspacer-Setup-<v>-x64.exe", the Apple Silicon
       // "Workspacer-<v>-macos-arm64.dmg" and "workspacer-<v>-linux-x64.tar.gz".
       // The second pattern on Windows and Linux is the name those two had
-      // before 0.170.0.
+      // before 0.170.0. The Linux AppImage, "Workspacer-<v>-linux-x64.AppImage",
+      // is offered among the alternatives only; the button keeps the archive.
       var native = {
         Windows: url(/^Workspacer-Setup-.*-x64\.exe$/i) || url(/native.*setup.*\.exe$/i),
         macOS: url(/-macos-arm64\.dmg$/i),
         Linux: url(/^workspacer-\d.*-linux-x64\.tar\.gz$/i) || url(/native.*linux.*\.tar\.gz$/i),
       };
+      var appimage = url(/^Workspacer-\d.*-linux-x64\.AppImage$/i);
       // electron-builder's names, as GitHub stores them: "Workspacer.Setup.<v>.exe"
       // (a dot or a space where the native installer has a hyphen),
       // "Workspacer-<v>-arm64.dmg" and "Workspacer-<v>.AppImage". The dmg
-      // pattern excludes "macos" and the exe pattern cannot match a hyphen,
-      // so the two sets can never be confused.
+      // pattern excludes "macos", the AppImage pattern excludes the native
+      // "-linux-" AppImage, and the exe pattern cannot match a hyphen, so the
+      // two sets can never be confused.
       var electron = !ELECTRON_SHIPS ? {} : {
         Windows: url(/^Workspacer[. ]Setup[. ].*\.exe$/i),
         macOS: url(/-arm64\.dmg$/i, /macos/i),
-        Linux: url(/\.AppImage$/i),
+        Linux: url(/\.AppImage$/i, /-linux-/i),
       };
       // Both mac builds are Apple Silicon only, and the label says so rather
       // than handing an Intel visitor a build that won't run.
@@ -1195,7 +1198,7 @@
         var link = function (href, text) { return href ? '<a href="' + href + '">' + text + '</a>' : null; };
         var join = function (list) { return list.filter(Boolean).join(' &middot; '); };
         var nat = join([link(native.Windows, 'windows installer'), link(native.macOS, 'macos apple silicon'),
-                        link(native.Linux, 'linux archive')]);
+                        link(native.Linux, 'linux archive'), link(appimage, 'linux appimage')]);
         var ele = join([link(electron.Windows, 'windows'), link(electron.macOS, 'macos apple silicon'),
                         link(electron.Linux, 'linux appimage')]);
         var parts = [];

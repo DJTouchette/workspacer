@@ -1,0 +1,71 @@
+# Maintainer: Workspacer maintainers <https://github.com/DJTouchette/workspacer>
+#
+# Source of the AUR package workspacer-bin. pkgver, pkgrel and the checksums
+# here are placeholders: scripts/aur-update.py fills them from a published
+# release (release.yml's `aur` job does this on every stable release and
+# pushes the result to the AUR). Edit the rest here, never on the AUR.
+#
+# Installs the release archive's binary, unchanged, the same one
+# install.sh installs per user: wks-native and its agent shim wks-shim in
+# /usr/lib/workspacer-native (the app finds the shim and build-stamp.json
+# beside its own executable), linked into /usr/bin.
+pkgname=workspacer-bin
+pkgver=0.170.1
+pkgrel=1
+pkgdesc='Native mission control for your coding agents (Claude Code, Codex and more)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/DJTouchette/workspacer'
+license=('MIT')
+# What the binary links (libxkbcommon, libxkbcommon-x11, libxcb; freetype2
+# on the arm64 build, which links the system copy) and loads at run time
+# (fontconfig, libwayland-client on Wayland, the Vulkan loader and a Vulkan
+# driver: GPUI draws with Vulkan).
+depends=(
+    'fontconfig'
+    'freetype2'
+    'gcc-libs'
+    'glibc'
+    'hicolor-icon-theme'
+    'libxcb'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'vulkan-driver'
+    'vulkan-icd-loader'
+    'wayland'
+)
+optdepends=(
+    'git: worktrees and the Changes view'
+    'claude-code: the Claude Code agent provider'
+)
+provides=('workspacer')
+conflicts=('workspacer')
+# The release binary as published: no re-strip, no debug split.
+options=('!strip' '!debug')
+source_x86_64=("workspacer-${pkgver}-linux-x64.tar.gz::${url}/releases/download/v${pkgver}/workspacer-${pkgver}-linux-x64.tar.gz")
+source_aarch64=("workspacer-${pkgver}-linux-arm64.tar.gz::${url}/releases/download/v${pkgver}/workspacer-${pkgver}-linux-arm64.tar.gz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+    local release_arch=x64
+    [ "$CARCH" = aarch64 ] && release_arch=arm64
+    cd "workspacer-${pkgver}-linux-${release_arch}"
+
+    local lib=/usr/lib/workspacer-native
+    install -Dm755 lib/workspacer-native/wks-native "$pkgdir$lib/wks-native"
+    if [ -f lib/workspacer-native/wks-shim ]; then
+        install -Dm755 lib/workspacer-native/wks-shim "$pkgdir$lib/wks-shim"
+    fi
+    install -Dm644 lib/workspacer-native/build-stamp.json "$pkgdir$lib/build-stamp.json"
+    install -d "$pkgdir/usr/bin"
+    ln -s "$lib/wks-native" "$pkgdir/usr/bin/wks-native"
+
+    # The launcher runs `wks-native --local`, found on PATH in /usr/bin.
+    install -Dm644 share/applications/workspacer-native.desktop \
+        "$pkgdir/usr/share/applications/workspacer-native.desktop"
+    install -Dm644 share/icons/hicolor/scalable/apps/workspacer-native.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/workspacer-native.svg"
+    install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" share/licenses/workspacer-native/*
+    # The archive's README.txt and install.sh are about a per-user install
+    # without pacman, so they are left out.
+}

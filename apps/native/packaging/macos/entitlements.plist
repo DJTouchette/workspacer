@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for the Developer ID build (package-macos.sh
+  with WKS_MACOS_SIGN_IDENTITY). The ad-hoc build uses none.
+
+  Nothing here relaxes code integrity: no JIT, no unsigned executable memory,
+  no library-validation or DYLD exceptions. wks-native and wks-shim are
+  statically linked Rust; GPUI draws with Metal, which needs no entitlement;
+  starting PTYs, shells, agent CLIs and the copied wks-shim needs none.
+
+  What the hardened runtime does need: macOS attributes a protected-resource
+  request from a program the app runs (an agent calling osascript, a CLI
+  using the microphone or camera) to the app, and denies it without a prompt
+  unless the app holds the matching entitlement. These keep those requests
+  answerable by the person, as they are in a terminal. The usage strings for
+  the prompts are in Info.plist.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key><true/>
+  <key>com.apple.security.device.audio-input</key><true/>
+  <key>com.apple.security.device.camera</key><true/>
+</dict>
+</plist>

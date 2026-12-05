@@ -25,7 +25,7 @@ KERNEL    := crates/workspacer-kernel
         claudemon-routes docs-drift package package-native clean \
         dev-native run-native build-native test-native \
         dev-native-local run-native-local build-native-local bench-native-switch \
-        package-native-linux package-native-macos package-native-windows check-version \
+        package-native-linux package-native-appimage package-native-macos package-native-windows check-version \
         landing-shots landing-plugin-md
 
 ## dev: run the native app (debug build) with its embedded Rust backend.
@@ -89,6 +89,11 @@ package-native:
 ##             installer (apps/native/target/package/). Linux only.
 package-native-linux:
 	$(NATIVE)/scripts/package-linux.sh
+
+## package-native-appimage: the Linux tar.gz, then an AppImage made from it
+##             (pinned appimagetool, downloaded once). Linux only.
+package-native-appimage: package-native-linux
+	$(NATIVE)/scripts/package-appimage.sh
 
 ## package-native-macos: release build as Workspacer.app in a .dmg
 ##             (apps/native/target/package/). macOS only.

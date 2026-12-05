@@ -88,8 +88,8 @@ feature-by-feature catalog with maturity levels, see
 
 Released builds are on the
 [releases page](https://github.com/DJTouchette/workspacer/releases): a Windows
-x64 installer, macOS `.dmg` files (Apple Silicon and Intel) and Linux
-`.tar.gz` archives (x64 and arm64). From source:
+x64 installer, macOS `.dmg` files (Apple Silicon and Intel), and Linux
+`.tar.gz` archives and AppImages (x64 and arm64). From source:
 
 ```bash
 make dev              # build and run the native app (debug) with its embedded backend

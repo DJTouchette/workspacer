@@ -295,7 +295,10 @@ is down.
 
 The patterns follow the names `apps/native/scripts/package-*` write
 (`Workspacer-Setup-<v>-x64.exe`, `Workspacer-<v>-macos-arm64.dmg`,
-`workspacer-<v>-linux-x64.tar.gz`) and still accept the pre-0.170.0 names. The
+`workspacer-<v>-linux-x64.tar.gz`) and still accept the pre-0.170.0 names.
+The native Linux AppImage (`Workspacer-<v>-linux-x64.AppImage`) is listed in
+`#dl-alts` only, and the Electron AppImage pattern excludes `-linux-` so it
+never picks the native one. The
 native Windows installer and Electron's differ by one character
 (`Workspacer-Setup-…` against `Workspacer.Setup.…`), which is why the patterns
 are anchored. If a package is renamed, the button silently falls through to
@@ -304,7 +307,8 @@ the release API mocked to the real asset list and read the three buttons.
 
 The three `#get` rows are hand-written statements about what
 `.github/workflows/release.yml` attaches (`attach-native-release`): the
-Windows installer, the Apple Silicon `.dmg` and the Linux archive. Update the
+Windows installer, the Apple Silicon `.dmg` and the Linux archive and
+AppImage. Update the
 rows when that workflow changes.
 
 The nav pill shows the live star count, but only above a `FLOOR` (10). Below

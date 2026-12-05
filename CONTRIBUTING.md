@@ -220,7 +220,8 @@ page.
    the standalone `workspacer-server-*` / `workspacer-claudemon-*` bundles.
    The native jobs attach `Workspacer-Setup-<v>-x64.exe`,
    `Workspacer-<v>-macos-arm64.dmg`, `Workspacer-<v>-macos-x64.dmg`,
-   `workspacer-<v>-linux-x64.tar.gz` and `workspacer-<v>-linux-arm64.tar.gz`,
+   `workspacer-<v>-linux-x64.tar.gz`, `workspacer-<v>-linux-arm64.tar.gz`,
+   `Workspacer-<v>-linux-x64.AppImage` and `Workspacer-<v>-linux-arm64.AppImage`,
    each with a `.sha256` beside it. No Electron installer is built. The
    release also re-attaches v0.170.0's `latest*.yml` unchanged, so installed
    Electron 0.170.0 copies report "up to date" instead of an update error.
@@ -238,6 +239,12 @@ page.
    `make_latest=true`, was required before `/releases/latest` pointed at
    `0.160.0`. After publishing, re-query `/releases/latest` yourself and
    confirm it resolves to the new tag. Do not assume the publish step did it.
+
+   Publishing also starts `release.yml` again for the `release` event, which
+   runs only the `aur` job: it updates the AUR package `workspacer-bin` from
+   the now-public Linux archives, when the `AUR_SSH_PRIVATE_KEY` secret is
+   set (see [`apps/native/README.md`](apps/native/README.md#arch-linux-aur)).
+   Without the secret it skips with a notice.
 7. **Check the release page** actually has every platform's download and its
    `.sha256` before you announce it. The native attach step fails on a missing
    file, but the server-bundle and Electron-feed steps use
@@ -268,9 +275,14 @@ to the final Electron release.
 
 ### Known gaps, so nobody rediscovers them
 
-- **macOS builds are ad-hoc signed and not notarized.** A downloaded copy
-  needs `xattr -cr /Applications/Workspacer.app` once. Both Apple Silicon and
-  Intel `.dmg` files are built.
+- **macOS notarization is conditional.** Stable `v*` tag builds are signed
+  with a Developer ID certificate (hardened runtime), notarized and stapled
+  only when the `APPLE_CERTIFICATE_*`/`APPLE_TEAM_ID` secrets and one set of
+  notary credentials are configured (see
+  [`docs/macos-notarization.md`](docs/macos-notarization.md)); none are yet.
+  Otherwise, and for every nightly and PR build, the `.dmg` is ad-hoc signed
+  and a downloaded copy needs `xattr -cr /Applications/Workspacer.app` once.
+  Both Apple Silicon and Intel `.dmg` files are built.
 - **Windows signing is conditional.** The installer and the executables in it
   are signed with Azure Trusted Signing on `v*` tag builds only when the
   `AZURE_CODESIGN_PROFILE` repository variable is set (see
@@ -279,8 +291,11 @@ to the final Electron release.
 - **In-app install of updates is Windows-only.** On macOS and Linux the app
   reports a newer release and its Download button fetches that platform's
   package; installing it is manual.
-- **Linux ships as a `.tar.gz` with a per-user installer.** There is no
-  AppImage or `.deb`.
+- **Linux ships as a `.tar.gz` with a per-user installer, an AppImage made
+  from the same archive, and the AUR package `workspacer-bin`** (stable
+  releases only, pushed when a release is published and `AUR_SSH_PRIVATE_KEY`
+  is set). There is no `.deb`, and the AppImage carries no AppImageUpdate
+  information.
 - `scripts/check-doc-drift.sh` is informational unless `WKS_DOC_DRIFT_STRICT=1`
   and is **not wired into CI** — it runs via `make docs-drift`. It only greps
   four component READMEs for maturity words; it does not look at `landing/` or
