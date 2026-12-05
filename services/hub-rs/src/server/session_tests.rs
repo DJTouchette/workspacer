@@ -1,0 +1,522 @@
+//! Browser pairing end to end over a real listener: the code exchange, the
+//! session cookie, the cookie-authenticated bus, legacy `?token=` links,
+//! what reaches the log, and the TLS listener.
+use super::*;
+use crate::{Hub, Options, auth::Scope};
+use futures_util::StreamExt;
+use std::sync::Arc;
+use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+
+const HOST_TOKEN: &str = "owner-key-0123456789";
+
+struct Running {
+    hub: Hub,
+    server: tokio::task::JoinHandle<anyhow::Result<()>>,
+    port: u16,
+    tokens: std::path::PathBuf,
+    _root: tempfile::TempDir,
+}
+impl Running {
+    async fn start(legacy: LegacyLinks, tls: Option<tls::Identity>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let tokens = root.path().join("tokens.json");
+        let mut options = Options::default();
+        options.token = HOST_TOKEN.into();
+        options.scoped_tokens = Some(tokens.clone());
+        let hub = Hub::start(options).unwrap();
+        hub.ready().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let listen = Listen {
+            token: HOST_TOKEN.into(),
+            scoped_tokens: Some(tokens.clone()),
+            legacy,
+            tls,
+        };
+        let handle = hub.handle();
+        let server = tokio::spawn(async move {
+            serve(listener, handle, listen, None, policy::TrustedHosts::default()).await
+        });
+        Self {
+            hub,
+            server,
+            port,
+            tokens,
+            _root: root,
+        }
+    }
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+    fn origin(&self) -> String {
+        self.base()
+    }
+    async fn stop(self) {
+        self.server.abort();
+        let _ = self.server.await;
+        self.hub.shutdown().unwrap();
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// The session secret a `Set-Cookie` carries.
+fn cookie_secret(set_cookie: &str) -> String {
+    set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_owned()
+}
+
+/// Dial `/bus` with these headers; the hello frame's scope, or the refusal.
+async fn dial(url: &str, headers: &[(&str, &str)]) -> Result<String, u16> {
+    let mut request = url.into_client_request().unwrap();
+    for (name, value) in headers {
+        request.headers_mut().insert(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            value.parse().unwrap(),
+        );
+    }
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((mut socket, _)) => {
+            let hello = loop {
+                match socket.next().await {
+                    Some(Ok(tungstenite::Message::Text(text))) => {
+                        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        if frame["op"] == "hello" {
+                            break frame;
+                        }
+                    }
+                    other => panic!("no hello: {other:?}"),
+                }
+            };
+            let _ = socket.close(None).await;
+            Ok(hello["scope"].as_str().unwrap_or_default().to_owned())
+        }
+        Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+async fn redeem(
+    client: &reqwest::Client,
+    running: &Running,
+    code: &str,
+    headers: &[(&str, &str)],
+) -> reqwest::Response {
+    let mut request = client
+        .post(format!("{}/auth/pair", running.base()))
+        .json(&serde_json::json!({ "code": code }));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request.send().await.unwrap()
+}
+
+fn assert_never_logged(secrets: &[&str]) {
+    let logged = session::LOGGED.lock().unwrap();
+    for line in logged.iter() {
+        for secret in secrets {
+            assert!(!line.contains(secret), "a credential reached the log: {line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pairing_code_buys_one_strict_cookie_session_once_and_failures_are_rate_limited() {
+    let running = Running::start(LegacyLinks::Accept, None).await;
+    let client = client();
+    let origin = running.origin();
+    let same = [("origin", origin.as_str())];
+
+    let (code, _) = crate::pairing::mint(&running.tokens, Scope::Triage).unwrap();
+    let paired = redeem(&client, &running, &code, &same).await;
+    assert_eq!(paired.status(), 200);
+    assert_eq!(paired.headers()["cache-control"], "no-store");
+    let set_cookie = paired.headers()["set-cookie"].to_str().unwrap().to_owned();
+    // HttpOnly (no script reads it), SameSite=Strict, the whole hub, 30 days.
+    assert!(set_cookie.starts_with("wks-session="), "{set_cookie}");
+    for flag in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2592000"] {
+        assert!(set_cookie.contains(flag), "{flag}: {set_cookie}");
+    }
+    assert!(!set_cookie.contains("Secure"), "plain HTTP cannot keep a Secure cookie");
+    assert!(!set_cookie.contains("Domain"), "{set_cookie}");
+    let secret = cookie_secret(&set_cookie);
+    let body: serde_json::Value = paired.json().await.unwrap();
+    assert_eq!(body["paired"], true);
+    assert_eq!(body["scope"], "triage");
+    assert!(!body.to_string().contains(&secret), "the body never echoes it");
+    // Stored only as its hash, with an expiry about thirty days out.
+    let stored = std::fs::read_to_string(&running.tokens).unwrap();
+    assert!(!stored.contains(&secret));
+    let record = crate::auth::find(&crate::auth::load(&running.tokens).unwrap(), &secret)
+        .cloned()
+        .unwrap();
+    assert!(record.is_session());
+    let expires = chrono::DateTime::parse_from_rfc3339(&record.expires).unwrap();
+    let days = (expires.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_days();
+    assert!((29..=30).contains(&days), "{days}");
+
+    // The browser asks whether it is paired with the cookie alone.
+    let cookie = format!("wks-session={secret}");
+    let status: serde_json::Value = client
+        .get(format!("{}/auth/pair", running.base()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["paired"], true);
+    assert_eq!(status["scope"], "triage");
+    let unpaired: serde_json::Value = client
+        .get(format!("{}/auth/pair", running.base()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unpaired, serde_json::json!({"paired": false}));
+
+    // Single use; a wrong code and an expired one are refused alike.
+    assert_eq!(redeem(&client, &running, &code, &same).await.status(), 401);
+    assert_eq!(
+        redeem(&client, &running, "AAAAAAAAAAAAAAAAAAAAAAAA", &same)
+            .await
+            .status(),
+        401
+    );
+    let (stale, _) = crate::pairing::mint(&running.tokens, Scope::Operator).unwrap();
+    let codes = crate::pairing::codes_path(&running.tokens);
+    let mut table: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&codes).unwrap()).unwrap();
+    for row in table.as_array_mut().unwrap() {
+        row["expires"] = "2020-01-01T00:00:00Z".into();
+    }
+    std::fs::write(&codes, serde_json::to_vec(&table).unwrap()).unwrap();
+    assert_eq!(redeem(&client, &running, &stale, &same).await.status(), 401);
+    // Malformed bodies are a 400, not a failed guess.
+    assert_eq!(
+        client
+            .post(format!("{}/auth/pair", running.base()))
+            .header("origin", &origin)
+            .body("{}")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+
+    // Another origin, even another port on this machine, cannot redeem.
+    let (fresh, _) = crate::pairing::mint(&running.tokens, Scope::Triage).unwrap();
+    for foreign in ["https://evil.example", "http://127.0.0.1:1", "null"] {
+        assert_eq!(
+            redeem(&client, &running, &fresh, &[("origin", foreign)])
+                .await
+                .status(),
+            403,
+            "{foreign}"
+        );
+    }
+    // Behind HTTPS (Tailscale Serve says so), the cookie is Secure and
+    // __Host- prefixed.
+    let secure = redeem(
+        &client,
+        &running,
+        &fresh,
+        &[("origin", origin.as_str()), ("x-forwarded-proto", "https")],
+    )
+    .await;
+    assert_eq!(secure.status(), 200);
+    let secure_cookie = secure.headers()["set-cookie"].to_str().unwrap();
+    assert!(secure_cookie.starts_with("__Host-wks-session="), "{secure_cookie}");
+    assert!(secure_cookie.contains("; Secure;"), "{secure_cookie}");
+
+    // Guessing is throttled: after ten failures a minute, even a valid
+    // code waits, and the answer says how long.
+    let (valid, _) = crate::pairing::mint(&running.tokens, Scope::View).unwrap();
+    let mut limited = None;
+    for _ in 0..12 {
+        let response = redeem(&client, &running, "BBBBBBBBBBBBBBBBBBBBBBBB", &same).await;
+        if response.status() == 429 {
+            limited = Some(response);
+            break;
+        }
+        assert_eq!(response.status(), 401);
+    }
+    let limited = limited.expect("repeated failures were never throttled");
+    assert!(limited.headers().contains_key("retry-after"));
+    assert_eq!(redeem(&client, &running, &valid, &same).await.status(), 429);
+    assert_never_logged(&[&code, &secret, &stale, &fresh, &valid, HOST_TOKEN]);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_bus_takes_a_session_cookie_only_from_its_own_origin_and_headers_still_work() {
+    let running = Running::start(LegacyLinks::Accept, None).await;
+    let client = client();
+    let origin = running.origin();
+    let (code, _) = crate::pairing::mint(&running.tokens, Scope::Triage).unwrap();
+    let paired = redeem(&client, &running, &code, &[("origin", origin.as_str())]).await;
+    let secret = cookie_secret(paired.headers()["set-cookie"].to_str().unwrap());
+    let cookie = format!("wks-session={secret}");
+    let bus = format!("ws://127.0.0.1:{}/bus", running.port);
+
+    assert_eq!(
+        dial(&bus, &[("cookie", &cookie), ("origin", &origin)]).await,
+        Ok("triage".into())
+    );
+    // Ambient authority needs proof of origin: none, a foreign one, or
+    // another port on this very machine (the same "site") are all refused.
+    for foreign in [None, Some("https://evil.example"), Some("http://127.0.0.1:1")] {
+        let mut headers = vec![("cookie", cookie.as_str())];
+        if let Some(foreign) = foreign {
+            headers.push(("origin", foreign));
+        }
+        assert_eq!(dial(&bus, &headers).await, Err(403), "{foreign:?}");
+    }
+    // Only a device session rides in a cookie: not the host token, not a
+    // long-lived scoped token, not garbage.
+    let scoped = crate::auth::mint(&running.tokens, Scope::Operator, "Remote Control: operator")
+        .unwrap();
+    for planted in [HOST_TOKEN, scoped.token.as_str(), "not-a-session"] {
+        let planted = format!("wks-session={planted}");
+        assert_eq!(
+            dial(&bus, &[("cookie", &planted), ("origin", &origin)]).await,
+            Err(401)
+        );
+    }
+    // Native and TUI keep their bearer header; it outranks any cookie.
+    assert_eq!(
+        dial(&bus, &[("authorization", &format!("Bearer {HOST_TOKEN}"))]).await,
+        Ok("operator".into())
+    );
+    assert_eq!(
+        dial(
+            &bus,
+            &[
+                ("authorization", &format!("Bearer {}", scoped.token)),
+                ("cookie", &cookie)
+            ]
+        )
+        .await,
+        Ok("operator".into())
+    );
+    assert_eq!(
+        dial(&bus, &[("authorization", "Bearer wrong")]).await,
+        Err(401)
+    );
+    // Revoked (by id, as the list and CLI do): the cookie stops working.
+    crate::auth::revoke(
+        &running.tokens,
+        &crate::auth::find(&crate::auth::load(&running.tokens).unwrap(), &secret)
+            .unwrap()
+            .id(),
+    )
+    .unwrap();
+    assert_eq!(
+        dial(&bus, &[("cookie", &cookie), ("origin", &origin)]).await,
+        Err(401)
+    );
+    // The page gate: an operator session cookie opens /remote on a plain
+    // navigation (no Origin), never from another site.
+    let (code, _) = crate::pairing::mint(&running.tokens, Scope::Operator).unwrap();
+    let paired = redeem(&client, &running, &code, &[("origin", origin.as_str())]).await;
+    let operator = format!(
+        "wks-session={}",
+        cookie_secret(paired.headers()["set-cookie"].to_str().unwrap())
+    );
+    let remote = format!("{}/remote", running.base());
+    let page = client.get(&remote).header("cookie", &operator).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains("workspacer remote"));
+    let cross = client
+        .get(&remote)
+        .header("cookie", &operator)
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross.status(), 401);
+    assert!(cross.text().await.unwrap().contains("Pair this browser"));
+    let triage = client.get(&remote).header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(triage.status(), 401);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn legacy_token_links_move_to_a_clean_url_and_obey_the_flag() {
+    let running = Running::start(LegacyLinks::Accept, None).await;
+    let client = client();
+    let view = crate::auth::mint(&running.tokens, Scope::View, "Remote Control: view").unwrap();
+    for (path, clean) in [
+        ("/m", "/m?agent=a1"),
+        ("/m-next", "/m-next/?agent=a1"),
+        ("/m-next/", "/m-next/?agent=a1"),
+        ("/remote", "/remote?agent=a1"),
+    ] {
+        let moved = client
+            .get(format!("{}{path}?token={}&agent=a1", running.base(), view.token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(moved.status(), 303, "{path}");
+        assert_eq!(moved.headers()["location"], clean, "{path}");
+        assert_eq!(moved.headers()["cache-control"], "no-store");
+        // Accepted: the link becomes a device session of the link's scope,
+        // which dies with the link.
+        let set_cookie = moved.headers()["set-cookie"].to_str().unwrap();
+        let secret = cookie_secret(set_cookie);
+        let session = crate::auth::find(&crate::auth::load(&running.tokens).unwrap(), &secret)
+            .cloned()
+            .unwrap();
+        assert_eq!(session.scope, "view");
+        assert_eq!(session.parent, view.id());
+    }
+    // The old phone client's bus URL keeps working, with a warning.
+    let bus = format!("ws://127.0.0.1:{}/bus?token={HOST_TOKEN}", running.port);
+    assert_eq!(dial(&bus, &[]).await, Ok("operator".into()));
+    crate::auth::revoke(&running.tokens, &view.token).unwrap();
+    assert!(
+        crate::auth::load(&running.tokens).unwrap().is_empty(),
+        "revoking a link revokes the sessions it bought"
+    );
+    running.stop().await;
+
+    let running = Running::start(LegacyLinks::Reject, None).await;
+    let view = crate::auth::mint(&running.tokens, Scope::View, "Remote Control: view").unwrap();
+    let moved = client
+        .get(format!("{}/m?token={}", running.base(), view.token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), 303);
+    assert_eq!(moved.headers()["location"], "/m");
+    assert!(moved.headers().get("set-cookie").is_none());
+    let bus = format!("ws://127.0.0.1:{}/bus?token={HOST_TOKEN}", running.port);
+    assert_eq!(dial(&bus, &[]).await, Err(401));
+    // A header is not a URL: native and TUI are unaffected by the flag.
+    let bus = format!("ws://127.0.0.1:{}/bus", running.port);
+    assert_eq!(
+        dial(&bus, &[("authorization", &format!("Bearer {HOST_TOKEN}"))]).await,
+        Ok("operator".into())
+    );
+    let logged = session::LOGGED.lock().unwrap().join("\n");
+    assert!(logged.contains("?token="), "the deprecation is logged");
+    drop(logged);
+    assert_never_logged(&[HOST_TOKEN, &view.token]);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_tls_listener_serves_https_and_wss_and_plain_http_only_to_this_machine() {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls");
+    let identity = tls::load(
+        std::path::Path::new(&format!("{fixtures}/cert.pem")),
+        std::path::Path::new(&format!("{fixtures}/key.pem")),
+    )
+    .unwrap();
+    assert_eq!(identity.fingerprint.split(':').count(), 32);
+    let running = Running::start(LegacyLinks::Accept, Some(identity)).await;
+    let pem = std::fs::read(format!("{fixtures}/cert.pem")).unwrap();
+    let https = reqwest::Client::builder()
+        .no_proxy()
+        .use_rustls_tls()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{}", running.port);
+    let shell = https.get(format!("{base}/m")).send().await.unwrap();
+    assert_eq!(shell.status(), 200);
+    // Over our own TLS, the cookie is Secure and __Host- even with no hint.
+    let (code, _) = crate::pairing::mint(&running.tokens, Scope::Triage).unwrap();
+    let paired = https
+        .post(format!("{base}/auth/pair"))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), 200);
+    let set_cookie = paired.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(set_cookie.starts_with("__Host-wks-session=") && set_cookie.contains("; Secure;"));
+
+    // WSS with the browser's cookie and origin, as the phone dials it.
+    let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+    for cert in rustls_pemfile_certs(&pem) {
+        roots.add(cert).unwrap();
+    }
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let mut request = format!("wss://127.0.0.1:{}/bus", running.port)
+        .into_client_request()
+        .unwrap();
+    let cookie = format!("__Host-wks-session={}", cookie_secret(&set_cookie));
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("origin", base.parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        false,
+        Some(tokio_tungstenite::Connector::Rustls(Arc::new(config))),
+    )
+    .await
+    .unwrap();
+    let hello = socket.next().await.unwrap().unwrap();
+    assert!(hello.to_text().unwrap().contains("\"triage\""));
+    let _ = socket.close(None).await;
+
+    // Plain HTTP on the same port still serves this machine (plugin
+    // sidecars, the TUI, the CLI on ws://127.0.0.1)…
+    let plain = client()
+        .get(format!("http://127.0.0.1:{}/m", running.port))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 200);
+    let bus = format!("ws://127.0.0.1:{}/bus", running.port);
+    assert_eq!(
+        dial(&bus, &[("authorization", &format!("Bearer {HOST_TOKEN}"))]).await,
+        Ok("operator".into())
+    );
+    // …and an untrusted certificate is refused by a client that checks.
+    let strict = reqwest::Client::builder()
+        .no_proxy()
+        .use_rustls_tls()
+        .build()
+        .unwrap();
+    assert!(strict.get(format!("{base}/m")).send().await.is_err());
+    running.stop().await;
+}
+
+fn rustls_pemfile_certs(
+    pem: &[u8],
+) -> Vec<tokio_rustls::rustls::pki_types::CertificateDer<'static>> {
+    use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+    CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<_, _>>()
+        .unwrap()
+}

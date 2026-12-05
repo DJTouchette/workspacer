@@ -264,3 +264,5 @@ pub(crate) async fn serve(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod session_tests;
