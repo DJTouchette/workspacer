@@ -76,10 +76,11 @@ pub fn redact_host_secrets(mut config: Value, owner: bool) -> Value {
     if owner {
         return config;
     }
-    if let Some(agents) = config
-        .pointer_mut("/acp/agents")
-        .and_then(Value::as_array_mut)
-    {
+    let agents = config
+        .get_mut("acp")
+        .and_then(|acp| acp.get_mut("agents"))
+        .and_then(Value::as_array_mut);
+    if let Some(agents) = agents {
         for agent in agents {
             if let Some(env) = agent.get_mut("env").and_then(Value::as_object_mut) {
                 for value in env.values_mut() {
@@ -96,10 +97,10 @@ pub fn redact_host_secrets(mut config: Value, owner: bool) -> Value {
 /// without the secrets and saved again never overwrites them. A
 /// placeholder with nothing stored behind it is dropped.
 fn keep_redacted_env(current: &Value, partial: &mut Value) {
-    let Some(agents) = partial
-        .pointer_mut("/acp/agents")
-        .and_then(Value::as_array_mut)
-    else {
+    let Some(acp) = partial.get_mut("acp") else {
+        return;
+    };
+    let Some(agents) = acp.get_mut("agents").and_then(Value::as_array_mut) else {
         return;
     };
     let stored = current
