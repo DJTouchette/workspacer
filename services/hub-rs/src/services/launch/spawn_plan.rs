@@ -59,7 +59,12 @@ fn pinned(args: &[String], flag: &str) -> bool {
     args.iter()
         .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
 }
-fn profile_model(args: &[String]) -> Option<String> {
+/// The provider a spawn that names none launches on (the manager aside, which
+/// reads `agents.managerProvider`). Automatic routing keeps such a spawn on it
+/// unless `routing.crossProvider` is on.
+pub const DEFAULT_PROVIDER: &str = "claude";
+/// The model a profile's own CLI arguments pin (`--model`), if any.
+pub fn profile_model(args: &[String]) -> Option<String> {
     let mut model = None;
     for (index, arg) in args.iter().enumerate() {
         let value = if arg == "--model" {
@@ -193,10 +198,10 @@ pub fn resolve(
         {
             configured.into()
         } else {
-            "claude".into()
+            DEFAULT_PROVIDER.into()
         }
     } else {
-        "claude".into()
+        DEFAULT_PROVIDER.into()
     };
     if provider == "pi" {
         bail!(

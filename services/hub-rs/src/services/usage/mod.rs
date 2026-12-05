@@ -28,6 +28,13 @@ pub(crate) fn install(
     registrar.enter(Context::Usage);
     let host = &services.host;
     if let Some(service) = services.routing.clone() {
+        // Decisions skip providers that cannot launch here, by the same
+        // rule `launch.providers` reports.
+        if let Some(config) = services.config.clone() {
+            service.set_readiness(Arc::new(move || {
+                crate::services::launch::models::readiness(&config.get())
+            }));
+        }
         routing::install(
             registrar,
             service,

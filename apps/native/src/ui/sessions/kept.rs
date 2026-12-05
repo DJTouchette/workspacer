@@ -146,6 +146,7 @@ impl Workspace {
             effort: session.effort.clone(),
             resume_session_id: Some(session.id.to_string()),
             acp_agent: session.acp_agent.clone(),
+            role: None,
         };
         match request
             .params()

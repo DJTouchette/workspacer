@@ -167,6 +167,23 @@ pub(super) fn model_items(models: &[ModelChoice]) -> Vec<PickerItem> {
         .collect()
 }
 
+/// The model menu's "Auto (routing)" row: no model is sent and the hub's
+/// limit-aware routing chooses one for the implementer role.
+pub(super) const AUTO_MODEL: &str = "__auto";
+
+/// [`model_items`] with "Auto (routing)" last when New Agent offers it (the
+/// catalog rows keep their places).
+pub(super) fn launch_model_items(models: &[ModelChoice], auto: bool) -> Vec<PickerItem> {
+    let mut items = model_items(models);
+    if auto {
+        items.push(
+            PickerItem::new(AUTO_MODEL, "Auto (routing)", "model-option")
+                .detail("The hub chooses by role and usage"),
+        );
+    }
+    items
+}
+
 /// "Default effort" first (without naming the level it resolves to), then
 /// each level the chosen model accepts.
 pub(super) fn effort_items(levels: &[String]) -> Vec<PickerItem> {
@@ -336,7 +353,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let SelectEvent::Confirm(value) = event;
-        if self.launch_busy() {
+        // Auto leaves the effort to the routed row.
+        if self.launch_busy() || self.model_choice == AUTO_MODEL {
             let choice = self.effort.clone();
             picker.update(cx, |picker, cx| {
                 picker.set_selected_value(&choice, window, cx)
@@ -466,7 +484,9 @@ impl Workspace {
     /// lists exactly what the model offers.
     pub(super) fn reconcile_effort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (levels, default) = self.effort_options();
-        if !self.effort.is_empty() && !levels.contains(&self.effort) {
+        if self.model_choice == AUTO_MODEL
+            || (!self.effort.is_empty() && !levels.contains(&self.effort))
+        {
             self.effort.clear();
         }
         let key = format!(
@@ -493,7 +513,7 @@ impl Workspace {
     /// A new launch/provider gets a fresh query and scroll state, not the old
     /// dropdown's filtered list. Replacing the subscription also releases it.
     pub(super) fn reset_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = model_items(&self.catalog_models);
+        let items = launch_model_items(&self.catalog_models, self.extras.auto_route_offered);
         let choice = self.model_choice.clone();
         let picker = cx.new(|cx| {
             let mut picker =
@@ -887,7 +907,10 @@ impl Workspace {
                                     .debug_selector(|| "launch-effort-picker".into())
                                     .w(px(170.))
                                     .flex_shrink_0()
-                                    .child(Select::new(&self.effort_picker).disabled(busy)),
+                                    .child(
+                                        Select::new(&self.effort_picker)
+                                            .disabled(busy || self.model_choice == AUTO_MODEL),
+                                    ),
                             )
                             .child(
                                 self.icon_button(
@@ -1275,7 +1298,180 @@ impl Workspace {
                     .child(keycap("Esc", p))
                     .child("back"),
             );
-        div().flex().flex_col().gap_2().child(composer).child(hint)
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(composer)
+            .children(self.render_auto_route())
+            .child(hint)
+    }
+
+    /// New Agent offers "Auto (routing)": a direct local launch (not queued,
+    /// not on a peer, not a resume) of a provider the routing matrix places,
+    /// while the hub's `routing.autoSelect` is not known to be off. Change
+    /// model and handoffs never offer it.
+    pub(super) fn auto_route_offered(&self) -> bool {
+        self.new_session
+            && !self.demo
+            && !matches!(self.screen, Screen::Model | Screen::Handoff)
+            && self.extras.resume.is_none()
+            && self.queued_launch().is_none()
+            && wks_native::launch::ROUTED_PROVIDERS.contains(&self.provider)
+            && self
+                .extras
+                .hub_settings
+                .as_deref()
+                .is_none_or(|hub| hub.route_automatically)
+    }
+
+    /// What the latest preview must answer for: provider, folder, routing
+    /// mode, the hub's switch and which CLIs the hub found.
+    fn auto_route_key(&self) -> String {
+        let mode = self
+            .view
+            .launch
+            .routing_mode
+            .value
+            .as_deref()
+            .map_or("", |m| m.mode.as_str());
+        let auto = self
+            .extras
+            .hub_settings
+            .as_deref()
+            .map(|hub| hub.route_automatically);
+        let ready: Vec<String> = self
+            .view
+            .launch
+            .installed
+            .iter()
+            .map(|(provider, found)| format!("{provider}={found}"))
+            .collect();
+        format!(
+            "{}|{}|{mode}|{auto:?}|{}",
+            self.provider,
+            self.projects.cwd,
+            ready.join(",")
+        )
+    }
+
+    /// Each frame: keep "Auto (routing)" in the model menu exactly while it
+    /// is offered (a choice of it is dropped when it no longer is), keep the
+    /// effort empty while it is chosen, and ask for a new preview when what
+    /// it depends on changed.
+    pub(super) fn sync_auto_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let offered = self.auto_route_offered();
+        if !offered && self.model_choice == AUTO_MODEL {
+            self.model_choice.clear();
+            self.context_window = None;
+        }
+        if offered != self.extras.auto_route_offered {
+            self.extras.auto_route_offered = offered;
+            let items = launch_model_items(&self.catalog_models, offered);
+            let choice = self.model_choice.clone();
+            self.model_picker.update(cx, |picker, cx| {
+                picker.set_items(SearchableVec::new(items), window, cx);
+                picker.set_selected_value(&choice, window, cx);
+            });
+            self.reconcile_effort(window, cx);
+        }
+        if self.model_choice != AUTO_MODEL || !self.view.shell.connected {
+            return;
+        }
+        if !self.effort.is_empty() {
+            self.reconcile_effort(window, cx);
+        }
+        let key = self.auto_route_key();
+        if key == self.extras.auto_route_key {
+            return;
+        }
+        self.extras.auto_route_key = key.clone();
+        self.command(
+            Command::Request(wks_native::requests::ContextRequest::Launch(
+                wks_native::requests::LaunchRequest::RoutingPreview {
+                    provider: self.provider.clone(),
+                    cwd: self.projects.cwd.clone(),
+                    key,
+                },
+            )),
+            cx,
+        );
+    }
+
+    /// The route "Auto (routing)" would take now (`routing.preview`), under
+    /// the composer while it is chosen.
+    fn render_auto_route(&self) -> Option<Div> {
+        if self.model_choice != AUTO_MODEL {
+            return None;
+        }
+        let p = self.palette();
+        let slot = &self.view.launch.routing_preview;
+        let current = matches!(
+            slot.status(),
+            Some(s) if matches!(
+                s.request,
+                wks_native::requests::LaunchRequest::RoutingPreview { key, .. }
+                    if *key == self.extras.auto_route_key
+            )
+        );
+        let lines: Vec<Div> = match (current, slot.failure(), slot.ready()) {
+            (true, Some(error), _) => vec![chrome::notice_line(
+                format!("Route preview unavailable: {error}"),
+                chrome::Tone::Warning,
+                p,
+            )],
+            (true, None, Some(route)) => {
+                let head = if route.eligible {
+                    let mut parts = vec![
+                        Provider::from(route.provider.as_str()).label().to_owned(),
+                        route.model.clone(),
+                    ];
+                    if !route.effort.is_empty() {
+                        parts.push(format!(
+                            "{} effort",
+                            wks_native::launch::effort_label(&route.effort)
+                        ));
+                    }
+                    if !route.mode.is_empty() {
+                        parts.push(format!("{} mode", route.mode.replace('_', " ")));
+                    }
+                    chrome::notice_line(
+                        format!("Auto routes to {}", parts.join(" · ")),
+                        chrome::Tone::Info,
+                        p,
+                    )
+                } else {
+                    chrome::notice_line(
+                        "No routed choice fits; the agent starts on the provider's default model.",
+                        chrome::Tone::Warning,
+                        p,
+                    )
+                };
+                std::iter::once(head)
+                    .chain(route.reasons.iter().take(4).map(|reason| {
+                        div()
+                            .pl_5()
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(reason.clone())
+                    }))
+                    .collect()
+            }
+            _ => vec![chrome::notice_line(
+                "Checking where the hub would route this agent…",
+                chrome::Tone::Loading,
+                p,
+            )],
+        };
+        Some(
+            div()
+                .debug_selector(|| "launch-auto-route".into())
+                .px_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(lines),
+        )
     }
 
     /// A launch failure in full. The recovery step is its own unclipped line;
@@ -1461,6 +1657,7 @@ impl Workspace {
         // Show it as custom rather than silently substituting another model.
         if !self.model_choice.is_empty()
             && self.model_choice != "__custom"
+            && self.model_choice != AUTO_MODEL
             && !self
                 .catalog_models
                 .iter()
@@ -1471,7 +1668,7 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value(selected, window, cx));
             self.model_choice = "__custom".into();
         }
-        let items = model_items(&self.catalog_models);
+        let items = launch_model_items(&self.catalog_models, self.extras.auto_route_offered);
         self.model_picker.update(cx, |picker, cx| {
             picker.set_items(SearchableVec::new(items), window, cx);
             picker.set_selected_value(&self.model_choice, window, cx);
@@ -1563,7 +1760,10 @@ impl Workspace {
                 .child(
                     div()
                         .debug_selector(|| "launch-effort-picker".into())
-                        .child(Select::new(&self.effort_picker).disabled(busy)),
+                        .child(
+                            Select::new(&self.effort_picker)
+                                .disabled(busy || self.model_choice == AUTO_MODEL),
+                        ),
                 )
         });
         div()
@@ -2253,6 +2453,11 @@ impl Workspace {
                 return;
             }
             custom
+        } else if self.model_choice == AUTO_MODEL {
+            // Never offered for a queued launch (the queue does not route);
+            // should one slip through, it is the provider default, not
+            // a model named "__auto".
+            String::new()
         } else {
             self.model_choice.clone()
         };

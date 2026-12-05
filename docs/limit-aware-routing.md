@@ -66,13 +66,126 @@ only the second, because "we looked at claude before sending claude the work"
 is the claim a decision that never moved is making, and a field that appeared
 only after a shift would not support it.
 
-One bus method exposes it, `routing.select`, and it is read-only. Agents holding
-the workspacer tools at the operator tier see it as `select_model`. It decides
-nothing on its own: a caller passes the answer's provider, model and effort to
-`launch.spawn` itself. Nothing calls it on the caller's behalf, so a dispatch
-that never asks gets no decision and appears nowhere in the decision log. The
-Fleet Manager doctrine is what makes the fleet ask; the desktop spawn dialog and
-the web resume paths do not, and are not routed.
+One bus method exposes it on request, `routing.select`, and it is read-only.
+Agents holding the workspacer tools at the operator tier see it as
+`select_model`. A caller passes the answer's provider, model and effort to
+`launch.spawn` itself. The hub also routes a local spawn on the caller's behalf
+when the spawn declares a role or capability and names no model; see
+[Automatic selection on spawn](#automatic-selection-on-spawn). A dispatch that
+declares neither gets no decision and appears in the decision log only as its
+`spawn` row.
+
+## Automatic selection on spawn
+
+`routing.autoSelect` (hub config, default `true`) turns it on. The launch
+coordinator (`services/hub-rs/src/services/launch/auto_routing.rs`) runs it for
+a **local, non-fork** `launch.spawn` that declares a `role` or `capability` and
+pins no model. It is the same `select()` as `routing.select`, run through
+`RoutingService::auto_select` (`routing/auto.rs`) over the sampler's usage
+report (an answer up to 60 seconds old is reused) and the host's provider
+readiness. The caller's `difficulty`, `risk`, `decisionDensity`, `profileId`
+and `ticketId` go into the decision request too.
+
+**Usage wait.** A spawn waits at most 2 seconds for the usage report
+(`SPAWN_USAGE_WAIT`; the shared fetch itself keeps running and fills the cache
+for later callers). When the report does not arrive in time, or the fetch
+fails, the spawn routes on the last cached reading if it is younger than 5
+minutes (`SPAWN_READING_LIMIT` in `sampler.rs`). With no reading, or an older
+one, it routes with capacity unknown (each provider's `when_unknown`
+assumption), as `routing.select` does when usage is unavailable. An older
+reading is never used, because the poller idles for 15 minutes after its last
+use and neither capacity nor pacing ages a report. Either way the decision's
+`reason` says so. This matches the existing rule that a routing problem never
+blocks a launch.
+
+Only what the caller sent counts as a pin. The MCP facade's own model defaults
+are not filled for a local `spawn_agent` call that names a role or capability
+with no model, so the host sees the spawn unpinned. The facade still fills its
+defaults for a spawn routing would skip anyway: a paired (`executionTarget`),
+remote (`remoteCwd`, `targetHub`), resumed, workflow-step or manager spawn.
+A spawn is **never** routed when:
+
+- it names `model`, `modelIdentity` or any `contextWindow`, or sets `exactModel`;
+- the launch plan applies its selected profile and that profile pins `--model`
+  in its extra arguments (the plan applies a profile's `--model` only to a
+  Claude launch);
+- it resumes a session, is a workflow step (`workflowStepId`) or launches the
+  Fleet Manager (`manager: true`);
+- it is a remote (peer) or forked launch;
+- `routing.autoSelect` is `false`.
+
+**Routing never silently changes the provider.** In order: a provider the caller
+named keeps the decision on that provider; else the selected profile's provider
+does, when the launch plan applies that profile; else library MCP servers (`mcpItemIds`) keep it on Claude; else it stays
+on the default provider (`claude`) unless `routing.crossProvider` (default
+`false`) is on, when the matrix may choose any provider. Copilot, OpenCode,
+Antigravity and ACP agents are outside the matrix and are never routed.
+
+A profile is judged exactly as the launch plan (`spawn_plan::resolve`) judges
+it: a Claude profile (no `provider`) applies to a Claude launch, any other
+profile only to a launch on its own provider. With no provider named the plan
+starts the default provider, so a Codex profile is ignored there, and routing
+ignores it too, whether `routing.autoSelect` is on or off. Only with
+`routing.crossProvider` on can the matrix itself choose that provider; the
+profile then applies to the routed launch as the plan would apply it.
+
+**Readiness.** A provider whose CLI the host cannot find (the `launch.providers`
+rule, `models::check_all`) is not ready, and Pi is never ready. Unready
+alternatives are skipped; when the first choice is unready the first ready
+candidate is used; a pinned provider that is not ready makes the decision
+ineligible. `routing.preview` and `routing.select` see the same readiness.
+
+**Effort.** One ladder per provider (`effort_ladder` in `routing.rs`) serves
+mode effort steps, the `min_effort` floor and the spawn. A caller's explicit
+effort is kept and only raised to the row's `min_effort`; mode effort steps
+apply only when the caller pinned no effort. A caller's effort that the routed
+provider's ladder does not have (Claude's `max` when `crossProvider` lands the
+spawn on Codex) gives way to the routed effort, and `effortClampedFrom` names
+what the caller sent.
+
+Routing never proposes an effort the directory ceiling would scrub at launch.
+It uses the scrub's own test (`within_ceiling`, the named provider/model/effort
+rank against the ceiling's `max_capability`). A mode effort step that would
+cross the ceiling is not taken: `select()` keeps the row's effort, and
+`effortStep` and `reason` say so. This holds for `routing.select` and
+`routing.preview` too. A caller's effort that would cross it (Claude `max` on
+opus under the shipped `frontier` ceiling) gives way to the decision's effort,
+with `effortClampedFrom`. When the route lands on Claude the configured
+`claude.contextWindow` is kept, as "Provider default" gets it.
+
+The ceiling test matches only efforts that some matrix row names for that
+model. An effort no row names for it (Claude opus at `xhigh`; the matrix lists
+opus only at `high` and `max`) ranks 0 and passes the ceiling, for routed and
+explicit spawns alike. This is a known gap in the ceiling, not in routing.
+
+**The record.** Each routed spawn writes exactly one `kind:"decision"` row with
+`auto:true` and a fresh `decisionId`, and that id is ALWAYS written onto the
+spawn (a caller-supplied `decisionId` is replaced), so the spawn's `kind:"spawn"`
+row joins it. Automatic selection does **not** publish the `routing.decision`
+bus event; that event reports explicit `routing.select` answers. The spawn
+result carries `routing.auto`: `applied`, `decisionId`, `constraint` (which rule
+held the provider), `mode`, `capability`, `reason`, and when applied the
+`provider`, `model`, `effort` and `contextWindow` that actually launched, read
+from the final launch plan after the ceiling scrub, plus `effortClampedFrom`.
+If the scrub still changed anything, `escalationScrubbed` lists the fields,
+and `proposed` keeps the provider, model and effort routing chose (the
+decision row records the proposal). A skipped spawn says why
+in `skipped`. An ineligible decision does not block the launch: the spawn
+starts unrouted with the provider's defaults and `applied: false` says why.
+
+**What does not route.** Jobs and the work queue (`queue.submit`, including New
+Agent's queued and peer launches) build their spawn specs from typed fields that
+carry no role, so they never route. Workflow steps run their own pinned
+selection.
+
+**Native.** New Agent's model menu offers "Auto (routing)" for a direct local
+launch on Claude or Codex: it sends no model and `role: implementer`, disables
+effort, and shows the `routing.preview` answer (provider, model, effort, mode,
+reasons) for the chosen provider and folder. The Usage modal's "Routing mode"
+row reads and saves the global mode through `routing.preferences.get/save`
+(read only when the connection may not configure routing). Settings → Providers
+holds "Route new agents automatically" (`routing.autoSelect`) and "Routing may
+change provider" (`routing.crossProvider`).
 
 ## The file
 
@@ -269,10 +382,11 @@ rather than waving it through. Edit this whenever you add a capability.
 vocabulary `routing.select` and the `select_model` tool accept. Edit it to change
 what a kind of work is worth, without touching any model name.
 
-`roles.supervisor` is not consulted yet. The Fleet Manager's own model is chosen
-before there is a manager to ask, from Settings, Fleet Manager
-(`agents.managerProvider`, `managerModels`, `managerEfforts`). The row exists so
-the vocabulary is complete.
+`roles.supervisor` does not choose the Fleet Manager's launch. The Fleet
+Manager's own model is chosen before there is a manager to ask, from Settings,
+Fleet Manager (`agents.managerProvider`, `managerModels`, `managerEfforts`), and
+a manager launch is never routed automatically. The row exists so the vocabulary
+is complete, and a decision made for it says so in its reasons.
 
 **`profiles:`** resolves each capability to `{ provider, model, effort,
 min_effort, fresh, enabled, alternatives }`. `provider` is a workspacer provider id (`claude`, `codex`,
@@ -348,10 +462,37 @@ section below, as does the per-row `min_effort` floor that bounds them.
 
 **`ceilings:`** is the per-directory cap. It has its own section below.
 
-Three request fields are accepted and not yet acted on: `difficulty`, `risk` and
-`decisionDensity`. They are the caller's own classification, and deriving a
-capability from them is a model call rather than a threshold, so the matrix does
-not use them today.
+**`signal_floors:`** maps the caller's own classification — `difficulty`,
+`risk` and `decisionDensity` — to a capability FLOOR:
+
+```yaml
+signal_floors:
+  difficulty: { low: cheap, medium: balanced, high: frontier, extreme: frontier_max }
+  risk: { low: cheap, medium: balanced, high: frontier, critical: frontier_max }
+  decisionDensity: { low: cheap, medium: balanced, high: frontier }
+```
+
+A signal only ever RAISES the capability, never lowers it, and the highest
+floor among the three wins. It applies after the role's mode shift and before
+the ceiling, so a directory ceiling still caps it. A fresh (review)
+capability stays fresh: it rises to the lowest fresh capability at or above the
+floor. Risk levels are `low`,
+`medium`, `high` and `critical`; `extreme` is accepted as an alias of
+`critical`. A level the table does not name is ignored and named in the reasons.
+Validation rejects a `signal_floors` that is not a mapping.
+
+An explicit `capability` is the starting point: the role's mode shifts are
+skipped for it, while signals, ceilings, fallover and effort stepping still
+apply. Only the bus methods `routing.select` and `routing.preview` (and a
+`launch.spawn` routed automatically) accept a capability instead of a role; the
+MCP tools `select_model` and `routing_preview` still require `role` and have no
+`capability` field.
+
+Where the signals reach a decision: `routing.select`/`routing.preview` and
+their MCP tools take all three, and so does a bus `launch.spawn` routed
+automatically. The MCP `spawn_agent` tool has no `difficulty`, `risk` or
+`decisionDensity` field, so spawn-time signal floors are reachable only by
+calling `launch.spawn` directly.
 
 ## The window-currency rule
 
@@ -880,7 +1021,8 @@ spawn gate.
 `routing-decisions.jsonl` sits beside `routing.yaml`, mode `0600`, append only.
 It has two row kinds joined by a `decisionId`:
 
-- `kind: "decision"` is one answer from `routing.select`: the role, the base and
+- `kind: "decision"` is one answer from `routing.select`, or one automatic
+  selection on spawn (those rows carry `auto: true`): the role, the base and
   final capability, the provider, model and effort, the mode, the capacity
   picture it was judged against, the ceiling it was resolved under, and the
   reason list.

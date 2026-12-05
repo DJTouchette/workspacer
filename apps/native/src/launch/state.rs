@@ -34,9 +34,15 @@ pub struct LaunchState {
     pub update_other: Slot<CliUpdated, LaunchRequest>,
     /// A fork of a session; the controller opens it.
     pub fork: Slot<Forked, LaunchRequest>,
+    /// The hub's global routing mode (Usage modal).
+    pub routing_mode: Slot<RoutingMode, LaunchRequest>,
+    /// What "Auto (routing)" would launch, for New Agent.
+    pub routing_preview: Slot<RoutePreview, LaunchRequest>,
 }
 
 crate::typed_slots!(LaunchState {
+    "routing-mode" => routing_mode,
+    "routing-preview" => routing_preview,
     "setup" => setup,
     "provider-clis" => provider_clis,
     "provider-cli-update-claude" => update_claude,
@@ -130,6 +136,27 @@ pub struct UpdatePlan {
 pub struct CliUpdated {
     pub before: Option<String>,
     pub after: Option<String>,
+}
+
+/// The hub's global routing mode and whether this connection may change it
+/// (`routing.preferences.get`'s `configurable`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoutingMode {
+    /// One of [`crate::launch::ROUTING_MODES`].
+    pub mode: String,
+    pub configurable: bool,
+}
+
+/// A `routing.preview` answer: the route "Auto (routing)" would take.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoutePreview {
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub capability: String,
+    pub mode: String,
+    pub eligible: bool,
+    pub reasons: Vec<String>,
 }
 
 /// The session a fork made.
