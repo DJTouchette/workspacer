@@ -187,12 +187,19 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 - Directory ceilings now rank an effort the routing matrix does not list for
-  a model by the provider's effort ladder: it counts as the nearest listed
-  effort at or above it, or the model's strongest entry. Claude opus at
-  `xhigh` now counts as opus at `max`. Under the default `frontier` ceiling
-  it is held to `high`, so explicit spawns in a capped directory that name
-  such an effort may now be scrubbed (`escalationScrubbed` says what was
-  taken).
+  a model by the provider's effort ladder. Such an effort counts as the
+  nearest listed effort at or above it, or the model's strongest entry. One
+  below every listed effort counts as the model's entry with no effort, so
+  sonnet at `low` stays the cheap sonnet. Explicit spawns in a capped
+  directory that name such an effort may now be scrubbed, and
+  `escalationScrubbed` says what was taken. Under the default `frontier`
+  ceiling:
+  - Claude opus at `xhigh` counts as opus at `max` and is held to `high`;
+  - fable with any named effort is replaced by opus at `high`.
+- A ceiling clamp that keeps the same model, such as an effort-only Claude
+  spawn held from `xhigh` or `max` to `high`, keeps the model's spelling and
+  its 1M context window. Before, the window was dropped as though the model
+  had changed.
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
   validly signed by the same publisher (same subject, issued by the same

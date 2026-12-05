@@ -122,12 +122,18 @@ Non-obvious rules, learned while fixing review findings:
   `auto_routing::launched`; `proposed` and `escalationScrubbed` appear only if
   the launch still differs.
 - `named_rank` (the one ranking `sanitize`, `within_ceiling` and `select` share)
-  ranks an effort no row names for its model by the provider's effort ladder.
-  It takes the weakest row at or above that effort, else the model's strongest
-  row; rows with no effort match any effort. So opus `xhigh` ranks like opus
-  `max`, and explicit spawns are scrubbed by it too. Off-ladder efforts,
-  ladderless providers and unknown models stay exact-or-0. Before this, opus
-  `xhigh` ranked 0 and passed every ceiling.
+  ranks an on-ladder effort that no row names for its model by the provider's
+  effort ladder. Below every named effort it is the model's no-effort row, if
+  one exists (sonnet `low` is cheap, not balanced). Otherwise it takes the
+  weakest row at or above the effort, else the model's strongest row, and a
+  no-effort row also counts. So opus `xhigh` ranks like opus `max`, fable
+  with any effort ranks 5, and explicit spawns are scrubbed by it too.
+  Off-ladder efforts, ladderless providers and unknown models stay
+  exact-or-0. Before this, opus `xhigh` ranked 0 and passed every ceiling.
+- `sanitize` must compare models through `model()` (via the requested model).
+  The plan's legacy spelling is `opus[1m]` while the safe row says `opus`, and
+  reporting that as a `model` change makes `routed()` drop `modelIdentity` and
+  `contextWindow`, so an effort-only clamp silently lost the 1M window.
 - A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
   `Sampler::report_for_spawn`, then uses a cached reading younger than
   `SPAWN_READING_LIMIT` (5 min), else routes with capacity unknown and says so

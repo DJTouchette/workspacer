@@ -683,3 +683,59 @@ async fn opus_at_xhigh_ranks_like_max_under_the_frontier_ceiling() {
     assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
     fixture.coordinator.close().await;
 }
+
+#[tokio::test]
+async fn an_effort_only_claude_spawn_keeps_its_window_when_the_ceiling_lowers_the_effort() {
+    // Shipped defaults: Claude opus with the 1M window, a frontier ceiling.
+    let fixture = fixture(None, &["claude", "codex"], json!({}));
+    for effort in ["xhigh", "max"] {
+        let (receipt, plan) = spawn(&fixture, json!({"provider":"claude","effort":effort})).await;
+        assert_eq!(plan.provider, "claude");
+        assert_eq!(model(&plan), "opus", "{effort}: {receipt}");
+        assert_eq!(plan.request["effort"], "high", "{effort}: {receipt}");
+        assert_eq!(
+            plan.request["context_window"], 1_000_000,
+            "{effort}: {receipt}"
+        );
+        let scrubbed = plan.metadata["escalationScrubbed"].as_array().unwrap();
+        assert!(
+            scrubbed.iter().any(|f| f == "effort"),
+            "{effort}: {receipt}"
+        );
+        for kept in ["model", "modelIdentity", "contextWindow", "provider"] {
+            assert!(!scrubbed.iter().any(|f| f == kept), "{effort}: {receipt}");
+        }
+    }
+    fixture.coordinator.close().await;
+}
+
+#[tokio::test]
+async fn a_cheap_ceiling_keeps_sonnet_at_low() {
+    let fixture = fixture(
+        Some("ceilings:\n  default: {max_capability: cheap}\n".into()),
+        &["claude", "codex"],
+        json!({}),
+    );
+    // Below every effort named for sonnet, low is the cheap (no-effort) row.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"sonnet","effort":"low"}),
+    )
+    .await;
+    assert_eq!(model(&plan), "sonnet");
+    assert_eq!(plan.request["effort"], "low", "{receipt}");
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    // sonnet at high is the balanced row, above the ceiling.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"sonnet","effort":"high"}),
+    )
+    .await;
+    assert!(
+        plan.metadata["escalationScrubbed"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f == "effort")),
+        "{receipt}"
+    );
+    fixture.coordinator.close().await;
+}
