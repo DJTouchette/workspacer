@@ -287,11 +287,17 @@ fn lists_spelling(matrix: &Value, p: &str, m: &str) -> bool {
 /// window spelling never ranks below every spelling of its model at the same
 /// effort. A spelling the matrix does not list ranks by every spelling.
 fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
+    ranked(matrix, p, m, e, false)
+}
+/// [`named_rank`], or with `bare` the rank of a no-effort *row*: no effort
+/// then matches only the rows that name none, since such a row launches at
+/// the provider's default effort rather than at every effort.
+fn ranked(matrix: &Value, p: &str, m: &str, e: &str, bare: bool) -> i64 {
     if p.is_empty() || m.is_empty() {
         return 0;
     }
     let host = if matrix["_host_authority"].is_object() {
-        named_rank(&matrix["_host_authority"], p, m, e)
+        ranked(&matrix["_host_authority"], p, m, e, bare)
     } else {
         0
     };
@@ -316,6 +322,9 @@ fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
     }
     let exact = spelling(m);
     let effort = e.trim().to_ascii_lowercase();
+    if bare && effort.is_empty() {
+        spelled.retain(|r| r.1.is_empty());
+    }
     let every: Vec<(i64, String)> = spelled.iter().map(|r| (r.0, r.1.clone())).collect();
     let own: Vec<(i64, String)> = spelled
         .iter()
@@ -394,6 +403,59 @@ pub(crate) fn within_ceiling(
     max.is_empty()
         || limit == i64::MAX
         || named_rank(matrix, &provider(provider_id), model_name, effort) <= limit
+}
+/// Whether the ceiling's replacement row `safe` is itself within `limit`.
+/// A selection the policy lists at the ceiling and again higher (Codex sol
+/// at `xhigh` is both `frontier_max` and `frontier_plus`) is the policy's
+/// own row, and a no-effort row ranks among no-effort rows. What fails is a
+/// row ranked above the ceiling by another row, such as an `opus[1m]` high
+/// listed at `balanced` while `opus` high is `frontier_max`.
+fn replacement_within(matrix: &Value, limit: i64, safe: &Value) -> bool {
+    let p = provider(word(&safe["provider"]));
+    let m = word(&safe["model"]);
+    let e = word(&safe["effort"]).to_ascii_lowercase();
+    let r = ranked(matrix, &p, m, &e, true);
+    r <= limit || r <= listed_rank(matrix, &p, m, &e)
+}
+/// The strongest capability that lists exactly this provider, model spelling
+/// and effort (host authority included); 0 when none does.
+fn listed_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
+    let host = if matrix["_host_authority"].is_object() {
+        listed_rank(&matrix["_host_authority"], p, m, e)
+    } else {
+        0
+    };
+    let exact = spelling(m);
+    let mut strongest = host;
+    for profile in matrix["profiles"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        for (cap, row) in profile.as_object().into_iter().flat_map(|m| m.iter()) {
+            for a in candidates(row) {
+                if provider(word(&a["provider"])) == p
+                    && spelling(word(&a["model"])) == exact
+                    && word(&a["effort"]).eq_ignore_ascii_case(e)
+                {
+                    strongest = strongest.max(rank(matrix, cap));
+                }
+            }
+        }
+    }
+    strongest
+}
+/// The refusal when a ceiling has no replacement row within it: the spawn is
+/// denied rather than launched above the ceiling ([`sanitize`], [`select`]).
+fn no_row_within(key: &str, max: &str, p: &str, m: &str, e: &str) -> anyhow::Error {
+    let effort = if e.is_empty() {
+        "the default effort"
+    } else {
+        e
+    };
+    anyhow::anyhow!(
+        "ceiling {key} ({max}): the routing policy has no row within it for {p} {m} at {effort}; no substitute was launched"
+    )
 }
 // Read the same model carriers as actual spawn admission. A canonical-only
 // selection must not disappear at the ceiling lookup, and two conflicting
@@ -486,6 +548,24 @@ pub fn sanitize(matrix: &Value, params: &mut Value) -> Result<Vec<String>> {
         || word(&safe["model"]).is_empty()
     {
         bail!("ceiling {key} has no enabled concrete replacement");
+    }
+    if !replacement_within(matrix, limit, &safe) {
+        let named = if requested_spelling.is_empty() {
+            word(&safe["model"])
+        } else {
+            requested_spelling.as_str()
+        };
+        let effort = if word(&params["effort"]).is_empty() {
+            word(&safe["effort"])
+        } else {
+            word(&params["effort"])
+        };
+        let named_provider = if p.is_empty() {
+            provider(word(&safe["provider"]))
+        } else {
+            p.clone()
+        };
+        return Err(no_row_within(key, max, &named_provider, named, effort));
     }
     let mut changed: Vec<String> = vec![];
     for (field, value) in [
@@ -994,6 +1074,27 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
         }
         step
     });
+    // A row above the ceiling whose replacement is above it too is refused
+    // at spawn ([`sanitize`]); the decision refuses it here the same way.
+    if let Some((key, c)) = ceiling(matrix, word(&params["cwd"])) {
+        let max = word(&c["max_capability"]);
+        let limit = rank(matrix, max);
+        let p = provider(word(&row["provider"]));
+        if !max.is_empty()
+            && limit != i64::MAX
+            && named_rank(matrix, &p, word(&row["model"]), word(&row["effort"])) > limit
+            && let Ok(safe) = assignment(matrix, active_profile(matrix), max, &p)
+            && !replacement_within(matrix, limit, &safe)
+        {
+            return Err(no_row_within(
+                key,
+                max,
+                &p,
+                word(&row["model"]),
+                word(&row["effort"]),
+            ));
+        }
+    }
     let eligible = row["enabled"] != false
         && matrix["providers"][word(&row["provider"])]["enabled"] != false
         && !word(&row["model"]).is_empty()
@@ -1468,11 +1569,29 @@ mod tests {
         assert_eq!(named_rank(&d, "claude", "opus[1m]", "max"), 4);
         // Not below opus at high, which frontier_max lists.
         assert_eq!(named_rank(&d, "claude", "opus[1m]", "high"), 4);
-        let mut spawn = json!({"provider":"claude","model":"opus[1m]","effort":"max"});
-        let changed = sanitize(&d, &mut spawn).unwrap();
-        assert!(changed.contains(&"effort".to_string()), "{changed:?}");
-        assert_eq!(spawn["effort"], "high");
-        assert_eq!(spawn["capability"], "balanced");
+        // The balanced replacement (opus[1m] high) is itself above the
+        // ceiling, so the spawn is refused rather than launched.
+        assert!(!within_ceiling(&d, "", "claude", "opus[1m]", "high"));
+        for spawn in [
+            json!({"provider":"claude","model":"opus[1m]","effort":"max"}),
+            json!({"provider":"claude","model":"opus[1m]","effort":"high"}),
+        ] {
+            let error = sanitize(&d, &mut spawn.clone()).unwrap_err().to_string();
+            assert!(
+                error.contains("ceiling default (balanced)")
+                    && error.contains("no row within it for claude opus[1m]"),
+                "{error}"
+            );
+        }
+        // The decision refuses the same row.
+        let report = json!({"providers":[]});
+        let error = select(&d, &json!({"role":"scout","provider":"claude"}), &report, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no row within it"), "{error}");
+        // A replacement inside the ceiling still launches.
+        let mut codex = json!({"provider":"codex","model":"gpt-5.6-sol","effort":"high"});
+        assert!(sanitize(&d, &mut codex).is_ok());
         // Policy A stays as it was: opus[1m] high is frontier_max, plain
         // opus high is frontier.
         let mut a = defaults();
@@ -1480,6 +1599,29 @@ mod tests {
             json!({"provider":"claude","model":"opus[1m]","effort":"high"});
         assert_eq!(named_rank(&a, "claude", "opus[1m]", "high"), 4);
         assert_eq!(named_rank(&a, "claude", "opus", "high"), 3);
+    }
+    #[test]
+    fn every_shipped_replacement_is_within_its_ceiling() {
+        // Under each shipped capability as the ceiling, every provider's
+        // replacement row launches: sol xhigh is listed at frontier_max and
+        // frontier_plus, and a no-effort row ranks among no-effort rows.
+        let shipped = defaults();
+        let report = json!({"providers":[]});
+        for (cap, _) in shipped["capability_ranks"].as_object().unwrap() {
+            let mut matrix = shipped.clone();
+            matrix["ceilings"]["default"]["max_capability"] = json!(cap);
+            let limit = rank(&matrix, cap);
+            for p in ["claude", "codex"] {
+                let Ok(safe) = assignment(&matrix, active_profile(&matrix), cap, p) else {
+                    continue;
+                };
+                assert!(replacement_within(&matrix, limit, &safe), "{cap} {p}");
+                let mut over = json!({"provider":p,"capability":"frontier_plus"});
+                assert!(sanitize(&matrix, &mut over).is_ok(), "{cap} {p}");
+                let request = json!({"capability":cap,"provider":p});
+                assert!(select(&matrix, &request, &report, 0).is_ok(), "{cap} {p}");
+            }
+        }
     }
     #[test]
     fn an_effort_above_every_row_takes_the_strongest_and_ladderless_stays_exact() {

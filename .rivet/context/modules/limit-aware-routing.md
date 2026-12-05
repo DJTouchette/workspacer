@@ -154,6 +154,16 @@ Non-obvious rules, learned while fixing review findings:
   only `capability`. `sanitize` itself drops `modelIdentity`/`contextWindow` on
   a model/provider change (and reports them), because
   `remote_dispatch/origin.rs` audits raw params, not the resolved plan.
+- A ceiling's replacement row can itself rank above the ceiling (Policy D:
+  `opus[1m] high` at balanced, `opus high` at frontier_max). `sanitize` and
+  `select` both refuse via `replacement_within` / `no_row_within`.
+  `replacement_within` cannot be plain `named_rank <= limit`, because two
+  shipped rows would then refuse:
+  - Codex `sol xhigh` is listed at both frontier_max (4) and frontier_plus (5),
+    so `listed_rank` of the exact row excuses it;
+  - no-effort `sonnet` under a cheap ceiling ranks 2 under `named_rank("")`,
+    so `ranked(.., bare=true)` ranks a no-effort row among no-effort rows.
+  `every_shipped_replacement_is_within_its_ceiling` guards this.
 - A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
   `Sampler::report_for_spawn`, then uses a cached reading younger than
   `SPAWN_READING_LIMIT` (5 min), else routes with capacity unknown and says so

@@ -212,7 +212,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   So `opus[1m]` at `max` still counts as opus at `max`. A clamp keeps the
   spelling only while it is within the ceiling, and otherwise replaces it
   and drops the window. That includes plain `opus` with a 1M
-  `contextWindow`, including in a remote dispatch's origin audit.
+  `contextWindow`, including in a remote dispatch's origin audit. A ceiling
+  whose replacement entry itself ranks above it now refuses the spawn, with
+  a message naming the ceiling, instead of launching that entry.
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
   validly signed by the same publisher (same subject, issued by the same

@@ -858,7 +858,7 @@ async fn a_window_spelling_above_its_own_rows_meets_opus_at_max() {
 }
 
 #[tokio::test]
-async fn a_window_spelling_never_ranks_below_opus_at_the_same_effort() {
+async fn a_ceiling_whose_replacement_ranks_above_it_refuses_the_spawn() {
     // Policy D: balanced lists opus[1m] at high, frontier_max lists opus at
     // high, and the ceiling is balanced.
     let fixture = fixture(
@@ -869,12 +869,38 @@ async fn a_window_spelling_never_ranks_below_opus_at_the_same_effort() {
         &["claude", "codex"],
         json!({}),
     );
-    for params in [
+    // The balanced replacement, opus[1m] high, itself ranks with opus high
+    // at frontier_max: no row is within the ceiling, so nothing launches.
+    for mut params in [
         json!({"provider":"claude","model":"opus[1m]","effort":"max"}),
         json!({"provider":"claude","effort":"max"}),
+        json!({"provider":"claude","role":"scout"}),
     ] {
-        // The balanced replacement is the policy's own opus[1m] high row.
-        assert_clamped_to_windowed_high(&fixture, params).await;
+        params["cwd"] = json!(fixture.project);
+        let launched = fixture.fake.plans.lock().unwrap().len();
+        let error = fixture
+            .coordinator
+            .spawn_sanitized(params.clone())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("ceiling default (balanced)") && error.contains("no row within it"),
+            "{params}: {error}"
+        );
+        assert_eq!(
+            fixture.fake.plans.lock().unwrap().len(),
+            launched,
+            "{params}"
+        );
     }
+    // A Codex spawn's replacement is within the ceiling and still launches.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"codex","model":"gpt-5.6-sol","effort":"high"}),
+    )
+    .await;
+    assert_eq!(plan.provider, "codex", "{receipt}");
+    assert_eq!(model(&plan), "gpt-5.6-terra", "{receipt}");
     fixture.coordinator.close().await;
 }

@@ -1019,7 +1019,16 @@ that lists no window spelling, like the shipped one, ranks every spelling of a
 model together, as before.
 
 A `max_capability` value the file cannot rank **denies** the spawn rather than
-being skipped. A typo in active model policy must not silently delete it.
+being skipped. A typo in active model policy must not silently delete it. So
+does a ceiling whose replacement entry itself ranks above it. For example, a
+policy that lists `opus[1m]` at `high` as `balanced` and plain `opus` at `high`
+as `frontier_max` makes the window entry rank as `frontier_max`. Under a
+`balanced` ceiling, a Claude spawn is then refused with "the routing policy has
+no row within it" rather than launched above the ceiling. The routing decision
+refuses the same row. An entry the policy lists exactly at the ceiling and
+again higher (Codex `gpt-5.6-sol` at `xhigh`) is not refused, and an entry with
+no effort is ranked among entries with no effort. Every shipped entry stays
+within its own ceiling.
 
 Two honest limits. The local desktop spawn dialog is deliberately not model-
 clamped because that is a person at the machine clicking Spawn. And a model
