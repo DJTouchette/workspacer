@@ -3,7 +3,7 @@
   "inputs": {
     "mcp-tools.json": "4dac3ef03b4e0bbbd9b7c3600b6961e413ff30dbe6e25f753cbcd24898880ea9",
     "mcp-help.json": "ef59b3d1ae4e91246d5f3a6097ea385e849fbb48f1fd8244d0d20a063e1b2f6c",
-    "mcp-rust-presentation.json": "a1e41b7afaafb0a0cba053b0dd200528567e113088db514f4caa11a4560ac7a2",
+    "mcp-rust-presentation.json": "98ed0bc6b6de47ec7950bf885f4481c6061ab9bf8980e84d100beceab4f16549",
     "mcp-wire-contract.json": "a1ae7870ef5fc5c50d946241e337443ae461e9add448a9984daffa9cb57dfcbf",
     "mcp-wire-overrides.json": "e82a1a69381b40ed1c27f188aa513a7bd367c0b022f3884cf5ec9b088cd20413"
   }

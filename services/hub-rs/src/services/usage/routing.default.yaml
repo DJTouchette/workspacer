@@ -141,6 +141,15 @@ mode_shifts:
     diagnostician: frontier_max
     effort_step: 1
     effort_step_capabilities: [frontier, frontier_max, deep_reviewer, frontier_plus]
+# Task signals set a capability FLOOR: they only ever raise the role's (or the
+# explicit) capability, after any mode shift, and a directory ceiling still
+# caps the result. A fresh-context capability (reviewer) is raised to the
+# lowest fresh capability at or above the floor. `extreme` is accepted as an
+# alias of risk `critical`; an unknown level is named in the decision reasons.
+signal_floors:
+  difficulty: { low: cheap, medium: balanced, high: frontier, extreme: frontier_max }
+  risk: { low: cheap, medium: balanced, high: frontier, critical: frontier_max }
+  decisionDensity: { low: cheap, medium: balanced, high: frontier }
 modes:
   global: auto
   providers:

@@ -116,3 +116,79 @@ async fn caller_three_second_budget_does_not_end_the_ten_second_shared_fetch() {
     assert_eq!(f.reads.load(Ordering::SeqCst), 1);
     finish(f).await;
 }
+#[tokio::test]
+async fn a_spawn_waits_briefly_then_uses_the_last_reading_or_routes_without_one() {
+    let wait = Duration::from_millis(200);
+    let f = fixture().await;
+    // No reading yet: the spawn routes on unknown capacity, and says so,
+    // well before the fetch deadline.
+    let dir = tempfile::tempdir().unwrap();
+    let routing = RoutingService::open(dir.path().into()).unwrap();
+    let _ = routing.sampler.set(f.sampler.clone());
+    let started = Instant::now();
+    let decision = routing
+        .auto_select_within(
+            json!({"role":"implementer"}),
+            json!({"claude":true,"codex":true}),
+            wait,
+        )
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(2), "spawn held");
+    assert_eq!(decision["eligible"], true, "{decision}");
+    assert!(
+        decision["reason"]
+            .to_string()
+            .contains("did not arrive within 200 ms; capacity remains unknown"),
+        "{decision}"
+    );
+    // The shared fetch was left open and fills the cache for later readers.
+    f.release.add_permits(1);
+    cache_published(&f.sampler).await;
+    // A fetch that hangs past the wait gives way to the last reading.
+    let (report, why) = f.sampler.report_for_spawn(Duration::ZERO, wait).await;
+    assert_eq!(report.unwrap()["fixtureSample"], 1);
+    assert!(
+        why.as_deref()
+            .is_some_and(|why| why.contains("using the last usage reading")),
+        "{why:?}"
+    );
+    // A fresh enough reading answers at once, with nothing to explain.
+    let (report, why) = f
+        .sampler
+        .report_for_spawn(Duration::from_secs(60), wait)
+        .await;
+    assert!(report.is_some() && why.is_none());
+    // A reading older than the spawn limit is no reading: the spawn routes on
+    // unknown capacity rather than on a window that may long since have moved.
+    {
+        let mut cache = f.sampler.cache.lock().unwrap();
+        let (at, _) = cache.report.as_mut().unwrap();
+        *at = Instant::now()
+            .checked_sub(super::SPAWN_READING_LIMIT + Duration::from_secs(60))
+            .expect("a monotonic clock older than six minutes");
+    }
+    let (report, why) = f.sampler.report_for_spawn(Duration::ZERO, wait).await;
+    assert!(report.is_none(), "{report:?}");
+    assert!(
+        why.as_deref()
+            .is_some_and(|why| why.contains("too old to route on")
+                && why.ends_with("capacity remains unknown")),
+        "{why:?}"
+    );
+    let decision = routing
+        .auto_select_within(
+            json!({"role":"implementer"}),
+            json!({"claude":true,"codex":true}),
+            wait,
+        )
+        .await;
+    assert_eq!(decision["eligible"], true, "{decision}");
+    assert!(
+        decision["reason"]
+            .to_string()
+            .contains("too old to route on"),
+        "{decision}"
+    );
+    f.release.add_permits(1);
+    finish(f).await;
+}

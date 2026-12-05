@@ -3035,7 +3035,7 @@
             "type": "string"
           },
           "model": {
-            "description": "provider model ID; honor an explicit user choice with provider and exactModel:true, without stale capability/decisionId. Omit for the configured/provider default. Claude legacy context markers such as opus[1m] remain supported.",
+            "description": "provider model ID; honor an explicit user choice with provider and exactModel:true, without stale capability/decisionId. Omit it with a role or capability (and no modelIdentity, contextWindow or exactModel) and the host routes the spawn itself while routing.autoSelect is on, reporting the choice as routing.auto on the result; omit it without one for the configured/provider default. Claude legacy context markers such as opus[1m] remain supported.",
             "type": "string"
           },
           "modelIdentity": {

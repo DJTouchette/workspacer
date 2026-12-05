@@ -8,7 +8,9 @@
     "cols",
     "contextWindow",
     "cwd",
+    "decisionDensity",
     "decisionId",
+    "difficulty",
     "dispatchOwnerSessionId",
     "effort",
     "escalationScrubbed",
@@ -40,6 +42,7 @@
     "resultSchema",
     "resumeSessionId",
     "retrySourceSessionId",
+    "risk",
     "role",
     "rows",
     "skipPermissions",
@@ -48,6 +51,7 @@
     "taskId",
     "template",
     "templateParams",
+    "ticketId",
     "toolScope",
     "trackTask",
     "transport",
@@ -63,7 +67,11 @@
     "targetHub": "The local launch coordinator refuses this selector without its complete remote admission adapter.",
     "workflowReservationToken": "The launch coordinator removes this caller key and mints its own workflow admission token.",
     "autoTitle": "Native launch opt-in to hub-owned automatic naming of an unlabelled session; boolean only, grants no authority, and a launch label always wins.",
-    "jobId": "Hub job runner attribution: the job that launched the session, kept in launch metadata and shown on its row; a string only, grants no authority."
+    "jobId": "Hub job runner attribution: the job that launched the session, kept in launch metadata and shown on its row; a string only, grants no authority.",
+    "difficulty": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
+    "risk": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
+    "decisionDensity": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
+    "ticketId": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority."
   },
   "vocabulary": {
     "blocks": {
@@ -123,6 +131,30 @@
       "key": "jobId",
       "alias": "JOBID",
       "why": "Hub job runner attribution: the job that launched the session, kept in launch metadata and shown on its row; a string only, grants no authority."
+    },
+    {
+      "name": "difficulty canonical spelling",
+      "key": "difficulty",
+      "alias": "DIFFICULTY",
+      "why": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority."
+    },
+    {
+      "name": "risk canonical spelling",
+      "key": "risk",
+      "alias": "RISK",
+      "why": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority."
+    },
+    {
+      "name": "decisionDensity canonical spelling",
+      "key": "decisionDensity",
+      "alias": "DECISIONDENSITY",
+      "why": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority."
+    },
+    {
+      "name": "ticketId canonical spelling",
+      "key": "ticketId",
+      "alias": "TICKETID",
+      "why": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority."
     }
   ]
 }
