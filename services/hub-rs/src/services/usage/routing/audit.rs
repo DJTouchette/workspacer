@@ -101,7 +101,7 @@ impl SpawnAudit<'_> {
                     || named_rank(
                         &matrix,
                         &pin,
-                        &requested_model(params).unwrap_or_default(),
+                        &requested_selection(params).unwrap_or_default().1,
                         word(&params["effort"]),
                     ) > limit)
             {
@@ -182,7 +182,7 @@ fn safe_spawn(params: &Value) -> Value {
         }
     }
     if spawn.get("model").is_none()
-        && let Ok(model) = requested_model(params)
+        && let Ok((model, _)) = requested_selection(params)
         && !model.is_empty()
     {
         spawn["model"] = json!(model);

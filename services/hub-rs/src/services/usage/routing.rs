@@ -43,6 +43,16 @@ fn model(s: &str) -> String {
     }
     s
 }
+/// A model's exact spelling for the ceiling: like [`model`] but keeping the
+/// window marker, with `-1m` and `[1m]` spelled alike.
+fn spelling(s: &str) -> String {
+    let bare = model(s);
+    if bare.len() < s.trim().len() {
+        format!("{bare}[1m]")
+    } else {
+        bare
+    }
+}
 fn merge(base: &mut Value, patch: &Value) {
     if let (Some(dst), Some(src)) = (base.as_object_mut(), patch.as_object()) {
         for (k, v) in src {
@@ -252,6 +262,19 @@ fn freshness(matrix: &Value, params: &Value) -> Option<String> {
     caps.into_iter()
         .find(|c| !c.is_empty() && matrix["profiles"][profile][c]["fresh"] == true)
 }
+/// Whether any row (host authority included) names this provider and this
+/// exact model spelling, window marker included.
+fn lists_spelling(matrix: &Value, p: &str, m: &str) -> bool {
+    let exact = spelling(m);
+    (matrix["_host_authority"].is_object() && lists_spelling(&matrix["_host_authority"], p, m))
+        || matrix["profiles"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .flat_map(|profile| profile.as_object().into_iter().flat_map(|m| m.values()))
+            .flat_map(candidates)
+            .any(|a| provider(word(&a["provider"])) == p && spelling(word(&a["model"])) == exact)
+}
 /// The capability rank a named provider/model/effort selection carries, for
 /// the directory ceiling ([`sanitize`], [`within_ceiling`]). No effort
 /// matches every row for the model. A named effort matches rows at that
@@ -272,7 +295,11 @@ fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
         0
     };
     // Every row naming this provider and model: its rank and its effort.
-    let mut rows: Vec<(i64, String)> = vec![];
+    // When the matrix lists the request's exact spelling (window marker
+    // included), only those rows count, so `opus[1m]` and `opus` listed at
+    // different capabilities are not merged; otherwise the window marker is
+    // ignored and every spelling of the model counts.
+    let mut spelled: Vec<(i64, String, String)> = vec![];
     for profile in matrix["profiles"]
         .as_object()
         .into_iter()
@@ -281,11 +308,22 @@ fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
         for (cap, row) in profile.as_object().into_iter().flat_map(|m| m.iter()) {
             for a in candidates(row) {
                 if provider(word(&a["provider"])) == p && model(word(&a["model"])) == model(m) {
-                    rows.push((rank(matrix, cap), word(&a["effort"]).to_ascii_lowercase()));
+                    spelled.push((
+                        rank(matrix, cap),
+                        word(&a["effort"]).to_ascii_lowercase(),
+                        spelling(word(&a["model"])),
+                    ));
                 }
             }
         }
     }
+    let exact = spelling(m);
+    let listed = spelled.iter().any(|r| r.2 == exact);
+    let rows: Vec<(i64, String)> = spelled
+        .into_iter()
+        .filter(|r| !listed || r.2 == exact)
+        .map(|(rank, effort, _)| (rank, effort))
+        .collect();
     let effort = e.trim().to_ascii_lowercase();
     fn strongest_of<'a>(rows: impl Iterator<Item = &'a (i64, String)>) -> Option<i64> {
         rows.map(|r| r.0).max()
@@ -345,7 +383,10 @@ pub(crate) fn within_ceiling(
 // Read the same model carriers as actual spawn admission. A canonical-only
 // selection must not disappear at the ceiling lookup, and two conflicting
 // companions must not let policy authorize one model while a provider uses another.
-fn requested_model(params: &Value) -> Result<String> {
+/// The requested model as `(canonical, spelling)`. The spelling keeps a
+/// Claude window marker (`opus[1m]` for `opus` at 1M); the ceiling ranks it
+/// exactly when the matrix lists that spelling.
+fn requested_selection(params: &Value) -> Result<(String, String)> {
     fn optional_text<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>> {
         match params.get(key) {
             None | Some(Value::Null) => Ok(None),
@@ -378,12 +419,14 @@ fn requested_model(params: &Value) -> Result<String> {
         {
             bail!("invalid model selection: conflicting-model-identity");
         }
-        return Ok(identity.or(legacy).unwrap_or_default().to_owned());
+        let named = identity.or(legacy).unwrap_or_default().to_owned();
+        let spelled = legacy.map_or_else(|| named.clone(), str::to_owned);
+        return Ok((named, spelled));
     };
     Ok(
         crate::model_selection::normalize_model_input(pin, legacy, identity, window)
             .map_err(|error| anyhow::anyhow!("invalid model selection: {}", error.code()))?
-            .map(|value| value.selection.model)
+            .map(|value| (value.selection.model, value.legacy_model))
             .unwrap_or_default(),
     )
 }
@@ -398,7 +441,7 @@ pub fn sanitize(matrix: &Value, params: &mut Value) -> Result<Vec<String>> {
             word(&params["resumeSessionId"])
         );
     }
-    let requested_model = requested_model(params)?;
+    let (requested_model, requested_spelling) = requested_selection(params)?;
     let Some((key, c)) = ceiling(matrix, word(&params["cwd"])) else {
         return Ok(vec![]);
     };
@@ -413,7 +456,7 @@ pub fn sanitize(matrix: &Value, params: &mut Value) -> Result<Vec<String>> {
     let capability = word(&params["capability"]).to_lowercase();
     let p = provider(word(&params["provider"]));
     let over = (!capability.is_empty() && rank(matrix, &capability) > limit)
-        || named_rank(matrix, &p, &requested_model, word(&params["effort"])) > limit;
+        || named_rank(matrix, &p, &requested_spelling, word(&params["effort"])) > limit;
     if !over {
         return Ok(vec![]);
     }
@@ -438,10 +481,16 @@ pub fn sanitize(matrix: &Value, params: &mut Value) -> Result<Vec<String>> {
     ] {
         // The same model in another spelling (`opus[1m]` for `opus`) is not
         // a model change: the spawn keeps its spelling and window, and only
-        // what really changed (often just the effort) is scrubbed.
+        // what really changed (often just the effort) is scrubbed. That holds
+        // only while the requested spelling is itself within the ceiling at
+        // the clamped effort: a policy that lists `opus[1m]` above `opus`
+        // gets the safe row verbatim, and the window is dropped.
         let same_model = field == "model"
             && !requested_model.is_empty()
-            && model(&requested_model) == model(word(&value));
+            && model(&requested_model) == model(word(&value))
+            && (spelling(&requested_spelling) == spelling(word(&value))
+                || !lists_spelling(matrix, &p, &requested_spelling)
+                || named_rank(matrix, &p, &requested_spelling, word(&safe["effort"])) <= limit);
         if params[field] != value && !same_model {
             changed.push(field.into());
             if value.is_null() {
@@ -1295,6 +1344,44 @@ mod tests {
         let mut reviewer = json!({"provider":"claude","model":"sonnet","effort":"max"});
         assert!(sanitize(&matrix, &mut reviewer).unwrap().is_empty());
         assert!(within_ceiling(&matrix, "", "claude", "sonnet", "max"));
+    }
+    #[test]
+    fn a_window_spelling_the_matrix_lists_is_ranked_by_that_spelling() {
+        // A policy that lists opus[1m] above plain opus.
+        let mut matrix = defaults();
+        matrix["profiles"]["mixed"]["frontier_max"] =
+            json!({"provider":"claude","model":"opus[1m]","effort":"high"});
+        assert_eq!(named_rank(&matrix, "claude", "opus[1m]", "high"), 4);
+        assert_eq!(named_rank(&matrix, "claude", "opus-1m", "high"), 4);
+        // Plain opus at high is not merged up with it.
+        assert_eq!(named_rank(&matrix, "claude", "opus", "high"), 3);
+        // The escalated spelling is replaced by the safe row verbatim, in
+        // either request form.
+        let mut legacy = json!({"provider":"claude","model":"opus[1m]","effort":"high"});
+        let changed = sanitize(&matrix, &mut legacy).unwrap();
+        assert!(changed.contains(&"model".to_string()), "{changed:?}");
+        assert_eq!(legacy["model"], "opus");
+        assert_eq!(legacy["capability"], "frontier");
+        let mut pair = json!({"provider":"claude","modelIdentity":"opus",
+            "contextWindow":1_000_000,"effort":"high"});
+        let changed = sanitize(&matrix, &mut pair).unwrap();
+        assert!(changed.contains(&"model".to_string()), "{changed:?}");
+        let mut plain = json!({"provider":"claude","model":"opus","effort":"high"});
+        assert!(sanitize(&matrix, &mut plain).unwrap().is_empty());
+        // The shipped matrix lists no window spelling: unchanged.
+        let shipped = defaults();
+        assert_eq!(named_rank(&shipped, "claude", "opus[1m]", "high"), 3);
+        let mut kept = json!({"provider":"claude","model":"opus[1m]","effort":"xhigh"});
+        let changed = sanitize(&shipped, &mut kept).unwrap();
+        assert!(!changed.contains(&"model".to_string()), "{changed:?}");
+        assert_eq!(kept["model"], "opus[1m]");
+        assert_eq!(kept["effort"], "high");
+        let mut cheap = shipped.clone();
+        cheap["ceilings"]["default"]["max_capability"] = json!("cheap");
+        let mut sonnet = json!({"provider":"claude","model":"sonnet[1m]","effort":"high"});
+        let changed = sanitize(&cheap, &mut sonnet).unwrap();
+        assert!(!changed.contains(&"model".to_string()), "{changed:?}");
+        assert_eq!(sonnet["model"], "sonnet[1m]");
     }
     #[test]
     fn an_effort_above_every_row_takes_the_strongest_and_ladderless_stays_exact() {

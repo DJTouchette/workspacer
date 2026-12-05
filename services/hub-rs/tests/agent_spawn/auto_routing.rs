@@ -770,3 +770,38 @@ async fn a_cheap_ceiling_keeps_sonnet_at_low() {
     );
     fixture.coordinator.close().await;
 }
+
+#[tokio::test]
+async fn a_window_spelling_listed_above_the_ceiling_is_replaced_with_its_window() {
+    // A custom policy that lists opus[1m] at frontier_max, above the
+    // shipped frontier ceiling, while plain opus high stays frontier.
+    let fixture = fixture(
+        Some(
+            "profiles:\n  mixed:\n    frontier_max: {provider: claude, model: 'opus[1m]', effort: high}\n"
+                .into(),
+        ),
+        &["claude", "codex"],
+        json!({}),
+    );
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"opus[1m]","effort":"high"}),
+    )
+    .await;
+    assert_eq!(model(&plan), "opus", "{receipt}");
+    assert!(plan.request["context_window"].is_null(), "{receipt}");
+    let scrubbed = plan.metadata["escalationScrubbed"].as_array().unwrap();
+    for field in ["model", "contextWindow"] {
+        assert!(scrubbed.iter().any(|f| f == field), "{field}: {receipt}");
+    }
+    // Plain opus at high ranks as opus and launches untouched.
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"provider":"claude","model":"opus","effort":"high"}),
+    )
+    .await;
+    assert_eq!(model(&plan), "opus");
+    assert_eq!(plan.request["effort"], "high");
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    fixture.coordinator.close().await;
+}

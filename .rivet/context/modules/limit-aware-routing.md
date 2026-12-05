@@ -134,6 +134,13 @@ Non-obvious rules, learned while fixing review findings:
   The plan's legacy spelling is `opus[1m]` while the safe row says `opus`, and
   reporting that as a `model` change makes `routed()` drop `modelIdentity` and
   `contextWindow`, so an effort-only clamp silently lost the 1M window.
+- But `model()` normalisation can escalate: a custom policy listing
+  `opus[1m]` above `opus` would merge them, or keep the `[1m]` spelling through
+  a clamp. `named_rank` therefore ranks by the exact `spelling()` when the
+  matrix lists it, and `sanitize` checks the requested spelling
+  (`requested_selection`, the legacy model with its marker) against the
+  ceiling before keeping it. Matrices with no window-spelled rows are
+  unaffected.
 - A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
   `Sampler::report_for_spawn`, then uses a cached reading younger than
   `SPAWN_READING_LIMIT` (5 min), else routes with capacity unknown and says so

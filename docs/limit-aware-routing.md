@@ -994,6 +994,15 @@ own** entry asks for rather than inheriting the refused model's; if that drops a
 keeps its own spelling and window, and `escalationScrubbed` does not name
 `model`, `modelIdentity` or `contextWindow`.
 
+A policy may list a window spelling as its own entry, for example `opus[1m]` at
+`frontier_max` above plain `opus` at `frontier`. A request in that exact
+spelling (`-1m` and `[1m]` count alike) is then ranked by that entry alone, and
+plain `opus` by its own entries, so the two are never merged. The spelling is
+kept through a clamp only if it is itself within the ceiling at the clamped
+effort. Otherwise the safe entry replaces it verbatim and the window is
+dropped. A matrix that lists no window spelling, like the shipped one, ranks
+every spelling of a model together, as before.
+
 A `max_capability` value the file cannot rank **denies** the spawn rather than
 being skipped. A typo in active model policy must not silently delete it.
 
