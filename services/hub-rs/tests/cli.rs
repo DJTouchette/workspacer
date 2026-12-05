@@ -74,7 +74,13 @@ fn plain_http_off_this_machine_is_refused_unless_encrypted_or_explicitly_allowed
     let root = tempfile::tempdir().unwrap();
     let config = root.path().to_str().unwrap();
     // This machine and the tailnet (WireGuard-encrypted) need nothing.
-    for host in ["127.0.0.1", "localhost", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"] {
+    for host in [
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "100.101.102.103",
+        "fd7a:115c:a1e0::1",
+    ] {
         assert!(
             serve_plan(&["--host", host, "--config-dir", config]).is_ok(),
             "{host}"
@@ -86,7 +92,10 @@ fn plain_http_off_this_machine_is_refused_unless_encrypted_or_explicitly_allowed
         let error = serve_plan(&["--host", host, "--config-dir", config])
             .unwrap_err()
             .to_string();
-        assert!(error.contains("refusing to serve plain HTTP"), "{host}: {error}");
+        assert!(
+            error.contains("refusing to serve plain HTTP"),
+            "{host}: {error}"
+        );
         assert!(error.contains("--allow-insecure-remote"), "{error}");
         assert!(error.contains("--tls-cert"), "{error}");
     }

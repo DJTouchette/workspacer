@@ -57,7 +57,8 @@ impl LegacyLinks {
     /// `remote.legacyTokenLinks` from `<config>/config.yaml`; the default
     /// (accept) when unset. An unreadable value refuses: fail closed.
     pub fn configured(config_dir: Option<&Path>) -> Self {
-        let Some(raw) = config_dir.and_then(|dir| std::fs::read_to_string(dir.join("config.yaml")).ok())
+        let Some(raw) =
+            config_dir.and_then(|dir| std::fs::read_to_string(dir.join("config.yaml")).ok())
         else {
             return Self::default();
         };
@@ -173,7 +174,9 @@ pub(crate) fn secure(headers: &HeaderMap, tls: bool) -> bool {
 pub(crate) fn set_cookie(secret: &str, secure: bool) -> HeaderValue {
     let max_age = auth::SESSION_TTL.as_secs();
     let value = if secure {
-        format!("{SECURE_COOKIE}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict")
+        format!(
+            "{SECURE_COOKIE}={secret}; Path=/; Max-Age={max_age}; HttpOnly; Secure; SameSite=Strict"
+        )
     } else {
         format!("{COOKIE}={secret}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict")
     };
@@ -252,7 +255,10 @@ pub(crate) fn navigation(headers: &HeaderMap) -> bool {
 /// none of them carries a credential.
 pub(crate) fn log(line: String) {
     #[cfg(test)]
-    LOGGED.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
+    LOGGED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(line.clone());
     eprintln!("{line}");
 }
 #[cfg(test)]
@@ -298,7 +304,9 @@ impl Auth {
     pub(crate) fn user_credential(&self, token: &str) -> bool {
         !token.is_empty()
             && (self.is_host(token)
-                || self.store().is_some_and(|store| store.lookup(token).is_some()))
+                || self
+                    .store()
+                    .is_some_and(|store| store.lookup(token).is_some()))
     }
     /// The live device session a cookie secret names. Never the host token
     /// or an ordinary scoped token: only a hashed, expiring session record.
@@ -383,7 +391,8 @@ impl Auth {
         if self.is_host(token) {
             return session.parent.is_empty() && session.scope() == Some(Scope::Operator);
         }
-        !session.parent.is_empty() && auth::credential_eq(&session.parent, &auth::fingerprint(token))
+        !session.parent.is_empty()
+            && auth::credential_eq(&session.parent, &auth::fingerprint(token))
     }
 }
 
@@ -464,7 +473,10 @@ pub(crate) async fn pair(
         return no_store(response);
     }
     let Some(path) = auth.scoped_tokens.clone() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "pairing is not available on this hub")
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "pairing is not available on this hub",
+        )
             .into_response();
     };
     let bearer = bearer(&headers).map(str::to_owned);
@@ -553,9 +565,10 @@ pub(crate) async fn legacy_link(
             tokio::task::spawn_blocking(move || auth.exchange(&token)).await
         };
         if let Ok(Ok(Some((secret, _)))) = exchange {
-            response
-                .headers_mut()
-                .insert(header::SET_COOKIE, set_cookie(&secret, secure(headers, tls)));
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                set_cookie(&secret, secure(headers, tls)),
+            );
         }
     }
     Some(no_store(response))

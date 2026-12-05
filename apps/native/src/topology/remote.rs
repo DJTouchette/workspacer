@@ -313,7 +313,11 @@ mod tests {
             scope: "triage".into(),
             expires: "2026-12-05T10:10:00Z".into(),
         };
-        let at = |raw: &str| chrono::DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&chrono::Utc);
+        let at = |raw: &str| {
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
         assert_eq!(code.minutes_left(at("2026-12-05T10:00:00Z")), Some(10));
         assert_eq!(code.minutes_left(at("2026-12-05T10:09:30Z")), Some(1));
         assert_eq!(code.minutes_left(at("2026-12-05T10:10:00Z")), None);
@@ -322,14 +326,25 @@ mod tests {
 
     #[test]
     fn the_share_path_says_whether_it_is_encrypted() {
-        assert!(Remote::parse(&fixture(true)).encryption().starts_with("Encrypted: "));
-        assert!(Remote::parse(&fixture(false)).encryption().starts_with("Not shared: "));
+        assert!(
+            Remote::parse(&fixture(true))
+                .encryption()
+                .starts_with("Encrypted: ")
+        );
+        assert!(
+            Remote::parse(&fixture(false))
+                .encryption()
+                .starts_with("Not shared: ")
+        );
     }
 
     #[test]
     fn triage_does_not_claim_to_answer_questions() {
         let triage = SCOPES.iter().find(|(id, ..)| *id == "triage").unwrap().2;
-        assert!(triage.contains("Cannot answer"), "sessions.answer is operator-only");
+        assert!(
+            triage.contains("Cannot answer"),
+            "sessions.answer is operator-only"
+        );
     }
 
     #[test]
@@ -355,7 +370,8 @@ mod tests {
 
     #[test]
     fn qr_codes_are_square() {
-        let modules = qr_modules("https://node.tailnet.ts.net/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX").unwrap();
+        let modules =
+            qr_modules("https://node.tailnet.ts.net/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX").unwrap();
         assert!(modules.len() >= 21);
         assert!(modules.iter().all(|row| row.len() == modules.len()));
         assert!(modules.iter().flatten().any(|dark| *dark));

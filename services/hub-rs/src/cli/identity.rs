@@ -148,7 +148,11 @@ pub(super) fn token(
                 )?
             } else {
                 writeln!(out, "{}", link.as_deref().unwrap_or(&code))?;
-                writeln!(out, "single use, {} access, expires {expires}", scope.name())?;
+                writeln!(
+                    out,
+                    "single use, {} access, expires {expires}",
+                    scope.name()
+                )?;
             }
         }
         TokenCommand::Revoke { reference } => {

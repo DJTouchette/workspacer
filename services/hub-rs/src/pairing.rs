@@ -72,9 +72,7 @@ fn save(path: &Path, codes: &[Code]) -> Result<()> {
 fn live(codes: Vec<Code>, now: chrono::DateTime<chrono::Utc>) -> Vec<Code> {
     codes
         .into_iter()
-        .filter(|code| {
-            chrono::DateTime::parse_from_rfc3339(&code.expires).is_ok_and(|at| at > now)
-        })
+        .filter(|code| chrono::DateTime::parse_from_rfc3339(&code.expires).is_ok_and(|at| at > now))
         .collect()
 }
 
@@ -123,14 +121,14 @@ pub fn redeem(tokens: &Path, code: &str) -> Result<Option<Scope>> {
     let found = codes
         .iter()
         .position(|c| auth::credential_eq(&c.hash, &digest));
-    let scope = found.map(|index| codes.remove(index)).and_then(|code| {
-        match code.scope.as_str() {
+    let scope = found
+        .map(|index| codes.remove(index))
+        .and_then(|code| match code.scope.as_str() {
             "view" => Some(Scope::View),
             "triage" => Some(Scope::Triage),
             "operator" => Some(Scope::Operator),
             _ => None,
-        }
-    });
+        });
     if found.is_some() || codes.len() != before {
         save(&path, &codes)?;
     }
@@ -219,7 +217,11 @@ mod tests {
         assert!(load(&codes_path(&tokens)).is_empty());
 
         assert!(mint(&tokens, Scope::Provider).is_err());
-        assert!(redeem(&dir.path().join("missing/tokens.json"), &code).unwrap().is_none());
+        assert!(
+            redeem(&dir.path().join("missing/tokens.json"), &code)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -233,7 +235,11 @@ mod tests {
         assert!(record.token.is_empty() && record.is_session());
         let raw = std::fs::read_to_string(&tokens).unwrap();
         assert!(!raw.contains(&secret), "session secrets are stored hashed");
-        let found = auth::Store { path: tokens.clone() }.lookup(&secret).unwrap();
+        let found = auth::Store {
+            path: tokens.clone(),
+        }
+        .lookup(&secret)
+        .unwrap();
         assert_eq!(found.id(), record.id());
         assert!(
             crate::services::topology::remote_admin::is_pairing(&found),

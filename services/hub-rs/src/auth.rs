@@ -367,8 +367,7 @@ pub fn revoke(path: &Path, reference: &str) -> Result<Record> {
     }
     update_records(path, |records| {
         let matching = |r: &Record| {
-            (!r.token.is_empty() && r.token.starts_with(reference))
-                || r.id().starts_with(reference)
+            (!r.token.is_empty() && r.token.starts_with(reference)) || r.id().starts_with(reference)
         };
         match records.iter().filter(|r| matching(r)).count() {
             1 => {}
@@ -422,9 +421,7 @@ pub(crate) fn find<'a>(records: &'a [Record], token: &str) -> Option<&'a Record>
             !r.expired(now)
                 && (r.parent.is_empty()
                     || records.iter().any(|p| {
-                        p.parent.is_empty()
-                            && !p.expired(now)
-                            && credential_eq(&p.id(), &r.parent)
+                        p.parent.is_empty() && !p.expired(now) && credential_eq(&p.id(), &r.parent)
                     }))
         })
 }

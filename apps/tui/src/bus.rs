@@ -691,8 +691,7 @@ mod tests {
 
     #[test]
     fn the_bus_token_is_a_bearer_header_never_a_url_parameter() {
-        let request =
-            dial_request("ws://127.0.0.1:7895/bus", &Some("secret".into())).unwrap();
+        let request = dial_request("ws://127.0.0.1:7895/bus", &Some("secret".into())).unwrap();
         assert_eq!(request.uri().to_string(), "ws://127.0.0.1:7895/bus");
         assert_eq!(request.headers()["authorization"], "Bearer secret");
         let anonymous = dial_request("ws://127.0.0.1:7895/bus", &None).unwrap();

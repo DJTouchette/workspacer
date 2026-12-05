@@ -15,7 +15,11 @@ pub(super) fn banner(
     let fragment = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("token", token)
         .finish();
-    let (http, ws) = if tls.is_some() { ("https", "wss") } else { ("http", "ws") };
+    let (http, ws) = if tls.is_some() {
+        ("https", "wss")
+    } else {
+        ("http", "ws")
+    };
     // A hub-only control plane owns no engine, so it names none.
     let daemon = (!plan.hub_only).then(|| format!("http://127.0.0.1:{}", plan.api_port));
     let mut value = json!({"service":"workspacer-rust","hubUrl":format!("{http}://{address}"),"busUrl":format!("{ws}://{address}/bus"),"mobileUrl":format!("{http}://{address}/m#{fragment}"),"remoteUrl":format!("{http}://{address}/remote#{fragment}"),"claudemonUrl":daemon,"mcpUrl":mcp.map(|address|format!("http://{address}/mcp")),"token":token,"database":(!plan.hub_only).then_some(&plan.database),"mode":if plan.hub_only{"hub-only"}else if worker{"worker"}else{"standalone"}});
@@ -91,8 +95,7 @@ mod tests {
             // Never in the query: a server, proxy or access log would see it.
             assert_eq!(url.query(), None, "{key}");
             assert_eq!(
-                url::form_urlencoded::parse(url.fragment().unwrap().as_bytes())
-                    .collect::<Vec<_>>(),
+                url::form_urlencoded::parse(url.fragment().unwrap().as_bytes()).collect::<Vec<_>>(),
                 vec![("token".into(), token.into())]
             );
         }
@@ -100,7 +103,12 @@ mod tests {
         let secure = banner(&plan, address, plan.mcp, token, false, Some("AB:CD"));
         assert_eq!(secure["hubUrl"], "https://[::1]:7895");
         assert_eq!(secure["busUrl"], "wss://[::1]:7895/bus");
-        assert!(secure["mobileUrl"].as_str().unwrap().starts_with("https://[::1]:7895/m#"));
+        assert!(
+            secure["mobileUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://[::1]:7895/m#")
+        );
         assert_eq!(secure["tlsFingerprint"], "AB:CD");
         let mut out = vec![];
         print_banner(&value, &mut out).unwrap();

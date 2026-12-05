@@ -140,7 +140,9 @@ impl Pairings {
         let selected = |r: &Record| {
             is_pairing(r)
                 && match (&params.token, &params.id) {
-                    (Some(token), None) => !token.is_empty() && auth::credential_eq(&r.token, token),
+                    (Some(token), None) => {
+                        !token.is_empty() && auth::credential_eq(&r.token, token)
+                    }
                     (None, Some(id)) => !id.is_empty() && auth::credential_eq(&r.id(), id),
                     _ => false,
                 }
@@ -774,8 +776,9 @@ mod tests {
         // with an id; the session's secret is not stored, so it has no token.
         let link = auth::mint(&path, Scope::Triage, "Remote Control: triage").unwrap();
         let (_, child) = auth::mint_session(&path, Scope::Triage, &link.id()).unwrap();
-        let (_, phone) =
-            crate::pairing::pair(&path, code["code"].as_str().unwrap()).unwrap().unwrap();
+        let (_, phone) = crate::pairing::pair(&path, code["code"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
         let rows = service
             .call(&owner(), "remote.tokensList", &Value::Null)
             .unwrap();

@@ -937,8 +937,12 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
             this.show_screen(Screen::Settings, window, cx);
             this.enter_settings_section(settings::SettingsSection::Remote, cx);
             let mut next = state("a");
-            next.topology.remote =
-                (slot(1, wks_native::requests::TopologyRequest::Remote, base.clone())).into();
+            next.topology.remote = (slot(
+                1,
+                wks_native::requests::TopologyRequest::Remote,
+                base.clone(),
+            ))
+            .into();
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -972,7 +976,8 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     let expires = (chrono::Utc::now() + chrono::Duration::minutes(10))
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut minted = base.clone();
-    minted["code"] = serde_json::json!({"code":"ABCDEFGHIJKLMNOPQRSTUVWX","scope":"triage","expires":expires});
+    minted["code"] =
+        serde_json::json!({"code":"ABCDEFGHIJKLMNOPQRSTUVWX","scope":"triage","expires":expires});
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("a");
@@ -984,8 +989,12 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
                 minted,
             ))
             .into();
-            next.topology.remote =
-                (slot(3, wks_native::requests::TopologyRequest::Remote, base.clone())).into();
+            next.topology.remote = (slot(
+                3,
+                wks_native::requests::TopologyRequest::Remote,
+                base.clone(),
+            ))
+            .into();
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -1001,11 +1010,17 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
         })
     });
     visual.run_until_parked();
-    assert!(visual.debug_bounds("pairing-qr").is_none(), "the triage code is not shown as operator");
+    assert!(
+        visual.debug_bounds("pairing-qr").is_none(),
+        "the triage code is not shown as operator"
+    );
     let create = visual.debug_bounds("pairing-create").unwrap();
     visual.simulate_click(create.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(sent(&mut commands).is_empty(), "choosing full control only warns");
+    assert!(
+        sent(&mut commands).is_empty(),
+        "choosing full control only warns"
+    );
     workspace.read_with(&visual, |this, _| assert!(this.remote.confirm_operator));
     let confirm = visual.debug_bounds("pairing-create-operator").unwrap();
     visual.simulate_click(confirm.center(), gpui::Modifiers::default());

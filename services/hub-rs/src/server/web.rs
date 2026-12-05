@@ -143,8 +143,15 @@ async fn mobile(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
-    if let Some(moved) =
-        session::legacy_link(&state, "/m", "/m", query.as_deref(), &headers, tls.is_some()).await
+    if let Some(moved) = session::legacy_link(
+        &state,
+        "/m",
+        "/m",
+        query.as_deref(),
+        &headers,
+        tls.is_some(),
+    )
+    .await
     {
         return moved;
     }

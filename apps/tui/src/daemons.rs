@@ -238,9 +238,8 @@ fn bus_auth_rejected(addr: &str, path: &str, token: Option<&str>) -> bool {
         }
         _ => String::new(),
     };
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{authorization}Connection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{authorization}Connection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }

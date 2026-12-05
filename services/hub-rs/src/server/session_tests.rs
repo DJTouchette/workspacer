@@ -37,7 +37,14 @@ impl Running {
         };
         let handle = hub.handle();
         let server = tokio::spawn(async move {
-            serve(listener, handle, listen, None, policy::TrustedHosts::default()).await
+            serve(
+                listener,
+                handle,
+                listen,
+                None,
+                policy::TrustedHosts::default(),
+            )
+            .await
         });
         Self {
             hub,
@@ -129,7 +136,10 @@ fn assert_never_logged(secrets: &[&str]) {
     let logged = session::LOGGED.lock().unwrap();
     for line in logged.iter() {
         for secret in secrets {
-            assert!(!line.contains(secret), "a credential reached the log: {line}");
+            assert!(
+                !line.contains(secret),
+                "a credential reached the log: {line}"
+            );
         }
     }
 }
@@ -151,13 +161,19 @@ async fn a_pairing_code_buys_one_strict_cookie_session_once_and_failures_are_rat
     for flag in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=2592000"] {
         assert!(set_cookie.contains(flag), "{flag}: {set_cookie}");
     }
-    assert!(!set_cookie.contains("Secure"), "plain HTTP cannot keep a Secure cookie");
+    assert!(
+        !set_cookie.contains("Secure"),
+        "plain HTTP cannot keep a Secure cookie"
+    );
     assert!(!set_cookie.contains("Domain"), "{set_cookie}");
     let secret = cookie_secret(&set_cookie);
     let body: serde_json::Value = paired.json().await.unwrap();
     assert_eq!(body["paired"], true);
     assert_eq!(body["scope"], "triage");
-    assert!(!body.to_string().contains(&secret), "the body never echoes it");
+    assert!(
+        !body.to_string().contains(&secret),
+        "the body never echoes it"
+    );
     // Stored only as its hash, with an expiry about thirty days out.
     let stored = std::fs::read_to_string(&running.tokens).unwrap();
     assert!(!stored.contains(&secret));
@@ -244,7 +260,10 @@ async fn a_pairing_code_buys_one_strict_cookie_session_once_and_failures_are_rat
     .await;
     assert_eq!(secure.status(), 200);
     let secure_cookie = secure.headers()["set-cookie"].to_str().unwrap();
-    assert!(secure_cookie.starts_with("__Host-wks-session="), "{secure_cookie}");
+    assert!(
+        secure_cookie.starts_with("__Host-wks-session="),
+        "{secure_cookie}"
+    );
     assert!(secure_cookie.contains("; Secure;"), "{secure_cookie}");
 
     // Guessing is throttled: after ten failures a minute, even a valid
@@ -283,7 +302,11 @@ async fn the_bus_takes_a_session_cookie_only_from_its_own_origin_and_headers_sti
     );
     // Ambient authority needs proof of origin: none, a foreign one, or
     // another port on this very machine (the same "site") are all refused.
-    for foreign in [None, Some("https://evil.example"), Some("http://127.0.0.1:1")] {
+    for foreign in [
+        None,
+        Some("https://evil.example"),
+        Some("http://127.0.0.1:1"),
+    ] {
         let mut headers = vec![("cookie", cookie.as_str())];
         if let Some(foreign) = foreign {
             headers.push(("origin", foreign));
@@ -292,8 +315,8 @@ async fn the_bus_takes_a_session_cookie_only_from_its_own_origin_and_headers_sti
     }
     // Only a device session rides in a cookie: not the host token, not a
     // long-lived scoped token, not garbage.
-    let scoped = crate::auth::mint(&running.tokens, Scope::Operator, "Remote Control: operator")
-        .unwrap();
+    let scoped =
+        crate::auth::mint(&running.tokens, Scope::Operator, "Remote Control: operator").unwrap();
     for planted in [HOST_TOKEN, scoped.token.as_str(), "not-a-session"] {
         let planted = format!("wks-session={planted}");
         assert_eq!(
@@ -342,7 +365,12 @@ async fn the_bus_takes_a_session_cookie_only_from_its_own_origin_and_headers_sti
         cookie_secret(paired.headers()["set-cookie"].to_str().unwrap())
     );
     let remote = format!("{}/remote", running.base());
-    let page = client.get(&remote).header("cookie", &operator).send().await.unwrap();
+    let page = client
+        .get(&remote)
+        .header("cookie", &operator)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(page.status(), 200);
     assert!(page.text().await.unwrap().contains("workspacer remote"));
     let cross = client
@@ -354,7 +382,12 @@ async fn the_bus_takes_a_session_cookie_only_from_its_own_origin_and_headers_sti
         .unwrap();
     assert_eq!(cross.status(), 401);
     assert!(cross.text().await.unwrap().contains("Pair this browser"));
-    let triage = client.get(&remote).header("cookie", &cookie).send().await.unwrap();
+    let triage = client
+        .get(&remote)
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(triage.status(), 401);
     running.stop().await;
 }
@@ -371,7 +404,11 @@ async fn legacy_token_links_move_to_a_clean_url_and_obey_the_flag() {
         ("/remote", "/remote?agent=a1"),
     ] {
         let moved = client
-            .get(format!("{}{path}?token={}&agent=a1", running.base(), view.token))
+            .get(format!(
+                "{}{path}?token={}&agent=a1",
+                running.base(),
+                view.token
+            ))
             .send()
             .await
             .unwrap();
@@ -413,7 +450,10 @@ async fn legacy_token_links_move_to_a_clean_url_and_obey_the_flag() {
     // A plugin sidecar or webview dials with its own process token in the
     // query. It was never in a link, so the flag does not refuse it.
     let bus = format!("ws://127.0.0.1:{}/bus?token={PLUGIN_TOKEN}", running.port);
-    assert!(dial(&bus, &[]).await.is_ok(), "a plugin's query token still dials");
+    assert!(
+        dial(&bus, &[]).await.is_ok(),
+        "a plugin's query token still dials"
+    );
     // A header is not a URL: native and TUI are unaffected by the flag.
     let bus = format!("ws://127.0.0.1:{}/bus", running.port);
     assert_eq!(

@@ -5,8 +5,6 @@ pub(crate) mod session;
 pub mod tls;
 mod web;
 use crate::{Connection, Handle, protocol::Frame, runtime::Outgoing};
-pub use session::LegacyLinks;
-use session::Source;
 use axum::{
     Json, Router,
     extract::{
@@ -20,6 +18,8 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
+pub use session::LegacyLinks;
+use session::Source;
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -268,6 +268,6 @@ pub(crate) async fn serve(
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod tests;

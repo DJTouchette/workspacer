@@ -67,7 +67,10 @@ pub fn load(cert: &Path, key: &Path) -> Result<Identity> {
 
 fn same_machine(peer: IpAddr, local: IpAddr) -> bool {
     let canonical = |ip: IpAddr| match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
         other => other,
     };
     let (peer, local) = (canonical(peer), canonical(local));
@@ -123,15 +126,17 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     use tower::ServiceExt;
-    let service = hyper::service::service_fn(move |mut request: axum::extract::Request<hyper::body::Incoming>| {
-        request
-            .extensions_mut()
-            .insert(axum::extract::ConnectInfo(policy::Socket { local }));
-        if tls {
-            request.extensions_mut().insert(super::session::Tls);
-        }
-        app.clone().oneshot(request.map(axum::body::Body::new))
-    });
+    let service = hyper::service::service_fn(
+        move |mut request: axum::extract::Request<hyper::body::Incoming>| {
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(policy::Socket { local }));
+            if tls {
+                request.extensions_mut().insert(super::session::Tls);
+            }
+            app.clone().oneshot(request.map(axum::body::Body::new))
+        },
+    );
     let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
         .serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(stream), service)
         .await;
