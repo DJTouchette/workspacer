@@ -1049,7 +1049,7 @@ mod raw_archives {
 
     #[test]
     fn unknown_and_contiguous_type_flags_are_refused() {
-        for k in [b'7', b'Z', b'V', b'M'] {
+        for k in *b"7ZVM" {
             let root = scratch("raw-type");
             let t = root.join("a.tar.gz");
             with_raw(&t, true, |w| {

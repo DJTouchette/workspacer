@@ -280,8 +280,8 @@ reports.
 While an interrupted swap is unsettled nothing new is downloaded or
 installed. If the next launch cannot settle it, About says what to check and
 which file to delete (`updates/update-swap.json`); the app never deletes it
-itself. If an interrupted three-rename swap ever leaves the install missing and the
-app does not start, put it back by hand, for an archive install:
+itself. If an interrupted three-rename swap ever leaves the install missing
+and the app does not start, put it back by hand, for an archive install:
 
 ```sh
 cd ~/.local/lib && mv .workspacer-native.exchanging workspacer-native
@@ -1356,10 +1356,10 @@ be expanded, and attachment controls share the composer action row.
   must have a `Valid` Authenticode signature from the same signer (subject and
   issuer compared case-insensitively), or nothing is installed (exit 9); a
   build with no signature records `unsigned` and continues, and a build whose
-  own signature is present but not valid installs nothing. A `verifying` state older than 120
-  seconds is reported as failed. On macOS and Linux an `install.sh` archive, an
-  AppImage or a writable `Workspacer.app` installs the update itself and can
-  roll back (see "In-app updates on macOS and Linux"); other installs get
+  own signature is present but not valid installs nothing. A `verifying`
+  state older than 120 seconds is reported as failed. On macOS and Linux an
+  `install.sh` archive, an AppImage or a writable `Workspacer.app` installs
+  the update itself and can roll back (see "In-app updates on macOS and Linux"); other installs get
   **Download** (this platform's package from the release, or the release page
   when it has none), and a package manager's copy shows its update command.
 
