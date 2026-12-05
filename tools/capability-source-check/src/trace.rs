@@ -1295,7 +1295,15 @@ impl Trace<'_> {
                     if let Some(key) = args.first().and_then(|v| v.text.as_ref()) {
                         return self.field(&receiver, key);
                     }
-                    if receiver.map {
+                    // A JSON object reached through `as_object`, or a value
+                    // typed as a map (a serde `BTreeMap`/`HashMap` field
+                    // handed on as `&BTreeMap<..>`): a dynamic key selects an
+                    // entry of a caller-supplied map, an opaque path that
+                    // needs its own reviewed decision.
+                    let typed_map = receiver.hint.as_deref().is_some_and(|hint| {
+                        matches!(hint.rsplit("::").next(), Some("BTreeMap" | "HashMap"))
+                    });
+                    if receiver.map || typed_map {
                         self.opaque(
                             &receiver.prefix,
                             format!("{} dynamic map lookup", self.module),

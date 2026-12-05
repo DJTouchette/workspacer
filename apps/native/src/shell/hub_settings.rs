@@ -21,6 +21,21 @@ impl HubChange {
         }
     }
 
+    /// Replace `tickets.jira` with what Settings shows.
+    pub fn jira(jira: &JiraSettings) -> Self {
+        Self::new(
+            "/tickets/jira",
+            json!({
+                "site": jira.site,
+                "email": jira.email,
+                "tokenFile": jira.token_file,
+                "api": jira.api,
+                "projects": jira.projects,
+                "jql": jira.jql,
+            }),
+        )
+    }
+
     pub(crate) fn patch(&self) -> Value {
         self.pointer
             .split('/')

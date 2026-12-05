@@ -7,7 +7,7 @@ use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::requests::{ShellRequest, WorkspaceRequest};
 use wks_native::shell::hub_settings::{
-    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, JIRA_APIS,
+    DIAGNOSE_CLAUDE_MODELS, DIAGNOSE_PROVIDERS, HubChange, HubSettings, JIRA_APIS, JiraSettings,
     KEEP_WARM_PROVIDERS, MANAGER_PROVIDERS, parse_jira_projects, shift_daily_at,
 };
 
@@ -719,17 +719,14 @@ impl Workspace {
         let jql = self.extras.jira_jql.read(cx).value().trim().to_owned();
         let api = self.extras.jira_api.trim().to_owned();
         self.change_hub(
-            HubChange::new(
-                "/tickets/jira",
-                serde_json::json!({
-                    "site": site,
-                    "email": email,
-                    "tokenFile": token_file,
-                    "api": api,
-                    "projects": projects,
-                    "jql": jql,
-                }),
-            ),
+            HubChange::jira(&JiraSettings {
+                site,
+                email,
+                token_file,
+                api,
+                projects,
+                jql,
+            }),
             cx,
         );
     }
