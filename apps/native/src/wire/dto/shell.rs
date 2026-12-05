@@ -119,6 +119,10 @@ impl Reply for UpdateCheck {
             release_url: text("release_url"),
             download_url: text("download_url"),
             asset: reply["asset"].clone(),
+            install: text("install").unwrap_or_default(),
+            package_hint: text("package_hint"),
+            manual_reason: text("manual_reason"),
+            skipped: text("skipped"),
         })
     }
 }

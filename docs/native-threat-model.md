@@ -158,19 +158,23 @@ clipboard requests, hyperlinks) has not been reviewed adversarially.
 
 ## Updates
 
-`apps/native/src/shell/updates.rs`, `apps/native/src/shell/update_helper.ps1`.
+`apps/native/src/shell/updates.rs`, `apps/native/src/shell/update_helper.ps1`,
+and on macOS and Linux `apps/native/src/shell/updates/{kind,stage,swap,trial,relaunch}.rs`.
 
 Check, all platforms:
 
 - One HTTPS request to GitHub's releases API for this repository
   (`/releases/latest` for a stable build, the `nightly` tag for a build whose
   version contains `-nightly`). The response is capped at 4 MiB.
-- On macOS and Linux the Download button opens this platform's package URL in
-  the system browser, and only if that URL begins with this repository's
+- On macOS and Linux, for an install the app does not update itself (see
+  below), the Download button opens this platform's package URL in the system
+  browser, and only if that URL begins with this repository's
   `releases/download/` prefix. Otherwise it opens the release page URL from the
-  API response. Nothing is installed by the app.
+  API response. A copy under `/usr` (other than `/usr/local`) or owned by a
+  pacman or dpkg `workspacer…` package is never replaced by the app; About
+  shows the package manager's command instead.
 
-Download and install, Windows only:
+Download and install, Windows:
 
 - The asset name must match `Workspacer-Setup-<version>-x64.exe` (or the
   pre-0.170 preview name) and contain no path separator. The URL must begin
@@ -184,23 +188,87 @@ Download and install, Windows only:
 - The helper is a constant PowerShell script run by the system's
   `powershell.exe` (resolved from `%SystemRoot%`, never `PATH`), with paths
   and arguments passed in a JSON plan file, not interpolated into the script.
-- The helper waits for the app to exit, runs the installer silently in the
-  existing install folder, then checks that `build-stamp.json` reports the
-  expected version. The app is relaunched whether or not the install worked.
+- The helper waits for the app to exit and records `verifying`. When the
+  running executable has a valid Authenticode signature, the installer must
+  have a `Valid` signature (so its chain ends at a trusted root) whose signer
+  certificate has the same subject and whose issuer has the same organization
+  (`O=`), compared case-insensitively, or nothing is installed, the
+  outcome is `failed` and the helper exits 9. The issuing intermediate itself
+  may differ between releases (short-lived certificates from more than one
+  CA). A running build with no
+  signature at all (`NotSigned`) records `unsigned` and continues, so an
+  unsigned build gets no signature check; a running build whose signature is
+  present but not `Valid` (a hash mismatch, an untrusted, revoked or expired
+  certificate, an unknown error) fails closed the same way. The app reports a
+  `verifying` state older than 120 seconds as failed.
+- It then runs the installer silently in the existing install folder and
+  checks that `build-stamp.json` reports the expected version. The app is
+  relaunched whether or not the install worked.
+- The download goes into a new folder with a random name under the per-user
+  `%TEMP%`.
+
+Download and install, macOS and Linux (an `install.sh` archive, an AppImage
+the process really runs from, or a `Workspacer.app`, each only when every
+folder of the install is writable by this user; `kind.rs`):
+
+- The asset must be this platform's package from this repository's
+  `releases/download/` prefix, at most 1 GiB. A SHA-256 is required, from
+  GitHub's asset digest or the published `.sha256` file (read from the same
+  prefix, capped at 4 KiB of bytes actually read); without one the update is
+  not offered.
+- The download goes into a new randomly named 0700 folder under
+  `<data folder>/updates/downloads/` (`create_dir`, file opened with
+  `create_new`). Staging reopens it with `O_NOFOLLOW`, re-hashes on that
+  handle and unpacks from the same handle.
+- From a `.tar.gz` only `lib/workspacer-native/` is taken: regular files and
+  folders only (no links, devices, FIFOs, sparse entries, `..`, absolute paths
+  or duplicates), at most 10,000 entries and 2 GiB, archive permissions
+  not trusted (folders 0755, files at most 0755 with only the archive's execute
+  bits kept, no setuid or group/other write), and the build stamp must name the
+  release version.
+- A `.dmg` is re-hashed, attached with `hdiutil attach -nobrowse -readonly`,
+  and its app must pass `codesign --verify --deep --strict`. When the running
+  app is Developer ID signed, the new one must carry the same team
+  (`certificate leaf[subject.OU]`). An ad-hoc signed build (every nightly,
+  and tags until the Apple signing secrets are configured) has no team, so it
+  gets the integrity check only: a `.dmg` whose SHA-256 matches the release
+  and whose signature is intact is installed whoever signed it.
+- The swap happens in the quit hook after the engine stopped: an atomic
+  exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`), with
+  the old copy kept as `.<name>.previous`. A journal
+  (`updates/update-swap.json`, fsynced with its folder) is written before
+  every swap and resolved at the next launch. Where the file system cannot
+  exchange, a folder is swapped with three renames, which leaves a window
+  between the first and second rename where the install path does not exist
+  (the old copy is at `.<name>.exchanging`); a crash there is repaired at the
+  next launch from the journal, or by hand with `mv`. An AppImage file is
+  hard-linked aside first, so its path is never missing. While a journal
+  exists, nothing new is downloaded, staged, armed or swapped. A journal the
+  next launch cannot settle is never deleted by the app: About says which
+  copy to check, what to rename back, and which file to delete.
+- The new version is on trial; two starts that never stayed up, or three quick
+  abnormal exits seen by the relaunch watcher, swap the kept version back. A
+  rollback does not undo data or config upgrades. It is refused (and About
+  says so) when a session database any copy of the new version opened (each
+  launch records its database, whatever state the trial is in) or the one the
+  running process opened has a newer format than the kept version supports;
+  other stores, including the config file, are not checked.
+- The tar size cap counts each entry's effective size (a PAX `size` record
+  included), before any of its data is read.
 
 Known limits:
 
-- **The app does not verify an Authenticode signature.** Release installers are
-  signed only on `v*` tags when the `AZURE_CODESIGN_PROFILE` repository
-  variable is set (`.github/workflows/release.yml`); nightlies and unsigned tag
-  builds are not. Integrity rests on TLS to GitHub plus the digest above.
-- **No rollback.** A failed install is reported with a log path; the previous
-  version is not restored.
+- **Signing is conditional.** Release installers are signed only on `v*` tags
+  when the `AZURE_CODESIGN_PROFILE` repository variable is set
+  (`.github/workflows/release.yml`); nightlies and unsigned tag builds are not,
+  and a running build with no signature skips the signature check. Integrity then
+  rests on TLS to GitHub plus the digest above.
+- **No rollback on Windows.** A failed install is reported with a log path; the
+  previous version is not restored.
+- **Rollback (macOS and Linux) does not undo data or config upgrades**, and
+  only the session database's format is checked before one.
 - **No downgrade protection beyond the version comparison** in `check_result`:
   an update is offered only when the release's version is newer.
-- The download goes to `%TEMP%\workspacer-native-update-<milliseconds>`, a
-  predictable name created with `create_dir_all`. On a normal Windows profile
-  `%TEMP%` is per-user.
 - macOS builds are ad-hoc signed and not notarized. Users are told to clear the
   quarantine flag, which removes Gatekeeper's check for that copy.
 
@@ -303,10 +371,12 @@ plane, and its guards do not carry over by default. Specifically not reviewed:
 
 Collected from the sections above:
 
-1. No Authenticode verification of a downloaded installer; signing itself is
-   conditional.
-2. No checksum check when GitHub supplies no asset digest.
-3. No update rollback.
+1. Windows installer signing is conditional, and an unsigned build does not
+   check the downloaded installer's signature; ad-hoc signed macOS builds get
+   a codesign integrity check only, no signer check.
+2. No checksum check on Windows when GitHub supplies no asset digest.
+3. No update rollback on Windows; on macOS and Linux a rollback does not undo
+   data or config upgrades.
 4. macOS builds are not notarized.
 5. `ws://` to a non-loopback hub sends the token unencrypted.
 6. `instance.json` and, on Windows, `remote-token` rely on the profile
