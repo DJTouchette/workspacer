@@ -10,6 +10,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- New agents that declare a work role or capability and name no model are
+  now routed by the hub's limit-aware routing (`routing.autoSelect`, on by
+  default). The hub picks the model and effort, keeps the provider you named
+  (or the default provider unless `routing.crossProvider` is on), logs one
+  decision joined to the spawn, and reports it as `routing.auto` on the spawn
+  result. An explicit model, a resume, a workflow step, the Fleet Manager,
+  jobs and the work queue are not routed. New Agent's model menu has an
+  "Auto (routing)" choice for direct local launches with a live preview of
+  the route; the Usage window has a "Routing mode" row; Settings → Providers
+  has "Route new agents automatically" and "Routing may change provider".
+- Routing now acts on `difficulty`, `risk` and `decisionDensity` through a
+  `signal_floors:` table that only raises the capability (ceilings still cap
+  it), accepts an explicit `capability` in `routing.select` and
+  `routing.preview`, and passes over providers whose CLI the host cannot find.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`

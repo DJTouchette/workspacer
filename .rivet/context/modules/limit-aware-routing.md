@@ -11,8 +11,11 @@ related_paths:
   - "services/hub/cmd/hub/routingceiling.go"
   - "services/hub/cmd/mcp/main.go"
   - "docs/limit-aware-routing.md"
+  - "services/hub-rs/src/services/usage/routing.rs"
+  - "services/hub-rs/src/services/usage/routing/auto.rs"
+  - "services/hub-rs/src/services/launch/auto_routing.rs"
 owner: Damien Touchette
-last_reviewed: 2026-09-26
+last_reviewed: 2026-12-05
 ---
 
 # Limit-aware routing
@@ -73,6 +76,31 @@ The binding policy includes:
 Legacy max_tool_scope values are parse-compatible but do not restrict the ambient
 Workspacer tool surface. Capability/model ceilings and provider permission modes
 are different axes.
+
+## Automatic selection on spawn (Rust hub)
+
+`routing.autoSelect` (default true) makes the launch coordinator route a local,
+non-fork `launch.spawn` that declares a role or capability and pins no model
+(`launch/auto_routing.rs` decides; `RoutingService::auto_select` in
+`usage/routing/auto.rs` selects). Only what the caller sent is a pin: the MCP
+facade skips its model defaults for such a `spawn_agent` (`mcp/spawn.rs`
+`routable`), so do not reintroduce defaults ahead of the coordinator. A caller
+`model`/`modelIdentity`/`contextWindow`/`exactModel`, a profile `--model`, a
+resume, a workflow step, a manager launch, or autoSelect off are never routed.
+
+The provider is never changed silently: caller provider, then profile provider,
+then Claude for `mcpItemIds`, then the default provider unless
+`routing.crossProvider`. Readiness (`launch::models::readiness`, Pi never ready)
+is injected hub-side, never trusted from the caller. One `decision` row with
+`auto:true`; its `decisionId` always overwrites the caller's so the spawn row
+joins it. No `routing.decision` event is published for it. An ineligible
+decision still launches, unrouted, with `routing.auto.applied:false`. Jobs and
+the work queue carry no role, so they do not route.
+
+`signal_floors` (difficulty/risk/decisionDensity) only raise the capability,
+after mode shifts and before ceilings; an explicit capability skips the role's
+mode shifts. There is one effort ladder per provider (`routing::effort_ladder`)
+shared by mode steps, `min_effort` clamping and spawn effort clamping.
 
 ## Wire and caller responsibilities
 

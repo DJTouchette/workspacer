@@ -95,6 +95,12 @@
       "pointer": "/inputSchema/properties/contextWindow/description",
       "before": "canonical context-window override in tokens; pair with modelIdentity",
       "after": "canonical context-window override in tokens; pair with modelIdentity. Explicit null resets the inherited request to the provider default"
+    },
+    {
+      "tool": "spawn_agent",
+      "pointer": "/inputSchema/properties/model/description",
+      "before": "Omit for the configured/provider default.",
+      "after": "Omit it with a role or capability (and no modelIdentity, contextWindow or exactModel) and the host routes the spawn itself while routing.autoSelect is on, reporting the choice as routing.auto on the result; omit it without one for the configured/provider default."
     }
   ],
   "guidance": [
@@ -127,6 +133,21 @@
       "topic": "workflows",
       "before": "Fleet workflows require a compatible LOCAL DESKTOP. A paired worker may execute\nremotely while that desktop owns the task. Headless/older hosts return unavailable;\nreport that plainly, never claim a workflow ran.",
       "after": "Fleet workflows require a compatible owning Rust host, in standalone or\nembedded mode. A paired worker may execute remotely while that host owns the task.\nOlder hosts may return unavailable; report that plainly, never claim a workflow ran."
+    },
+    {
+      "topic": "spawn",
+      "before": "A dispatch that declares no role is\n  routed by nobody: it gets no decision recorded, gives the directory ceiling no\n  capability to judge, and makes no freshness claim,",
+      "after": "A role or capability\n  sent WITHOUT a model (no model, modelIdentity, contextWindow or exactModel) is\n  routed by the host itself while routing.autoSelect is on: it picks the model\n  and effort, stays on the provider you name (else the default provider, unless\n  routing.crossProvider is on), logs one decision and reports it as routing.auto\n  on the spawn result. A dispatch that declares no role or capability gets no\n  decision recorded, gives the directory ceiling no capability to judge, and\n  makes no freshness claim,"
+    },
+    {
+      "topic": "routing",
+      "before": "Plain spawn_agent accepts an explicit provider/model. Otherwise ask select_model\nand pass its decision through.",
+      "after": "Plain spawn_agent accepts an explicit provider/model. A spawn_agent that names a\nrole or capability and no model is routed by the host itself (routing.autoSelect,\non by default): the same policy picks model and effort on the provider you name,\nor on the default provider unless routing.crossProvider is on, and the result\ncarries routing.auto with the decisionId. Ask select_model first when you want\nto see or quote the choice before dispatching, and pass its decision through."
+    },
+    {
+      "topic": "routing",
+      "before": "so a missing CLI is\n  NOT what this catches.",
+      "after": "so a missing CLI is\n  NOT what this probe catches. READINESS is the separate rule that does: a\n  provider whose CLI the host cannot find (and pi, always) is never chosen, an\n  unready primary gives way to the first ready candidate, and a pinned unready\n  provider makes the answer eligible:false."
     }
   ]
 }
