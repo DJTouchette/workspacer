@@ -344,7 +344,9 @@ mod tests {
         // A paired spawn_agent still gets the configured default model.
         let mut paired =
             json!({"role":"implementer","executionTarget":"paired","remoteCwd":"/srv/api"});
-        resolve_defaults(&mut paired, &config, routable("launch.spawn", &paired)).unwrap();
+        let routed = routable("launch.spawn", &paired);
+        assert!(!routed);
+        resolve_defaults(&mut paired, &config, routed).unwrap();
         assert!(paired["model"].is_string(), "{paired}");
     }
     #[test]
