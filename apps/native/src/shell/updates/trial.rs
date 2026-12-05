@@ -802,7 +802,7 @@ mod tests {
         #[cfg(feature = "rust-hub")]
         {
             let connection = rusqlite::Connection::open(path).unwrap();
-            connection.execute_batch("CREATE TABLE t(x)").unwrap();
+            connection.execute_batch("CREATE TABLE IF NOT EXISTS t(x)").unwrap();
             connection.pragma_update(None, "user_version", version).unwrap();
         }
         #[cfg(not(feature = "rust-hub"))]

@@ -392,6 +392,7 @@ mod tests {
 
     /// An AppImage at `image` and a fake mount holding its executable.
     fn mounted(root: &Path, image_name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        std::fs::create_dir_all(root).unwrap();
         let image = root.join(image_name);
         std::fs::write(&image, "\x7fELF").unwrap();
         let mount = root.join(".mount_Worksp");
