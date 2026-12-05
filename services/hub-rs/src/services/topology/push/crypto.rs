@@ -103,29 +103,59 @@ pub(super) fn subscription_keys(keys: &super::SubscriptionKeys) -> Result<(Publi
     );
     Ok((public, Auth::clone_from_slice(&auth)))
 }
+/// What a push service is told about one message: how long to keep it for an
+/// offline device, how urgently to wake the device, and what it replaces.
+pub(super) struct Delivery<'a> {
+    pub ttl: Duration,
+    pub urgency: &'a str,
+    pub topic: Option<&'a str>,
+}
+
 pub(super) fn request(
     keys: &Keys,
     subscription: &super::Subscription,
     body: Vec<u8>,
+    delivery: &Delivery<'_>,
 ) -> Result<axum::http::Request<Vec<u8>>> {
     let url = endpoint(&subscription.endpoint)?;
     let (public, auth) = subscription_keys(&subscription.keys)?;
     let mut request = WebPushBuilder::new(subscription.endpoint.parse()?, public, auth)
-        .with_valid_duration(Duration::from_secs(60))
+        .with_valid_duration(delivery.ttl)
         .build(body)
         .map_err(|error| anyhow!("push encryption failed: {error}"))?;
-    let key = ES256KeyPair::from_bytes(&URL_SAFE_NO_PAD.decode(&keys.private_key)?)
-        .map_err(|_| anyhow!("invalid VAPID key"))?;
-    let claims = Claims::create(Duration::from_secs(12 * 60 * 60).into())
-        .with_audience(url.origin().ascii_serialization())
-        .with_subject(SUBJECT);
-    let token = key
-        .sign(claims)
-        .map_err(|_| anyhow!("VAPID signing failed"))?;
     request.headers_mut().insert(
         "authorization",
-        format!("vapid t={token}, k={}", keys.public_key).parse()?,
+        format!("vapid t={}, k={}", token(keys, &url)?, keys.public_key).parse()?,
     );
-    request.headers_mut().insert("urgency", "high".parse()?);
+    request
+        .headers_mut()
+        .insert("urgency", delivery.urgency.parse()?);
+    if let Some(topic) = delivery.topic {
+        anyhow::ensure!(
+            !topic.is_empty()
+                && topic.len() <= 32
+                && topic
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "push topic must be at most 32 URL-safe base64 characters"
+        );
+        request.headers_mut().insert("topic", topic.parse()?);
+    }
     Ok(request)
+}
+
+/// The VAPID JWT (RFC 8292): `aud` is the endpoint's origin (a non-default
+/// port included), `exp` 12 hours out, `sub` the project. No `iat`/`nbf`:
+/// the push services do not need them, and a hub clock running a little
+/// fast would put `nbf` in the service's future and get the push refused.
+pub(super) fn token(keys: &Keys, endpoint: &url::Url) -> Result<String> {
+    let key = ES256KeyPair::from_bytes(&URL_SAFE_NO_PAD.decode(&keys.private_key)?)
+        .map_err(|_| anyhow!("invalid VAPID key"))?;
+    let mut claims = Claims::create(Duration::from_secs(12 * 60 * 60).into())
+        .with_audience(endpoint.origin().ascii_serialization())
+        .with_subject(SUBJECT);
+    claims.issued_at = None;
+    claims.invalid_before = None;
+    key.sign(claims)
+        .map_err(|_| anyhow!("VAPID signing failed"))
 }

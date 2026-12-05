@@ -708,6 +708,15 @@ impl Workspace {
             Layout::Block,
             self.render_linked_machines(cx),
         ));
+        entries.push(Entry::new(
+            S::Remote,
+            "phone-notifications",
+            "Phone notifications",
+            "Phones that turned notifications on, how each push service is delivering, and a test notification for each.",
+            "remote phone mobile push notifications devices test delivery apple google fcm",
+            Layout::Block,
+            self.render_push_devices(cx),
+        ));
 
         if include_agents {
             entries.extend(self.agents_search_entries(cx));
@@ -2079,7 +2088,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Remote reads live Tailscale state each time it is opened.
+    /// Remote reads live Tailscale state and the phone-notification devices
+    /// each time it is opened.
     pub(in crate::ui) fn enter_settings_section(
         &mut self,
         section: SettingsSection,
@@ -2088,6 +2098,7 @@ impl Workspace {
         if section == SettingsSection::Remote && self.settings_section != section {
             self.refresh_remote(cx);
             self.refresh_peer_config(cx);
+            self.refresh_push_devices(cx);
         }
         self.settings_section = section;
     }

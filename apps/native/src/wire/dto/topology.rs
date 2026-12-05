@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::requests::Reply;
 use crate::topology::hosts::{self, Snapshot, Targets};
+use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
 use crate::topology::state::Submitted;
 
@@ -39,5 +40,21 @@ impl Reply for Remote {
 impl Reply for crate::topology::federation::PeerConfig {
     fn parse(reply: &Value) -> Option<Self> {
         crate::topology::federation::PeerConfig::parse(reply)
+    }
+}
+
+/// `push.list`; no answer without a `subscriptions` array.
+impl Reply for Devices {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply["subscriptions"]
+            .is_array()
+            .then(|| Devices::parse(reply))
+    }
+}
+
+/// A device test: `{endpoint, test, devices}`; no answer without a test.
+impl Reply for Tested {
+    fn parse(reply: &Value) -> Option<Self> {
+        reply["test"].is_object().then(|| Tested::parse(reply))
     }
 }

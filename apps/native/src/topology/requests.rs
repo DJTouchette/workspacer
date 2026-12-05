@@ -46,6 +46,12 @@ pub enum Request {
     /// Add or remove a linked machine; answers with the new `peers.json`.
     /// Never superseded: the hub may already have written the file.
     PeerAction(crate::topology::federation::PeerAction),
+    /// The devices subscribed to phone notifications (`push.list`).
+    PushDevices,
+    /// A test notification to the device at this endpoint, answered with
+    /// how it went and the devices again. Its own key, so a refresh of the
+    /// list never cancels a test that is out.
+    PushTest(String),
 }
 
 impl Policy for Request {
@@ -59,6 +65,8 @@ impl Policy for Request {
             Self::RemoteAction(_) => "remote-action",
             Self::PeerConfig => "peer-config",
             Self::PeerAction(_) => "peer-action",
+            Self::PushDevices => "push-devices",
+            Self::PushTest(_) => "push-test",
         }
     }
 
@@ -131,6 +139,8 @@ impl Request {
                 let (method, params) = action.wire();
                 backend.call(method, params).await
             }
+            Self::PushDevices => crate::topology::push::devices(backend).await,
+            Self::PushTest(endpoint) => crate::topology::push::test(backend, endpoint).await,
         }
     }
 }
