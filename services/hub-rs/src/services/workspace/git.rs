@@ -196,7 +196,13 @@ enum Withheld {
 /// helper's credential for a trusted host could be sent somewhere else (a
 /// `curloptResolve` to a local server with `sslVerify` off), so
 /// [`run_remote`] does not add the helpers back. Names are as `git config
-/// --name-only` prints them: section and key lower-case.
+/// --name-only` prints them: section and key lower-case. Also submodule
+/// settings (a submodule's push reads its own config, which is not checked
+/// here, and inherits the `-c` helpers; [`publish_args`] never recurses, but
+/// the helpers are not handed out either), and every `credential.*` key but
+/// the helpers themselves (cleared by [`GIT_NO_EXEC`]):
+/// `credential.protectProtocol=false`, for one, turns off git's guard
+/// against a carriage return smuggled into a credential request.
 pub(crate) fn connection_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     key.starts_with("http.")
@@ -204,6 +210,9 @@ pub(crate) fn connection_key(key: &str) -> bool {
         || key.starts_with("include.")
         || key.starts_with("includeif.")
         || (key.starts_with("remote.") && key.ends_with(".proxy"))
+        || key == "push.recursesubmodules"
+        || key.starts_with("submodule.")
+        || (key.starts_with("credential.") && !key.ends_with(".helper"))
 }
 
 /// The [`connection_key`]s the repository's own config (`.git/config`, the
@@ -962,8 +971,15 @@ async fn push_remote(root: &Path, branch: &str) -> Result<String> {
 /// `-`, and the refspec is built here, never taken from a caller.
 pub(crate) fn publish_args(remote: &str, branch: &str, set_upstream: bool) -> Vec<String> {
     // `--receive-pack`: never a `remote.<name>.receivepack` command from
-    // the repository's config.
-    let mut argv = args(&["push", "--receive-pack=git-receive-pack"]);
+    // the repository's config. `--recurse-submodules=no`: never a
+    // submodule's push, which would read the submodule's own config
+    // (unchecked by [`connection_overrides`]) with the `-c` helpers
+    // inherited, whatever `push.recurseSubmodules` says.
+    let mut argv = args(&[
+        "push",
+        "--receive-pack=git-receive-pack",
+        "--recurse-submodules=no",
+    ]);
     if set_upstream {
         argv.push("-u".into());
     }

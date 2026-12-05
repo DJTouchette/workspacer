@@ -63,13 +63,18 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   repository's own config (`config --local --includes --name-only --list`,
   plus `--worktree` when `extensions.worktreeConfig` is on) has a
   `git::connection_key` (`http.*` including URL-scoped, `url.*`,
-  `remote.*.proxy`, `include.*`/`includeIf.*`) or cannot be read: those let
+  `remote.*.proxy`, `include.*`/`includeIf.*`, `push.recurseSubmodules`,
+  `submodule.*`, every `credential.*` but `*.helper`, e.g.
+  `credential.protectProtocol=false`) or cannot be read: those let
   a repository send a helper's credential for github.com to its own server
   (`http.curloptResolve` + `http.sslVerify=false`, a proxy, a CA file), and
   a URL-scoped `http.<url>.sslVerify` beats any `-c` override. An auth
   failure then leads with "Not using your saved Git credentials because
   this repository's config sets <keys>". `GIT_TERMINAL_PROMPT=0` and
-  `GCM_INTERACTIVE=never` are set on every hub git call. Tests point `GIT_CONFIG_GLOBAL` at a temp file through
+  `GCM_INTERACTIVE=never` are set on every hub git call. `publish_args`
+  passes `--recurse-submodules=no`: a submodule's push reads
+  `.git/modules/<sub>/config`, which nothing checks, and inherits the `-c`
+  helpers through `GIT_CONFIG_PARAMETERS`. Tests point `GIT_CONFIG_GLOBAL` at a temp file through
   the `git::TEST_GIT_ENV` task-local, not the process environment.
 - An open pull request for the branch is matched only in the same
   repository (GitHub `isCrossRepository`/head owner, Azure DevOps

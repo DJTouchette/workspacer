@@ -27,7 +27,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   from your global and system git config (such as `gh auth setup-git` or
   Git Credential Manager), never one named in the repository's own config,
   and none at all when the repository's own config changes how git connects
-  (`http.*`, `url.*`, `remote.<name>.proxy`, or an include): the push then
+  or handles credentials (`http.*`, `url.*`, `remote.<name>.proxy`,
+  `credential.*` other than helpers, submodule settings, or an include): the
+  push then
   runs without saved credentials, and if it fails to sign in the error
   names the setting to remove. Review refuses to open the pull request if
   another branch was checked out after the form was filled in.
@@ -215,13 +217,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   its upstream's remote, then `origin`, then the only remote; a detached
   HEAD is refused with a clear message. The push always runs the standard
   `git-receive-pack`, so a `remote.<name>.receivepack` command in the
-  repository's config is not run.
+  repository's config is not run, and never pushes submodules, whatever
+  `push.recurseSubmodules` says.
 - Push in Review works again on HTTPS remotes that sign in through a
   credential helper (`gh auth setup-git`, Git Credential Manager): the hub
   uses only the helpers from your global and system git config, never one
   the repository's own config names, and none when the repository's own
-  config changes how git connects (`http.*`, `url.*`, `remote.<name>.proxy`
-  or an include), since those could send the credential to another server.
+  config changes how git connects or handles credentials (`http.*`,
+  `url.*`, `remote.<name>.proxy`, `credential.*` other than helpers,
+  `push.recurseSubmodules`, `submodule.*`, or an include), since those could
+  send the credential to another server.
   The sign-in error then names the setting. A push that has no credential
   fails at once instead of waiting on a prompt or a sign-in window.
 - Phone notifications are delivered more reliably. The hub keeps a

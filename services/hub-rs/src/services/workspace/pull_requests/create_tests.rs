@@ -228,6 +228,7 @@ fn publishing_names_exactly_one_branch_and_never_forces() {
         [
             "push",
             "--receive-pack=git-receive-pack",
+            "--recurse-submodules=no",
             "-u",
             "origin",
             "refs/heads/feature/login:refs/heads/feature/login"
@@ -238,6 +239,7 @@ fn publishing_names_exactly_one_branch_and_never_forces() {
         [
             "push",
             "--receive-pack=git-receive-pack",
+            "--recurse-submodules=no",
             "upstream",
             "refs/heads/main:refs/heads/main"
         ]
@@ -916,6 +918,70 @@ async fn a_remote_proxy_gets_no_credential() {
     .await;
 }
 
+#[tokio::test]
+async fn a_credential_setting_in_repository_config_gets_no_credential() {
+    let remote = locked_remote().await;
+    let url = format!("{}/o/r.git", remote.base());
+    no_credential_leaves(
+        &[("credential.protectProtocol".to_owned(), "false".to_owned())],
+        &url,
+        "credential.protectprotocol",
+        remote,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn publishing_never_pushes_a_submodule() {
+    let repos = github_repos();
+    let dir = repos.work.parent().unwrap().to_owned();
+    // A submodule whose remote is a bare repository of its own.
+    let sub_remote = dir.join("sub.git");
+    bare(&sub_remote);
+    let seed = dir.join("sub-seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    commit(&seed, "lib.rs", "Submodule base");
+    git(&seed, &["push", "-q", sub_remote.to_str().unwrap(), "main"]);
+    git(
+        &repos.work,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub_remote.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    commit(&repos.work, "uses-sub.txt", "Add the submodule");
+    // A submodule commit its remote lacks, recorded in the branch.
+    let sub = repos.work.join("sub");
+    commit(&sub, "lib.rs", "Unpushed submodule work");
+    git(&repos.work, &["add", "sub"]);
+    commit(&repos.work, "bump.txt", "Bump the submodule");
+    git(
+        &repos.work,
+        &["config", "push.recurseSubmodules", "on-demand"],
+    );
+    let sub_before = rev(&sub_remote, "refs/heads/main");
+    create_and_check_push(&repos).await;
+    assert_eq!(
+        rev(&sub_remote, "refs/heads/main"),
+        sub_before,
+        "the submodule's remote is untouched"
+    );
+    assert_eq!(
+        rev(
+            &sub_remote,
+            &format!("{}^{{commit}}", rev(&sub, "HEAD").unwrap())
+        ),
+        None,
+        "the submodule commit was not pushed anywhere"
+    );
+}
+
 #[test]
 fn connection_keys_are_the_ones_that_route_or_trust() {
     for key in [
@@ -929,6 +995,13 @@ fn connection_keys_are_the_ones_that_route_or_trust() {
         "url.https://evil.example/.insteadof",
         "include.path",
         "includeif.gitdir:/x/.path",
+        "push.recursesubmodules",
+        "submodule.sub.url",
+        "submodule.recurse",
+        "credential.protectprotocol",
+        "credential.usehttppath",
+        "credential.https://github.com.username",
+        "credential.https://github.com.usehttppath",
     ] {
         assert!(git::connection_key(key), "{key}");
     }
@@ -937,6 +1010,8 @@ fn connection_keys_are_the_ones_that_route_or_trust() {
         "remote.origin.pushurl",
         "branch.main.remote",
         "credential.helper",
+        "credential.https://github.com.helper",
+        "push.default",
         "core.bare",
         "user.email",
     ] {
