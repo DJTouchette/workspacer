@@ -32,7 +32,10 @@ impl RoutingService {
             },
             None => (
                 json!({"providers":[]}),
-                Some("usage unavailable: this host has no usage sampler; capacity remains unknown".into()),
+                Some(
+                    "usage unavailable: this host has no usage sampler; capacity remains unknown"
+                        .into(),
+                ),
             ),
         };
         let mut matrix = self.matrix();
@@ -54,8 +57,10 @@ impl RoutingService {
             let state = self.state.lock().unwrap();
             decision["matrix"] = json!({"path":self.directory.join("routing.yaml"),"hash":state.stamp,"error":state.error});
         }
-        self.log.append(json!({"kind":"decision","auto":true,"at":chrono::Utc::now().to_rfc3339(),
-            "decisionId":id,"decision":decision}));
+        self.log.append(
+            json!({"kind":"decision","auto":true,"at":chrono::Utc::now().to_rfc3339(),
+            "decisionId":id,"decision":decision}),
+        );
         decision
     }
     /// Whether any routing profile can place work on `provider`. A provider
@@ -89,7 +94,10 @@ mod tests {
             .await;
         assert_eq!(decision["auto"], true);
         let raw = std::fs::read_to_string(dir.path().join("routing-decisions.jsonl")).unwrap();
-        let rows: Vec<Value> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let rows: Vec<Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["kind"], "decision");
         assert_eq!(rows[0]["auto"], true);
@@ -113,7 +121,10 @@ mod tests {
             )
             .await;
         assert_eq!(pinned["eligible"], false);
-        assert!(pinned["reason"].to_string().contains("not ready"), "{pinned}");
+        assert!(
+            pinned["reason"].to_string().contains("not ready"),
+            "{pinned}"
+        );
         assert!(service.routes_provider("codex"));
         assert!(service.routes_provider("Anthropic"));
         assert!(!service.routes_provider("copilot"));

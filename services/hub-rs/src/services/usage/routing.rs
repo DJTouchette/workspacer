@@ -1050,8 +1050,7 @@ mod tests {
         );
         // A floor below the role never lowers it.
         assert_eq!(
-            pick(json!({"role":"implementer","difficulty":"low","decisionDensity":"low"}))
-                ["capability"],
+            pick(json!({"role":"implementer","difficulty":"low","decisionDensity":"low"}))["capability"],
             "frontier"
         );
         // The strongest signal wins; a fresh reviewer stays fresh.

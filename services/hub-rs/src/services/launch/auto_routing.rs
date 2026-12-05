@@ -94,10 +94,14 @@ pub(super) async fn route(
         (spawn_plan::DEFAULT_PROVIDER.to_owned(), "default provider")
     };
     if library && !pin.is_empty() && pin != "claude" {
-        return Some(json!({"applied":false,"skipped":"library MCP servers need the Claude provider"}));
+        return Some(
+            json!({"applied":false,"skipped":"library MCP servers need the Claude provider"}),
+        );
     }
     if !pin.is_empty() && !routing.routes_provider(&pin) {
-        return Some(json!({"applied":false,"skipped":format!("{pin} is outside the routing matrix")}));
+        return Some(
+            json!({"applied":false,"skipped":format!("{pin} is outside the routing matrix")}),
+        );
     }
     let mut request = json!({"cwd":project,"provider":pin});
     for key in [

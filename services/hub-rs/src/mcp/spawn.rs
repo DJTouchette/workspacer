@@ -293,8 +293,14 @@ mod tests {
         assert_eq!(params["skipPermissions"], false);
         // Caller pins, peer launches and role-less spawns keep facade defaults.
         for (method, params) in [
-            ("launch.spawn", json!({"role":"implementer","model":"sonnet"})),
-            ("launch.spawn", json!({"capability":"cheap","contextWindow":null})),
+            (
+                "launch.spawn",
+                json!({"role":"implementer","model":"sonnet"}),
+            ),
+            (
+                "launch.spawn",
+                json!({"capability":"cheap","contextWindow":null}),
+            ),
             ("launch.spawn", json!({"role":"scout","exactModel":true})),
             ("hub:peer/launch.spawn", json!({"role":"implementer"})),
             ("launch.spawn", json!({"provider":"codex"})),

@@ -9,7 +9,14 @@ fn fixture(policy: Option<String>, ready: &[&str], config: Value) -> Fixture {
     let bin = fixture.dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let mut binaries = json!({});
-    for provider in ["claude", "codex", "copilot", "opencode", "antigravity", "pi"] {
+    for provider in [
+        "claude",
+        "codex",
+        "copilot",
+        "opencode",
+        "antigravity",
+        "pi",
+    ] {
         let path = bin.join(provider);
         if ready.contains(&provider) {
             std::fs::write(&path, "#!/bin/sh\n").unwrap();
