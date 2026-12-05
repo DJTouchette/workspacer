@@ -24,6 +24,7 @@ mod cold_cache;
 mod composer;
 mod connection;
 mod controls;
+mod create_pr;
 mod finished_turns;
 mod history_screen;
 mod history_store;

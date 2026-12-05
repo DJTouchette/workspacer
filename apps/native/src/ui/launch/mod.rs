@@ -1,5 +1,6 @@
 pub(super) mod handoff;
 pub(super) mod provider_cli;
+pub(super) mod worktree;
 use super::*;
 use crate::ui::conversation::work;
 use crate::ui::topology::hosts::pill as host_pill;
@@ -516,8 +517,13 @@ impl Workspace {
             let notice = self
                 .render_project_notice(cx)
                 .map(IntoElement::into_any_element);
+            let worktree = (!choosing)
+                .then(|| self.render_worktree_choice(busy, cx))
+                .flatten()
+                .map(IntoElement::into_any_element);
             identity
                 .into_iter()
+                .chain(worktree)
                 .chain(hosts)
                 .chain(chooser)
                 .chain(folders)

@@ -2065,3 +2065,104 @@ fn model_menus_do_not_show_which_model_is_the_default() {
         }
     }
 }
+
+/// The isolated-worktree switch: offered only for a direct local launch
+/// into a git repository, remembered per project and hub, and sent on
+/// launch.
+#[gpui::test]
+fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let inspected =
+        |visual: &mut VisualTestContext, number: u64, path: &str, value: serde_json::Value| {
+            let path = path.to_owned();
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| {
+                    let mut view = (*this.view).clone();
+                    view.put_request(RequestState {
+                        number,
+                        request: WorkspaceRequest::InspectProject { path }.into(),
+                        loading: false,
+                        value: Arc::new(value),
+                        error: None,
+                    });
+                    this.update_view(Arc::new(view), window, cx);
+                })
+            });
+            visual.run_until_parked();
+        };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_new_session(window, cx);
+            this.select_project("/work/plain", window, cx);
+        })
+    });
+    visual.run_until_parked();
+    // Not checked yet, then not a repository: no switch.
+    workspace.read_with(&visual, |this, _| assert!(!this.worktree_offered()));
+    inspected(
+        &mut visual,
+        10,
+        "/work/plain",
+        serde_json::json!({"path": "/work/plain", "exists": true,
+            "gitError": "fatal: not inside a git work tree"}),
+    );
+    workspace.read_with(&visual, |this, _| assert!(!this.worktree_offered()));
+    assert!(visual.debug_bounds("launch-worktree").is_none());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select_project("/work/project", window, cx);
+        })
+    });
+    inspected(
+        &mut visual,
+        11,
+        "/work/project",
+        serde_json::json!({"path": "/work/project", "exists": true,
+            "git": {"branch": "main", "changes": 0}}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_offered());
+        assert!(!this.worktree_requested(), "off until chosen");
+    });
+    click(&mut visual, "launch-worktree");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_requested());
+        let remembered =
+            |scope: &str, project: &str| this.settings.isolated_worktree(scope, project);
+        assert!(remembered(&this.project_scope, "/work/project"));
+        assert!(!remembered(&this.project_scope, "/work/plain"));
+        assert!(!remembered("another-hub", "/work/project"), "per hub");
+    });
+    effects(&mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Fix the bug", window, cx));
+        })
+    });
+    visual.simulate_keystrokes("ctrl-enter");
+    let Some(Command::Create(request)) = next_effect(&mut commands) else {
+        panic!("expected one create command")
+    };
+    assert_eq!(request.cwd, "/work/project");
+    assert!(request.worktree);
+    assert_eq!(request.params().unwrap()["worktree"], true);
+    // A resume continues where the session already runs: no switch.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let old = Session {
+                id: "past".into(),
+                label: "Old work".into(),
+                provider: "claude".into(),
+                cwd: "/work/project".into(),
+                mode: Some("stopped".into()),
+                ..Default::default()
+            };
+            this.resume_session(&old, window, cx);
+            assert!(!this.worktree_offered());
+            assert!(!this.worktree_requested());
+        })
+    });
+}

@@ -34,3 +34,32 @@ Key invariants:
 Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.
+
+## Pull requests from Review (Rust hub and native app)
+
+`pr.draft` and `pr.create` live in
+`services/hub-rs/src/services/workspace/pull_requests/create.rs`; the native
+side is `apps/native/src/ui/workspace/review/create_pr.rs`.
+
+- Refusals come first and are checked in one place (`create::plan`): a
+  detached HEAD, the default branch (`<remote>/HEAD`, then the provider,
+  then a local `main`/`master`), a branch that is its own base, a base that
+  reads as an option or revision (`check_name`), nothing ahead. `pr.draft`
+  returns them as `problem`; `pr.create` as errors, before any push.
+- Publishing never trusts `push.default` or the branch's upstream (which may
+  be `origin/main` or another remote): it is always `git push [-u] <remote>
+  refs/heads/<b>:refs/heads/<b>` to the remote `pr.detect` chose, "ahead" is
+  counted against `refs/remotes/<remote>/<b>`, and `-u` is added unless the
+  upstream already is that branch.
+- An open pull request for the branch is matched only in the same
+  repository (GitHub `isCrossRepository`/head owner, Azure DevOps
+  `forkSource`), and is returned with `created: false` without pushing; a
+  create that loses a race also returns the winner.
+- `sessionId` links through `Sessions::link_opened_pull_request`, the same
+  checks as `sessions.linkPullRequest` (local, known session; an agent never
+  replaces a user's link). The linker is late-bound (`OnceLock`) because the
+  pull request service is built before Sessions.
+- `git.status` now reports `head`. Native Review re-asks `pr.draft` and
+  `pr.forBranch` (its own `review-pr-branch` slot) only when the branch,
+  upstream, ahead/behind or `head` change, never on the file count, and
+  only when the connection may call `pr.create`.

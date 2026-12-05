@@ -55,6 +55,10 @@ pub(in crate::ui) struct Extras {
     pub name: Entity<InputState>,
     /// Review's commit message; cleared once the commit lands.
     pub commit_message: Entity<InputState>,
+    /// Review's Create pull request form: title, description and base.
+    pub pr_title: Entity<InputState>,
+    pub pr_body: Entity<InputState>,
+    pub pr_base: Entity<InputState>,
     /// Sessions whose OS alert was clicked, sent from the alert's thread.
     pub alert_clicks: async_channel::Sender<String>,
     /// A live access switch was sent and its receipt has not come back.
@@ -325,6 +329,13 @@ impl Extras {
                     .auto_grow(1, 4)
                     .placeholder("Commit message (Ctrl+Enter to commit)")
             }),
+            pr_title: cx.new(|cx| InputState::new(window, cx).placeholder("Title")),
+            pr_body: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(6, 16)
+                    .placeholder("What changed and why")
+            }),
+            pr_base: cx.new(|cx| InputState::new(window, cx)),
             return_launch: false,
             approval_details: false,
             selected_options: Vec::new(),

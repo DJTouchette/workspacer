@@ -1928,6 +1928,7 @@ impl Workspace {
             effort: self.effort.clone(),
             message: self.prompt.read(cx).value().to_string(),
             resume_session_id: self.extras.resume.clone(),
+            worktree: self.worktree_requested(),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {
             self.spawn_error = "Enter a custom model or choose Provider default.".into();

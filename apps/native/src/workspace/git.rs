@@ -11,6 +11,8 @@ pub struct GitStatus {
     pub upstream: Option<String>,
     pub ahead: u64,
     pub behind: u64,
+    /// The commit checked out; older hubs and unborn branches report none.
+    pub head: Option<String>,
     /// At most 5,000 changed files.
     pub files: Vec<StatusFile>,
 }

@@ -10,6 +10,24 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Review can open a pull request for the branch you are on. "Create pull
+  request" appears when the branch has commits its base lacks, with a title
+  and description drafted from those commits, the base (the repository's
+  default branch unless you change it) and a draft switch; "Open pull
+  request #N" appears instead when one is already open. If the remote lacks
+  your commits, exactly that branch is pushed first (never forced), and the
+  pull request is opened on GitHub or Azure DevOps as the user signed in to
+  `gh` / `az` on the hub's machine, then linked to the selected session.
+  The hub refuses a detached HEAD, the default branch and a branch with
+  nothing to propose before pushing anything. Agents can do the same with
+  the new `create_pull_request` MCP tool, which links the pull request to
+  their own session. New bus methods: `pr.draft` and `pr.create` (operator
+  scope).
+- The New session form has an "Isolated worktree" switch for projects that
+  are git repositories: the agent works on a branch of its own in a separate
+  folder, leaving the project folder as it is. The choice is remembered per
+  project, and the notice after launch names the branch, or says why the
+  agent runs in the project folder instead.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`

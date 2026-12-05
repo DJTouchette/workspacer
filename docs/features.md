@@ -118,6 +118,8 @@ deleted.
 | Git status / diff / numstat | Read paths, served by claudemon, rendered in the Review pane | 🔵 Working |
 | Stage / unstage / commit / push | Mutating git ops from the Review pane | 🔵 Working |
 | Merge / `review_diff` next-action wiring | Review next-actions route into the Review pane; merge/conflict/no-upstream/push-rejection states surface as actionable Review errors | 🔵 Working |
+| Create pull request | Native Review offers "Create pull request" for a branch with commits its base lacks (or "Open pull request #N" when one is open): a form with title and description drafted from the commits (`pr.draft`), base (default branch unless changed) and draft. `pr.create` refuses a detached HEAD, the default branch and nothing-ahead before any push, publishes exactly the branch to its remote (`git push [-u] <remote> refs/heads/<b>:refs/heads/<b>`, never forced), opens it on GitHub or Azure DevOps as the user signed in to `gh` / `az`, returns an already-open one instead of a second, and links the selected session. Agents use the `create_pull_request` MCP tool. Operator scope only | 🟡 Partial (not yet exercised against live GitHub / Azure DevOps) |
+| Isolated worktree launch | The native New session form's "Isolated worktree" switch (direct local launches into a git repository; remembered per project and hub) sends `launch.spawn {worktree:true}`; the session row shows the worktree folder, and the notice names its branch or why the agent runs in the project folder instead | 🟡 Partial (UI and wire tests only so far) |
 
 ## 7. Library, analytics & profiles
 

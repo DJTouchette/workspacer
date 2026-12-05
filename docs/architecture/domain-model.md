@@ -434,7 +434,11 @@ Decisions taken on the way:
   also takes `{id}`, the MCP `delete_layout` spelling of a preset name.
 - A session's pull request link is Sessions' (it is keyed by session, held
   and republished by the session service), so it moved into `sessions.*`;
-  the provider reads and writes stay Workspace's `pr.*`.
+  the provider reads and writes stay Workspace's `pr.*`. Opening a pull
+  request (`pr.create`, with `pr.draft` to propose its text) is Workspace's
+  too; when it names a session, Workspace asks Sessions to link it
+  (`Sessions::link_opened_pull_request`, the same checks as
+  `sessions.linkPullRequest`) rather than writing the link itself.
 - Registration follows ownership through the shared services: Workspace
   registers `projectLinks.*` over the store the work queue keeps, Topology
   registers `hosts.resources` over the work queue's sample, and Launch

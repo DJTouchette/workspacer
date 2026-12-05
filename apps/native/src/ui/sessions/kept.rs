@@ -145,6 +145,7 @@ impl Workspace {
             permission,
             effort: session.effort.clone(),
             resume_session_id: Some(session.id.to_string()),
+            worktree: false,
         };
         match request
             .params()
