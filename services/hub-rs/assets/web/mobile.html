@@ -4585,6 +4585,31 @@
     for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
     return arr;
   }
+  function samePushKey(sub, publicKey) {
+    const held = sub && sub.options && sub.options.applicationServerKey;
+    if (!held || !publicKey) return true;
+    const a = new Uint8Array(held), b = urlB64ToUint8(publicKey);
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  }
+  function pushDeviceId() {
+    try {
+      let id = localStorage.getItem('pushDevice');
+      if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem('pushDevice', id);
+      }
+      return id;
+    } catch { return ''; }
+  }
+  function pushClientLabel() {
+    const s = navigator.userAgent || '';
+    const kind = /iPhone/.test(s) ? 'iPhone' : /iPad/.test(s) ? 'iPad' : /Android/.test(s) ? 'Android'
+      : /Macintosh|Mac OS X/.test(s) ? 'Mac' : /Windows/.test(s) ? 'Windows' : /CrOS/.test(s) ? 'ChromeOS'
+      : /Linux/.test(s) ? 'Linux' : 'browser';
+    return '/m · ' + kind;
+  }
   async function registerSW() {
     if (!pushOk) return null;
     if (swReg) return swReg;
@@ -4634,13 +4659,18 @@
       {
         label: 'Send me a test notification',
         run: async () => {
+          // Test THIS device: the hub names the push service's reason when it
+          // fails. Counts (an older hub) report what HAPPENED, never how many
+          // rows were stored — four dead endpoints once read as success.
           try {
-            const r = (await call('push.test', {})) || {};
+            const reg = await registerSW();
+            const sub = reg && (await reg.pushManager.getSubscription());
+            if (!sub) { toast('This device is not subscribed — enable notifications again'); return; }
+            const r = (await call('push.test', { endpoint: sub.endpoint })) || {};
+            const one = Array.isArray(r.results) ? r.results[0] : null;
             const d = r.delivered || 0, gone = r.gone || 0, failed = r.failed || 0;
-            // Report what HAPPENED. "Sent to 4 devices" was the count of stored
-            // rows, printed before a single delivery had completed — four dead
-            // endpoints read as success.
-            if (!r.devices) toast('No devices subscribed yet');
+            if (one) toast(one.delivered ? `Sent to ${one.service} — it should arrive in a moment` : `Not delivered: ${one.reason || 'the push service refused it'}${one.service ? ` (${one.service})` : ''}`);
+            else if (!r.devices) toast('This device is not subscribed — enable notifications again');
             else if (d) toast(`Delivered to ${d}${gone ? ` · ${gone} stale removed` : ''}${failed ? ` · ${failed} failed` : ''}`);
             else if (gone) toast(`All ${gone} subscriptions were stale — removed. Re-enable notifications.`);
             else toast(`Push service refused all ${failed} — see the hub log`);
@@ -4693,15 +4723,26 @@
     }
     const reg = await registerSW(); if (!reg) return;
     try {
+      const r = await call('push.key', {});
+      if (!r || !r.publicKey) return;
+      // Where the worker can read it, for a pushsubscriptionchange that
+      // brings no old subscription.
+      try { (await caches.open('wks-push')).put('/__wks-push-key', new Response(r.publicKey)); } catch {}
       let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        const r = await call('push.key', {});
-        if (!r || !r.publicKey) return;
-        sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
+      // A subscription made under a key this hub no longer has (it lost its
+      // identity) can never be delivered to: replace it.
+      if (sub && !samePushKey(sub, r.publicKey)) {
+        try { await sub.unsubscribe(); } catch {}
+        sub = null;
       }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
       // Prefs ride along: same call, no extra bus surface. The hub treats
-      // absent fields as defaults, so an older hub simply ignores them.
+      // absent fields as defaults, so an older hub simply ignores them. The
+      // device id is shared with /m-next, so a phone that enabled both gets
+      // each notification once.
       await call('push.subscribe', Object.assign(sub.toJSON(), {
+        client: pushClientLabel(),
+        device: pushDeviceId(),
         prefs: {
           needs: prefOn('needs'),
           finished: prefOn('finished'),
@@ -4962,6 +5003,8 @@
     registerSW();
     navigator.serviceWorker.addEventListener('message', (e) => {
       if (e.data && e.data.type === 'open-agent' && e.data.sessionId) { pendingAgent = e.data.sessionId; maybeOpenPending(); }
+      // The push service changed the subscription: send the new one.
+      if (e.data && e.data.type === 'push-resubscribe' && Notification.permission === 'granted') ensurePush(true);
     });
   }
 

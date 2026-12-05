@@ -2,6 +2,7 @@
 //! placement and remote access.
 use crate::requests::{Slot, TopologyRequest};
 use crate::topology::hosts::{Item, Live, Snapshot, Targets};
+use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
 
 #[derive(Clone, Debug, Default)]
@@ -21,6 +22,10 @@ pub struct TopologyState {
     pub remote: Slot<Remote, TopologyRequest>,
     /// A remote-access change, answered with the new state.
     pub remote_action: Slot<Remote, TopologyRequest>,
+    /// Devices subscribed to phone notifications (`Request::PushDevices`).
+    pub push_devices: Slot<Devices, TopologyRequest>,
+    /// A test notification to one device, with the devices after it.
+    pub push_test: Slot<Tested, TopologyRequest>,
 }
 
 crate::typed_slots!(TopologyState {
@@ -30,6 +35,8 @@ crate::typed_slots!(TopologyState {
     "queue-submit" => submit,
     "remote" => remote,
     "remote-action" => remote_action,
+    "push-devices" => push_devices,
+    "push-test" => push_test,
 });
 
 impl TopologyState {
@@ -41,6 +48,23 @@ impl TopologyState {
     /// The newest remote-access state, from a read or a change.
     pub fn remote_state(&self) -> Option<&Remote> {
         newest([&self.remote, &self.remote_action])
+    }
+
+    /// The newest list of phone-notification devices, from a read or a test.
+    pub fn push_devices(&self) -> Option<&Devices> {
+        let read = self
+            .push_devices
+            .ready()
+            .map(|devices| (self.push_devices.number, devices));
+        let tested = self
+            .push_test
+            .ready()
+            .map(|tested| (self.push_test.number, &tested.devices));
+        [read, tested]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(number, _)| *number)
+            .map(|(_, devices)| devices)
     }
 }
 

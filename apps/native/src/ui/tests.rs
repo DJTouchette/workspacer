@@ -34,6 +34,7 @@ mod kept_sessions;
 mod message_queue;
 mod new_agent;
 mod palette;
+mod phone_notifications;
 mod portrait;
 mod preferences;
 mod project_groups;
