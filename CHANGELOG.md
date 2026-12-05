@@ -25,6 +25,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   recorded. Hiding or forgetting a session trims or drops its refs. New bus
   methods: `sessions.checkpoints`, `sessions.turnDiff` and
   `sessions.restoreCheckpoint`.
+- Settings → Remote → Phone notifications lists the phones subscribed to
+  notifications with their push service, access level, last delivery and the
+  reason deliveries fail, and sends a test notification to one of them.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`
@@ -109,6 +112,33 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own, and the native app still imports its data.
 
 ### Fixed
+- Phone notifications are delivered more reliably. The hub keeps a
+  needs-you notification for an offline phone for 6 hours (landed and ended
+  1 hour, still-running 15 minutes, a test 10 minutes; it was 60 seconds),
+  sends needs-you and tests at high urgency, tries a busy or failing push
+  service up to four times in all, retrying after 2 s, 8 s and 30 s (or
+  longer when the service asks with `Retry-After`), and removes a device
+  only when the push service says it is gone, or after it refuses five times
+  in a row. A queued retry of "needs
+  you" is dropped once the session has moved on, so it never lands after the
+  "landed". A new approval or question while a session is still waiting now
+  notifies; questions show "+N more", and MCP servers that ask for input are
+  named. Run times count from the start of the run, not from the last
+  approval. Previews mask more credential shapes (assignments, JSON keys,
+  API-key headers, bearer tokens, cookies, URL passwords, passphrases,
+  `--password`/`--token`, `mysql -p…`, `sshpass -p`, `curl -u`/`-su`,
+  `docker login -p`, `redis-cli -a`, `htpasswd -b`, `"password" => …`), and
+  labels and previews drop bidi and invisible format characters before the
+  masking runs, so they cannot hide a credential name from it. A phone's test
+  can only reach a device stored under its own pairing. Not yet verified on
+  a real device.
+- The phone clients always show a notification for a push, keep "needs you"
+  on screen, never let an older notification replace a newer one, subscribe
+  again when the browser changes the subscription or the hub's key changed,
+  and get each notification once when both `/m` and `/m-next` have
+  notifications on. Tapping an `/m` notification no longer focuses an
+  `/m-next` window. "Send me a test notification" tests that phone and shows
+  the push service's reason when it fails.
 - The update check reads the new version from any platform's package, so a
   nightly that lacks the Windows installer or this platform's package still
   reports that an update exists.

@@ -4,12 +4,16 @@
 // notification, and a tap deep-links back here.
 //
 // /m-next registers its own worker at ./sw.js (scope /m-next/), so /m's worker
-// and subscription are untouched. Preferences are shared with /m (same
-// localStorage key): they describe the person, not the client.
+// and subscription are its own. Preferences are shared with /m (same
+// localStorage key): they describe the person, not the client. So is the
+// device id: the hub keeps one subscription per device and pairing, so a
+// phone that turned notifications on in both clients gets each one once
+// (whichever client subscribed last delivers).
 import { call, on as onBus } from './bus.js';
 import { errText } from './util.js';
 
-export const pushOk = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+export const pushOk = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+  && typeof window !== 'undefined' && 'PushManager' in window && 'Notification' in window;
 let swReg = null;
 
 export async function registerSW() {
@@ -19,6 +23,7 @@ export async function registerSW() {
 }
 
 const PUSH_PREF_KEY = 'pushPrefs';
+const DEVICE_KEY = 'pushDevice';
 export const FINISHED_CHOICES = [
   { sec: 0, label: 'Any length' },
   { sec: 60, label: 'Over 1 min' },
@@ -40,6 +45,54 @@ export function savePrefs(next) {
 }
 export const permission = () => (pushOk ? Notification.permission : 'unsupported');
 
+/** This browser's id for the hub's one-subscription-per-device rule. */
+export function deviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      id = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+  } catch { return ''; }
+}
+
+/** "/m-next · iPhone": which client on which kind of device, for the
+ *  owner's device list. */
+export function clientLabel(ua, client) {
+  const s = String(ua || '');
+  const kind = /iPhone/.test(s) ? 'iPhone' : /iPad/.test(s) ? 'iPad' : /Android/.test(s) ? 'Android'
+    : /Macintosh|Mac OS X/.test(s) ? 'Mac' : /Windows/.test(s) ? 'Windows' : /CrOS/.test(s) ? 'ChromeOS'
+    : /Linux/.test(s) ? 'Linux' : 'browser';
+  return `${client} · ${kind}`;
+}
+
+export function urlB64ToUint8(b64) {
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const s = (b64 + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(s), arr = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+  return arr;
+}
+
+/** Whether a subscription was made under this VAPID public key. A hub that
+ *  lost its keys has a new one, and a subscription under the old key can
+ *  never be delivered to. */
+export function sameKey(subscription, publicKey) {
+  const held = subscription && subscription.options && subscription.options.applicationServerKey;
+  if (!held || !publicKey) return true; // cannot tell: keep it
+  const a = new Uint8Array(held), b = urlB64ToUint8(publicKey);
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Saved where the worker can read it, for a `pushsubscriptionchange` that
+ *  brings no old subscription. */
+async function rememberKey(publicKey) {
+  try { await (await caches.open('wks-push')).put('/__wks-push-key', new Response(publicKey)); } catch { /* no Cache API */ }
+}
+
 /** Subscribe (asking permission unless `silent`) and send prefs along.
  *  Resolves to a message for the person, or '' when silent/unchanged. */
 export async function ensurePush(silent) {
@@ -52,14 +105,19 @@ export async function ensurePush(silent) {
   const reg = await registerSW();
   if (!reg) return silent ? '' : 'The service worker did not register';
   try {
+    const r = await call('push.key', {});
+    if (!r || !r.publicKey) return silent ? '' : 'This hub has no push key';
+    rememberKey(r.publicKey);
     let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      const r = await call('push.key', {});
-      if (!r || !r.publicKey) return silent ? '' : 'This hub has no push key';
-      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
+    if (sub && !sameKey(sub, r.publicKey)) {
+      try { await sub.unsubscribe(); } catch { /* replaced below either way */ }
+      sub = null;
     }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(r.publicKey) });
     // Prefs ride on push.subscribe: no extra bus surface; an older hub ignores them.
     await call('push.subscribe', Object.assign(sub.toJSON(), {
+      client: clientLabel(navigator.userAgent, '/m-next'),
+      device: deviceId(),
       prefs: {
         needs: prefOn('needs'),
         finished: prefOn('finished'),
@@ -73,31 +131,39 @@ export async function ensurePush(silent) {
   } catch (e) { return silent ? '' : "Couldn't enable: " + errText(e); }
 }
 
-/** Report what HAPPENED, not how many rows were stored. */
+/** What a `push.test` reply means for the person. Scoped to this device, it
+ *  names the push service's reason; an older hub answers with counts only. */
+export function testMessage(r) {
+  r = r || {};
+  const result = Array.isArray(r.results) ? r.results[0] : null;
+  if (result) {
+    if (result.delivered) return `Sent to ${result.service} — it should arrive in a moment`;
+    return `Not delivered: ${result.reason || 'the push service refused it'}${result.service ? ` (${result.service})` : ''}`;
+  }
+  const d = r.delivered || 0, gone = r.gone || 0, failed = r.failed || 0;
+  if (!r.devices) return 'This device is not subscribed — turn notifications on again';
+  if (d) return `Delivered to ${d}${gone ? ` · ${gone} stale removed` : ''}${failed ? ` · ${failed} failed` : ''}`;
+  if (gone) return `All ${gone} subscriptions were stale — removed. Turn notifications on again.`;
+  return `The push service refused all ${failed} — see the hub log`;
+}
+
+/** Report what HAPPENED to THIS device. */
 export async function testPush() {
   try {
-    const r = (await call('push.test', {})) || {};
-    const d = r.delivered || 0, gone = r.gone || 0, failed = r.failed || 0;
-    if (!r.devices) return 'No devices subscribed yet';
-    if (d) return `Delivered to ${d}${gone ? ` · ${gone} stale removed` : ''}${failed ? ` · ${failed} failed` : ''}`;
-    if (gone) return `All ${gone} subscriptions were stale — removed. Turn notifications on again.`;
-    return `The push service refused all ${failed} — see the hub log`;
+    const reg = await registerSW();
+    const sub = reg && (await reg.pushManager.getSubscription());
+    if (!sub) return 'This device is not subscribed — turn notifications on again';
+    return testMessage(await call('push.test', { endpoint: sub.endpoint }));
   } catch (e) { return 'Test failed: ' + errText(e); }
 }
 
-function urlB64ToUint8(b64) {
-  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
-  const s = (b64 + pad).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(s), arr = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-  return arr;
-}
-
-/** A notification tap names a session: hand it to whoever opens chats. */
+/** A notification tap names a session: hand it to whoever opens chats. The
+ *  worker also asks for a re-subscription when the push service changed it. */
 export function onOpenAgent(fn) {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'open-agent' && e.data.sessionId) fn(e.data.sessionId);
+    if (e.data && e.data.type === 'push-resubscribe' && pushOk && Notification.permission === 'granted') ensurePush(true);
   });
 }
 

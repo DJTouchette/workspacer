@@ -4,119 +4,222 @@ tags: [hub, rust, web-push, vapid, mobile-pwa, notifications]
 related_paths:
   - "services/hub-rs/src/services/topology/push/mod.rs"
   - "services/hub-rs/src/services/topology/push/crypto.rs"
+  - "services/hub-rs/src/services/topology/push/delivery.rs"
   - "services/hub-rs/src/services/topology/push/watch.rs"
   - "services/hub-rs/src/services/topology/push/tests.rs"
+  - "services/hub-rs/src/services/topology/push/delivery_tests.rs"
   - "services/hub-rs/assets/web/sw.js"
+  - "services/hub-rs/assets/web/m-next/sw.js"
+  - "services/hub-rs/assets/web/m-next/js/push.js"
+  - "apps/native/src/topology/push.rs"
+  - "apps/native/src/ui/topology/push.rs"
 owner: Damien Touchette
-last_reviewed: 2026-09-30
+last_reviewed: 2026-12-05
 ---
 
 # Hub Web Push
 
-## Current Rust ownership
+## Ownership
 
-Current identity/subscription ownership and RPCs are in
-`services/hub-rs/src/services/topology/push/mod.rs`; `crypto.rs` and `watch.rs` own
-validation/encryption and observed transition handling. The shipping service
-worker is `services/hub-rs/assets/web/sw.js`. Run Rust library tests filtered
-by `services::topology::push` for local contract coverage; they do not establish delivery
-through a real phone service. The Go paths and test command below are retained
-historical pointers, not current source ownership or build requirements.
+The Rust hub owns Web Push in `services/hub-rs/src/services/topology/push/`:
 
-Historical execution, when deliberately requested, uses the separate pinned
-checkout described in [scripts/reference/README.md](../../../scripts/reference/README.md).
-This crosswalk does not certify platform or release gates.
+- `mod.rs`: the VAPID identity, persisted subscriptions, the RPCs, the
+  delivery loop (permits, retries, history, pruning) and the snapshot
+  observer task.
+- `crypto.rs`: endpoint validation, RFC 8291 encryption (web-push-native),
+  the VAPID JWT and the TTL/Urgency/Topic headers.
+- `delivery.rs`: pure rules: what an attempt's answer means, backoff and
+  `Retry-After`, TTL/Urgency/Topic per kind, the 3072-byte payload and the
+  per-subscription delivery history.
+- `watch.rs`: turns `sessions.snapshot` rows into notifications, plus label
+  and preview hygiene (`inert`, `redact`).
 
-## Ownership and delivery
+The phone side is `/m` (`assets/web/mobile.html` + `assets/web/sw.js`) and
+`/m-next` (`assets/web/m-next/js/push.js` + `assets/web/m-next/sw.js`). The
+native app lists devices under Settings → Remote → Phone notifications
+(`apps/native/src/topology/push.rs`, `apps/native/src/ui/topology/push.rs`).
+The hub must be running to send; an installed phone client can be closed,
+because its service worker receives pushes on its own.
 
-`services/hub/internal/push/push.go` owns the VAPID keypair, persisted browser
-subscriptions, notification preferences, and the snapshot transition watcher.
-The hub must remain running to send notifications; the installed `/m` client
-can be closed because its service worker receives Web Push independently of
-the application's bus socket.
+The retired Go `services/hub/internal/push` is historical only (see
+`scripts/reference/README.md`).
 
-The Rust hub (`services/hub-rs/src/services/topology/push`) registers `push.key`,
-`push.subscribe`, `push.test`, `push.list`, and `push.revoke` (`push.unsubscribe`
-had no caller and was removed; `push.revoke` removes a subscription). Subscriptions
-record the bus caller's token fingerprint and scope through `RPCSubscribeAs`.
-The token validator suppresses delivery after that credential is revoked.
-`push.list` and `push.revoke` are not in view/triage allowlists. Keep those
-administration methods separate from the phone's subscription operations.
+## RPCs
 
-`push.test` reports delivered, gone/pruned, and failed counts and bypasses
-per-kind preferences. It sends real notifications; use unit tests rather than
-invoking it against someone's configured hub during a documentation check.
+`push.key`, `push.subscribe`, `push.test`, `push.list`, `push.revoke`.
+
+- `push.subscribe` takes the browser's `PushSubscription.toJSON()` plus
+  `prefs`, `client` (a label like `/m · iPhone`, made inert and clipped) and
+  `device` (a random id the browser keeps in `localStorage.pushDevice`,
+  shared by `/m` and `/m-next`). The stored row's `tokenId`/`scope` are the
+  caller's credential, and its delivery history is the hub's; neither is
+  taken from params. Re-sending the same subscription (every page connect
+  does) keeps its history and creation time; new keys at the same endpoint
+  start a fresh history. A subscription from the same `device` under the
+  same token replaces that browser's older rows, so a phone that enabled
+  notifications in both `/m` and `/m-next` gets each notification once
+  (whichever client subscribed last delivers). Separate iOS home-screen
+  installs have separate storage, so they count as separate devices.
+- `push.list` (operator only) returns each row's `endpoint`, `tokenId`,
+  `scope`, `host` (subscribed with the hub's own host token, not a pairing;
+  the native list shows it as "This machine's token"), `created`, `revoked`, `service` (the push service host),
+  `client`, `prefs` and `delivery`
+  (`lastSuccess`, `lastFailure`, `lastError`, `lastStatus`, `failures` since
+  the last success, `delivered` in total).
+- `push.test {endpoint?}` (triage tier) sends a canned notification. With
+  `endpoint` it tests only that stored device (any caller but the host may
+  name only a row recorded under its own, non-empty token fingerprint; a
+  caller without one, such as a provider relay, reaches no row) and the reply adds
+  `results: [{service, delivered, status, reason}]`; without it, the reply
+  is counts only (`devices`, `delivered`, `gone`, `failed`, `superseded`), so
+  a triage caller never sees every device's detail. It uses its own permit
+  pools (4 tests, 4 sends), so an outage that fills the broadcast pool cannot
+  make it answer "queue full", and it retries once after 2 s.
+- `push.revoke {endpoint? | tokenId?}` (operator only) removes rows.
 
 ## Notification triggers
 
-`Watch` consumes `sessions.snapshot`, and `onSnapshot` tracks state by session ID.
-Malformed payloads or missing IDs are ignored. Current triggers are:
+The observer subscribes to `sessions.snapshot` and feeds every row to the
+watcher. When the event stream lags it re-reads `sessions.snapshots` and feeds
+every row, so a missed transition still notifies (tested by
+`a_lagged_observer_re_reads_sessions_and_notifies`).
 
-- Entering `waiting_approval` or `waiting_input` from a non-blocked state.
-- Becoming idle after a tracked working run, including a run parked on an
-  approval/question. The default per-device duration threshold is 60 seconds.
-- Ending a session already tracked by this watcher. Replayed historical ended
-  rows do not notify.
-- Optional still-working checkpoints at 10 and 30 minutes. They are evaluated
-  when snapshots arrive, not by a separate timer.
+- **Needs you**: entering `waiting_approval`/`waiting_input`, and also a
+  NEW request while still blocked (approval A replaced by B, an approval
+  followed by a question). The request key is `pendingRequestId` /
+  `pendingApproval.requestId`, else a digest of `{toolName, toolInput}` or
+  of the questions; republishing the same request does not notify again.
+  Questions are read from `pendingQuestions` as an array (the older
+  `{questions: [...]}` shape is still accepted), with "+N more". MCP server
+  elicitations read "<server> asks for input".
+- **Landed**: idle after a tracked run. The run counts from its real start
+  (the first working or blocked row after idle); an approval in the middle
+  does not restart it. Default per-device threshold 60 s.
+- **Ended**: a session this watcher tracked ends.
+- **Still in flight** (default off): checkpoints at 10 and 30 minutes,
+  evaluated when snapshots arrive.
 
-`thinking`, `streaming`, and `background` count as working. The title prefers
-the dispatch label, then original cwd, then live cwd, then “Worker”. Per-device
-`prefs` control needs/finished/ended notifications (default on), previews
-(default on), checkpoints (default off), and `finishedAfterSec`. A zero finish
-threshold means every completed run; absent/negative uses the default.
+A row without `ambientState` (a sparse peer update, a metadata change)
+changes nothing. Titles prefer the label, then cwd, then live cwd, then
+"Worker".
 
-Approval/question text and the latest assistant reply can populate a preview,
-clipped at a Unicode boundary. With preview disabled the payload describes the
-event without the agent's words. This is a single-operator broadcast model,
-not per-user fleet filtering. Subscription identity supports revocation; it
-does not select which agent activity a still-authorized device may receive.
+Labels and previews go through `inert()` (control characters become spaces;
+bidi and format characters such as U+202A–202E and U+2066–2069 are dropped)
+and previews through `redact()`, which makes its input inert first (a
+zero-width or bidi character inside a name, `PASS<U+200B>WORD=`, would hide
+the name from every rule and be stripped afterwards), then applies the
+shared token redaction (known key prefixes, PEM private keys) plus
+`KEY=value`-style assignments (names with `-`, and the
+`_KEY`/`_PASS`/`SECRET`/`TOKEN`/`PASSWORD`/`PASSPHRASE` families), JSON keys,
+`"name" => value`, hyphenated headers (`X-API-Key: …`),
+`Authorization:`/`Bearer …`, `Cookie:`/`Set-Cookie:` values, URL passwords,
+`--password x`/`--token=x`/`--passphrase x`/`--cookie x`, `mysql -pVALUE`,
+`sshpass -p VALUE`, `curl -u user:pass` (also combined flags such as `-su`),
+`docker`/`podman`/`nerdctl login -p VALUE`, `redis-cli -a VALUE`,
+`htpasswd -b file user VALUE` and snake_case secret names followed by a value
+(`aws configure set aws_secret_access_key …`). It is pattern masking, not a
+guarantee: turn previews off per device for sensitive work.
 
-## Snapshot sources
+## Delivery
 
-The deleted Electron app's `hubTelemetry.ts` emitted compact background
-snapshots, not whole conversations. Its `isRemoteShareEnabled` gate reads the
-cached effective sharing setting: an environment override or the persisted UI
-toggle. The full-scope brain also emits compatible snapshots with `ambientState`
-through `services/hub/cmd/brain/enrich.go`. A raw daemon state without the
-compatible fields is not a drop-in replacement.
+Each notification carries `{title, body, sessionId, kind, at, id}` (`at` is
+the hub's time in ms, `id` is shared by every device's copy), capped at 3072
+bytes of plaintext: the preview goes first, then the title and body are
+shortened.
 
-The watcher consumes only event data, not the envelope's hub stamp. Its state
-keys and push payload identify a session by ID alone; do not describe this as
-hub-qualified identity or assume colliding IDs from peers remain distinct.
+| Kind | TTL | Urgency | Topic |
+|---|---|---|---|
+| needs | 6 h | high | none |
+| finished / ended | 1 h | normal | per session |
+| checkpoint | 15 m | normal | per session |
+| test | 10 m | high | none |
 
-## Persistence and failures
+Topic trade-off: a push service keeps only the newest message per Topic for
+an offline device, which is right for status updates (only the latest
+"landed"/"still running" matters) but wrong for needs-you: FCM keeps only
+about four collapse keys per device, so per-session topics on needs-you could
+silently drop requests for a phone that is offline while several sessions
+wait. Needs-you therefore has no Topic; the service worker collapses it on
+screen by session tag instead. Topics are `s` + 24 URL-safe base64
+characters of a SHA-256 of the session id (at most 32 characters, as RFC 8030
+requires).
 
-`vapid.json` and `push-subscriptions.json` live under the configured push directory
-(default `<UserConfigDir>/workspacer-hub`). Preserve the keypair across restarts.
-When keys are missing/unreadable and old subscriptions exist, `loadVAPID` generates
-new keys, logs state loss, and drops subscriptions tied to the old key. Devices
-must subscribe again. A failure constructing the push manager logs “push:
-disabled”; it does not prevent the hub from starting.
+The VAPID JWT has `aud` = the endpoint's origin (with a non-default port),
+`exp` = 12 h and `sub` = the project URL; no `iat`/`nbf`, which push services
+do not need and which a fast hub clock would make look future-dated.
 
-Each delivery attempt has a 10-second timeout, a 60-second TTL, and high urgency.
-Transport failures and non-2xx responses are logged; they are not silently
-swallowed. There is no retry queue. HTTP 404/410 prunes the dead endpoint from
-storage. Subscription-file writes currently ignore write errors, so an RPC
-success is not proof that a subscription survived a disk-write failure.
+Attempts: each is bounded by a 10 s timeout and holds one of 8 send permits
+only while the request is out, never during a backoff. Up to 64 notifications
+are delivered at once (the observer drops more, with a log line), each to
+every device concurrently.
 
-Endpoint validation in `services/hub/internal/push/endpoint.go` requires HTTPS
-and rejects literal non-public IP addresses. Hostnames are not resolved during
-validation; the shared HTTP client has a timeout but no custom DNS/redirect
-confinement. Do not describe this validation as a complete network sandbox.
+| Answer | Action |
+|---|---|
+| 2xx | delivered |
+| 404, 410 | the subscription is gone: pruned at once |
+| 429, 500, 502, 503, 504, timeout, connection error | retried: up to 4 attempts, waiting 2 s, 8 s, 30 s, or longer if `Retry-After` (seconds or HTTP date) asks; a `Retry-After` over 120 s gives up at once with that reason |
+| 400, 401, 403, 413, other statuses, request-build errors | not retried |
 
-`states` belongs to the single watcher goroutine. RPC handlers and delivery
-pruning share `subs` under a mutex; adding another writer of `states` requires
-an explicit concurrency decision.
+Five 401/403 answers in a row prune the row (the device subscribed under
+another key, or the service revoked it); a single 403 does not. The phone
+subscribes again the next time its page connects. Every failure is logged
+with the push service host, status and reason, and recorded in the row's
+history.
 
-## Service worker and verification
+Before each retry of a needs-you notification the manager checks that the
+session is still blocked on the same request and has produced nothing newer;
+otherwise the retry is dropped (`superseded`), so a stale "needs you" never
+lands after the "landed" it was overtaken by. Checkpoint retries are dropped
+the same way. A retry after an ambiguous timeout (the service may have taken
+the first attempt) can deliver a duplicate; the service worker shows a copy
+with an `id` it already shows silently.
 
-`services/hub/cmd/hub/sw.js` shows the payload, collapses repeated notifications
-under `sessionId` (`renotify: true`), and opens/focuses `/m` with that ID. Serve
-the phone UI over HTTPS for browser push support; ordinary HTTP LAN hosting
-does not provide the required secure context.
+## Persistence
 
-From `services/hub`, run `go test ./internal/push`. This exercises trigger,
-preference, revocation, key-loss, endpoint, and bounded-delivery behavior with
-controlled test endpoints; it does not prove delivery through a real phone's
-push service or OS notification settings.
+`vapid.json` and `push-subscriptions.json` live in the push directory
+(`Options.push_dir`, else the config dir). Rows change in memory under a std
+mutex that is never held across I/O; writes go through `spawn_blocking`, in
+order, behind an async mutex. RPC changes (`subscribe`, `revoke`) wait for
+their write and fail if it fails; delivery history is written in batches
+about 2 s later and on observer stop. Missing or invalid keys regenerate the
+identity and drop subscriptions made under the old key (logged); a failure
+opening the manager logs "push: disabled" and the hub starts without push.
+
+Endpoint validation requires HTTPS without credentials or fragment and
+rejects literal non-public IPs; hostnames are not resolved and redirects are
+not followed. It is not a complete network sandbox.
+
+## Service workers and clients
+
+Both workers always call `showNotification` (iOS revokes a subscription whose
+worker stays silent), falling back to a plain notification if the rich one
+throws. Needs-you uses `requireInteraction` and the hub's `at` as its
+timestamp. A push older than the one shown for the same session (a delayed
+retry) re-shows the newer one instead of replacing it.
+`pushsubscriptionchange` re-subscribes with the old subscription's key, or
+the key the page saved in Cache Storage (`wks-push` → `/__wks-push-key`) when
+`oldSubscription` is null, and asks open pages (`push-resubscribe`) to send
+it to the hub; a page that opens later sends it on connect. `/m`'s
+notification click focuses only a window whose path is exactly `/m`.
+
+On connect each page reads `push.key`, replaces a subscription whose
+`applicationServerKey` differs from it, and re-sends the subscription with
+its label, device id and prefs. "Send me a test notification" calls
+`push.test {endpoint}` for this device and shows the push service's reason.
+Serve the phone UI over HTTPS (Tailscale Serve) for browser push support.
+
+## Verification
+
+- `cargo test --lib services::topology::push` in `services/hub-rs`: watcher
+  transitions, redaction shapes, payload cap, TTL/Urgency/Topic, JWT claims,
+  persistence and dedupe with a fake transport, and, through the real HTTP
+  transport against a local fake push service, status handling,
+  `Retry-After`, 403 not pruned until repeated, a hung service not delaying
+  other devices, headers, the stale needs-you retry drop and `push.test`.
+- `node --no-warnings scripts/test-mobile-next-push.mjs` (in
+  `make check-hub-rust-assets`): the `/m-next` client and both workers in a
+  sandbox.
+- The native UI test `remote_settings_read_push_devices_and_send_a_test`.
+
+None of this proves delivery through a real phone's push service or its OS
+notification settings; that still needs a check on real devices.
