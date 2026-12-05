@@ -22,7 +22,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   nothing to propose before pushing anything. Agents can do the same with
   the new `create_pull_request` MCP tool, which links the pull request to
   their own session. New bus methods: `pr.draft` and `pr.create` (operator
-  scope).
+  scope). Calling it again for a branch that already has an open pull
+  request pushes any new commits. Pushes use the credential helpers from
+  your global and system git config (such as `gh auth setup-git` or Git
+  Credential Manager), never one named in the repository's own config.
 - The New session form has an "Isolated worktree" switch for projects that
   are git repositories: the agent works on a branch of its own in a separate
   folder, leaving the project folder as it is. The choice is remembered per
@@ -107,6 +110,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own, and the native app still imports its data.
 
 ### Fixed
+- Push in Review works again on HTTPS remotes that sign in through a
+  credential helper (`gh auth setup-git`, Git Credential Manager): the hub
+  uses the helpers from your global and system git config for pushes, and
+  still ignores any helper the repository's own config names. A push that
+  has no credential fails at once instead of waiting on a prompt.
 - The update check reads the new version from any platform's package, so a
   nightly that lacks the Windows installer or this platform's package still
   reports that an update exists.

@@ -226,6 +226,7 @@ fn publishing_names_exactly_one_branch_and_never_forces() {
         git::publish_args("origin", BRANCH, true),
         [
             "push",
+            "--receive-pack=git-receive-pack",
             "-u",
             "origin",
             "refs/heads/feature/login:refs/heads/feature/login"
@@ -233,7 +234,12 @@ fn publishing_names_exactly_one_branch_and_never_forces() {
     );
     assert_eq!(
         git::publish_args("upstream", "main", false),
-        ["push", "upstream", "refs/heads/main:refs/heads/main"]
+        [
+            "push",
+            "--receive-pack=git-receive-pack",
+            "upstream",
+            "refs/heads/main:refs/heads/main"
+        ]
     );
     let argv = git::publish_args("origin", BRANCH, true).join(" ");
     assert!(!argv.contains("force") && !argv.contains('+'), "{argv}");
@@ -278,7 +284,8 @@ async fn refusals_come_before_any_push_or_provider_call() {
 }
 
 #[tokio::test]
-async fn an_open_pull_request_for_the_branch_is_returned_not_duplicated() {
+async fn an_open_pull_request_for_the_branch_is_returned_not_duplicated_and_new_commits_are_pushed()
+{
     let repos = github_repos();
     let (service, seen) = fake(github(vec![vec![node(7, BRANCH)]], Ok(node(9, BRANCH)))).await;
     let reply = create(&service, &repos.work, request("Add login page"))
@@ -293,9 +300,70 @@ async fn an_open_pull_request_for_the_branch_is_returned_not_duplicated() {
             .any(|q| q.contains("createPullRequest"))
     );
     assert_eq!(
+        (reply["published"].clone(), reply["pushed"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(
         rev(&repos.origin, &format!("refs/heads/{BRANCH}")),
-        None,
-        "nothing is pushed for a pull request that already exists"
+        rev(&repos.work, "HEAD"),
+    );
+    // An agent commits a fix and asks again: the fix reaches the remote.
+    commit(&repos.work, "fix.rs", "Fix the login redirect");
+    let again = create(&service, &repos.work, request("Add login page"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (again["created"].clone(), again["number"].clone()),
+        (json!(false), json!(7))
+    );
+    assert_eq!(
+        (again["published"].clone(), again["pushed"].clone()),
+        (json!(false), json!(true))
+    );
+    assert_eq!(
+        rev(&repos.origin, &format!("refs/heads/{BRANCH}")),
+        rev(&repos.work, "HEAD"),
+        "the new commit was pushed"
+    );
+    // Nothing new: nothing is pushed.
+    let idle = create(&service, &repos.work, request("Add login page"))
+        .await
+        .unwrap();
+    assert_eq!(idle["pushed"], false);
+    assert!(idle.get("pushError").is_none());
+}
+
+#[tokio::test]
+async fn a_push_that_fails_does_not_hide_the_open_pull_request() {
+    let repos = github_repos();
+    // The remote's copy moved on: a plain push is refused.
+    git(&repos.work, &["push", "-q", "origin", BRANCH]);
+    let other = repos.work.parent().unwrap().join("other");
+    git(
+        repos.work.parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            repos.origin.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["checkout", "-q", BRANCH]);
+    commit(&other, "theirs.rs", "Someone else's commit");
+    git(&other, &["push", "-q", "origin", BRANCH]);
+    commit(&repos.work, "mine.rs", "My commit");
+    let (service, _) = fake(github(vec![vec![node(7, BRANCH)]], Ok(node(9, BRANCH)))).await;
+    let reply = create(&service, &repos.work, request("Add login page"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (reply["created"].clone(), reply["number"].clone()),
+        (json!(false), json!(7))
+    );
+    assert_eq!(reply["pushed"], false);
+    assert!(
+        reply["pushError"].as_str().is_some_and(|e| !e.is_empty()),
+        "{reply}"
     );
 }
 
@@ -500,6 +568,150 @@ async fn an_already_pushed_branch_is_not_pushed_again() {
     assert_eq!(
         (reply["pushed"].clone(), reply["published"].clone()),
         (json!(false), json!(false))
+    );
+}
+
+#[tokio::test]
+async fn a_tag_named_like_the_branch_does_not_change_the_branch() {
+    let repos = github_repos();
+    git(&repos.work, &["tag", BRANCH]);
+    let (service, _) = fake(github(vec![vec![]], Ok(node(9, BRANCH)))).await;
+    let detected = service.detect(&repos.work).await.unwrap();
+    assert_eq!(detected.branch.as_deref(), Some(BRANCH));
+}
+
+#[tokio::test]
+async fn a_stale_remote_tracking_ref_is_not_trusted() {
+    let repos = github_repos();
+    // `origin/<branch>` says the branch is there and up to date, but the
+    // remote deleted it (merged and cleaned up, never fetched since).
+    git(
+        &repos.work,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{BRANCH}"),
+            BRANCH,
+        ],
+    );
+    let reply = create_and_check_push(&repos).await;
+    assert_eq!(
+        (reply["published"].clone(), reply["pushed"].clone()),
+        (json!(true), json!(true))
+    );
+}
+
+#[tokio::test]
+async fn publishing_never_runs_the_repositorys_pack_commands() {
+    let repos = github_repos();
+    let ran = repos.work.parent().unwrap().join("ran");
+    for key in ["remote.origin.receivepack", "remote.origin.uploadpack"] {
+        git(
+            &repos.work,
+            &["config", key, &format!("touch {} #", ran.display())],
+        );
+    }
+    create_and_check_push(&repos).await;
+    assert!(!ran.exists(), "a pack command from .git/config ran");
+}
+
+/// A remote over HTTP that asks for a credential on every request.
+async fn locked_remote() -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match socket.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buffer[..n]),
+                }
+            }
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"r\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), server)
+}
+
+#[tokio::test]
+async fn pushes_use_global_credential_helpers_never_the_repositorys() {
+    let repos = github_repos();
+    let (base, server) = locked_remote().await;
+    let dir = repos.work.parent().unwrap();
+    let log = dir.join("helpers.log");
+    let helper = |name: &str| format!("!f() {{ echo {name} >> '{}'; }}; f", log.display());
+    git(
+        &repos.work,
+        &[
+            "config",
+            "remote.origin.pushurl",
+            &format!("{base}/o/r.git"),
+        ],
+    );
+    git(
+        &repos.work,
+        &["config", "credential.helper", &helper("local")],
+    );
+    let global = dir.join("global.gitconfig");
+    for (key, value) in [
+        ("credential.helper".to_owned(), helper("global")),
+        (format!("credential.{base}.helper"), helper("scoped")),
+        (
+            "credential.https://elsewhere.example.helper".to_owned(),
+            helper("elsewhere"),
+        ),
+    ] {
+        git(
+            dir,
+            &[
+                "config",
+                "--file",
+                global.to_str().unwrap(),
+                "--add",
+                &key,
+                &value,
+            ],
+        );
+    }
+    let env = vec![
+        ("GIT_CONFIG_GLOBAL".to_owned(), global.display().to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
+        ("NO_PROXY".to_owned(), "127.0.0.1".to_owned()),
+        ("no_proxy".to_owned(), "127.0.0.1".to_owned()),
+    ];
+    let (probe, push) = git::TEST_GIT_ENV
+        .scope(env, async {
+            (
+                git::remote_branch(&repos.work, "origin", BRANCH).await,
+                git::publish_branch(&repos.work, "origin", BRANCH, true).await,
+            )
+        })
+        .await;
+    server.abort();
+    assert!(probe.is_err() && push.is_err(), "no credential, no access");
+    let used = std::fs::read_to_string(&log).unwrap_or_default();
+    let used: Vec<&str> = used
+        .lines()
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    assert!(
+        used.contains(&"global") && used.contains(&"scoped"),
+        "{used:?}"
+    );
+    assert!(
+        !used.contains(&"local"),
+        "the repository's helper ran: {used:?}"
+    );
+    assert!(
+        !used.contains(&"elsewhere"),
+        "a helper for another host ran: {used:?}"
     );
 }
 

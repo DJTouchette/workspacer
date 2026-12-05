@@ -180,6 +180,7 @@ fn review_opens_a_pull_request_for_the_branch(cx: &mut TestAppContext) {
         sent,
         PrCreate {
             cwd: CWD.into(),
+            branch: "feature/login".into(),
             title: "Add the login page".into(),
             body: "Adds the login page.".into(),
             base: None,
@@ -326,7 +327,8 @@ fn an_open_pull_request_for_the_branch_is_offered_instead(cx: &mut TestAppContex
     );
     assert!(matches!(offer(&workspace, &visual), Some(PrOffer::Open(link)) if link.number == 7));
     assert!(visual.debug_bounds("review-open-pr").is_some());
-    assert!(visual.debug_bounds("review-create-pr").is_none());
+    // State, not missing bounds: gpui keeps an earlier frame's debug bounds.
+    assert!(!workspace.read_with(&visual, |this, _| this.pr_form_open()));
 }
 
 #[gpui::test]
@@ -347,7 +349,7 @@ fn nothing_is_asked_or_offered_without_pr_create(cx: &mut TestAppContext) {
     assert!(proposal_reads(&effects(&mut commands)).is_empty());
     draft(&workspace, &mut visual, 2, login_draft());
     assert_eq!(offer(&workspace, &visual), None);
-    assert!(visual.debug_bounds("review-create-pr").is_none());
+    assert!(!workspace.read_with(&visual, |this, _| this.pr_form_open()));
 }
 
 #[gpui::test]
@@ -372,7 +374,7 @@ fn the_default_branch_is_not_offered(cx: &mut TestAppContext) {
             "problem": "main is the default branch: create a branch for the change first"}),
     );
     assert_eq!(offer(&workspace, &visual), None);
-    assert!(visual.debug_bounds("review-create-pr").is_none());
+    assert!(!workspace.read_with(&visual, |this, _| this.pr_form_open()));
 }
 
 #[gpui::test]
@@ -406,4 +408,138 @@ fn a_branch_change_closes_the_form_and_ignores_the_old_draft(cx: &mut TestAppCon
     status(&workspace, &mut visual, 6, "feature/login", None, "abc1");
     effects(&mut commands);
     workspace.read_with(&visual, |this, _| assert!(!this.pr_form_open()));
+}
+
+#[gpui::test]
+fn a_create_answered_after_a_branch_switch_attaches_to_its_own_branch(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = review(cx, None);
+    status(&workspace, &mut visual, 1, "feature/login", None, "abc1");
+    lookup(
+        &workspace,
+        &mut visual,
+        2,
+        "feature/login",
+        serde_json::Value::Null,
+    );
+    draft(&workspace, &mut visual, 3, login_draft());
+    click(&mut visual, "review-create-pr");
+    effects(&mut commands);
+    click(&mut visual, "review-pr-submit");
+    let sent = match effects(&mut commands).as_slice() {
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::PrCreate(create)))] => {
+            create.clone()
+        }
+        other => panic!("expected one create, got {} commands", other.len()),
+    };
+    assert_eq!(sent.branch, "feature/login");
+    // The agent checks out another branch while the create runs.
+    status(&workspace, &mut visual, 4, "feature/other", None, "def2");
+    effects(&mut commands);
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrCreate(sent)),
+        5,
+        serde_json::json!({"created": true, "number": 12,
+            "url": "https://github.com/o/r/pull/12", "state": "open",
+            "pullRequest": pull_request(12, "open"), "published": true, "pushed": true}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.extras.notice, "Opened pull request #12.")
+    });
+    // Not the checked-out branch's pull request...
+    assert_eq!(offer(&workspace, &visual), None);
+    // ...but the one it was opened from.
+    status(&workspace, &mut visual, 6, "feature/login", None, "abc1");
+    effects(&mut commands);
+    assert!(matches!(offer(&workspace, &visual), Some(PrOffer::Open(link)) if link.number == 12));
+}
+
+#[gpui::test]
+fn already_open_reports_commits_it_could_not_push(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = review(cx, None);
+    status(&workspace, &mut visual, 1, "feature/login", None, "abc1");
+    lookup(
+        &workspace,
+        &mut visual,
+        2,
+        "feature/login",
+        serde_json::Value::Null,
+    );
+    draft(&workspace, &mut visual, 3, login_draft());
+    click(&mut visual, "review-create-pr");
+    effects(&mut commands);
+    click(&mut visual, "review-pr-submit");
+    let sent = match effects(&mut commands).as_slice() {
+        [Command::Request(ContextRequest::Workspace(WorkspaceRequest::PrCreate(create)))] => {
+            create.clone()
+        }
+        other => panic!("expected one create, got {} commands", other.len()),
+    };
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Workspace(WorkspaceRequest::PrCreate(sent)),
+        4,
+        serde_json::json!({"created": false, "number": 7,
+            "url": "https://github.com/o/r/pull/7", "state": "open",
+            "pullRequest": pull_request(7, "open"), "published": false, "pushed": false,
+            "pushError": "rejected (fetch first)"}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras.notice,
+            "Pull request #7 was already open for this branch. New commits were not pushed: rejected (fetch first)"
+        )
+    });
+}
+
+#[gpui::test]
+fn the_lookup_is_asked_again_when_review_opens_or_focus_returns(cx: &mut TestAppContext) {
+    use crate::ui::workspace::review::LOOKUP_EVERY;
+    let (workspace, mut visual, mut commands, _updates) = review(cx, None);
+    status(&workspace, &mut visual, 1, "feature/login", None, "abc1");
+    assert_eq!(proposal_reads(&effects(&mut commands)), ["draft", "lookup"]);
+    let reopen = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.open_feature(Screen::Changes, window, cx)
+            })
+        });
+        visual.run_until_parked();
+    };
+    // Throttled: the branch was just looked up.
+    reopen(&mut visual);
+    assert!(proposal_reads(&effects(&mut commands)).is_empty());
+    visual
+        .executor()
+        .advance_clock(LOOKUP_EVERY + std::time::Duration::from_secs(1));
+    reopen(&mut visual);
+    assert_eq!(proposal_reads(&effects(&mut commands)), ["lookup"]);
+    // Focus regained later: asked again, once.
+    visual
+        .executor()
+        .advance_clock(LOOKUP_EVERY + std::time::Duration::from_secs(1));
+    visual.deactivate_window();
+    assert!(proposal_reads(&effects(&mut commands)).is_empty());
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    assert_eq!(proposal_reads(&effects(&mut commands)), ["lookup"]);
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    assert!(proposal_reads(&effects(&mut commands)).is_empty());
+    // Not on Review: focus asks nothing.
+    visual
+        .executor()
+        .advance_clock(LOOKUP_EVERY + std::time::Duration::from_secs(1));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Conversation, window, cx)
+        })
+    });
+    visual.deactivate_window();
+    visual.update(|window, _| window.activate_window());
+    visual.run_until_parked();
+    assert!(proposal_reads(&effects(&mut commands)).is_empty());
 }

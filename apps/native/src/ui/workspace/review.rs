@@ -7,6 +7,8 @@
 //! (`git.*`, `fs.*`), and paths are joined under the repository root the hub
 //! reports, never outside it.
 mod create_pr;
+#[cfg(test)]
+pub(in crate::ui) use create_pr::LOOKUP_EVERY;
 pub(in crate::ui) use create_pr::PrOffer;
 
 use super::*;

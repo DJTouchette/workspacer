@@ -382,12 +382,13 @@ impl Service {
             .is_some()
             .then(|| chosen.map(|(name, ..)| name.clone()))
             .flatten();
-        let branch = crate::services::workspace::git::read(
-            cwd,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        )
-        .await?
-        .filter(|b| !b.is_empty());
+        // The full ref, stripped here: `--short` answers `heads/feat` when a
+        // tag (or another ref) is also named `feat`.
+        let branch =
+            crate::services::workspace::git::read(cwd, &["symbolic-ref", "--quiet", "HEAD"])
+                .await?
+                .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned))
+                .filter(|b| !b.is_empty());
         Ok(Detected {
             settings,
             remotes,

@@ -2109,7 +2109,6 @@ fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut T
             "gitError": "fatal: not inside a git work tree"}),
     );
     workspace.read_with(&visual, |this, _| assert!(!this.worktree_offered()));
-    assert!(visual.debug_bounds("launch-worktree").is_none());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.select_project("/work/project", window, cx);

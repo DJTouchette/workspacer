@@ -12,11 +12,18 @@
 //! `pr.create`, which publishes the branch first when its remote lacks
 //! commits and links the selected session when it works in this folder.
 //! Nothing is asked or shown unless the connection may call `pr.create`.
+//! The lookup is also re-asked, at most every [`LOOKUP_EVERY`], when Review
+//! opens or the window regains focus, so a pull request merged or closed in
+//! the browser shows as such.
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::kernel::methods;
 use wks_native::workspace::pull_requests::{Link, Opened, Proposal};
 use wks_native::workspace::requests::PrCreate;
+
+/// The least time between two lookups that only refresh (Review opened,
+/// the window focused); a moved branch always asks at once.
+pub(in crate::ui) const LOOKUP_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What a draft and lookup were asked for: the folder, then the branch,
 /// upstream, ahead, behind and commit. A change of any of them re-asks; the
@@ -35,6 +42,9 @@ pub(in crate::ui) struct PrUi {
     /// The pull request the last create opened or found: its folder,
     /// branch and answer number.
     opened: Option<(String, String, u64, Link)>,
+    /// When the branch's pull request was last asked for (the executor's
+    /// clock).
+    looked_up: Option<std::time::Instant>,
 }
 
 /// What the header offers.
@@ -86,6 +96,7 @@ impl Workspace {
             return;
         }
         self.review.pr.asked = Some(asked);
+        self.review.pr.looked_up = Some(cx.background_executor().now());
         // Background reads: they leave the page's notice alone.
         for request in [
             WorkspaceRequest::PrDraft { cwd: cwd.clone() },
@@ -93,6 +104,36 @@ impl Workspace {
         ] {
             self.command(Command::Request(request.into()), cx);
         }
+    }
+
+    /// Ask again for the reviewed branch's pull request when Review is
+    /// showing and the last lookup is older than [`LOOKUP_EVERY`]: Review
+    /// opened, or the window regained focus.
+    pub(in crate::ui) fn refresh_pr_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.screen != Screen::Changes
+            || !self.may_propose()
+            || !self.view.shell.connected
+            || self.view.loading("review-pr-branch")
+        {
+            return;
+        }
+        let Some((cwd, _)) = self.reviewed_branch() else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        if self
+            .review
+            .pr
+            .looked_up
+            .is_some_and(|at| now.saturating_duration_since(at) < LOOKUP_EVERY)
+        {
+            return;
+        }
+        self.review.pr.looked_up = Some(now);
+        self.command(
+            Command::Request(WorkspaceRequest::ReviewPrBranch { cwd }.into()),
+            cx,
+        );
     }
 
     /// The draft for the reviewed branch; a draft about another branch (the
@@ -192,7 +233,7 @@ impl Workspace {
         if self.view.loading("pr-create") {
             return;
         }
-        let Some((cwd, _)) = self.review.pr.open.clone() else {
+        let Some((cwd, branch)) = self.review.pr.open.clone() else {
             return;
         };
         let title = self.extras.pr_title.read(cx).value().trim().to_owned();
@@ -211,6 +252,7 @@ impl Workspace {
         self.request(
             WorkspaceRequest::PrCreate(PrCreate {
                 cwd,
+                branch,
                 title,
                 body,
                 base: (!base.is_empty()).then_some(base),
@@ -241,15 +283,18 @@ impl Workspace {
         if failed {
             return;
         }
-        let branch = self
-            .review
-            .pr
-            .open
+        // The branch the pull request is from, which need not be the one
+        // checked out now (the agent may have switched while it ran): the
+        // provider's answer, else the branch the form was opened on.
+        let branch = opened
             .as_ref()
-            .filter(|(c, _)| c == &create.cwd)
-            .map(|(_, b)| b.clone())
-            .or_else(|| self.reviewed_branch().map(|(_, b)| b));
-        self.review.pr.open = None;
+            .map(|o| o.pull_request.source_branch.clone())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| create.branch.clone());
+        // A form since opened on another branch stays open.
+        if self.review.pr.open == Some((create.cwd.clone(), create.branch.clone())) {
+            self.review.pr.open = None;
+        }
         self.request(
             WorkspaceRequest::Changes {
                 cwd: create.cwd.clone(),
@@ -266,11 +311,14 @@ impl Workspace {
         } else {
             format!("Pull request {short} was already open for this branch.")
         };
+        if let Some(error) = &opened.push_error {
+            notice.push_str(&format!(" New commits were not pushed: {error}"));
+        }
         if let Some(error) = &opened.link_error {
             notice.push_str(&format!(" It was not linked to the session: {error}"));
         }
         self.extras.notice = notice;
-        if let Some(branch) = branch {
+        if !branch.is_empty() {
             self.review.pr.opened = Some((create.cwd, branch, number, opened.pull_request));
         }
     }

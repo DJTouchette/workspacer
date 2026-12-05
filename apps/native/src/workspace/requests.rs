@@ -111,6 +111,10 @@ pub enum PrAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrCreate {
     pub cwd: String,
+    /// The branch the form was opened on. Not sent (the hub proposes what
+    /// is checked out); the answer is attached to it when the provider's
+    /// does not name one.
+    pub branch: String,
     pub title: String,
     pub body: String,
     /// The branch to merge into; `None` is the repository's default branch.

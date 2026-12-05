@@ -184,12 +184,11 @@ pub(crate) async fn default_branch(
             &[
                 "symbolic-ref",
                 "--quiet",
-                "--short",
                 &format!("refs/remotes/{remote}/HEAD"),
             ],
         )
         .await?
-        && let Some(name) = head.strip_prefix(&format!("{remote}/"))
+        && let Some(name) = head.strip_prefix(&format!("refs/remotes/{remote}/"))
         && check_name(name, "default branch").is_ok()
     {
         return Ok(Some(name.to_owned()));
@@ -629,24 +628,34 @@ async fn upstream(cwd: &Path, branch: &str) -> Result<Option<(String, String)>> 
 }
 
 /// What publishing did: `(published, pushed)`. `published` is the branch's
-/// first appearance on the remote.
+/// first appearance on the remote. Whether there is anything to push is
+/// asked of the remote itself ([`git::remote_branch`]), never read from a
+/// `refs/remotes/<remote>/<branch>` that may be stale (a branch deleted on
+/// the remote after a merge still has one). When the remote cannot be asked
+/// (no credential for a read), the push is tried anyway and its own error
+/// is the answer.
 pub(crate) async fn publish(cwd: &Path, remote: &str, branch: &str) -> Result<(bool, bool)> {
-    let remote_ref = format!("refs/remotes/{remote}/{branch}");
-    let on_remote = ref_exists(cwd, &remote_ref).await?;
-    // Against the remote's copy of this very branch, not `@{upstream}`,
-    // which may track another branch (`origin/main`) or another remote.
-    let unpushed = if on_remote {
-        count(cwd, &format!("{remote_ref}..HEAD")).await?
-    } else {
-        1
+    let local = format!("refs/heads/{branch}");
+    let on_remote = match git::remote_branch(cwd, remote, branch).await {
+        Ok(Some(tip)) => {
+            // Already there, or the remote is ahead (`--is-ancestor` fails
+            // for a commit this repository has never fetched: push then,
+            // and let git refuse a non-fast-forward).
+            if git::read(cwd, &["merge-base", "--is-ancestor", &local, &tip])
+                .await?
+                .is_some()
+            {
+                return Ok((false, false));
+            }
+            Some(true)
+        }
+        Ok(None) => Some(false),
+        Err(_) => None,
     };
-    if unpushed == 0 {
-        return Ok((false, false));
-    }
     let tracked =
         upstream(cwd, branch).await? == Some((remote.to_owned(), format!("refs/heads/{branch}")));
     git::publish_branch(cwd, remote, branch, !tracked).await?;
-    Ok((!on_remote, true))
+    Ok((on_remote == Some(false), true))
 }
 
 fn created_reply(pull_request: &PullRequest, created: bool) -> Value {
@@ -677,7 +686,23 @@ pub(crate) async fn create(service: &Service, cwd: &Path, request: Request<'_>) 
     }
     let existing = with_provider!(service, repo.kind, |p| p.for_branch(repo, branch).await)?;
     let (mut reply, pull_request) = match existing {
-        Some(found) => (created_reply(&found, false), found),
+        Some(found) => {
+            // An agent that committed fixes and asks again gets them pushed;
+            // a push that fails does not hide the pull request it asked for.
+            let mut reply = created_reply(&found, false);
+            match publish(cwd, remote, branch).await {
+                Ok((published, pushed)) => {
+                    reply["published"] = json!(published);
+                    reply["pushed"] = json!(pushed);
+                }
+                Err(error) => {
+                    reply["published"] = json!(false);
+                    reply["pushed"] = json!(false);
+                    reply["pushError"] = json!(error.to_string());
+                }
+            }
+            (reply, found)
+        }
         None => {
             let (published, pushed) = publish(cwd, remote, branch).await?;
             let new = NewPullRequest {

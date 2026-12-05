@@ -248,6 +248,7 @@ impl Reply for Opened {
             created: reply["created"] == true,
             pull_request,
             pushed: reply["pushed"] == true,
+            push_error: text(&reply["pushError"]),
             link_error: text(&reply["linkError"]),
         })
     }

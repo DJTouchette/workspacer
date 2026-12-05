@@ -48,13 +48,28 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   returns them as `problem`; `pr.create` as errors, before any push.
 - Publishing never trusts `push.default` or the branch's upstream (which may
   be `origin/main` or another remote): it is always `git push [-u] <remote>
-  refs/heads/<b>:refs/heads/<b>` to the remote `pr.detect` chose, "ahead" is
-  counted against `refs/remotes/<remote>/<b>`, and `-u` is added unless the
-  upstream already is that branch.
+  refs/heads/<b>:refs/heads/<b>` to the remote `pr.detect` chose, and `-u`
+  is added unless the upstream already is that branch. Whether to push is
+  asked of the remote (`git::remote_branch`: `ls-remote --heads` at the push
+  URL), never `refs/remotes/<remote>/<b>`, which outlives a branch deleted
+  after a merge. If the remote cannot be asked, the push is tried and its
+  error is the answer.
+- Credentials: `GIT_NO_EXEC` clears `credential.helper` for every git call.
+  `git::run_remote` (push, `ls-remote`, also `git.push`) puts back only the
+  helpers from `git config --system` / `--global` (`credential.helper` and
+  `credential.<url>.helper`, in read order), never `.git/config` or
+  `config.worktree`, adds `protocol.ext.allow=never`, and pins
+  `--receive-pack` / `--upload-pack`. `GIT_TERMINAL_PROMPT=0` is set on
+  every hub git call. Tests point `GIT_CONFIG_GLOBAL` at a temp file through
+  the `git::TEST_GIT_ENV` task-local, not the process environment.
 - An open pull request for the branch is matched only in the same
   repository (GitHub `isCrossRepository`/head owner, Azure DevOps
-  `forkSource`), and is returned with `created: false` without pushing; a
-  create that loses a race also returns the winner.
+  `forkSource`), and is returned with `created: false`; new commits are
+  still pushed (`pushed`), and a failed push is `pushError` rather than an
+  error that hides the pull request. A create that loses a race also
+  returns the winner.
+- The branch is `symbolic-ref HEAD` with `refs/heads/` stripped, never
+  `--short` (which answers `heads/<b>` when a tag has the same name).
 - `sessionId` links through `Sessions::link_opened_pull_request`, the same
   checks as `sessions.linkPullRequest` (local, known session; an agent never
   replaces a user's link). The linker is late-bound (`OnceLock`) because the
@@ -62,4 +77,9 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
 - `git.status` now reports `head`. Native Review re-asks `pr.draft` and
   `pr.forBranch` (its own `review-pr-branch` slot) only when the branch,
   upstream, ahead/behind or `head` change, never on the file count, and
-  only when the connection may call `pr.create`.
+  only when the connection may call `pr.create`. The lookup alone is also
+  re-asked when Review opens or the window regains focus, at most every
+  `LOOKUP_EVERY` (30 s, the executor's clock so tests can advance it).
+- A create's answer attaches to the pull request's `sourceBranch` (else the
+  branch recorded in `PrCreate.branch`), never to whatever is checked out
+  when it answers.

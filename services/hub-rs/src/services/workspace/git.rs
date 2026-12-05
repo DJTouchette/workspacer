@@ -57,6 +57,15 @@ const DIFF_FAMILY: &[&str] = &[
 fn command(cwd: &Path, args: &[String]) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("git");
     command.current_dir(cwd);
+    // The hub has no terminal: a credential git cannot find is an error,
+    // never a prompt that waits out the timeout.
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(test)]
+    let _ = TEST_GIT_ENV.try_with(|env| {
+        for (name, value) in env {
+            command.env(name, value);
+        }
+    });
     for pair in GIT_NO_EXEC {
         command.args(["-c", pair]);
     }
@@ -117,6 +126,118 @@ async fn run(cwd: &Path, args: &[String]) -> Result<Output> {
 pub(crate) async fn read(cwd: &Path, values: &[&str]) -> Result<Option<String>> {
     let output = run(cwd, &args(values)).await?;
     Ok(output.ok.then(|| output.stdout.trim().to_owned()))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Extra environment for the git commands a test runs (a temporary
+    /// `GIT_CONFIG_GLOBAL`), without touching the test process's own.
+    pub(crate) static TEST_GIT_ENV: Vec<(String, String)>;
+}
+
+/// `key=value` for every credential helper in the system and the user's
+/// global git config, in the order git reads them. [`GIT_NO_EXEC`] clears
+/// `credential.helper`, which also drops the helpers `gh auth setup-git` and
+/// Git Credential Manager install; a command that talks to a remote adds
+/// these back after it ([`run_remote`]). URL-scoped helpers
+/// (`credential.<url>.helper`) keep their scope, and an empty value still
+/// resets the list as it does in git. The repository's own config
+/// (`.git/config`, `config.worktree`) is never read here: a helper is a
+/// command, and a cloned repository must not get to choose one.
+async fn trusted_credential_helpers(cwd: &Path) -> Vec<String> {
+    let mut pairs = Vec::new();
+    for scope in ["--system", "--global"] {
+        let argv = args(&[
+            "config",
+            scope,
+            // Files the user's own config includes are the user's too.
+            "--includes",
+            "--null",
+            "--get-regexp",
+            r"^credential\.(.+\.)?helper$",
+        ]);
+        let Ok(output) = run(cwd, &argv).await else {
+            continue;
+        };
+        if !output.ok {
+            continue;
+        }
+        for entry in output.stdout.split('\0').filter(|e| !e.is_empty()) {
+            let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+            // `-c` splits at the first `=`; a URL scope holding one cannot
+            // be passed through, so it stays cleared.
+            if !key.contains('=') && !value.contains('\n') {
+                pairs.push(format!("{key}={value}"));
+            }
+        }
+    }
+    pairs
+}
+
+/// Run a git command that talks to a remote (`push`, `ls-remote`): the
+/// [`GIT_NO_EXEC`] guards, then the [`trusted_credential_helpers`] put back,
+/// and the `ext::` transport (a URL that runs a command) refused whatever
+/// the repository's config allows. `core.askPass` stays cleared and
+/// `GIT_TERMINAL_PROMPT=0` (every git call) means a missing credential fails
+/// at once instead of waiting on a prompt.
+async fn run_remote(cwd: &Path, argv: &[String]) -> Result<Output> {
+    let mut full = args(&["-c", "protocol.ext.allow=never"]);
+    for pair in trusted_credential_helpers(cwd).await {
+        full.push("-c".into());
+        full.push(pair);
+    }
+    full.extend_from_slice(argv);
+    run(cwd, &full).await
+}
+
+/// The commit `branch` names on `remote` right now, asked of the remote
+/// itself at its push URL (`git ls-remote`), not read from a
+/// `refs/remotes/<remote>/<branch>` that may be stale. None when the remote
+/// has no such branch; an error when the remote cannot be reached.
+pub(crate) async fn remote_branch(
+    cwd: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<Option<String>> {
+    refuse_option_names(remote, branch)?;
+    let url = read(cwd, &["remote", "get-url", "--push", "--", remote])
+        .await?
+        .filter(|url| !url.is_empty() && !url.starts_with('-'))
+        .ok_or_else(|| anyhow!("the remote {remote} has no usable push URL"))?;
+    let reference = format!("refs/heads/{branch}");
+    let argv = args(&[
+        "ls-remote",
+        "--upload-pack=git-upload-pack",
+        "--heads",
+        "--",
+        &url,
+        &reference,
+    ]);
+    let output = run_remote(cwd, &argv).await?;
+    if !output.ok {
+        bail!(
+            "{}",
+            format_action_error(
+                &format!("{}\n{}", output.stderr, output.stdout),
+                "git ls-remote failed"
+            )
+        );
+    }
+    Ok(output.stdout.lines().find_map(|line| {
+        let (sha, name) = line.split_once('\t')?;
+        let sha = sha.trim();
+        // A remote's answer: only an object name is taken from it.
+        (name.trim() == reference && !sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| sha.to_owned())
+    }))
+}
+
+fn refuse_option_names(remote: &str, branch: &str) -> Result<()> {
+    if remote.is_empty() || branch.is_empty() || remote.starts_with('-') || branch.starts_with('-')
+    {
+        bail!("refusing to push a name that reads as an option");
+    }
+    Ok(())
 }
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -648,7 +769,7 @@ async fn pull(params: Repo) -> Result<Value> {
 /// `push -u <remote> <branch>`, instead of failing.
 async fn push(params: Repo) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
-    act(&root, args(&["-c", "push.autoSetupRemote=true", "push"])).await
+    act_remote(&root, args(&["-c", "push.autoSetupRemote=true", "push"])).await
 }
 
 /// The argv that publishes exactly `branch` to `remote`, never forced: an
@@ -659,7 +780,9 @@ async fn push(params: Repo) -> Result<Value> {
 /// be checked (`pull_requests::create::check_name`): neither may start with
 /// `-`, and the refspec is built here, never taken from a caller.
 pub(crate) fn publish_args(remote: &str, branch: &str, set_upstream: bool) -> Vec<String> {
-    let mut argv = args(&["push"]);
+    // `--receive-pack`: never a `remote.<name>.receivepack` command from
+    // the repository's config.
+    let mut argv = args(&["push", "--receive-pack=git-receive-pack"]);
     if set_upstream {
         argv.push("-u".into());
     }
@@ -676,16 +799,21 @@ pub(crate) async fn publish_branch(
     branch: &str,
     set_upstream: bool,
 ) -> Result<Value> {
-    if remote.is_empty() || branch.is_empty() || remote.starts_with('-') || branch.starts_with('-')
-    {
-        bail!("refusing to push a name that reads as an option");
-    }
-    act(cwd, publish_args(remote, branch, set_upstream)).await
+    refuse_option_names(remote, branch)?;
+    act_remote(cwd, publish_args(remote, branch, set_upstream)).await
 }
 
 /// Run one changing git command, with a readable error when it fails.
 async fn act(root: &Path, argv: Vec<String>) -> Result<Value> {
-    let result = run(root, &argv).await?;
+    acted(run(root, &argv).await?, &argv)
+}
+
+/// [`act`] for a command that talks to a remote ([`run_remote`]).
+async fn act_remote(root: &Path, argv: Vec<String>) -> Result<Value> {
+    acted(run_remote(root, &argv).await?, &argv)
+}
+
+fn acted(result: Output, argv: &[String]) -> Result<Value> {
     if !result.ok {
         bail!(
             "{}",
@@ -826,7 +954,10 @@ mod tests {
         }
         // The old Go syntax sweep retires; this service has one constructor,
         // exercised above, and every operation delegates to its owned runner.
-        let own = include_str!("git.rs").split("#[cfg(test)]").next().unwrap();
+        let own = include_str!("git.rs")
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
         assert_eq!(own.matches("Command::new(\"git\")").count(), 1);
         assert!(own.contains("let mut command = command(cwd, args);"));
     }

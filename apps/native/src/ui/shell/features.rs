@@ -255,6 +255,8 @@ pub(in crate::ui) struct Extras {
     pub title_harness_seeded: bool,
     pub title_picker: Entity<SelectState<SearchableVec<super::launch::PickerItem>>>,
     pub _title_picker_subscription: gpui::Subscription,
+    /// Focus regained: Review's pull request is looked up again.
+    pub _activation: gpui::Subscription,
     /// Provider, choice and rows the picker was last built for.
     pub title_picker_key: String,
     /// The last change sent, until a newer titles receipt arrives.
@@ -301,6 +303,11 @@ impl Extras {
         });
         let _title_picker_subscription =
             cx.subscribe_in(&title_picker, window, Workspace::on_title_pick);
+        let _activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_pr_lookup(cx);
+            }
+        });
         let (alert_clicks, clicked) = async_channel::unbounded::<String>();
         let _alert_clicks = cx.spawn_in(window, async move |this, cx| {
             while let Ok(id) = clicked.recv().await {
@@ -454,6 +461,7 @@ impl Extras {
             title_harness_seeded: false,
             title_picker,
             _title_picker_subscription,
+            _activation,
             title_picker_key: String::new(),
             title_sent: None,
             title_sent_after: 0,
@@ -670,6 +678,7 @@ impl Workspace {
                         cx,
                     );
                 }
+                self.refresh_pr_lookup(cx);
             }
             Screen::History => {
                 if let Some(s) = self.selected_session().cloned() {

@@ -403,6 +403,8 @@ pub struct Opened {
     pub pull_request: Link,
     /// The branch was pushed first.
     pub pushed: bool,
+    /// Why new commits were not pushed to an already open pull request.
+    pub push_error: Option<String>,
     /// Why the session was not linked to it, when one was asked for.
     pub link_error: Option<String>,
 }
