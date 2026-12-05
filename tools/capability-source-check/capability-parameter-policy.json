@@ -224,7 +224,7 @@
     "sessions.list": "no params; entry names come from a readdir of the sessions store and are re-contained by the store resolver",
     "sessions.recent": "a numeric limit over rows the provider already holds",
     "sessions.snapshot": "sessionId selects an existing session row; the snapshot is assembled by the provider from state it already holds",
-    "sessions.snapshots": "no params at all; it returns the whole snapshot set the provider already holds in memory, with nothing composed from a caller string",
+    "sessions.snapshots": "returns the snapshot set the provider already holds in memory, with nothing composed from a caller string. Two optional read options: view, compared only to the literal \"fleet\" to leave out per-session detail, and known (see opaqueDecisions), which only decides whether a row already held by the caller is named instead of sent again",
     "sessions.terminalKeepalive": "sessionId only; it refreshes an idle timer and moves no bytes",
     "sessions.terminalResize": "sessionId plus cols/rows, both coerced to integers before they reach the PTY ioctl; there is no string the host acts on",
     "replay.close": "an opaque handle the provider minted; closing it releases the provider's own reader",
@@ -1222,6 +1222,9 @@
     },
     "agents.sendMessage": {
       "images": "Bounded list (at most 8, validated in sessions/params.rs as [{path}] objects with exactly one string key) mapped by send::confined_images; each path is confined to the files.upload directory before it is forwarded to the daemon as image input. No other field of an entry is read or forwarded."
+    },
+    "sessions.snapshots": {
+      "known": "A caller-held map of sessionId to row hash, read only by fleet_list::delta, which compares each entry with the hash the hub computes from its own row and names a match in same instead of sending the row again. Keys and values are never stored, echoed, joined into a path or passed to a process; same carries ids from the hub's rows, and a forged or stale entry can only make a row be sent again or named as unchanged to the caller who sent it"
     }
   },
   "sourceParameterDecisions": {

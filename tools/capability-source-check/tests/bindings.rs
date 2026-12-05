@@ -101,6 +101,28 @@ fn test_only_ancestry_and_response_or_literal_decoys_cannot_supply_evidence() {
     assert_eq!(report.methods["fs.read"].fields.len(), 1);
 }
 #[test]
+fn dynamic_lookup_into_a_typed_serde_map_is_opaque_not_a_gap() {
+    let report = fixture(
+        r#"
+    struct Params { known: Option<std::collections::BTreeMap<String,String>> }
+    fn delta(known:&std::collections::BTreeMap<String,String>, id:String)->bool{ known.get(&id).is_some() }
+    fn install(o:Options){o.handler("fixture.delta",|_,params|async move {
+      let p:Params=serde_json::from_value(params)?; Ok(delta(&p.known.unwrap_or_default(), row_id()))
+    });}
+    "#,
+    );
+    let bound = &report.methods["fixture.delta"];
+    assert!(bound.unresolved.is_empty(), "{bound:?}");
+    assert!(bound.opaque_paths.contains("known"), "{bound:?}");
+    assert!(
+        bound
+            .opaque
+            .iter()
+            .any(|e| e.contains("dynamic map lookup")),
+        "{bound:?}"
+    );
+}
+#[test]
 fn unsupported_serde_custom_helper_and_dynamic_keys_are_explicit_gaps() {
     let report = fixture(
         r#"
