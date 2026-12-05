@@ -31,16 +31,6 @@ Key invariants:
 - Renderer status types remain backward-compatible with older hosts.
 - Remote view/triage/operator method policy remains separate from repo paths.
 
-`git.push` (hub `services/hub-rs/src/services/workspace/git.rs`) always
-names its refspec: `push <remote> HEAD:<upstream merge ref>` when the branch
-pushes where it pulls from, `HEAD:refs/heads/<branch>` otherwise, and
-`push -u <remote> HEAD:refs/heads/<branch>` on a first push (remote from
-`branch.<name>.pushRemote`, `remote.pushDefault`, the upstream, `origin`, or
-the only remote). It never relies on `push.default` or a configured push
-refspec, so it cannot publish other branches or the turn checkpoint refs
-under `refs/workspacer/`; a detached HEAD is refused. The hub `git` test
-`push_names_its_refspec_and_never_publishes_other_refs` covers it.
-
 Turn diffs are a separate read: the engine's turn checkpoints
 (`sessions.turnDiff`, see the session-lifecycle doc) diff two snapshots of a
 session's own work tree, never the caller's choice of repository; native

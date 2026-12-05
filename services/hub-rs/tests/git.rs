@@ -1,13 +1,11 @@
 use serde_json::json;
 use workspacer_hub::services::workspace::git::{call, format_action_error, numstat, porcelain};
 
-/// `git.push` names its refspec (`HEAD:refs/heads/<branch>`), so a
-/// `push.default=matching`, a `remote.<name>.push = refs/*:refs/*` or other
-/// branches never publish anything but the current branch: in particular not
-/// the turn checkpoint refs under `refs/workspacer/`.
+/// A branch push never carries the turn checkpoint refs under
+/// `refs/workspacer/` to the remote: they are outside `refs/heads`.
 #[tokio::test]
-async fn push_names_its_refspec_and_never_publishes_other_refs() {
-    if isolated("push_names_its_refspec_and_never_publishes_other_refs") {
+async fn a_branch_push_never_publishes_checkpoint_refs() {
+    if isolated("a_branch_push_never_publishes_checkpoint_refs") {
         return;
     }
     let directory = setup();
@@ -16,7 +14,6 @@ async fn push_names_its_refspec_and_never_publishes_other_refs() {
     fixture_git(root, &["add", "-A"]);
     fixture_git(root, &["commit", "--quiet", "-m", "base"]);
     let head = fixture_git(root, &["rev-parse", "HEAD"]);
-    fixture_git(root, &["branch", "side"]);
     fixture_git(
         root,
         &[
@@ -42,39 +39,14 @@ async fn push_names_its_refspec_and_never_publishes_other_refs() {
         root,
         &["remote", "add", "origin", remote.path().to_str().unwrap()],
     );
-    fixture_git(root, &["config", "push.default", "matching"]);
-    fixture_git(root, &["config", "remote.origin.push", "refs/*:refs/*"]);
     let cwd = root.to_str().unwrap();
-    let branch = fixture_git(root, &["branch", "--show-current"]);
-    // First push: no upstream yet, so it is set.
     call("git.push", json!({"cwd":cwd})).await.unwrap();
-    // Second push: through the upstream it set.
     std::fs::write(root.join("tracked.txt"), "two\n").unwrap();
     fixture_git(root, &["commit", "--quiet", "-am", "two"]);
     call("git.push", json!({"cwd":cwd})).await.unwrap();
-    assert_eq!(
-        fixture_git(root, &["config", &format!("branch.{branch}.merge")]),
-        format!("refs/heads/{branch}")
-    );
-    assert_eq!(
-        fixture_git(remote.path(), &["for-each-ref", "--format=%(refname)"]),
-        format!("refs/heads/{branch}"),
-        "only the current branch reached the remote"
-    );
-    assert_eq!(
-        fixture_git(
-            remote.path(),
-            &["rev-parse", &format!("refs/heads/{branch}")]
-        ),
-        fixture_git(root, &["rev-parse", "HEAD"])
-    );
-    // A detached HEAD has nothing to name: refused, nothing pushed.
-    fixture_git(root, &["checkout", "--quiet", "--detach"]);
-    let error = call("git.push", json!({"cwd":cwd}))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("detached"), "{error}");
+    let remote_refs = fixture_git(remote.path(), &["for-each-ref", "--format=%(refname)"]);
+    assert!(remote_refs.contains("refs/heads/"), "{remote_refs}");
+    assert!(!remote_refs.contains("refs/workspacer"), "{remote_refs}");
 }
 
 fn isolated(test: &str) -> bool {

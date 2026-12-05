@@ -370,11 +370,11 @@ turn's file changes can be shown as a diff and put back.
   (`sessions.forget`) drops all of its refs.
 - **What git does with the refs.** They are outside `refs/heads`,
   `refs/tags` and `refs/remotes`: `git gc` packs them and keeps their objects,
-  `git fetch --prune` leaves them, a plain `git push` of a branch does not
-  send them (all three covered by the engine tests), and Workspacer's
-  `git.push` always names `HEAD:refs/heads/<branch>`, even under
-  `push.default=matching` or a `refs/*:refs/*` push refspec (hub `git`
-  tests). A manual `git push --mirror` or `refs/*` push would publish them.
+  `git fetch --prune` leaves them, and a plain `git push` of a branch does
+  not send them (covered by the engine tests and the hub `git` test
+  `a_branch_push_never_publishes_checkpoint_refs`). A manual
+  `git push --mirror`, or a configured `refs/*` push refspec, would publish
+  them.
 - **Routes and bus.** `GET /sessions/:id/checkpoints`,
   `GET /sessions/:id/checkpoints/:turn/diff`,
   `POST /sessions/:id/checkpoints/restore`, and the hub-only

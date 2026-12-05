@@ -637,75 +637,12 @@ async fn pull(params: Repo) -> Result<Value> {
     act(&root, args(&["pull", "--ff-only"])).await
 }
 
-/// `git.push`: the current branch only, always with an explicit
-/// `HEAD:refs/heads/<name>` refspec, so a `push.default=matching`, a
-/// `remote.<name>.push` or `mirror` setting can never publish anything else
-/// (in particular the turn checkpoint refs under `refs/workspacer/`). The
-/// destination is the branch's upstream when it pushes where it pulls from,
-/// else the same name. A branch with no upstream yet (an agent's new worktree
+/// `git.push`. A branch with no upstream yet (an agent's new worktree
 /// branch) is published and tracked on its first push, as
-/// `push -u <remote> HEAD:refs/heads/<branch>`, instead of failing.
+/// `push -u <remote> <branch>`, instead of failing.
 async fn push(params: Repo) -> Result<Value> {
     let (_, root) = repository(&params.cwd).await?;
-    let Some(branch) = read(&root, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .await?
-        .filter(|b| !b.is_empty())
-    else {
-        bail!("HEAD is detached. Check out a branch, then push.");
-    };
-    let config = |key: String| {
-        let root = root.clone();
-        async move {
-            Ok::<_, anyhow::Error>(
-                read(&root, &["config", "--get", &key])
-                    .await?
-                    .filter(|v| !v.is_empty()),
-            )
-        }
-    };
-    let upstream_remote = config(format!("branch.{branch}.remote")).await?;
-    let upstream_merge = config(format!("branch.{branch}.merge")).await?;
-    let push_remote = match config(format!("branch.{branch}.pushRemote")).await? {
-        Some(remote) => Some(remote),
-        None => config("remote.pushDefault".into()).await?,
-    };
-    let (remote, destination, track) = match (push_remote, upstream_remote, upstream_merge) {
-        (Some(push), Some(remote), Some(merge)) if push == remote => (push, merge, false),
-        (Some(push), Some(_), _) => (push, format!("refs/heads/{branch}"), false),
-        (None, Some(remote), Some(merge)) => (remote, merge, false),
-        (push, upstream, _) => {
-            let remote = match push.or(upstream) {
-                Some(remote) => remote,
-                None => {
-                    let remotes = read(&root, &["remote"]).await?.unwrap_or_default();
-                    let remotes: Vec<&str> = remotes.lines().map(str::trim).collect();
-                    if remotes.contains(&"origin") {
-                        "origin".to_owned()
-                    } else if let [only] = remotes.as_slice()
-                        && !only.is_empty()
-                    {
-                        (*only).to_owned()
-                    } else {
-                        bail!(
-                            "No upstream branch is configured. Set an upstream with git push --set-upstream, then retry."
-                        );
-                    }
-                }
-            };
-            (remote, format!("refs/heads/{branch}"), true)
-        }
-    };
-    if remote.starts_with('-') || !destination.starts_with("refs/heads/") {
-        bail!("git push: refusing remote {remote:?} / destination {destination:?}");
-    }
-    let refspec = format!("HEAD:{destination}");
-    let mut argv = args(&["push"]);
-    if track {
-        argv.push("-u".into());
-    }
-    argv.push(remote);
-    argv.push(refspec);
-    act(&root, argv).await
+    act(&root, args(&["-c", "push.autoSetupRemote=true", "push"])).await
 }
 
 /// Run one changing git command, with a readable error when it fails.

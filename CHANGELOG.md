@@ -73,11 +73,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Windows it reports what it would skip and removes nothing.
 
 ### Changed
-- Push (`git.push`) always names the branch it pushes
-  (`HEAD:refs/heads/<branch>`, to its upstream or, on a first push, to the
-  same name), so a `push.default=matching` or a `refs/*` push setting can no
-  longer publish other branches or Workspacer's checkpoint refs. A detached
-  HEAD is refused with a message instead of pushed.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native
   Rust Preview". Installing over a preview upgrades it in place and leaves one
   entry in Windows Settings → Apps.
