@@ -613,8 +613,7 @@ impl Repo {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let mut records = Vec::new();
         let mut fields = text.split('\0');
-        loop {
-            let Some(name) = fields.next() else { break };
+        while let Some(name) = fields.next() {
             let name = name.trim_start_matches('\n');
             if name.is_empty() {
                 break;
