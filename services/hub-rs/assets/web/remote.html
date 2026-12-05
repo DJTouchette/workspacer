@@ -221,10 +221,12 @@
   let authFailures = 0;
   // Signed out (expired or revoked session): the hub answers /remote with
   // its pairing page, so reloading is the way back in.
+  // Anything but a 2xx answer (a 503 while the hub's store is busy, a proxy
+  // error page) is "cannot tell", never "signed out".
   function signedOut() {
     fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })
-      .then((r) => r.json())
-      .then((state) => { if (!state.paired && !state.open) location.reload(); })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((state) => { if (state && !state.paired && !state.open) location.reload(); })
       .catch(() => {});
   }
 

@@ -102,6 +102,10 @@ pub struct Options {
     /// What `listen` does with a credential in a `?token=` URL. `None` reads
     /// `remote.legacyTokenLinks` from `config_dir`'s config.yaml at start.
     pub legacy_token_links: Option<crate::server::LegacyLinks>,
+    /// `listen` sits behind a TLS-terminating proxy on another machine (the
+    /// operator passed `--allow-insecure-remote`, as the Fly deployments
+    /// do), so the client address is the one that proxy forwards.
+    pub behind_proxy: bool,
     pub token: String,
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
@@ -174,6 +178,7 @@ impl Default for Options {
             mcp_listen: None,
             tls: None,
             legacy_token_links: None,
+            behind_proxy: false,
             token: String::new(),
             mcp_untokened: None,
             mcp_static_token: None,

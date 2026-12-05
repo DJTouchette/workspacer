@@ -105,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
     options.listen = Some(args.listen);
     options.mcp_listen = args.mcp_listen;
     options.token = token;
+    options.behind_proxy = args.allow_insecure_remote;
     options.scoped_tokens = args.tokens_file;
     options.data_dir = args.data_dir;
     options.config_dir = args.config_dir;

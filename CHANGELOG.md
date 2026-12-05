@@ -123,8 +123,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   deployments pass the flag, because they are reached only through the Fly
   proxy or WireGuard.
 - `/auth/pair` refuses a client's pairing attempts after ten failures in a
-  minute, counted per client address (behind Tailscale Serve, per forwarded
-  address), with a ceiling of 200 failures a minute for all clients together.
+  minute, counted per client address, with a ceiling of 200 failures a
+  minute for all clients together. Behind Tailscale Serve, or behind a remote
+  TLS proxy when `serve` runs with `--allow-insecure-remote` (as on Fly), the
+  client address is the one the proxy forwards (`Fly-Client-IP`, else the
+  last `X-Forwarded-For` hop). An IPv6 client counts as its /64.
 - A browser's session cookie is accepted only from a page of exactly this
   hub's origin, scheme included: on HTTPS, an `http://` page of the same host
   and port is refused.

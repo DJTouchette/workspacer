@@ -100,6 +100,8 @@ pub(crate) struct Auth {
     pub token: String,
     pub scoped_tokens: Option<PathBuf>,
     pub legacy: LegacyLinks,
+    /// A remote TLS proxy fronts this listener (see `Options::behind_proxy`).
+    pub behind_proxy: bool,
     pub limiter: Arc<crate::pairing::Limiter>,
 }
 
@@ -176,7 +178,10 @@ pub(crate) fn request_https(headers: &HeaderMap, tls: bool) -> bool {
     tls || headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
+        // The proxy nearest the hub speaks last: one that appends to the
+        // header rather than overwriting it leaves the client's own value
+        // first.
+        .and_then(|v| v.rsplit(',').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
 }
 
@@ -190,12 +195,22 @@ pub(crate) fn secure(headers: &HeaderMap, tls: bool) -> bool {
             .is_some_and(|v| v.starts_with("https://"))
 }
 
-/// Who a pairing attempt is counted against. A peer off this machine is its
-/// own address. A peer on this machine is usually a proxy (Tailscale Serve
-/// puts every phone behind 127.0.0.1), so the client address it appended to
-/// `X-Forwarded-For` counts instead; a local process can forge that header,
-/// but it can only spread its own attempts, which the global ceiling bounds.
-pub(crate) fn peer_key(peer: Option<IpAddr>, headers: &HeaderMap) -> String {
+/// Who a pairing attempt is counted against.
+///
+/// - A peer on this machine is usually a proxy (Tailscale Serve puts every
+///   phone behind 127.0.0.1): the client address it appended to
+///   `X-Forwarded-For` counts.
+/// - Behind a remote TLS proxy (`behind_proxy`, e.g. Fly's edge, which is
+///   not loopback): the client address it forwards, `Fly-Client-IP` first,
+///   else the last `X-Forwarded-For` hop.
+/// - Otherwise the peer's own address.
+///
+/// An IPv6 address counts as its /64, the block one subscriber usually
+/// holds, so cycling addresses inside it does not buy more attempts. A
+/// client that can reach the port directly can forge the forwarding
+/// headers, but it only spreads its own attempts, which the global ceiling
+/// bounds.
+pub(crate) fn peer_key(peer: Option<IpAddr>, headers: &HeaderMap, behind_proxy: bool) -> String {
     let canonical = |ip: IpAddr| match ip {
         IpAddr::V6(v6) => v6
             .to_ipv4_mapped()
@@ -203,17 +218,33 @@ pub(crate) fn peer_key(peer: Option<IpAddr>, headers: &HeaderMap) -> String {
             .unwrap_or(IpAddr::V6(v6)),
         other => other,
     };
-    match peer.map(canonical) {
-        Some(ip) if !ip.is_loopback() => ip.to_string(),
-        _ => headers
-            .get_all("x-forwarded-for")
+    let bucket = |ip: IpAddr| match canonical(ip) {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        v4 => v4.to_string(),
+    };
+    let header_ip = |name: &str| {
+        headers
+            .get_all(name)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|v| v.split(','))
             .last()
             .and_then(|last| last.trim().parse::<IpAddr>().ok())
-            .map(|ip| format!("via-proxy:{}", canonical(ip)))
-            .unwrap_or_else(|| "local".to_owned()),
+    };
+    let forwarded = |fly: bool| {
+        fly.then(|| header_ip("fly-client-ip"))
+            .flatten()
+            .or_else(|| header_ip("x-forwarded-for"))
+            .map(|ip| format!("via-proxy:{}", bucket(ip)))
+    };
+    match peer.map(canonical) {
+        Some(ip) if ip.is_loopback() => forwarded(false).unwrap_or_else(|| "local".to_owned()),
+        Some(ip) if behind_proxy => forwarded(true).unwrap_or_else(|| bucket(ip)),
+        Some(ip) => bucket(ip),
+        None => forwarded(behind_proxy).unwrap_or_else(|| "local".to_owned()),
     }
 }
 
@@ -560,7 +591,11 @@ pub(crate) async fn pair(
     if headers.contains_key(header::ORIGIN) && !same_origin(&headers, tls.is_some()) {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
     }
-    let peer = peer_key(socket.and_then(|socket| socket.0.peer), &headers);
+    let peer = peer_key(
+        socket.and_then(|socket| socket.0.peer),
+        &headers,
+        auth.behind_proxy,
+    );
     if let Err(wait) = auth.limiter.check(&peer) {
         let mut response = (
             StatusCode::TOO_MANY_REQUESTS,

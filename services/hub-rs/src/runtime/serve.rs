@@ -220,6 +220,7 @@ pub(super) async fn run(
                 crate::server::LegacyLinks::configured(options.config_dir.as_deref())
             }),
             tls: options.tls.clone(),
+            behind_proxy: options.behind_proxy,
         };
         let handle = handle.clone();
         let plugins = plugin_routes;

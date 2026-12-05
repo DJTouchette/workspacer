@@ -211,6 +211,8 @@ pub(crate) struct Listen {
     pub scoped_tokens: Option<std::path::PathBuf>,
     pub legacy: LegacyLinks,
     pub tls: Option<tls::Identity>,
+    /// See `Options::behind_proxy`.
+    pub behind_proxy: bool,
 }
 
 #[cfg(test)]
@@ -222,6 +224,7 @@ impl Listen {
             scoped_tokens,
             legacy: LegacyLinks::Accept,
             tls: None,
+            behind_proxy: false,
         }
     }
 }
@@ -238,6 +241,7 @@ pub(crate) async fn serve(
         token: listen.token,
         scoped_tokens: listen.scoped_tokens,
         legacy: listen.legacy,
+        behind_proxy: listen.behind_proxy,
         limiter: Default::default(),
     };
     let assets = web::router(auth.clone())?;
