@@ -701,6 +701,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Remote,
+            "linked-machines",
+            "Linked machines",
+            "Other machines' hubs this hub links to. Their sessions appear in the sidebar, labelled with the machine.",
+            "remote federation peers linked machines hosts hub token peers.json",
+            Layout::Block,
+            self.render_linked_machines(cx),
+        ));
+        entries.push(Entry::new(
+            S::Remote,
             "phone-notifications",
             "Phone notifications",
             "Phones that turned notifications on, how each push service is delivering, and a test notification for each.",
@@ -2088,6 +2097,7 @@ impl Workspace {
     ) {
         if section == SettingsSection::Remote && self.settings_section != section {
             self.refresh_remote(cx);
+            self.refresh_peer_config(cx);
             self.refresh_push_devices(cx);
         }
         self.settings_section = section;

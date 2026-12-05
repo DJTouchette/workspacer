@@ -36,6 +36,13 @@ impl Reply for Remote {
     }
 }
 
+/// `federation.peerConfig` (or a peer change's answer).
+impl Reply for crate::topology::federation::PeerConfig {
+    fn parse(reply: &Value) -> Option<Self> {
+        crate::topology::federation::PeerConfig::parse(reply)
+    }
+}
+
 /// `push.list`; no answer without a `subscriptions` array.
 impl Reply for Devices {
     fn parse(reply: &Value) -> Option<Self> {

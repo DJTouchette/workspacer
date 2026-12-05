@@ -643,6 +643,15 @@ impl Workspace {
         if self.new_session && screen == Screen::Setup {
             self.extras.return_launch = true;
         }
+        // Review, handoff and pull requests work on the session's checkout,
+        // which for a linked machine's session is on that machine.
+        if matches!(
+            screen,
+            Screen::Changes | Screen::Handoff | Screen::PullRequest
+        ) && self.refuse_remote(cx)
+        {
+            return;
+        }
         self.show_screen(screen, window, cx);
         self.extras.notice.clear();
         self.extras.confirm_end = None;

@@ -152,6 +152,11 @@ impl Workspace {
                     }
                 }
                 Effect::Changes(cwd) => {
+                    // The selected session's path is on a linked machine
+                    // when it is a peer's: git here must not read it.
+                    if cwd.is_empty() && self.refuse_remote(cx) {
+                        continue;
+                    }
                     let cwd = if cwd.is_empty() {
                         self.selected_session()
                             .map(|s| s.cwd.to_string())

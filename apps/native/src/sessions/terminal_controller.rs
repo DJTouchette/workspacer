@@ -106,6 +106,15 @@ impl ControllerLoop {
                 cols,
                 rows,
             } => {
+                // A linked machine's session: its shell would be there, and
+                // shell output is not forwarded between hubs.
+                if crate::topology::federation::host_of(&agent).is_some() {
+                    self.set_terminal(&agent, |t| {
+                        t.status = Status::Failed;
+                        t.error = Some(crate::topology::federation::REMOTE_ONLY_THERE.into());
+                    });
+                    return;
+                }
                 let shell = self.shells.entry(agent.clone()).or_insert_with(|| Shell {
                     id: None,
                     cwd: cwd.clone(),

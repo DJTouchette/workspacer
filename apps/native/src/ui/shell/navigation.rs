@@ -127,7 +127,7 @@ impl Workspace {
         let in_project = wks_native::shell::navigation::lineage_filter(
             sessions,
             |ix| !self.archived(sessions[ix].id.as_str()) && !cleared[ix],
-            |ix| self.filter_holds(&groups, ix),
+            |ix| self.filter_holds(&groups, ix) && self.host_holds(ix),
         );
         let visible = wks_native::shell::navigation::lineage_filter(
             sessions,
@@ -673,6 +673,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if self.refuse_remote(cx) {
+            return;
+        }
         self.open_editor(session.id.as_str(), session.cwd.as_str(), window, cx);
     }
 

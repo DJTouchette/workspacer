@@ -178,6 +178,8 @@ pub enum FollowUp {
     },
     /// A stopped session was deleted from history; the hub forgot it too.
     Forgotten(String),
+    /// A linked machine was added or removed: re-read the links.
+    PeersChanged,
 }
 
 impl ContextRequest {
