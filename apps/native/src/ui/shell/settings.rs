@@ -699,6 +699,15 @@ impl Workspace {
             Layout::Block,
             self.render_paired_devices(cx),
         ));
+        entries.push(Entry::new(
+            S::Remote,
+            "linked-machines",
+            "Linked machines",
+            "Other machines' hubs this hub links to. Their sessions appear in the sidebar, labelled with the machine.",
+            "remote federation peers linked machines hosts hub token peers.json",
+            Layout::Block,
+            self.render_linked_machines(cx),
+        ));
 
         if include_agents {
             entries.extend(self.agents_search_entries(cx));
@@ -2078,6 +2087,7 @@ impl Workspace {
     ) {
         if section == SettingsSection::Remote && self.settings_section != section {
             self.refresh_remote(cx);
+            self.refresh_peer_config(cx);
         }
         self.settings_section = section;
     }

@@ -53,6 +53,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   and under `workspacer serve`. Both were Electron main-process features until
   now. Keep-warm stays off unless enabled; cleanup is on by default, and on
   Windows it reports what it would skip and removes nothing.
+- The native app lists sessions on linked machines (hub federation peers)
+  beside this machine's, each labelled with its machine. A filter above the
+  list shows all hosts, this machine, or one linked machine. A machine that
+  goes offline keeps its sessions in the list, greyed and marked Unreachable.
+  Opening one shows its conversation, and replies, approvals, interrupt and
+  stop go to that machine. Its files, terminal, Review, attachments and
+  archive stay on that machine and are turned off here, with a tooltip.
+- Settings → Remote → Linked machines lists the hub's peers with their link
+  state, and adds (name, address, token file) or removes one. Changes apply
+  without a restart. The token stays in a file in the config folder; the
+  editor names the file and never shows its contents. Only the hub's own
+  owner can change peers.
 
 ### Changed
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native

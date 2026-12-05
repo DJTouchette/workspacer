@@ -30,6 +30,7 @@ mod history_store;
 mod hosts_view;
 mod job_list;
 mod kept_sessions;
+mod linked_machines;
 mod message_queue;
 mod new_agent;
 mod palette;

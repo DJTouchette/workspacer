@@ -1046,6 +1046,9 @@ impl Workspace {
         } = layout;
         let uploading = self.uploading();
         let can_send = enabled && !uploading;
+        // Attachments upload to this machine; a linked machine's session
+        // cannot read them.
+        let can_attach = can_send && !self.selected_remote();
         let selected = self.selected_session();
         let draft_cwd = selected.map(|s| s.cwd.clone()).unwrap_or_default();
         // The title capsule carries the context gauge; only where it is too
@@ -1234,12 +1237,17 @@ impl Workspace {
                             .child(
                                 self.icon_button(
                                     "attach-file",
-                                    attach_label,
+                                    if self.selected_remote() {
+                                        wks_native::topology::federation::REMOTE_ONLY_THERE
+                                    } else {
+                                        attach_label
+                                    },
                                     IconName::Plus,
-                                    can_send,
+                                    can_attach,
                                 )
+                                .debug_selector(|| "attach-file".into())
                                 .size(px(32.))
-                                .when(can_send, |d| {
+                                .when(can_attach, |d| {
                                     d.on_click(cx.listener(|this, _, window, cx| {
                                         this.pick_attachment(window, cx)
                                     }))

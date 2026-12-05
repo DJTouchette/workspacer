@@ -202,3 +202,184 @@ mod access_tests {
         assert!(!method_matches("sessions.approve*", "sessions.approveAll"));
     }
 }
+
+/// Linked machines' sessions (hub federation): keyed by machine, kept while
+/// the machine is away, and never handed to this machine's files.
+mod federation_tests {
+    use super::*;
+    use crate::topology::federation::qualify;
+
+    fn controller_loop() -> ControllerLoop {
+        let config = crate::wire::bus::Config::new("ws://127.0.0.1:9/bus".into(), None).unwrap();
+        ControllerLoop::new(Backend::connect(config).0)
+    }
+
+    fn stamped(hub: &str, data: Value) -> Event {
+        Event::Data {
+            topic: events::SESSIONS_SNAPSHOT.into(),
+            data,
+            hub: Some(hub.into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_peers_session_is_keyed_to_it_beside_the_same_id_here() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Data {
+            topic: events::SESSIONS_SNAPSHOT.into(),
+            data: json!({"sessionId":"s1","label":"Here"}),
+            hub: None,
+        })
+        .await;
+        ctl.event(stamped(
+            "studio",
+            json!({"sessionId":"s1","label":"There","parentSessionId":"p"}),
+        ))
+        .await;
+        assert_eq!(ctl.sessions["s1"].label, "Here");
+        let there = &ctl.sessions[&qualify("studio", "s1")];
+        assert_eq!(there.label, "There");
+        assert_eq!(there.parent_session_id, qualify("studio", "p"));
+        // One hop only: a row the peer relays from a third hub is dropped,
+        // and a malformed peer name never becomes a key.
+        ctl.event(stamped("studio", json!({"sessionId":"s2","hub":"far"})))
+            .await;
+        ctl.event(stamped("not a name", json!({"sessionId":"s3"})))
+            .await;
+        assert_eq!(ctl.sessions.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_peer_going_away_keeps_its_sessions_and_a_fleet_read_keeps_them_too() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.event(Event::Data {
+            topic: events::HUB_PEER_CONNECTED.into(),
+            data: json!({"peer":"studio"}),
+            hub: None,
+        })
+        .await;
+        assert!(ctl.view.topology.peers.reachable("studio"));
+        ctl.event(stamped("studio", json!({"sessionId":"s1","label":"There"})))
+            .await;
+        ctl.event(Event::Data {
+            topic: events::HUB_PEER_DISCONNECTED.into(),
+            data: json!({"peer":"studio"}),
+            hub: None,
+        })
+        .await;
+        assert!(!ctl.view.topology.peers.reachable("studio"));
+        let key = qualify("studio", "s1");
+        assert!(ctl.sessions.contains_key(&key), "greyed, not dropped");
+        // This hub's own roster replaces only this hub's rows.
+        ctl.fleet_pending = true;
+        ctl.fleet_read(Ok(json!([{"sessionId":"local","label":"Here"}])))
+            .await;
+        assert!(ctl.sessions.contains_key(&key));
+        assert!(ctl.sessions.contains_key("local"));
+        assert_eq!(
+            ctl.view.sessions.selected.as_ref().map(|id| id.as_str()),
+            Some("local"),
+            "this machine's session opens first"
+        );
+        // A stamped snapshot is a sign of life.
+        ctl.event(stamped("studio", json!({"sessionId":"s1","label":"Back"})))
+            .await;
+        assert!(ctl.view.topology.peers.reachable("studio"));
+        // A peers read that no longer lists the machine forgets its rows.
+        assert!(ctl.peers_read(Ok(json!([]))));
+        assert!(!ctl.sessions.contains_key(&key));
+    }
+
+    #[tokio::test]
+    async fn a_peers_roster_read_replaces_only_its_rows() {
+        let mut ctl = controller_loop();
+        ctl.event(stamped("studio", json!({"sessionId":"old"})))
+            .await;
+        ctl.event(stamped("laptop", json!({"sessionId":"s1"})))
+            .await;
+        ctl.peer_fleet_read(
+            "studio".into(),
+            Ok(json!([{"sessionId":"new","label":"Fresh"},{"sessionId":"x","hub":"far"}])),
+        );
+        assert!(!ctl.sessions.contains_key(&qualify("studio", "old")));
+        assert_eq!(ctl.sessions[&qualify("studio", "new")].label, "Fresh");
+        assert!(!ctl.sessions.contains_key(&qualify("studio", "x")));
+        assert!(ctl.sessions.contains_key(&qualify("laptop", "s1")));
+        // A failed read keeps what was there.
+        ctl.peer_fleet_read("studio".into(), Err(anyhow!("timed out")));
+        assert!(ctl.sessions.contains_key(&qualify("studio", "new")));
+    }
+
+    #[test]
+    fn requests_for_this_machines_files_refuse_a_peers_session() {
+        let remote = qualify("studio", "s1").to_string();
+        let refused = |request: ContextRequest| remote_runs_here(&request);
+        assert_eq!(
+            refused(
+                WorkspaceRequest::TurnChanges {
+                    session: remote.clone(),
+                    turn: "t".into(),
+                    cwd: "/studio/repo".into(),
+                }
+                .into()
+            ),
+            Some(Refusal::Quiet)
+        );
+        assert_eq!(
+            refused(
+                WorkspaceRequest::SaveFile {
+                    session: remote.clone(),
+                    path: "/studio/repo/a".into(),
+                    contents: String::new(),
+                    base: String::new(),
+                    force: false,
+                }
+                .into()
+            ),
+            Some(Refusal::Explained)
+        );
+        assert_eq!(
+            refused(
+                SessionsRequest::SetArchive {
+                    session: remote.clone(),
+                    archived: true,
+                }
+                .into()
+            ),
+            Some(Refusal::Explained)
+        );
+        // This machine's sessions, and a peer's own reads, pass.
+        assert_eq!(
+            refused(
+                SessionsRequest::SetArchive {
+                    session: "s1".into(),
+                    archived: true,
+                }
+                .into()
+            ),
+            None
+        );
+        assert_eq!(
+            refused(ConversationRequest::History { session: remote }.into()),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peers_session_has_no_terminal_here() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = qualify("studio", "s1").to_string();
+        ctl.terminal(crate::sessions::terminal::Command::Open {
+            agent: key.clone(),
+            cwd: "/studio/repo".into(),
+            cols: 80,
+            rows: 24,
+        })
+        .await;
+        let terminal = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(terminal.status, crate::sessions::terminal::Status::Failed);
+        assert!(ctl.shells.is_empty());
+    }
+}

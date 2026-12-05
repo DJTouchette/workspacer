@@ -600,9 +600,17 @@ Captured during a real Codex round trip through an isolated backend:
 - Scrollback retains its position while new text arrives. Jump to latest resumes
   following the conversation.
 
-This experiment intentionally starts with the connected hub's own sessions.
-Federated/paired rows are excluded so a remote session cannot accidentally be
-controlled through an unqualified local method. Terminal emulation, federation, and full theme parity remain follow-on work.
+Sessions on linked machines (hub federation peers) are listed beside the
+connected hub's own, keyed `hub:<peer>/<id>` so the same id on two machines
+stays two rows. Each carries its machine's name; a filter above the list shows
+All hosts, This machine, or one linked machine; a machine that goes offline
+keeps its rows, greyed as Unreachable. Their controls (conversation, reply,
+approve/deny, interrupt, stop, model) are sent as `hub:<peer>/…` with that
+machine's own id; anything that would run on this machine's files (Changes,
+editor, terminal, attachments, archive, handoff) is off with a tooltip.
+Settings → Remote → Linked machines edits the hub's `peers.json` (owner only;
+tokens stay in files in the config folder and are never shown). Full theme
+parity remains follow-on work.
 Transcript rendering is described below.
 
 ## Rich conversation display

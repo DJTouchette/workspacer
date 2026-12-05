@@ -6,9 +6,9 @@
 > sidebar, the palette and settings describe that removed client. The standard client
 > is the native app (`apps/native`); what it does is documented in
 > [`apps/native/README.md`](../apps/native/README.md). Known differences: native
-> New Agent starts Claude and Codex sessions only, native lists only the
-> connected hub's own sessions (not a federated peer's), and it has no plugin,
-> browser, library or board panes. Rows updated on 2026-11-14 say "native"
+> New Agent starts Claude and Codex sessions only, native lists linked
+> machines' sessions but keeps their files, terminal and Review on their own
+> machine, and it has no plugin, browser, library or board panes. Rows updated on 2026-11-14 say "native"
 > where they describe it.
 
 **Maturity legend**
@@ -163,9 +163,10 @@ deleted.
 
 | Feature | Notes | Status |
 |---|---|---|
-| Federation links | peers.json (0600) → outbound busclient per peer; curated forward list (agent.*, workflow.*); Envelope.Hub stamp; tree invariant; hub.peer.* lifecycle | 🔵 Working |
+| Federation links | peers.json (0600) → outbound busclient per peer; curated forward list (`sessions.*`, `agent.dispatch.*`, `workflow.*`, `hosts.*`, `queue.*`); Envelope.Hub stamp; one hop; hub.peer.* lifecycle | 🔵 Working |
+| Peer editor | `federation.peerConfig` / `federation.addPeer` / `federation.removePeer`, the server owner's own connection only (scoped operators, peer links, plugins and relayed callers refused). Rows name a `tokenFile` inside the config folder instead of holding the token; the file is written atomically at 0600 and the running links change without a restart (a failed reload says "restart to apply"). URLs are ws/wss/http/https only. Native: Settings → Remote → Linked machines | 🔵 Working |
 | Qualified calls | `hub:<peer>/<method>` — tier check on bare method, plugins refused, 25s budget, peer-side confinement | 🔵 Working |
-| Client coverage | Desktop (badges/tombstones/pane gating/Machine picker), web /app, /m PWA (incl. cross-machine push), wks-tui — all merged-fleet; /remote deliberately local-only | 🔵 Working |
+| Client coverage | Native: linked machines' sessions in the sidebar with a machine label and an All hosts / This machine / per-machine filter, greyed "Unreachable" while the link is down; conversation, reply, approve/deny, interrupt and stop go to `hub:<peer>/…` with the peer's own id (a peer's conversation is polled every 2s). Its files, terminal, Review, editor, attachments, archive and handoff are off with a tooltip. /m PWA (incl. cross-machine push) and wks-tui also merge fleets; /remote deliberately local-only. (Desktop and web /app were removed.) | 🔵 Working |
 | Security | Remote sessions do not imply local filesystem ownership; authenticated peer identity and host-side provenance gates remain the link boundary | 🔵 Working |
 | Known limits | Headless-brain-only peers invisible to desktop/TUI (sparse rows); desktop remote chat renders snapshot window only; no nested federation; a peer's remote worker nodes (e.g. Fly nodes) do not forward and are silently invisible, connect via remote-client mode to see them | 🔵 Working |
 

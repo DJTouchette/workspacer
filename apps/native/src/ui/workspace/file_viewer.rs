@@ -2127,6 +2127,9 @@ impl Workspace {
                 if self.view.selected_id() != Some(owner) {
                     return;
                 }
+                if self.refuse_remote(cx) {
+                    return;
+                }
                 if let Err(message) = self.request_preview(owner, target, cx) {
                     self.extras.notice = message;
                     cx.notify();

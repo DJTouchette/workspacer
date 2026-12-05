@@ -34,3 +34,10 @@ impl Reply for Remote {
         reply.is_object().then(|| Remote::parse(reply))
     }
 }
+
+/// `federation.peerConfig` (or a peer change's answer).
+impl Reply for crate::topology::federation::PeerConfig {
+    fn parse(reply: &Value) -> Option<Self> {
+        crate::topology::federation::PeerConfig::parse(reply)
+    }
+}

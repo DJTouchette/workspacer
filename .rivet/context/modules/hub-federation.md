@@ -9,6 +9,10 @@ related_paths:
   - "services/hub-rs/tests/federation.rs"
   - "services/hub-rs/assets/web/mobile.html"
   - "apps/tui/src/federation.rs"
+  - "apps/native/src/topology/federation.rs"
+  - "apps/native/src/sessions/peer_controller.rs"
+  - "apps/native/src/ui/topology/federation.rs"
+  - "apps/native/tests/federation_hub.rs"
   - "docs/hub-federation.md"
 owner: Damien Touchette
 last_reviewed: 2026-09-30
@@ -55,12 +59,31 @@ contain name, URL, token and optional dispatch (default false). Dispatch is an
 explicit worker-execution opt-in, distinct from linking a peer to view its fleet.
 The configured peer credential limits operations at the destination.
 
-The hub reads the peers file at startup only. The Electron-only owner editor
-(`federation.peersConfig` / `federation.savePeersConfig`, with live link
-replacement) was dropped with the desktop app; edit the file and restart.
-An operator-scoped credential alone is not the host credential required by these
-administrative handlers. Keep token secrecy, duplicate-name validation and
-keep-versus-clear semantics in parity when changing either path.
+The Electron-only editor (`federation.peersConfig` /
+`federation.savePeersConfig`) was dropped with the desktop app and stays in
+`contracts/backend-capabilities.json`'s dropped methods. Its Rust successor is
+`src/federation/config.rs`: `federation.peerConfig`, `federation.addPeer` and
+`federation.removePeer`. Every hub registers them (they are in the vocabulary);
+one started without a peers file refuses them. `require_owner` admits only the
+server owner's own connection: authenticated host credential, trusted, not
+federated, operator scope, no plugin id, no provider relay. A scoped operator
+token and a peer hub calling `hub:<this>/federation.addPeer` are refused, so a
+remote caller can never add a peer.
+
+Rows the editor writes name a `tokenFile` instead of holding the token. The
+path is resolved against, and must canonicalize inside, the directory holding
+`peers.json`; the file holds one line of visible ASCII of at most 4096 bytes.
+Token contents are never returned or logged (a row whose token file is
+unusable is skipped at load with a warning that names the file, not its
+contents). Hand-written rows with an inline `token` still load. URLs are
+ws/wss/http/https only (http/https become ws/wss, `/bus` by default); user,
+password, query and fragment are refused. The file is replaced atomically at
+0600, and the running links are replaced live (`Reloader::replace`: unchanged
+links keep their socket, changed or removed ones stop and publish
+`hub.peer.disconnected`). If the reload fails, the file stays saved and the
+answer carries `applyError` ("restart to apply"). Peers configured outside the
+file (options, a paired worker) are listed under `others` and cannot be
+removed here.
 
 ## Qualified RPCs
 
@@ -113,6 +136,33 @@ The renderer filters local cwd-bound terminal/review/editor pane choices for
 peer-session context. This differs from full desktop remote-client mode, where
 the selected server’s entire backend is remote. `/remote` remains the smaller
 single-hub client; `/m`, full web/desktop and TUI have the merged fleet paths.
+
+### Native client
+
+The native app keys a peer's session as `hub:<peer>/<id>`
+(`apps/native/src/topology/federation.rs`), so the same id on two hubs is two
+rows and every selection, receipt and view slot is per (host, id). Rows come
+from `federation.peers` plus one `hub:<peer>/sessions.snapshots` seed per
+connected peer (on connect, every fleet reconciliation, `hub.peer.connected`
+including its `resync`), then from stamped `sessions.snapshot` events. A
+relayed row (`hub` already set by the peer) is dropped. `hub.peer.disconnected`
+keeps the rows and greys them "Unreachable"; a later stamped snapshot marks the
+peer reachable again. This hub's own fleet read replaces only local rows.
+
+Every hub call passes `federation::route` in `HubClient::call`: a call whose
+`sessionId`/`parentSessionId`/`resumeSessionId`/`sessionIds`/`ownerId` names a
+peer key goes to `hub:<peer>/<method>` with the bare id, and the reply's ids are
+keyed back. It refuses mixing machines in one call, a key on an already
+qualified method, and any non-`sessions.*` method (plus terminal and pull
+request link methods). Requests that run on this machine's files without a
+session key (turn changes, file preview/save, card diffs, uploads, archive,
+seen marks, fork) are refused in the controller (`remote_runs_here`), and the
+UI turns off Changes/Review, editor, terminal, attachments, archive and
+handoff with the `REMOTE_ONLY_THERE` tooltip. The peer link subscribes with
+wildcards, so a peer's conversation deltas are not streamed to this hub: the
+open peer conversation is polled every 2 seconds. Inline chat image previews
+still resolve paths on this machine.
+
 
 ## Credentials, files, and verification
 
