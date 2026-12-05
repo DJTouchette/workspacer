@@ -150,6 +150,9 @@ impl Settings {
         let access = match provider {
             Provider::Claude => self.default_claude_access,
             Provider::Antigravity => self.default_antigravity_access,
+            // A configured ACP agent is whatever program the owner listed:
+            // it starts asking, whatever another harness defaults to.
+            Provider::Acp => Permission::Ask,
             _ => self.default_codex_access,
         };
         if Permission::choices(provider).contains(&access) {
@@ -361,6 +364,14 @@ mod tests {
         assert_eq!(
             read.default_access(&Provider::Codex),
             crate::launch::Permission::FullAccess
+        );
+        // Full access by default for Codex (and Claude) never carries over
+        // to a configured ACP agent.
+        let mut full = read.clone();
+        full.default_claude_access = crate::launch::Permission::FullAccess;
+        assert_eq!(
+            full.default_access(&Provider::Acp),
+            crate::launch::Permission::Ask
         );
         assert_eq!(read.interface_font, "Adwaita Sans");
         assert_eq!(read.code_font, "Adwaita Mono");
