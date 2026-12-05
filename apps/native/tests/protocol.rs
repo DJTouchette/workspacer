@@ -121,7 +121,20 @@ async fn serve_connection(stream: tokio::net::TcpStream, send: mpsc::Sender<Fram
             },
             Some(message) = rx.recv() => {
                 let close = matches!(message, Message::Close(_));
-                if socket.send(message).await.is_err() || close { break; }
+                if socket.send(message).await.is_err() { break; }
+                if close {
+                    // Finish the close handshake as a real hub does. Dropping
+                    // the socket at once resets it under a client still
+                    // writing its connect-time calls, which can then read the
+                    // reset before the close code (a 4001 pause seen as a
+                    // plain disconnect). What it sent meanwhile predates the
+                    // close and is not forwarded.
+                    let _ = timeout(Duration::from_secs(2), async {
+                        while let Some(Ok(_)) = socket.next().await {}
+                    })
+                    .await;
+                    break;
+                }
             }
         }
     }
