@@ -861,14 +861,17 @@ async fn a_window_spelling_above_its_own_rows_meets_opus_at_max() {
 async fn a_ceiling_whose_replacement_ranks_above_it_refuses_the_spawn() {
     // Policy D: balanced lists opus[1m] at high, frontier_max lists opus at
     // high, and the ceiling is balanced.
-    let fixture = fixture(
-        Some(
-            "ceilings:\n  default: {max_capability: balanced}\nprofiles:\n  mixed:\n    balanced:\n      alternatives: [{provider: claude, model: 'opus[1m]', effort: high}]\n    frontier_max:\n      alternatives: [{provider: claude, model: opus, effort: high}]\n"
-                .into(),
-        ),
-        &["claude", "codex"],
-        json!({}),
-    );
+    let fixture_with = |config: Value| {
+        fixture(
+            Some(
+                "ceilings:\n  default: {max_capability: balanced}\nprofiles:\n  mixed:\n    balanced:\n      alternatives: [{provider: claude, model: 'opus[1m]', effort: high}]\n    frontier_max:\n      alternatives: [{provider: claude, model: opus, effort: high}]\n"
+                    .into(),
+            ),
+            &["claude", "codex"],
+            config,
+        )
+    };
+    let fixture = fixture_with(json!({}));
     // The balanced replacement, opus[1m] high, itself ranks with opus high
     // at frontier_max: no row is within the ceiling, so nothing launches.
     for mut params in [
@@ -902,5 +905,20 @@ async fn a_ceiling_whose_replacement_ranks_above_it_refuses_the_spawn() {
     .await;
     assert_eq!(plan.provider, "codex", "{receipt}");
     assert_eq!(model(&plan), "gpt-5.6-terra", "{receipt}");
+    fixture.coordinator.close().await;
+    // With sonnet as the Claude default, the routing decision is refused
+    // but the unrouted spawn is within the ceiling: it launches sonnet, and
+    // the receipt says routing was refused rather than unavailable.
+    let fixture = fixture_with(json!({"claude":{"defaultModel":"sonnet"}}));
+    let (receipt, plan) = spawn(&fixture, json!({"role":"scout","provider":"claude"})).await;
+    assert_eq!(plan.provider, "claude", "{receipt}");
+    assert_eq!(model(&plan), "sonnet", "{receipt}");
+    let reasons = receipt["routing"]["auto"]["reason"].to_string();
+    assert!(
+        reasons.contains("routing refused by ceiling default (balanced): the routing policy has no row within it for claude opus[1m] at high; launched without routing"),
+        "{receipt}"
+    );
+    assert!(!reasons.contains("no substitute was launched"), "{receipt}");
+    assert!(!reasons.contains("unavailable: ceiling"), "{receipt}");
     fixture.coordinator.close().await;
 }
