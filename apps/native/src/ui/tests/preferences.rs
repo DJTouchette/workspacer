@@ -916,26 +916,29 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     // Tall enough that the pairing list is on screen without scrolling.
     visual.simulate_resize(size(px(1000.), px(1400.)));
-    let remote = |value: serde_json::Value| wks_native::requests::RequestState {
-        number: 1,
-        request: wks_native::requests::TopologyRequest::Remote.into(),
+    let slot = |number: u64,
+                request: wks_native::requests::TopologyRequest,
+                value: serde_json::Value| wks_native::requests::RequestState {
+        number,
+        request: request.into(),
         loading: false,
         value: Arc::new(value),
         error: None,
     };
+    let base = serde_json::json!({
+        "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
+            "serveActive":true,"canServe":true},
+        "pairing":{"scope":"operator","canManageTokens":true},
+        "tokens":[{"id":"id-view","token":"t-view","scope":"view",
+            "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.show_screen(Screen::Settings, window, cx);
             this.enter_settings_section(settings::SettingsSection::Remote, cx);
             let mut next = state("a");
-            next.topology.remote = (remote(serde_json::json!({
-                "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
-                    "serveActive":true,"canServe":true},
-                "pairing":{"scope":"operator","canManageTokens":true},
-                "tokens":[{"token":"t-view","scope":"view",
-                    "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
-            })))
-            .into();
+            next.topology.remote =
+                (slot(1, wks_native::requests::TopologyRequest::Remote, base.clone())).into();
             this.update_view(Arc::new(next), window, cx)
         })
     });
@@ -955,7 +958,8 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
         )),
         "opening Remote reads live Tailscale state"
     );
-    // Triage is the default and has no pairing yet.
+    // Triage is the default share; a link exists only once a code is minted.
+    workspace.read_with(&visual, |this, _| assert_eq!(this.remote.scope, "triage"));
     assert!(visual.debug_bounds("pairing-qr").is_none());
     let create = visual.debug_bounds("pairing-create").unwrap();
     visual.simulate_click(create.center(), gpui::Modifiers::default());
@@ -963,19 +967,58 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
         ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "triage")));
 
-    visual.update(|_, cx| {
+    // The hub answers with a single-use code: the QR carries it in the
+    // fragment and a later refresh does not take it off the screen.
+    let expires = (chrono::Utc::now() + chrono::Duration::minutes(10))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut minted = base.clone();
+    minted["code"] = serde_json::json!({"code":"ABCDEFGHIJKLMNOPQRSTUVWX","scope":"triage","expires":expires});
+    visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.remote.scope = "view";
-            cx.notify();
+            let mut next = state("a");
+            next.topology.remote_action = (slot(
+                2,
+                wks_native::requests::TopologyRequest::RemoteAction(
+                    wks_native::topology::remote::Action::Pair("triage".into()),
+                ),
+                minted,
+            ))
+            .into();
+            next.topology.remote =
+                (slot(3, wks_native::requests::TopologyRequest::Remote, base.clone())).into();
+            this.update_view(Arc::new(next), window, cx)
         })
     });
     visual.run_until_parked();
     assert!(visual.debug_bounds("pairing-qr").is_some());
+    assert!(visual.debug_bounds("pairing-new").is_some());
+
+    // Full control is never one click: the first asks, with a warning.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.remote.scope = "operator";
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("pairing-qr").is_none(), "the triage code is not shown as operator");
+    let create = visual.debug_bounds("pairing-create").unwrap();
+    visual.simulate_click(create.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(sent(&mut commands).is_empty(), "choosing full control only warns");
+    workspace.read_with(&visual, |this, _| assert!(this.remote.confirm_operator));
+    let confirm = visual.debug_bounds("pairing-create-operator").unwrap();
+    visual.simulate_click(confirm.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(sent(&mut commands).iter().any(|r| matches!(r,
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "operator")));
+
+    // Revoking names the pairing's id, never a credential.
     let revoke = visual.debug_bounds("pairing-revoke-0").unwrap();
     visual.simulate_click(revoke.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.remote.confirm_revoke.as_deref(), Some("t-view"))
+        assert_eq!(this.remote.confirm_revoke.as_deref(), Some("id-view"))
     });
     assert!(
         sent(&mut commands).is_empty(),
@@ -985,7 +1028,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(revoke.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(token))) if token == "t-view")));
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(id))) if id == "id-view")));
 }
 
 /// Settings → Custom themes: a new theme forks the one in use, a typed hex

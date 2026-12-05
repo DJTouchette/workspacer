@@ -13,12 +13,17 @@ tailnet," read the [If you ever want to expose this beyond a
 tailnet](#if-you-ever-want-to-expose-this-beyond-a-tailnet) section first —
 the current feature does not meet that bar.
 
-Relevant code:
+Relevant code (the Rust hub; the Go hub named in older notes below is retired):
 
-- `services/hub/cmd/hub/main.go` + `services/hub/internal/bus/bus.go` — the bus,
-  token auth, and which routes are guarded.
-- `services/hub/internal/plugin/manager.go` — plugin identity, lifecycle, and
-  direct sidecar launch.
+- `services/hub-rs/src/server.rs`, `server/web.rs` — the bus, the pages and
+  which routes are guarded.
+- `services/hub-rs/src/server/session.rs` — browser device sessions: the
+  `/auth/pair` exchange, the session cookie, legacy `?token=` links.
+- `services/hub-rs/src/pairing.rs` — single-use pairing codes and the
+  failed-attempt limiter.
+- `services/hub-rs/src/auth.rs` — the token store: scopes, hashed expiring
+  device sessions, revocation.
+- `services/hub-rs/src/server/tls.rs` — `serve --tls-cert/--tls-key`.
 - `services/hub-rs/src/mcp.rs` — the MCP facade (loopback-only).
 
 ---
@@ -81,171 +86,215 @@ restarts the hub with three changes:
   You can pin the bind to a specific interface with
   `WORKSPACER_REMOTE_ADDR=host:port` (e.g. your tailnet IP) to avoid listening
   on your whole LAN.
-- **Requires the shared token on `/bus`** and on the sensitive routes. Binding
-  off loopback is meaningless without auth, so the token becomes mandatory for
-  any remote client.
+- **Requires a credential on `/bus`** and on the sensitive routes: a bearer
+  header for native and command-line clients, a device session cookie for
+  browsers (below).
 - **Serves the client pages**: `/m` (the mobile-first client, the default phone
   entry) and `/remote` (lightweight client). (The full React renderer it once
   served at `/app/` was deleted with the Electron app.)
 
-### What is guarded vs. not
+### How clients authenticate
 
-Auth is checked by `Server.Authorized`, which accepts either an
-`Authorization: Bearer <token>` header or a `?token=<token>` query param (browser
-WebSocket handshakes can't set headers, so the query form is what clients use).
+| Client | Credential | Where it travels |
+|---|---|---|
+| Native app, TUI, CLI, federation peers, worker nodes | Host token or a scoped token | `Authorization: Bearer` header on the `/bus` handshake |
+| Phone (`/m`, `/m-next`) and browser (`/remote`) | A **device session** | An HttpOnly, `SameSite=Strict` cookie, sent with the `/bus` handshake |
+| Plugin webviews and sidecars | Per-plugin tokens | `?busToken=` / `?token=` on their own URLs (unchanged; see §5) |
+| Agents' MCP facade | Per-session bearer | Header, or `?t=` on the loopback facade URL (see §5) |
+
+A browser cannot set headers on a WebSocket handshake, which is why the phone
+used to put the token in the URL. It now uses a cookie instead:
+
+1. The owner creates a **pairing link** (Settings → Remote, `remote.pairingCode`,
+   or `workspacer token pair --scope triage --url https://<node>`). The link is
+   `https://<node>/m#pair=<code>`: the code sits in the URL **fragment**, which
+   browsers never send to a server, a proxy or an access log.
+2. The page reads the code, removes it from the address bar and history with
+   `history.replaceState`, and POSTs it once to `/auth/pair`.
+3. The hub redeems the code (single use, ten minutes, stored only as a SHA-256)
+   and answers with a new **device session**: a 256-bit secret, stored only as
+   its hash, in a cookie marked `HttpOnly` (no script can read it),
+   `SameSite=Strict`, `Path=/`, `Secure` with the `__Host-` prefix whenever the
+   page came over HTTPS. The session lives 30 days and slides forward with use.
+4. `/bus` accepts that cookie **only** with an `Origin` header naming exactly
+   the host the request was sent to. `SameSite=Strict` alone is not enough:
+   another port on the same machine (`localhost:5173`) is the same "site".
+   Only a device session is accepted from a cookie, never the host token or a
+   long-lived scoped token.
+
+`/auth/pair` refuses a browser request from another origin, refuses after ten
+failed attempts in a minute (`429` with `Retry-After`), never echoes a secret,
+and answers `Cache-Control: no-store`. `GET /auth/pair` tells a page whether
+its own cookie is a live session.
+
+Every device session is listed (with a non-secret id and its expiry) and
+revocable in Settings → Remote → Paired devices, `remote.tokensList` /
+`remote.tokenRevoke {id}`, and `workspacer token list` / `token revoke <id>`.
+Revoking takes effect on the open connection within seconds (the broker's
+revalidation sweep). A device session exchanged from an old long-lived link
+is that link's child: revoking the link signs those devices out too.
+
+**Old links.** A `?token=` link (from before pairing codes, or `serve`'s old
+banner) still works by default: the hub logs a warning that names the route
+but never the token, trades the token for a device session cookie, and
+answers `303` to the same URL without the token. Set `remote.legacyTokenLinks:
+reject` in `config.yaml` to refuse them (the redirect still strips the token).
+On `/bus`, a `?token=` is accepted (with the warning) or ignored by the same
+setting. Header authentication is never affected by it.
+
+### What is guarded vs. not
 
 | Route | Guarded? | Note |
 |---|---|---|
-| `/bus` (WebSocket) | **Yes** | The real security boundary. Every event sub/pub and capability call flows here; the connection is rejected without a valid token. |
-| `/remote` | **Yes** | Token-guarded entry document. |
-| `/app/` entry (`index.html`) | **Yes** | Token-guarded. |
-| `/plugins/remove`, `/inspect`, `/updates`, `/setEnabled`, `/settings`, `/plugins/tokens`, `/plugins/pane-token[/revoke]` | **Yes** | Mutating / sensitive plugin routes. |
-| `/plugins/install`, `/plugins/examples/install`, `/plugins/reload` | **Yes — and the HOST token specifically** | The install family runs code on the hub's own machine (the manifest's install argv; reload starts a sidecar from a caller-named directory). The bus token alone is not the gate here, because an operator-tier *scoped* token passes `Authorized` — and that is exactly the credential a remote worker node carries, since attaching as a capability provider requires trust. So these three ask for `Server.HostAuthorized`: the host token only, everything else 403. Interim measure; the durable fix is a provider tier so `conn.mayProvide` stops forcing host authority. |
-| `/m` | No | Served unguarded: an installed PWA launches at its `start_url` (`/m`) with no token in the URL, so the shell must load without one. The HTML carries no secrets; the client gates on its stored token and the real boundary stays `/bus`. |
-| `/health` | No | Liveness only. When a token guards the bus (always the case when the app runs the hub), an unauthenticated probe gets `{"status":"ok"}` alone; subscriber/method counts are returned only to authorized callers (or when no token is configured). |
-| `/plugins`, `/plugins/examples` | No | List manifests that already ship in the app; no secrets. |
-| `/plugins/ui/<id>/…` | No | Static plugin assets; `http.Dir` confines reads to the `ui` dir (no `..` escape, manifest/token never served). The real boundary remains `/bus`. |
-| `/app/` hashed assets, `/xterm.js`, `/xterm.css`, `/addon-fit.js` | No | Public library/bundle code; `<script>`/`<link>` tags can't carry the token. Same rationale: `/bus` is where authorization actually happens. |
+| `/bus` (WebSocket) | **Yes** | The real security boundary. Bearer header, or a device session cookie from this exact origin. |
+| `/remote` | **Yes** | Served to an operator only (bearer header, or an operator device session cookie on a same-origin navigation). Anyone else gets a small "Pair this browser" page with a `401`. |
+| `/auth/pair` | Rate limited | POST redeems a pairing code (or a bearer a page still holds) for a cookie; same origin only for browsers. GET reports this browser's own session. |
+| `/plugins/remove`, `/inspect`, `/updates`, `/setEnabled`, `/settings`, `/plugins/tokens`, `/plugins/pane-token[/revoke]` | **Yes** | Mutating / sensitive plugin routes (bearer header). |
+| `/plugins/install`, `/plugins/examples/install`, `/plugins/reload` | **Yes — the HOST token specifically** | These run code on the hub's machine, so an operator-tier scoped token is not enough. |
+| `/m`, `/m-next/` | No | An installed PWA launches with no credential; the HTML carries no secrets and pairs by cookie. |
+| `/health` | No | Liveness only; counts only for authorized callers. |
+| `/plugins`, `/plugins/examples`, `/plugins/ui/<id>/…`, static assets | No | No secrets; `/bus` is where authorization happens. |
 
-The model is deliberate: the **token gate on `/bus`** is the security boundary.
-Anyone who reaches `/bus` with the **host token** is treated as the **trusted
-host** and may call any capability. This is no longer the *only* option, though:
-scoped **capability tokens** (see §6) let you hand out a narrower credential.
-The default share link still embeds the host (operator) token, so the caveat
-below still holds for the scan-and-go path unless you deliberately mint a scoped
-token instead.
+Every HTML page is served with `Referrer-Policy: no-referrer`.
 
 ---
 
 ## 3. Intended deployment: over a Tailscale tailnet
 
-Remote sharing is designed to run **over a Tailscale tailnet** (WireGuard-based
-mesh VPN). The hub itself speaks plain HTTP/WS — **there is no TLS on the hub.**
-The tailnet is what provides:
+The supported way to reach the hub from a phone is **Tailscale Serve**
+(Settings → Remote → Tailscale HTTPS). The hub keeps listening on loopback;
+Tailscale terminates HTTPS with a real certificate for `https://<node>.ts.net`
+and forwards to it. That gives:
 
-- **Transport encryption.** WireGuard encrypts traffic between your devices, so
-  the token and all bus traffic are protected on the wire even though the hub
-  serves `ws://`/`http://`.
-- **Network-level access control.** Only devices in your tailnet can reach the
-  hub's tailnet IP. `advertiseHost()` even prefers a Tailscale `100.64.0.0/10`
-  address when building the share URL.
+- **Transport encryption** end to end (HTTPS to the node, WireGuard between
+  devices), which also lets pages hold a `Secure` cookie, register a service
+  worker and receive Web Push.
+- **Network-level access control**: only devices in your tailnet reach the
+  name.
+
+`workspacer serve` can also terminate TLS itself: `--tls-cert` and `--tls-key`
+(or `remote.tlsCert` / `remote.tlsKey` in `config.yaml`) serve HTTPS and WSS
+with a PEM certificate you provide, and print its SHA-256 fingerprint. On that
+port, plain HTTP is still answered for connections from the same machine
+(plugin sidecars, the TUI, the CLI) and dropped for everyone else. There is no
+`--tls-self-signed`: generating a certificate needs a crate the hub does not
+ship, and a self-signed certificate is one every phone warns about.
+
+**Plain HTTP off this machine is refused.** `serve` will not start on a
+non-loopback address without TLS unless you pass `--allow-insecure-remote`.
+Tailnet addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) are exempt because
+WireGuard already encrypts them. The Fly deployments pass the flag because
+their machines are reached only through the Fly proxy (TLS) or WireGuard.
+Refusing, rather than warning, is deliberate: a warning scrolls past, and the
+cost of the mistake is every credential and transcript in cleartext.
 
 **Explicit guidance:**
 
-- **Do** run it over a tailnet, ideally pinned to your tailnet IP via
-  `WORKSPACER_REMOTE_ADDR`.
-- **Do NOT** port-forward it, put it behind a public reverse proxy, or otherwise
-  expose it to the public internet.
-- **Do NOT** enable it on an untrusted LAN (café / coworking / conference Wi-Fi).
-  Without the tailnet, the token and bus traffic travel in cleartext and anyone
-  on that network who captures the link gains full control of the host.
+- **Do** use Tailscale Serve, or `--tls-cert/--tls-key` behind your own name.
+- **Do NOT** port-forward the hub or put it on the public internet.
+- **Do NOT** use `--allow-insecure-remote` unless a TLS-terminating proxy sits
+  in front of that port.
 
 ---
 
-## 4. The shared token
+## 4. The host token
 
-- **Strength & storage.** A 192-bit (24-byte) cryptographically random token,
-  base64url-encoded, stored at `<config>/remote-token` with `0o600`
-  permissions. Created once on first run and reused.
-- **It is embedded in the link.** For convenience the QR code / share URL embeds
-  the token as `?token=…` (e.g. `http://<host>:7895/m?token=…`). This is what
-  lets you scan-and-go on a phone.
-- **Treat the QR/link like a password.** Anyone who has it has full control of
-  the host (see §5). In particular, because the token rides in the URL, it can
-  land in **browser history, server logs, or referrer headers** on the receiving
-  device. Don't paste it into shared chats, don't leave the QR on screen, and be
-  aware that the receiving browser remembers it.
-- **Rotation.** Toggling sharing off then on does not by itself mint a new token
-  (the same `<config>/remote-token` is reused). To force a fresh token, delete
-  `<config>/remote-token` and restart; a new 192-bit token is generated, which
-  invalidates every previously shared link.
+- **Strength & storage.** A random token stored at `<config>/remote-token`
+  with `0o600` permissions, created once and reused. The native app, TUI and
+  CLI present it as a bearer header.
+- **It no longer goes in links.** Pairing links carry a one-time code; the
+  `serve` banner prints the phone and remote URLs with the token in the
+  fragment (`/m#token=…`), which the page trades for a session cookie and
+  wipes. The banner still prints the token itself on the terminal, as before.
+- **Rotation.** Delete `<config>/remote-token` and restart; every client that
+  held the old token must be given the new one. Device sessions are separate
+  credentials and keep working until they expire or are revoked.
 
 ---
 
 ## 5. Honest caveats
 
-These are real limitations, stated plainly:
+What this hardening fixed, and what it did not:
 
-- **No TLS on the hub.** Confidentiality and integrity on the wire rely entirely
-  on the tailnet (WireGuard). Outside a tailnet the connection is cleartext.
-- **Token-in-URL.** Convenient, but it leaks more readily than a header-only
-  secret (history, logs, referrers). See §4.
-- **The default share link is full operator.** Capability tokens (§6) exist and
-  can scope a client to read-only or triage, but the QR/scan-and-go link still
-  embeds the host token, which is operator-equivalent. A client that presents the
-  host token is the *trusted host* on the bus and can call every capability;
-  narrowing that requires deliberately minting and handing out a scoped token.
-- **Driving an agent is code execution on the host.** The remote surface can
-  spawn agents and terminals, send input, approve permission prompts, set the
-  approval gate, read and write files (`fs.read` / `fs.write`), and run searches
-  on the host — see the MCP facade tool list in `services/hub-rs/assets/mcp-effective-tools.json` for the full
-  capability surface, which mirrors what the bus exposes. **Anyone with the link
-  effectively has a shell on your machine.** This is the point of the feature,
-  but it means the link is as sensitive as SSH access.
+**Fixed**
+
+- **Credentials in URLs.** Pairing links carry a single-use, ten-minute code in
+  the fragment; browsers hold an HttpOnly cookie, never a token in a URL,
+  history entry, `Referer` or access log. The native app and TUI send headers.
+- **Long-lived shared links.** Device sessions are per device, hashed at rest,
+  expire after 30 days without use, and are listed and revocable one by one.
+- **The default share is no longer full control.** A new link defaults to
+  **triage** (see §6); full control has to be chosen and the native app warns
+  before minting one. Existing links keep the scope they were created with.
+- **Guessing.** `/auth/pair` locks out after ten failures a minute.
+- **Cross-site use of the cookie.** `SameSite=Strict` plus a strict
+  same-origin check on `/bus` and `/auth/pair`.
+- **Plain HTTP off the machine.** `serve` refuses it without TLS or an explicit
+  flag, and can terminate TLS itself.
+
+**Remaining**
+
+- **Old `?token=` links still work by default**, with a logged warning, so
+  phones paired before this change keep connecting. Set
+  `remote.legacyTokenLinks: reject` once they have re-paired. Until then, an old
+  link that leaks still grants its scope.
+- **Plugin webviews and sidecars** still carry their plugin token in a URL
+  (`?busToken=` / `?token=`). Those tokens are per plugin, revocable, and the
+  URLs stay on this machine or inside the app's webview, but they are visible
+  in that process's URL.
+- **The MCP facade's `?t=`** URL form is kept for Codex sessions, whose MCP
+  configuration is a URL. The facade listens on loopback only and the token is
+  per session, but it can appear in a local process list.
+- **`/remote` and the `serve` banner still accept or show the host token**
+  for the owner's own use; the banner prints it on the terminal.
+- **Login CSRF on old links.** A page that knows a valid old link could make a
+  browser follow it and so pair that browser to that link's scope. It cannot
+  read anything back, and the link must already be valid for this hub.
+- **No TLS without a certificate.** The hub does not mint one; use Tailscale
+  Serve or bring your own.
+- **Driving an agent is code execution on the host.** An operator session can
+  spawn agents and terminals, send input, approve permission prompts and read
+  and write files. Treat full-control pairing like SSH access.
 - **Enabled plugins run as the Workspacer user.** Workspacer does not sandbox
-  sidecar filesystem or network access. Installation and enablement are the
-  trust decision, like enabling an editor extension; use only plugins you trust.
-  Authentication, plugin identity, revocation, host-event provenance and
-  host-only external actions remain enforced independently.
+  sidecar filesystem or network access.
 
 ---
 
-## 6. Capability tokens (scoped credentials)
+## 6. Scopes and the default share
 
-Beyond the single host token, the hub can mint **scoped capability tokens** so a
-remote client need not be full operator. This is enforced at the same seam as
-everything else — `internal/bus/rpc.go` `router.call()` gates every `call` frame
-through `mayCall` (verb allowlist) then `authorize` — so a scoped token cannot
-reach a method outside its tier.
+Three fixed tiers (`services/hub-rs/assets/hub-vocabulary.json`, pinned by
+`services/hub-rs/tests/fixtures/authorization-compositions.json`):
 
-- **Three fixed tiers** (`internal/authtoken/authtoken.go`):
-  - `view` — read-only (snapshots, listings, `push.key`).
-  - `triage` — view + acknowledge/answer/approve and `push.subscribe` — enough to
-    clear "needs you" prompts from a phone, but **not** to spawn or mutate.
-  - `operator` — everything (`*`); equivalent to the host token.
-  - `launch.spawn`, `terminals.create`, `git.push`, and `config.save` are
-    deliberately **absent** from `view`/`triage` and reserved to operator;
-    `internal/authtoken/authtoken_test.go::TestScopeMethods` locks that in —
-    pinning each of those methods (and any future unknown method) as denied to
-    the scoped tiers — so a future edit can't quietly leak spawn into a lower
-    tier. (`cmd/brain/capspec_guard_test.go::TestSpawnStaysDeliberatelyUnscoped`
-    guards something different: that `launch.spawn` stays an identity-gated,
-    unconfined process launch rather than acquiring path semantics.)
-- **Minting / revoking.** `workspacer token create --scope view|triage|operator`,
-  `workspacer token list`, `workspacer token revoke` (`cmd/workspacer/tokencmd.go`);
-  tokens persist in `tokens.json` in the workspacer config dir, next to the host
-  `remote-token` (`0o600`), and are reloaded live on file change.
-- **Known limits (see §5 and the exposure section).** Scoped remote-user tokens are
-  tiered **by verb only**. Workspacer-spawned agents and enabled plugins use the
-  ambient local capability surface and are not confined per path or manifest.
-  There is **no TTL/expiry** (a token
-  lives until revoked). The default remote-share QR/link still embeds the host
-  (operator) token, so scoping is something you opt into by minting and handing
-  out a scoped token instead of the default link.
+- `view` — read-only: snapshots, transcripts, listings.
+- `triage` — view, plus approving tool use (`sessions.approve`), replying in
+  chat (`sessions.sendMessage`), interrupting (`sessions.signal`), the work
+  queue, archive/seen/open marks, uploads and `push.subscribe`.
+- `operator` — everything.
+
+**Triage is the default share** (`remote.pairingCode` with no scope, `token
+pair`, and the native Settings): it is the lowest tier that lets a phone
+approve and reply. One gap is deliberate: `sessions.answer` (answering an
+agent's multiple-choice question) is **operator only**, because its answer is
+written into the agent's terminal as keystrokes. A triage phone can reply in
+chat instead. `launch.spawn`, `terminals.create`, `git.push` and `config.save`
+are operator only too.
+
+Scoped tokens are still tiered **by verb only**: there is no per-path or
+per-session confinement.
 
 ---
 
 ## If you ever want to expose this beyond a tailnet
 
-The current feature is **not** built for direct exposure to the public internet
-or to an untrusted network. Treat the following as the work that would be
-required first — it is future work, not a supported configuration today:
+Still not a supported configuration. What would remain:
 
-- **TLS / WSS.** Terminate TLS (real certificate) and serve `https://` / `wss://`
-  so transport encryption no longer depends on an underlying VPN.
-- **Header-based, short-lived tokens.** Move off the `?token=` URL form to
-  `Authorization` headers, and issue short-lived / rotatable credentials instead
-  of one long-lived shared secret embedded in a link.
-- **Per-client identity and least privilege.** _Partially delivered_ — scoped
-  capability tokens (§6) already replace "any token → trusted host" for clients
-  you deliberately mint a scoped credential for. What remains: the default share
-  link still hands out the operator token (so scoping is opt-in, not the default
-  onboarding path); scoped user tokens are tiered by verb only, with no
-  per-argument/path confinement and no expiry.
-- **Rate limiting & abuse protection.** Add connection/request rate limiting and
-  lockout on the auth path; none exists today.
-- **Route authorization review.** Re-examine every currently-unguarded route
-  (assets, `/m`, `/plugins`, `/plugins/ui/…`, `/health`) under a hostile-network
-  assumption rather than the current "the boundary is `/bus`" assumption.
+- **Per-argument least privilege.** Scopes are per verb; there is no
+  per-session or per-path confinement.
+- **Rate limiting beyond pairing.** Only `/auth/pair` is rate limited; the
+  bus and the plugin routes are not.
+- **Route review under a hostile-network assumption** for the unguarded
+  routes (assets, `/m`, `/plugins`, `/plugins/ui/…`, `/health`).
+- **Retiring old links** (`remote.legacyTokenLinks: reject` by default) and
+  the remaining URL tokens listed in §5.
 
-Until those exist, keep remote sharing on a trusted tailnet only.
+Until those exist, keep remote sharing on a trusted tailnet.

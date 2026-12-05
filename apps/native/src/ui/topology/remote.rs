@@ -1,26 +1,40 @@
 //! Settings → Remote: serve this machine's hub over Tailscale HTTPS and pair
-//! phones with scoped tokens. Reads and changes use separate request keys so a
-//! refresh never cancels a Serve change that is still running.
+//! phones with single-use pairing links. Reads and changes use separate
+//! request keys so a refresh never cancels a Serve change that is still
+//! running.
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::requests::TopologyRequest;
-use wks_native::topology::remote::{Action as RemoteAction, Remote, SCOPES};
+use wks_native::topology::remote::{
+    Action as RemoteAction, DEFAULT_SCOPE, PairingCode, Remote, SCOPES,
+};
 
 /// Settings-local choices that are not worth persisting.
 pub(in crate::ui) struct RemoteUi {
     pub scope: &'static str,
+    /// The id of the pairing whose Revoke was clicked once.
     pub confirm_revoke: Option<String>,
     pub confirm_reset: bool,
+    /// Full control was chosen and its warning is showing.
+    pub confirm_operator: bool,
 }
 
 impl Default for RemoteUi {
     fn default() -> Self {
         Self {
-            scope: "triage",
+            scope: DEFAULT_SCOPE,
             confirm_revoke: None,
             confirm_reset: false,
+            confirm_operator: false,
         }
     }
+}
+
+/// A local date for an RFC 3339 instant, or empty.
+fn local_date(at: &str, format: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|at| at.with_timezone(&chrono::Local).format(format).to_string())
+        .unwrap_or_default()
 }
 
 impl Workspace {
@@ -39,12 +53,23 @@ impl Workspace {
         }
     }
 
+    /// The pairing code the last change minted, while it can still be used.
+    fn remote_code(&self, scope: &str) -> Option<PairingCode> {
+        self.view
+            .topology
+            .remote_action
+            .ready()
+            .and_then(|remote| remote.code.clone())
+            .filter(|code| code.scope == scope && code.minutes_left(chrono::Utc::now()).is_some())
+    }
+
     fn remote_action(&mut self, action: RemoteAction, cx: &mut Context<Self>) {
         if self.remote_busy() {
             return;
         }
         self.remote.confirm_revoke = None;
         self.remote.confirm_reset = false;
+        self.remote.confirm_operator = false;
         self.request(TopologyRequest::RemoteAction(action), cx);
     }
 
@@ -171,6 +196,15 @@ impl Workspace {
                             })),
                     ),
             )
+            .child(chrome::notice_line(
+                remote.encryption(),
+                if remote.reachable() {
+                    chrome::Tone::Success
+                } else {
+                    chrome::Tone::Info
+                },
+                p,
+            ))
             .when(!remote.hint.is_empty(), |d| {
                 d.child(self.note(remote.hint.clone(), p.warning))
                     .when_some(hint_link, |d, link| {
@@ -221,7 +255,7 @@ impl Workspace {
             })
     }
 
-    /// Scope picker, QR code and link for one pairing.
+    /// Scope picker, then a single-use pairing link as a QR code.
     pub(in crate::ui) fn render_phone_pairing(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let busy = self.remote_busy();
@@ -241,12 +275,14 @@ impl Workspace {
             ));
         }
         let scope = self.remote.scope;
+        let operator = scope == "operator";
         let description = SCOPES
             .iter()
             .find(|(id, ..)| *id == scope)
             .map(|(.., text)| *text)
             .unwrap_or_default();
-        let url = remote.phone_url(scope);
+        let code = self.remote_code(scope);
+        let url = code.as_ref().and_then(|code| remote.phone_url(code));
         let picker = self.segmented(
             "pairing-scope",
             SCOPES
@@ -256,14 +292,18 @@ impl Workspace {
             scope,
             |this, scope, _, cx: &mut Context<Self>| {
                 this.remote.scope = scope;
+                this.remote.confirm_operator = false;
                 cx.notify();
             },
             cx,
         );
-        let pairing = match url {
-            Some(url) => {
+        let create = move |this: &mut Self, cx: &mut Context<Self>| {
+            this.remote_action(RemoteAction::Pair(scope.to_owned()), cx)
+        };
+        let pairing = match (url, code) {
+            (Some(url), Some(code)) => {
                 let copy = url.clone();
-                let open = url.clone();
+                let expires = local_date(&code.expires, "%H:%M");
                 div()
                     .flex()
                     .gap_4()
@@ -278,6 +318,10 @@ impl Workspace {
                             .gap_2()
                             .child(self.note(
                                 "Scan with your phone's camera. Add it to the home screen for notifications.",
+                                p.muted,
+                            ))
+                            .child(self.note(
+                                format!("Works once, until {expires}. The phone stays paired for 30 days after its last use."),
                                 p.muted,
                             ))
                             .child(
@@ -303,13 +347,46 @@ impl Workspace {
                                             }),
                                     )
                                     .child(
-                                        self.quiet_button("pairing-open", "Open here", IconName::ExternalLink, true)
-                                            .on_click(move |_, _, cx| cx.open_url(&open)),
+                                        self.quiet_button("pairing-new", "New link", IconName::Redo, !busy)
+                                            .debug_selector(|| "pairing-new".into())
+                                            .when(!busy, |d| {
+                                                d.on_click(cx.listener(move |this, _, _, cx| create(this, cx)))
+                                            }),
                                     ),
                             ),
                     )
             }
-            None => div().child(
+            _ if operator && self.remote.confirm_operator => div()
+                .p_3()
+                .rounded(px(p.control_radius))
+                .bg(rgb(p.base))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(chrome::notice_line(
+                    "Full control lets whoever pairs start sessions, open terminals and run commands on this computer. Choose it only for your own devices.",
+                    chrome::Tone::Warning,
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            self.danger_button("pairing-create-operator", "Create full-control link", !busy)
+                                .debug_selector(|| "pairing-create-operator".into())
+                                .when(!busy, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| create(this, cx)))
+                                }),
+                        )
+                        .child(self.button("pairing-cancel-operator", "Cancel", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.remote.confirm_operator = false;
+                                cx.notify();
+                            }),
+                        )),
+                ),
+            _ => div().child(
                 self.primary_button(
                     "pairing-create",
                     if busy {
@@ -322,7 +399,13 @@ impl Workspace {
                 .debug_selector(|| "pairing-create".into())
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.remote_action(RemoteAction::Pair(scope.to_owned()), cx)
+                        if operator {
+                            // Full control is never one click away.
+                            this.remote.confirm_operator = true;
+                            cx.notify();
+                        } else {
+                            create(this, cx)
+                        }
                     }))
                 }),
             ),
@@ -332,18 +415,11 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .child(picker)
-            .child(self.note(
-                description,
-                if scope == "operator" {
-                    p.warning
-                } else {
-                    p.muted
-                },
-            ))
+            .child(self.note(description, if operator { p.warning } else { p.muted }))
             .child(pairing)
     }
 
-    /// Every pairing token, each revocable.
+    /// Paired devices and old long-lived links, each revocable.
     pub(in crate::ui) fn render_paired_devices(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let busy = self.remote_busy();
@@ -353,23 +429,30 @@ impl Workspace {
             .map(|remote| remote.pairings)
             .unwrap_or_default();
         if pairings.is_empty() {
-            return div().child(self.note("No pairing links yet.", p.muted));
+            return div().child(self.note("No paired devices yet.", p.muted));
         }
         div()
             .flex()
             .flex_col()
             .gap_2()
             .children(pairings.into_iter().enumerate().map(|(ix, pairing)| {
-                let confirming = self.remote.confirm_revoke.as_deref() == Some(&pairing.token);
-                let token = pairing.token.clone();
-                let created = chrono::DateTime::parse_from_rfc3339(&pairing.created)
-                    .map(|at| {
-                        format!(
-                            "Created {}",
-                            at.with_timezone(&chrono::Local).format("%b %-d, %Y")
-                        )
-                    })
-                    .unwrap_or_default();
+                let confirming = self.remote.confirm_revoke.as_deref() == Some(&pairing.id);
+                let id = pairing.id.clone();
+                let kind = if pairing.device {
+                    "Paired device"
+                } else {
+                    "Old link: the credential is in the URL"
+                };
+                let detail = match (
+                    local_date(&pairing.created, "%b %-d, %Y"),
+                    local_date(&pairing.expires, "%b %-d, %Y"),
+                ) {
+                    (created, expires) if !expires.is_empty() => {
+                        format!("{kind} · since {created} · until {expires} unless used")
+                    }
+                    (created, _) if !created.is_empty() => format!("{kind} · created {created}"),
+                    _ => kind.to_owned(),
+                };
                 div()
                     .flex()
                     .items_center()
@@ -388,9 +471,10 @@ impl Workspace {
                                         &pairing.scope,
                                     )),
                             )
-                            .when(!created.is_empty(), |d| {
-                                d.child(self.note(created, p.muted))
-                            }),
+                            .child(self.note(
+                                detail,
+                                if pairing.device { p.muted } else { p.warning },
+                            )),
                     )
                     .child(
                         self.button(
@@ -406,10 +490,10 @@ impl Workspace {
                         .when(confirming, |d| d.text_color(rgb(p.warning)))
                         .when(!busy, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
-                                if this.remote.confirm_revoke.as_deref() == Some(&token) {
-                                    this.remote_action(RemoteAction::Revoke(token.clone()), cx);
+                                if this.remote.confirm_revoke.as_deref() == Some(&id) {
+                                    this.remote_action(RemoteAction::Revoke(id.clone()), cx);
                                 } else {
-                                    this.remote.confirm_revoke = Some(token.clone());
+                                    this.remote.confirm_revoke = Some(id.clone());
                                     cx.notify();
                                 }
                             }))
@@ -417,7 +501,7 @@ impl Workspace {
                     )
             }))
             .child(self.note(
-                "Revoking disconnects that phone immediately. Its link stops working.",
+                "Revoking disconnects that device immediately. Revoking an old link also signs out every device paired through it.",
                 p.disabled,
             ))
     }

@@ -829,3 +829,67 @@ mod desktop_contract_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    fn at(offset_days: i64) -> String {
+        rfc3339(chrono::Utc::now() + chrono::Duration::days(offset_days))
+    }
+    fn set_expiry(path: &Path, index: usize, expires: &str) {
+        update_records(path, |records| {
+            records[index].expires = expires.to_owned();
+            Ok(())
+        })
+        .unwrap();
+    }
+    #[test]
+    fn device_sessions_are_hashed_expire_slide_and_die_with_their_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tokens.json");
+        let link = mint(&path, Scope::Triage, "Remote Control: triage").unwrap();
+        let (secret, session) = mint_session(&path, Scope::Triage, &link.id()).unwrap();
+        // Hashed at rest: the secret is nowhere in the store.
+        assert!(session.is_session() && session.token.is_empty());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(&secret));
+        assert_eq!(session.label, "Remote Control: triage device");
+        let records = load(&path).unwrap();
+        assert_eq!(find(&records, &secret).unwrap().id(), session.id());
+        // The hash itself is not a credential, and neither is a near miss.
+        assert!(find(&records, &session.token_hash).is_none());
+        assert!(find(&records, &secret[..secret.len() - 1]).is_none());
+
+        // Fresh: refreshing writes nothing. Old enough: it slides 30 days.
+        assert_eq!(
+            refresh_session(&path, &secret).unwrap().unwrap().expires,
+            session.expires
+        );
+        set_expiry(&path, 1, &at(10));
+        let slid = refresh_session(&path, &secret).unwrap().unwrap();
+        let left = chrono::DateTime::parse_from_rfc3339(&slid.expires)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            - chrono::Utc::now();
+        assert!(left.num_days() >= 29, "{left}");
+
+        // Expired, or an expiry nobody can read: refused, and never revived.
+        for expires in [at(-1), "not a date".to_owned()] {
+            set_expiry(&path, 1, &expires);
+            assert!(find(&load(&path).unwrap(), &secret).is_none(), "{expires}");
+            assert!(refresh_session(&path, &secret).unwrap().is_none());
+        }
+        set_expiry(&path, 1, &at(30));
+        assert!(find(&load(&path).unwrap(), &secret).is_some());
+        // A child whose parent has expired authenticates nothing, even before
+        // a revocation got round to removing it.
+        set_expiry(&path, 0, &at(-1));
+        assert!(find(&load(&path).unwrap(), &secret).is_none());
+        set_expiry(&path, 0, "");
+        assert!(find(&load(&path).unwrap(), &secret).is_some());
+        // Revoking the parent by an id prefix removes the child with it.
+        revoke(&path, &link.id()[..12]).unwrap();
+        assert!(load(&path).unwrap().is_empty());
+        // Sessions are for remote users only.
+        assert!(mint_session(&path, Scope::Provider, "").is_err());
+    }
+}
