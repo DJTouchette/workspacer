@@ -41,7 +41,7 @@ use directories::BaseDirs;
 use serde_json::{json, Value};
 use tokio::process::Command;
 
-use super::acp::protocol::{AgentCaps, ModeCatalog, ModeTarget};
+use super::acp::protocol::{AgentCaps, Channels, ModeCatalog, ModeTarget, ModelChannel};
 use super::acp::{Preset, Run, Sidecar};
 use super::{Facade, ModelInfo};
 use crate::agent_shim::EngineRecord;
@@ -352,6 +352,26 @@ impl Preset for AntigravityPreset {
     /// Only the Workspacer facade: Antigravity has its own question tool.
     fn mcp_servers(&self, _caps: &AgentCaps) -> Value {
         build_mcp_servers(&self.cfg.facade)
+    }
+
+    /// `agy acp` was always driven without a version check.
+    fn checks_protocol_version(&self) -> bool {
+        false
+    }
+
+    /// A recorded session is always loaded (`session/load`), advertised or
+    /// not, as Antigravity's own client always did; a refusal starts fresh.
+    fn resume_method(&self, _caps: &AgentCaps) -> Option<&'static str> {
+        Some("session/load")
+    }
+
+    /// Model and thinking level always go through `session/set_config_option`
+    /// (`model`, `thought_level`), as before the shared driver.
+    fn pinned_channels(&self) -> Option<Channels> {
+        Some(Channels {
+            model: ModelChannel::ConfigOption,
+            effort: true,
+        })
     }
 
     fn session_new_meta(&self) -> Option<Value> {

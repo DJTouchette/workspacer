@@ -1,6 +1,7 @@
 //! The shared ACP driver against a fake agent: a shell script that speaks
 //! ACP on stdio, logs every line it receives, and behaves as its env and
-//! each prompt's text tell it to (`WAIT`, `PERM`, `REFUSE`, `DIE`, else echo).
+//! each prompt's text tell it to (`WAIT`, `PERM`, `REFUSE`, `DIE`,
+//! `FOREIGN`, else echo).
 //!
 //! `HOME` points at a temp dir under `CARGO_TARGET_TMPDIR` for the whole
 //! binary, so session sidecars never touch the real `~/.workspacer`.
@@ -23,10 +24,11 @@ const AGENT: &str = r#"#!/bin/sh
 [ -z "$CAPS" ] && CAPS='{}'
 emit() { printf '%s\n' "$1"; }
 reply() { emit "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
-update() { emit "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-1\",\"update\":$1}}"; }
+update() { emit "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":$1}}"; }
 say() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; }
 prompt=""
 perm=0
+sid=acp-1
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -40,10 +42,16 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       reply "$id" "{\"sessionId\":\"acp-1\"$EXTRA}" ;;
     *'"method":"session/load"'*)
-      update '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old question"}}'
-      say "old answer"
-      reply "$id" "{\"loaded\":true$EXTRA}" ;;
+      if [ -n "$LOAD_FAIL" ]; then
+        emit "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"no such session\"}}"
+      else
+        sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+        update '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old question"}}'
+        say "old answer"
+        reply "$id" "{\"loaded\":true$EXTRA}"
+      fi ;;
     *'"method":"session/resume"'*)
+      sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       reply "$id" "{\"resumed\":true$EXTRA}" ;;
     *'"method":"session/set_mode"'*)
       [ -n "$MODE_DELAY" ] && sleep "$MODE_DELAY"
@@ -69,6 +77,11 @@ while IFS= read -r line; do
         *DIE*)
           echo "boom: the agent fell over" >&2
           exit 3 ;;
+        *FOREIGN*)
+          emit '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"leaked"}}}}'
+          say "mine"
+          reply "$id" '{"stopReason":"end_turn"}'
+          prompt="" ;;
         *)
           text=$(printf '%s' "$line" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
           say "echo: $text"
@@ -546,6 +559,129 @@ async fn resume_loads_the_session_without_resending_instructions() {
     let prompt = &fx.sent_method("session/prompt")[0];
     assert!(!prompt.contains("ROLE BRIEF"), "{prompt}");
     fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_load_starts_fresh_with_instructions_and_a_notice() {
+    let sid = "acp-load-refused";
+    write_sidecar(sid, "acp-gone");
+    let fx = start(
+        sid,
+        &[("CAPS", r#"{"loadSession":true}"#), ("LOAD_FAIL", "1")],
+        |cfg| {
+            cfg.resume = Some(sid.into());
+            cfg.facade.instructions = Some("ROLE BRIEF".into());
+        },
+    );
+    fx.pane_has("could not resume the earlier session").await;
+    assert!(fx.sent_method("session/load")[0].contains(r#""sessionId":"acp-gone""#));
+    assert!(settles(|| !fx.sent_method("session/new").is_empty()).await);
+    fx.send("next").await;
+    fx.pane_has("echo: ROLE BRIEF").await;
+    let prompt = &fx.sent_method("session/prompt")[0];
+    assert!(prompt.contains(r#"ROLE BRIEF\n\nnext"#), "{prompt}");
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updates_for_another_acp_session_are_ignored() {
+    let fx = start("acp-foreign", &[], |_| {});
+    fx.send("FOREIGN").await;
+    fx.pane_has("mine").await;
+    fx.idle().await;
+    assert!(!fx.pane().contains("leaked"), "{}", fx.pane());
+    fx.stop().await;
+}
+
+/// `agy acp` as Antigravity's own client always drove it: a recorded
+/// session is loaded even though the agent advertises no `loadSession`,
+/// model and thinking level go through `session/set_config_option` even
+/// though the session result offers no `configOptions`, and the protocol
+/// version is not checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_keeps_load_config_options_and_any_version() {
+    use claudemon::providers::antigravity;
+    use claudemon::session::ModelSwitch;
+    home();
+    let tmp = tempfile::Builder::new()
+        .prefix("agy")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
+    let sid = "agy-conformance";
+    antigravity::record_acp_session("agy-conformance-before", "agy-old");
+    let env: HashMap<String, String> = [
+        ("LOG", dir.join("agent.log").to_string_lossy().into_owned()),
+        ("VERSION", "2".to_owned()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let cfg = antigravity::SpawnConfig {
+        session_id: sid.into(),
+        cwd: dir.to_string_lossy().into(),
+        bin: fake_agent(&dir).to_string_lossy().into(),
+        model: Some("gemini-3-pro".into()),
+        effort: Some("high".into()),
+        permission_mode: None,
+        resume: Some("agy-conformance-before".into()),
+        extra_args: vec![],
+        skill_roots: vec![],
+        env,
+        yolo: false,
+        facade: Facade::default(),
+    };
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &cfg.cwd, Provider::Antigravity);
+    antigravity::spawn_session(store.clone(), conv.clone(), cfg);
+    let fx = Fake {
+        log: dir.join("agent.log"),
+        _tmp: tmp,
+        dir,
+        store,
+        conv,
+        sid: sid.into(),
+    };
+    fx.pane_has("old answer").await;
+    let load = &fx.sent_method("session/load")[0];
+    assert!(load.contains(r#""sessionId":"agy-old""#), "{load}");
+    assert!(fx.sent_method("session/new").is_empty());
+    assert!(settles(|| fx.sent_method("session/set_config_option").len() >= 2).await);
+    let opts = fx.sent_method("session/set_config_option");
+    assert!(
+        opts[0].contains(r#""configId":"model""#) && opts[0].contains(r#""value":"gemini-3-pro""#),
+        "{opts:?}"
+    );
+    assert!(
+        opts[1].contains(r#""configId":"thought_level""#) && opts[1].contains(r#""value":"high""#),
+        "{opts:?}"
+    );
+    assert!(fx.sent_method("session/set_model").is_empty());
+
+    let switched = fx
+        .store
+        .set_managed_model_confirmed(
+            sid,
+            ModelSwitch {
+                model: Some("gemini-3-flash".into()),
+                effort: Some("low".into()),
+            },
+            Duration::from_secs(10),
+        )
+        .await;
+    assert!(matches!(switched, Some(Ok(()))), "{switched:?}");
+    let opts = fx.sent_method("session/set_config_option");
+    assert_eq!(opts.len(), 4, "{opts:?}");
+    assert!(opts[2].contains(r#""value":"gemini-3-flash""#), "{opts:?}");
+    assert!(
+        opts[3].contains(r#""configId":"thought_level""#) && opts[3].contains(r#""value":"low""#),
+        "{opts:?}"
+    );
+    fx.send("hi").await;
+    fx.pane_has("echo: hi").await;
+    fx.stop().await;
+    let _ = &fx.dir;
 }
 
 #[tokio::test(flavor = "multi_thread")]

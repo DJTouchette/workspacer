@@ -72,6 +72,22 @@ pub trait Preset: Send + Sync + 'static {
     fn tools_need_http_mcp(&self) -> bool {
         false
     }
+    /// Refuse an agent whose `initialize` names a protocol version other
+    /// than the one Workspacer speaks. Antigravity's client never checked,
+    /// and keeps not checking.
+    fn checks_protocol_version(&self) -> bool {
+        true
+    }
+    /// How a recorded session is resumed: by default whatever the agent
+    /// advertises (`session/load`, else `session/resume`, else none).
+    fn resume_method(&self, caps: &AgentCaps) -> Option<&'static str> {
+        caps.resume_method()
+    }
+    /// Model and effort switches the agent takes whatever its session
+    /// result offers; `None` reads them from that result.
+    fn pinned_channels(&self) -> Option<Channels> {
+        None
+    }
     /// `_meta` for `session/new`, if the agent takes any.
     fn session_new_meta(&self) -> Option<Value> {
         None
@@ -394,6 +410,8 @@ struct Driver<P: Preset> {
     /// The user switched modes since launch, so the launch's own switch,
     /// answered late, no longer says what Workspacer shows.
     user_switched: bool,
+    /// The ACP session being loaded, before its result names it.
+    loading: Option<String>,
 }
 
 impl<P: Preset> Driver<P> {
@@ -540,7 +558,11 @@ impl<P: Preset> Driver<P> {
 
     async fn on_initialize(&mut self, out: &mut Out, result: &Value) -> anyhow::Result<()> {
         let label = self.label();
-        p::negotiate_version(result).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+        if self.preset.checks_protocol_version() {
+            p::negotiate_version(result).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+        } else if let Err(err) = p::negotiate_version(result) {
+            tracing::debug!(session = %self.session_id, agent = %label, %err, "ACP version not checked for this agent");
+        }
         self.caps = p::AgentCaps::from_initialize(result);
         let run = self.preset.run().clone();
         if self.preset.tools_need_http_mcp() && !self.caps.mcp_http && run.facade.mcp_url.is_some()
@@ -553,7 +575,7 @@ impl<P: Preset> Driver<P> {
             return self.send_new(out).await;
         };
         let recorded = self.preset.sidecar().lookup(resume);
-        match (recorded, self.caps.resume_method()) {
+        match (recorded, self.preset.resume_method(&self.caps)) {
             (Some(acp_id), Some(method)) => {
                 let replays = method == "session/load";
                 if replays {
@@ -565,6 +587,7 @@ impl<P: Preset> Driver<P> {
                     "cwd": run.cwd,
                     "mcpServers": self.preset.mcp_servers(&self.caps),
                 });
+                self.loading = Some(acp_id.clone());
                 self.send(
                     out,
                     method,
@@ -623,7 +646,10 @@ impl<P: Preset> Driver<P> {
     ) -> anyhow::Result<()> {
         self.acp_session = Some(sid.clone());
         self.preset.sidecar().record(&self.session_id, &sid);
-        self.channels = p::model_channels(result);
+        self.channels = self
+            .preset
+            .pinned_channels()
+            .unwrap_or_else(|| p::model_channels(result));
         self.base_models = p::model_option_values(result);
         self.modes = ModeCatalog::from_session(result);
 
@@ -825,7 +851,12 @@ impl<P: Preset> Driver<P> {
         // 2. Notification.
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             if method == "session/update" {
-                if let Some(update) = msg.get("params").and_then(|p| p.get("update")) {
+                let params = msg.get("params").unwrap_or(&Value::Null);
+                if let Some(other) = self.foreign_session(params) {
+                    tracing::debug!(session = %self.session_id, acp_session = %other, "ignoring an update for another ACP session");
+                    return Ok(());
+                }
+                if let Some(update) = params.get("update") {
                     let (updates, meta) = p::translate_update(update, &mut self.ts, self.replaying);
                     if let Some(mode_id) = meta.observed_mode {
                         self.observe_mode(&mode_id);
@@ -873,6 +904,7 @@ impl<P: Preset> Driver<P> {
             PendingRpc::SessionLoad { acp_id, replays } => {
                 self.replaying = false;
                 self.suppress_replay = false;
+                self.loading = None;
                 match err {
                     Some(err) => {
                         tracing::warn!(session = %self.session_id, %err, "ACP resume failed; starting a fresh session");
@@ -1076,6 +1108,15 @@ impl<P: Preset> Driver<P> {
             }
         }
         self.apply(updates);
+    }
+
+    /// The `sessionId` of an update that names an ACP session other than
+    /// the one this driver runs (or is loading). Updates that name none
+    /// are taken as ours.
+    fn foreign_session(&self, params: &Value) -> Option<String> {
+        let named = params.get("sessionId").and_then(Value::as_str)?;
+        let ours = self.acp_session.as_deref().or(self.loading.as_deref())?;
+        (named != ours).then(|| named.to_owned())
     }
 
     /// The agent answered the `session/set_mode` for `target`.
@@ -1378,14 +1419,18 @@ impl<P: Preset> Driver<P> {
         let pending = match method {
             "initialize" => PendingRpc::Initialize,
             "session/new" => PendingRpc::SessionNew,
-            "session/load" | "session/resume" => PendingRpc::SessionLoad {
-                acp_id: params
+            "session/load" | "session/resume" => {
+                let acp_id = params
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
-                    .to_owned(),
-                replays: method == "session/load",
-            },
+                    .to_owned();
+                self.loading = Some(acp_id.clone()).filter(|id| !id.is_empty());
+                PendingRpc::SessionLoad {
+                    acp_id,
+                    replays: method == "session/load",
+                }
+            }
             "session/prompt" => {
                 let text: String = params
                     .get("prompt")
@@ -1597,6 +1642,7 @@ async fn drive<P: Preset>(
         },
         wanted_mode: None,
         user_switched: false,
+        loading: None,
     };
 
     // A reattached agent was initialized by the engine that spawned it: its
