@@ -49,6 +49,15 @@ The native updater calls `embedded::keep_agents_through_restart()` (which sets
 install helper confirms it is waiting. From then on, however the app closes,
 the helper installs, so detaching there is right even if the unsaved-edits
 guard delays the close.
+On macOS and Linux, choosing Keep editing at that guard withdraws the update
+(`Workspace::cancel_update`): it disarms the relaunch watcher and calls
+`embedded::stop_keeping_agents()`, which restores the detach setting recorded
+when it was turned on, so a later plain quit stops agents again (the Windows
+helper cannot be cancelled, so nothing changes there). On macOS and Linux the
+install itself (the folder or file swap) runs in the quit hook after
+`backend.stop()` has returned. Running shim processes are unaffected by the
+rename: the old install, including its `wks-shim`, stays on disk as
+`.<name>.previous`.
 `WORKSPACER_SHIM_BIN` overrides the binary. `WORKSPACER_SHIM_ORPHAN_SECS`
 (default 1800) is how long a shim waits for an engine before stopping its
 agent. If the shim cannot start (no binary in a dev build, for one), the agent

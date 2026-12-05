@@ -18,6 +18,50 @@ pub struct ServePlan {
     pub api_port: u16,
     pub hook_port: u16,
     pub mcp: Option<SocketAddr>,
+    /// Certificate and key files when the hub serves HTTPS/WSS.
+    pub tls: Option<(PathBuf, PathBuf)>,
+}
+/// Where a hub may listen without TLS: this machine only, or a tailnet
+/// address (WireGuard already encrypts tailnet traffic end to end).
+pub fn plain_listen_allowed(host: IpAddr) -> bool {
+    if host.is_loopback() {
+        return true;
+    }
+    match host {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            // Shared address space (CGNAT, RFC 6598), 100.64.0.0/10, which
+            // includes every Tailscale address. Not only Tailscale uses it.
+            a == 100 && (64..128).contains(&b)
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => plain_listen_allowed(IpAddr::V4(v4)),
+            // Tailscale's ULA prefix, fd7a:115c:a1e0::/48.
+            None => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        },
+    }
+}
+/// The TLS files: both flags, else both `remote.tlsCert`/`remote.tlsKey`
+/// config keys, else none. One without the other is a mistake, not plain HTTP.
+fn tls_files(serve: &ServeArgs, config: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+    if let (Some(cert), Some(key)) = (&serve.tls_cert, &serve.tls_key) {
+        return Ok(Some((cert.clone(), key.clone())));
+    }
+    let raw = std::fs::read_to_string(config.join("config.yaml")).unwrap_or_default();
+    let value: serde_yaml::Value = serde_yaml::from_str(&raw).unwrap_or_default();
+    let key = |name: &str| {
+        value
+            .get("remote")
+            .and_then(|remote| remote.get(name))
+            .and_then(serde_yaml::Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    };
+    match (key("tlsCert"), key("tlsKey")) {
+        (Some(cert), Some(key)) => Ok(Some((cert, key))),
+        (None, None) => Ok(None),
+        _ => bail!("config remote.tlsCert and remote.tlsKey must be set together"),
+    }
 }
 pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
     if !serve.hub_only
@@ -64,6 +108,14 @@ pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
         "upstream worker mode uses central jobs, peers, plugins, nodes and push; configure those on the hub"
     );
     let config = args.directory()?;
+    let tls = tls_files(serve, &config)?;
+    if tls.is_none() && !serve.allow_insecure_remote && !plain_listen_allowed(host) {
+        bail!(
+            "refusing to serve plain HTTP on {host}: pairing credentials and session cookies would cross the network unencrypted. \
+             Bind 127.0.0.1 and front it with `tailscale serve` (HTTPS), pass --tls-cert and --tls-key, \
+             or pass --allow-insecure-remote if a TLS-terminating proxy sits in front of this port"
+        )
+    }
     let home = match &serve.home_dir {
         Some(home) => home.clone(),
         None if serve.hub_only => super::identity::home_directory().unwrap_or_default(),
@@ -88,6 +140,7 @@ pub fn plan_serve(args: &CommandLine, serve: &ServeArgs) -> Result<ServePlan> {
         api_port: serve.claudemon_api_port,
         hook_port: serve.claudemon_hook_port,
         mcp: (!serve.no_mcp).then(|| SocketAddr::from(([127, 0, 0, 1], serve.mcp_port))),
+        tls,
     })
 }
 fn push_directory(selected: &Path, explicit: Option<&Path>) -> PathBuf {
@@ -225,6 +278,12 @@ pub(super) async fn run(
         })
         .transpose()?;
     let plan = plan_serve(args, serve)?;
+    // A bad certificate or key fails here, before any side effect.
+    let tls = plan
+        .tls
+        .as_ref()
+        .map(|(cert, key)| crate::server::tls::load(cert, key))
+        .transpose()?;
     // Before this start writes its identity, locks or stores into it.
     let config_before = crate::state_loss::Snapshot::take(&plan.config);
     preflight(&plan)?;
@@ -300,6 +359,10 @@ pub(super) async fn run(
     options.nodes_file = serve.nodes_file.clone();
     options.nodes_keep_failed_wakes_running = serve.nodes_keep_failed_wakes_running;
     options.listen = Some(plan.listen);
+    options.tls = tls.clone();
+    // The operator said a TLS proxy fronts this plain-HTTP port: count
+    // pairing attempts by the client address that proxy forwards.
+    options.behind_proxy = tls.is_none() && serve.allow_insecure_remote;
     options.mcp_listen = plan.mcp;
     options.token = token.clone();
     options.config_dir = Some(plan.config.clone());
@@ -471,7 +534,26 @@ pub(super) async fn run(
     let result:Result<()>=async {
     if let Some(mcp)=mcp {tokio::select!{result=wait_mcp(mcp,&expected_mcp_hub)=>result?,result=&mut shutdown_signal=>return result,result=&mut parent_signal=>return result}}
     if let Some((source,_,_))=&dev {reload(&format!("http://{local_address}"),&token,source).await?;}
-    let banner = super::presentation::banner(&plan,advertised,advertised_mcp,&token,serve.upstream.is_some());
+    // Operator pairing codes for the printed links: the host token itself
+    // never goes in a URL. Not minted when nothing is printed.
+    let pairing = if serve.quiet || token.is_empty() {
+        None
+    } else {
+        let mint = || -> Result<super::presentation::BannerPairing> {
+            let tokens = args.tokens_path()?;
+            let (mobile, expires) = crate::pairing::mint(&tokens, crate::auth::Scope::Operator)?;
+            let (remote, _) = crate::pairing::mint(&tokens, crate::auth::Scope::Operator)?;
+            Ok(super::presentation::BannerPairing { mobile, remote, expires })
+        };
+        match mint() {
+            Ok(pairing) => Some(pairing),
+            Err(error) => {
+                writeln!(err, "workspacer: could not create pairing links: {error:#}")?;
+                None
+            }
+        }
+    };
+    let banner = super::presentation::banner(&plan,advertised,advertised_mcp,&token,serve.upstream.is_some(),tls.as_ref().map(|identity|identity.fingerprint.as_str()),pairing.as_ref());
     if !serve.quiet {
         if args.json { print_json(out,&banner)?; }
         else { super::presentation::print_banner(&banner,out)?; }

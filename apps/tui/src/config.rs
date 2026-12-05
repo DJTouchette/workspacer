@@ -139,7 +139,7 @@ struct RawConfig {
     /// Hub bus URL, e.g. `"ws://work-box:7895/bus"`. The CLI/env override wins.
     #[serde(default, rename = "hubUrl")]
     hub_url: Option<String>,
-    /// Hub bus auth token (appended as `?token=`). The CLI/env override wins.
+    /// Hub bus auth token (sent as `Authorization: Bearer`). The CLI/env override wins.
     #[serde(default, rename = "hubToken")]
     hub_token: Option<String>,
 }

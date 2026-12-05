@@ -10,6 +10,14 @@ rust_hub_arguments() {
   if [ -d /usr/local/share/workspacer/examples ]; then
     hub_args+=(--examples-dir /usr/local/share/workspacer/examples)
   fi
+  # The hub refuses plain HTTP on a non-loopback address. A Fly machine has
+  # no public interface of its own: a wider WKS_HUB_BIND is reached only via
+  # the Fly proxy (TLS, force_https), the WireGuard 6PN or the tailnet, all
+  # encrypted before they reach this port. Say so explicitly.
+  case "${HUB_BIND}" in
+    127.*|::1|localhost) ;;
+    *) hub_args+=(--allow-insecure-remote) ;;
+  esac
 }
 rust_worker_arguments() {
   [ -n "${HUB_BUS_URL:-}" ] || { printf '%s\n' 'HUB_BUS_URL is required' >&2; return 1; }

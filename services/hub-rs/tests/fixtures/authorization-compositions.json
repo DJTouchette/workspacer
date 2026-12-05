@@ -83,6 +83,7 @@
     "queue.cancel",
     "queue.setConfig",
     "queue.submit",
+    "remote.pairingCode",
     "remote.setSharing",
     "remote.tailscaleInfo",
     "remote.tailscaleServe",

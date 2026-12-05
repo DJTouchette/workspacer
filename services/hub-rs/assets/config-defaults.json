@@ -271,5 +271,10 @@
   "routing": {
     "autoSelect": true,
     "crossProvider": false
+  },
+  "remote": {
+    "legacyTokenLinks": "accept",
+    "tlsCert": "",
+    "tlsKey": ""
   }
 }

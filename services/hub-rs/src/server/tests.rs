@@ -20,8 +20,7 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
         serve(
             listener,
             handle,
-            "owner-key".into(),
-            Some(tokens),
+            Listen::plain("owner-key", Some(tokens)),
             None,
             policy::TrustedHosts::default(),
         )
@@ -184,8 +183,7 @@ async fn wildcard_listener_uses_actual_socket_for_rebinding_and_declared_proxy_e
         serve(
             listener,
             handle,
-            "owner-key".into(),
-            None,
+            Listen::plain("owner-key", None),
             None,
             policy::TrustedHosts::parse(&["node.ts.net".into()]).unwrap(),
         )

@@ -57,11 +57,14 @@ pub struct Policy {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Socket {
     pub local: Option<IpAddr>,
+    /// The address the connection came from.
+    pub peer: Option<IpAddr>,
 }
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_>> for Socket {
     fn connect_info(stream: axum::serve::IncomingStream<'_>) -> Self {
         Self {
             local: stream.local_addr().ok().map(|addr| addr.ip()),
+            peer: Some(stream.remote_addr().ip()),
         }
     }
 }

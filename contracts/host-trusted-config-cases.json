@@ -36,6 +36,10 @@
     "host the Jira API token goes to and tickets.jira.tokenFile the file read as",
     "that token, so a bus caller that set them would be sent the user's token.",
     "",
+    "A value is ALSO host-trusted when it decides how remote access is secured.",
+    "`remote` is a whole section: remote.legacyTokenLinks turns bearer-in-URL links",
+    "back on and remote.tlsCert/tlsKey choose the identity phones connect to.",
+    "",
     "Both bus entry points must agree: the Go brain (dropHostTrusted, the default under",
     "DELEGATE_CATALOG_TO_BRAIN) and the desktop's own bus handler (hubCapabilities.ts).",
     "The desktop's in-process Settings write does NOT go through either and is unaffected."
@@ -69,7 +73,8 @@
     "updates",
     "scripts",
     "queue",
-    "tickets"
+    "tickets",
+    "remote"
   ],
   "cases": [
     {
@@ -390,6 +395,24 @@
       "expected": {
         "editor": {
           "engine": "codemirror"
+        }
+      }
+    },
+    {
+      "name": "remote access settings are host-trusted: a bus caller cannot re-enable token links or swap the TLS identity",
+      "partial": {
+        "remote": {
+          "legacyTokenLinks": "accept",
+          "tlsCert": "/tmp/attacker.pem",
+          "tlsKey": "/tmp/attacker.key"
+        },
+        "ui": {
+          "theme": "dark"
+        }
+      },
+      "expected": {
+        "ui": {
+          "theme": "dark"
         }
       }
     },

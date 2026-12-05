@@ -911,30 +911,216 @@ fn verified_update_hands_off_only_without_unsaved_edits(cx: &mut TestAppContext)
     assert!(notice(&mut visual).contains("download it again"));
 }
 
+/// Settings → About on macOS and Linux: a blocked rollback is explained
+/// without a button, the kept version is otherwise offered as a rollback
+/// through the same handoff as an update (and withdrawn by Keep editing), a
+/// package manager's copy says how to update it, and a skipped version says
+/// why it is not offered.
+///
+/// gpui keeps a selector's bounds once any frame painted it, so every
+/// "not shown" check here is on something no earlier step drew.
+#[gpui::test]
+fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use wks_native::requests::ShellRequest;
+    use wks_native::shell::updates::{InstallerHelper, ReadyHelper, RollbackOffer};
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(1400.)));
+    let started: Arc<std::sync::Mutex<Vec<InstallerHelper>>> = Default::default();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let previous = "/home/u/.local/lib/.workspacer-native.previous";
+    let offer = |blocked: Option<&str>| RollbackOffer {
+        version: "0.170.0".into(),
+        previous: previous.into(),
+        blocked: blocked.map(str::to_owned),
+    };
+    workspace.update(&mut visual, |this, _| {
+        let (started, cancelled) = (started.clone(), cancelled.clone());
+        this.extras.update_starter = Arc::new(move |handoff| {
+            started.lock().unwrap().push(handoff.clone());
+            let cancelled = cancelled.clone();
+            Ok(ReadyHelper::with_cancel(
+                || Ok(true),
+                move || cancelled.store(true, Ordering::SeqCst),
+            ))
+        });
+        // A database the kept version cannot read.
+        this.extras.update_rollback = Some(offer(Some(
+            "0.171.0 upgraded the session database to format 9.",
+        )));
+    });
+    let checked = |number: u64, value: serde_json::Value| {
+        let mut next = state("a");
+        next.put_request(wks_native::requests::RequestState {
+            number,
+            request: ShellRequest::Updates.into(),
+            loading: false,
+            value: Arc::new(value),
+            error: None,
+        });
+        Arc::new(next)
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(settings::SettingsSection::About, cx);
+            this.update_view(
+                checked(
+                    1,
+                    serde_json::json!({"installed":"0.171.0","latest":"0.171.0",
+                        "update_available":false,"installable":false,"install":"archive"}),
+                ),
+                window,
+                cx,
+            )
+        })
+    });
+    visual.run_until_parked();
+    // Blocked: explained, no button, and asking anyway starts nothing.
+    assert!(visual.debug_bounds("rollback-blocked").is_some());
+    assert!(visual.debug_bounds("rollback-update").is_none());
+    assert!(visual.debug_bounds("rollback-caption").is_none());
+    assert!(visual.debug_bounds("update-package-hint").is_none());
+    assert!(visual.debug_bounds("update-skipped").is_none());
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.roll_back_update(window, cx)));
+    visual.run_until_parked();
+    assert!(
+        started.lock().unwrap().is_empty(),
+        "a blocked rollback never starts"
+    );
+
+    // Not blocked: offered, and it hands off as a rollback.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.update_rollback = Some(offer(None));
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("rollback-update").is_some());
+    assert!(visual.debug_bounds("rollback-caption").is_some());
+    click(&mut visual, "rollback-update");
+    visual.run_until_parked();
+    {
+        let started = started.lock().unwrap();
+        assert_eq!(started.len(), 1);
+        assert!(started[0].rollback, "a rollback, not an install");
+        assert_eq!(started[0].expected_version, "0.170.0");
+        assert_eq!(started[0].installer, std::path::PathBuf::from(previous));
+    }
+    let notice = |visual: &mut VisualTestContext| {
+        workspace.read_with(visual, |this, _| this.extras.update_notice.clone())
+    };
+    assert_eq!(notice(&mut visual), "Closing to roll back to 0.170.0…");
+    // Keep editing withdraws it: nothing is armed for a later quit.
+    visual.update(|_, cx| workspace.update(cx, |this, cx| this.cancel_update(cx)));
+    assert!(cancelled.load(Ordering::SeqCst));
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.extras.update_helper_ready.is_none());
+        assert!(!this.extras.update_rolling_back);
+    });
+    assert_eq!(notice(&mut visual), "Roll back cancelled.");
+
+    // The arm lapses while the editor asks about unsaved edits: Save asks
+    // to install again, the probe no longer confirms, and the app stays
+    // open with the arm withdrawn instead of quitting.
+    let lapsed = Arc::new(AtomicBool::new(false));
+    workspace.update(&mut visual, |this, _| {
+        let lapsed = lapsed.clone();
+        this.extras.update_starter = Arc::new(move |_| {
+            let probes = std::sync::atomic::AtomicUsize::new(0);
+            let lapsed = lapsed.clone();
+            Ok(ReadyHelper::with_cancel(
+                move || Ok(probes.fetch_add(1, Ordering::SeqCst) == 0),
+                move || lapsed.store(true, Ordering::SeqCst),
+            ))
+        });
+    });
+    click(&mut visual, "rollback-update");
+    visual.run_until_parked();
+    assert_eq!(notice(&mut visual), "Closing to roll back to 0.170.0…");
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.install_update(window, cx)));
+    visual.run_until_parked();
+    assert!(lapsed.load(Ordering::SeqCst), "the lapsed arm is withdrawn");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.extras.update_helper_ready.is_none());
+        assert!(!this.extras.update_rolling_back);
+    });
+    let said = notice(&mut visual);
+    assert!(said.contains("stays open"), "{said}");
+    assert!(said.contains("Choose Roll back again"), "{said}");
+
+    // A package manager's copy: its own command, no Install button.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.update_rollback = None;
+            this.update_view(
+                checked(
+                    2,
+                    serde_json::json!({"installed":"0.171.0","latest":"0.172.0",
+                        "update_available":true,"installable":false,"install":"package-manager",
+                        "package_hint":"yay -Syu workspacer-bin"}),
+                ),
+                window,
+                cx,
+            )
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("update-package-hint").is_some());
+    assert!(visual.debug_bounds("install-update").is_none());
+
+    // A version rolled back here is not offered, and About says why.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                checked(
+                    3,
+                    serde_json::json!({"installed":"0.171.0","latest":"0.172.0",
+                        "update_available":false,"installable":true,"install":"archive",
+                        "skipped":"0.172.0"}),
+                ),
+                window,
+                cx,
+            )
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("update-skipped").is_some());
+    assert!(visual.debug_bounds("install-update").is_none());
+}
+
 #[gpui::test]
 fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     // Tall enough that the pairing list is on screen without scrolling.
     visual.simulate_resize(size(px(1000.), px(1400.)));
-    let remote = |value: serde_json::Value| wks_native::requests::RequestState {
-        number: 1,
-        request: wks_native::requests::TopologyRequest::Remote.into(),
+    let slot = |number: u64,
+                request: wks_native::requests::TopologyRequest,
+                value: serde_json::Value| wks_native::requests::RequestState {
+        number,
+        request: request.into(),
         loading: false,
         value: Arc::new(value),
         error: None,
     };
+    let base = serde_json::json!({
+        "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
+            "serveActive":true,"canServe":true},
+        "pairing":{"scope":"operator","canManageTokens":true},
+        "tokens":[{"id":"id-view","token":"t-view","scope":"view",
+            "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
+    });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.show_screen(Screen::Settings, window, cx);
             this.enter_settings_section(settings::SettingsSection::Remote, cx);
             let mut next = state("a");
-            next.topology.remote = (remote(serde_json::json!({
-                "tailscale":{"available":true,"magicName":"node.tailnet.ts.net",
-                    "serveActive":true,"canServe":true},
-                "pairing":{"scope":"operator","canManageTokens":true},
-                "tokens":[{"token":"t-view","scope":"view",
-                    "label":"Remote Control: view","created":"2026-10-02T10:00:00Z"}]
-            })))
+            next.topology.remote = (slot(
+                1,
+                wks_native::requests::TopologyRequest::Remote,
+                base.clone(),
+            ))
             .into();
             this.update_view(Arc::new(next), window, cx)
         })
@@ -955,7 +1141,8 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
         )),
         "opening Remote reads live Tailscale state"
     );
-    // Triage is the default and has no pairing yet.
+    // Triage is the default share; a link exists only once a code is minted.
+    workspace.read_with(&visual, |this, _| assert_eq!(this.remote.scope, "triage"));
     assert!(visual.debug_bounds("pairing-qr").is_none());
     let create = visual.debug_bounds("pairing-create").unwrap();
     visual.simulate_click(create.center(), gpui::Modifiers::default());
@@ -963,19 +1150,70 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
         ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "triage")));
 
-    visual.update(|_, cx| {
+    // The hub answers with a single-use code: the QR carries it in the
+    // fragment and a later refresh does not take it off the screen.
+    let expires = (chrono::Utc::now() + chrono::Duration::minutes(10))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut minted = base.clone();
+    minted["code"] =
+        serde_json::json!({"code":"ABCDEFGHIJKLMNOPQRSTUVWX","scope":"triage","expires":expires});
+    visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.remote.scope = "view";
-            cx.notify();
+            let mut next = state("a");
+            next.topology.remote_action = (slot(
+                2,
+                wks_native::requests::TopologyRequest::RemoteAction(
+                    wks_native::topology::remote::Action::Pair("triage".into()),
+                ),
+                minted,
+            ))
+            .into();
+            next.topology.remote = (slot(
+                3,
+                wks_native::requests::TopologyRequest::Remote,
+                base.clone(),
+            ))
+            .into();
+            this.update_view(Arc::new(next), window, cx)
         })
     });
     visual.run_until_parked();
     assert!(visual.debug_bounds("pairing-qr").is_some());
+    assert!(visual.debug_bounds("pairing-new").is_some());
+
+    // Full control is never one click: the first asks, with a warning.
+    let operator = visual.debug_bounds("pairing-scope-2").unwrap();
+    visual.simulate_click(operator.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert_eq!(this.remote.scope, "operator"));
+    // (debug bounds outlive the frame that drew them, so ask the view.)
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.remote_code("triage").is_some());
+        assert!(
+            this.remote_code("operator").is_none(),
+            "the triage code is not shown as operator"
+        );
+    });
+    let create = visual.debug_bounds("pairing-create").unwrap();
+    visual.simulate_click(create.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(
+        sent(&mut commands).is_empty(),
+        "choosing full control only warns"
+    );
+    workspace.read_with(&visual, |this, _| assert!(this.remote.confirm_operator));
+    let confirm = visual.debug_bounds("pairing-create-operator").unwrap();
+    visual.simulate_click(confirm.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert!(sent(&mut commands).iter().any(|r| matches!(r,
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Pair(scope))) if scope == "operator")));
+
+    // Revoking names the pairing's id, never a credential.
     let revoke = visual.debug_bounds("pairing-revoke-0").unwrap();
     visual.simulate_click(revoke.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
-        assert_eq!(this.remote.confirm_revoke.as_deref(), Some("t-view"))
+        assert_eq!(this.remote.confirm_revoke.as_deref(), Some("id-view"))
     });
     assert!(
         sent(&mut commands).is_empty(),
@@ -985,7 +1223,7 @@ fn remote_settings_pair_and_revoke_through_owner_requests(cx: &mut TestAppContex
     visual.simulate_click(revoke.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(sent(&mut commands).iter().any(|r| matches!(r,
-        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(token))) if token == "t-view")));
+        ContextRequest::Topology(wks_native::requests::TopologyRequest::RemoteAction(wks_native::topology::remote::Action::Revoke(id))) if id == "id-view")));
 }
 
 /// Settings → Custom themes: a new theme forks the one in use, a typed hex

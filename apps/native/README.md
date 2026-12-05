@@ -101,9 +101,12 @@ The `native-client` workflow builds, installs, runs and uninstalls the archive
 on pushes to `main` and manual runs, and uploads it as the
 `workspacer-native-linux` artifact; the release workflow builds it for x64
 and arm64 and attaches both to tagged releases and the nightly. There is no
-`.deb`. Updating is manual: the app says when a newer release
-exists and its Download button fetches the archive for this CPU; unpack it and
-run `./install.sh` again.
+`.deb`. An archive installed with `./install.sh` updates itself from
+Settings → About (**Install and restart**, see "In-app updates on macOS and
+Linux" below); an unpacked archive that was never installed, or one installed
+where this user cannot write (for example with `sudo` into `/usr/local`),
+gets a **Download** button for the new archive instead: unpack it and run
+`./install.sh` again.
 
 ### AppImage
 
@@ -132,8 +135,10 @@ Its `AppRun` adds `--local` when started with no arguments (a double-click,
 or a launcher made by an AppImage integration tool such as Gear Lever or
 AppImageLauncher) and passes any arguments through. It installs nothing; to
 get a menu entry, use one of those tools or the archive's `./install.sh`.
-No update information is embedded: the app's own update check says when a
-newer release exists, and you replace the file. The AppImage's files are
+No update information is embedded: the app updates the AppImage itself from
+Settings → About, replacing the file at its own path (so a launcher that
+points at it keeps working, though the file name keeps the old version), when
+the folder holding it is writable. The AppImage's files are
 mounted only while it runs; agent shims run from their own copy in the data
 folder, so agents that outlive the app (an update restart,
 `WORKSPACER_AGENT_SHIM=detach`) do not depend on the mount. Requirements are
@@ -152,7 +157,8 @@ binary unchanged, the same one `./install.sh` installs: `wks-native`,
 aarch64. Its `depends` are what the binary links (libxkbcommon,
 libxkbcommon-x11, libxcb, freetype2) and loads at run time (fontconfig,
 wayland, vulkan-icd-loader and a `vulkan-driver`). Update it with your AUR
-helper like any package. The app's update check may report a release a
+helper like any package (`yay -Syu workspacer-bin`, which Settings → About
+shows); the app never replaces a package manager's files. The app's update check may report a release a
 little before the AUR has it: the AUR is updated when the release is
 published (below).
 
@@ -207,8 +213,79 @@ arguments), the binary adds `--local` and imports the login shell's PATH
 (`macos_bundle_launch` in `src/main.rs`). The release workflow builds it for
 Apple Silicon (`-macos-arm64.dmg`) and Intel (`-macos-x64.dmg`) and attaches
 both to tagged releases and the nightly. `make package` runs this script on
-macOS. Updating is manual, as on Linux: Download fetches the `.dmg` for this
-CPU.
+macOS. A `Workspacer.app` in a folder this user can write updates itself from
+Settings → About (below); elsewhere, Download fetches the `.dmg` for this CPU.
+
+## In-app updates on macOS and Linux
+
+Settings → About installs an update itself for three kinds of install
+(`src/shell/updates/kind.rs`): the folder `./install.sh` wrote
+(`<prefix>/lib/workspacer-native`, recognised by its `installed-files`
+record), an AppImage this process really runs from (the executable is inside
+`$APPDIR` and `$APPIMAGE` is a `workspacer*.appimage` file; variables
+inherited from another AppImage are ignored), and a `.app` bundle. Every
+folder involved must be writable by this user; a root-owned install is
+updated by hand, and About says which folder stands in the way. Anything
+under `/usr` (other than `/usr/local`), or owned by a pacman or dpkg
+`workspacer…` package, is the package manager's: About shows
+`yay -Syu workspacer-bin` for the AUR package, or a hint to use the package
+manager, and the release notes.
+
+**Install and restart**:
+
+1. Downloads this platform's package (the `.tar.gz`, the `.AppImage` for an
+   AppImage install, or the `.dmg`) into a new private folder under
+   `<data folder>/updates/downloads/`, and refuses it without a SHA-256 from
+   GitHub's asset digest or the published `.sha256` file (read up to 4 KiB).
+2. Stages it beside the install as `.<name>.staged`, re-hashing the file on
+   the handle it unpacks from (`src/shell/updates/stage.rs`). From an archive
+   only `lib/workspacer-native/` is taken: plain files and folders only, at
+   most 10,000 entries and 2 GiB, no group/other write or setuid bits, and its
+   build stamp must name the release version. The install's
+   `installed-files` record and `uninstall.sh` are carried over, so
+   `wks-native-uninstall` keeps working. A `.dmg` is attached read-only, its
+   `Workspacer.app` must pass `codesign --verify --deep --strict` (and come
+   from the same Developer ID team when the running app has one; an ad hoc
+   build gets this integrity check only), and is copied out with `ditto`.
+3. Arms the swap and quits through the unsaved-edits guard. A watcher (the
+   running executable started with `WKS_UPDATE_WATCH`) waits for the app to
+   exit. Choosing Keep editing withdraws the update; the arm also lapses
+   after 13 minutes.
+4. After the engine has stopped (agents under shims keep running), the quit
+   hook exchanges the install with the staged copy in one step
+   (`renameat2(RENAME_EXCHANGE)` on Linux, `renamex_np(RENAME_SWAP)` on
+   macOS) and keeps the old version as `.<name>.previous`. A journal
+   (`updates/update-swap.json`) records both sides first; the next launch
+   finishes or undoes a swap a crash interrupted. Where the file system cannot
+   exchange, a folder is swapped with three renames through
+   `.<name>.exchanging` and an AppImage is hard-linked aside first.
+5. The watcher starts the new version with the same arguments and working
+   directory. Three abnormal exits within 45 seconds each (a crash, or an exit
+   code other than 0 and 130) roll it back.
+
+The new version is on trial until its window has stayed up 15 seconds (or it
+quits normally after its window came up). Two starts that never got there
+roll it back at the next launch. A rollback only exchanges the two copies:
+the version rolled back from is kept as `.previous` for 14 days and not
+offered again (`updates/skipped-version.json`); a newer release is. About also
+offers **Roll back to <version>** while the kept copy exists, which restarts
+on it the same way. A rollback does not undo data or config upgrades: when a
+session database the new version opened (any data folder it was started
+with, recorded at each launch) has a newer format than the kept version
+reads, the rollback is refused, About explains why, and both copies stay. The kept copy is deleted 14 days after the new version became healthy,
+or when the next update replaces it. State: `updates/update-trial.json`,
+`updates/relaunch.log`, and `updates/last-update.json` for the outcome About
+reports.
+
+While an interrupted swap is unsettled nothing new is downloaded or
+installed. If the next launch cannot settle it, About says what to check and
+which file to delete (`updates/update-swap.json`); the app never deletes it
+itself. If an interrupted three-rename swap ever leaves the install missing
+and the app does not start, put it back by hand, for an archive install:
+
+```sh
+cd ~/.local/lib && mv .workspacer-native.exchanging workspacer-native
+```
 
 ## Run
 
@@ -1280,10 +1357,18 @@ be expanded, and attachment controls share the composer action row.
   than starting another. Each step is recorded in
   `%LOCALAPPDATA%\Workspacer Native\updates\last-update.{json,log}` (the
   preview folder until it has been renamed);
-  the next launch reports the outcome under Settings → About. In-app install
-  is Windows-only. On macOS and Linux **Download** fetches this platform's
-  package (`.dmg` or `.tar.gz` for this CPU) from the release, or opens the
-  release page when the release has none; installing it is manual.
+  the next launch reports the outcome under Settings → About. Before
+  installing, the helper records `verifying`: on a signed build the installer
+  must have a `Valid` Authenticode signature from the same signer (same
+  subject, and an issuer from the same organization, compared
+  case-insensitively), or nothing is installed (exit 9); a
+  build with no signature records `unsigned` and continues, and a build whose
+  own signature is present but not valid installs nothing. A `verifying`
+  state older than 120 seconds is reported as failed. On macOS and Linux an
+  `install.sh` archive, an AppImage or a writable `Workspacer.app` installs
+  the update itself and can roll back (see "In-app updates on macOS and Linux"); other installs get
+  **Download** (this platform's package from the release, or the release page
+  when it has none), and a package manager's copy shows its update command.
 
 Normal-mode shortcuts: `g h` session history, `g d` changes, `g a` setup,
 `g e` session actions, `g m` model, `g f` files/editor and `g t` terminal. `Esc` returns from a secondary view;
