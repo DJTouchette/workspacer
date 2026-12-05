@@ -896,7 +896,10 @@ temp dir under `CARGO_TARGET_TMPDIR`).
   pending switch, never from `run.yolo`.
 - No recorded handling (`restored.live` is `None`: the sidecar is missing,
   corrupt, was never written, or predates the `permission` key) means Ask in
-  `finish_replay`, recorded for the next engine, with a notice. The replay
+  `finish_replay`, recorded for the next engine, with a notice worded from
+  the observed canonical mode (`restore_failed_notice`): "asks before each
+  tool call" only when it is not `bypassPermissions`; in the agent's own
+  bypass-alias mode it names that mode instead. The replay
   itself re-derives yolo from the journal (the bootstrap's
   `target.yolo || run.yolo`), so without this override a lost record reattached
   in the launch's Full access. Tests: `agent_shim_reattach.rs`

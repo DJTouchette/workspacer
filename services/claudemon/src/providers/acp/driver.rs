@@ -169,6 +169,26 @@ pub trait Preset: Send + Sync + 'static {
     }
 }
 
+/// What a reattached session says when its approval handling could not be
+/// restored. Workspacer then answers no permission request itself, but an
+/// agent whose own mode is a full-access one (`canonical` is
+/// `bypassPermissions`) runs tool calls without asking, so the notice says
+/// which mode it is in rather than promising to ask.
+pub(crate) fn restore_failed_notice(label: &str, mode_id: Option<&str>, canonical: &str) -> String {
+    const LEAD: &str =
+        "Workspacer restarted and could not restore how this session's approvals were handled";
+    if canonical == "bypassPermissions" {
+        let mode = mode_id.unwrap_or(canonical);
+        format!(
+            "{LEAD}. {label} is in its own \"{mode}\" mode, which runs tool calls without asking. Choose another access level to change that."
+        )
+    } else {
+        format!(
+            "{LEAD}, so it asks before each tool call. Choose another access level to change that."
+        )
+    }
+}
+
 /// How long the agent gets to act on stop before it is terminated.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// How long an exit report waits for the agent's last stderr.
@@ -582,15 +602,15 @@ impl<P: Preset> Driver<P> {
                     "default".to_owned()
                 }
             };
+            let notice =
+                restore_failed_notice(&self.label(), self.modes.current.as_deref(), &canonical);
             self.set_permission(&ModeTarget {
                 canonical,
                 acp_mode: self.modes.current.clone(),
                 yolo: false,
             });
-            tracing::warn!(session = %self.session_id, "ACP: no approval handling recorded for a reattached session; asking");
-            self.apply(vec![AgentUpdate::Notice(
-                "Workspacer restarted and could not restore how this session's approvals were handled, so it asks before each tool call. Choose another access level to change that.".to_owned(),
-            )]);
+            tracing::warn!(session = %self.session_id, "ACP: no approval handling recorded for a reattached session; Workspacer answers nothing itself");
+            self.apply(vec![AgentUpdate::Notice(notice)]);
         }
         if self.yolo() && self.approve_parked(out).await {
             self.resolve_card();

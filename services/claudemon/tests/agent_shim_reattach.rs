@@ -448,9 +448,10 @@ fn ask_back_to_the_starting_mode_survives_a_restart() {
     );
 }
 
-/// An ACP agent with no modes that asks permission on its own, three
-/// seconds after its session starts, whoever is attached then.
-fn write_acp_unprompted_stub(dir: &Path) -> PathBuf {
+/// An ACP agent that asks permission on its own, three seconds after its
+/// session starts, whoever is attached then. `modes` goes into its
+/// `session/new` result (`,"modes":{...}`, or empty for none).
+fn write_acp_unprompted_stub(dir: &Path, modes: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("stub-acp-unprompted");
     let script = r#"#!/bin/sh
@@ -460,10 +461,12 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
     *'"method":"session/new"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"acp-1"MODES}}\n' "$id"
       ( sleep 3
         printf '%s\n' '{"jsonrpc":"2.0","id":"perm-0","method":"session/request_permission","params":{"sessionId":"acp-1","toolCall":{"toolCallId":"t0","title":"Run rm -rf build","kind":"execute"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}'
       ) & ;;
+    *'"method":"session/set_mode"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"perm-0"'*)
       case "$line" in
         *'"cancelled"'*) ;;
@@ -471,24 +474,41 @@ while IFS= read -r line; do
       esac ;;
   esac
 done
-"#;
+"#
+    .replace("MODES", modes);
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
 
+/// What a reattach with a lost record must show: the agent's `modes`, the
+/// mode Workspacer then reports, and the notice it posts.
+struct LostRecord {
+    modes: &'static str,
+    mode: &'static str,
+    notice: &'static str,
+}
+
+/// An agent without modes: Workspacer asks.
+const ASKS: LostRecord = LostRecord {
+    modes: "",
+    mode: "default",
+    notice: "so it asks before each tool call",
+};
+
 /// Launched with Full access, and the record of the approval handling is
 /// gone (`lose` deletes or mangles it) before another engine reattaches:
-/// that engine asks, it does not fall back to the launch's Full access,
-/// and a request that arrived while no engine was attached is a card.
-fn a_lost_record_reattaches_asking(sid: &str, lose: fn(&Path)) {
+/// that engine answers nothing itself, it does not fall back to the
+/// launch's Full access, a request that arrived while no engine was
+/// attached is a card, and the notice says what the session does now.
+fn a_lost_record_reattaches_asking(sid: &str, want: LostRecord, lose: fn(&Path)) {
     use claudemon::providers::acp_agent;
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let Some(fx) = fixture() else { return };
     let home = std::env::var_os("HOME");
     std::env::set_var("HOME", &fx.dir);
     let settings = agent_shim::install(fx.settings.clone(), true);
-    let stub = write_acp_unprompted_stub(&fx.dir);
+    let stub = write_acp_unprompted_stub(&fx.dir, want.modes);
     let cfg = acp_agent::SpawnConfig {
         session_id: sid.into(),
         cwd: fx.dir.to_string_lossy().into(),
@@ -551,8 +571,8 @@ fn a_lost_record_reattaches_asking(sid: &str, lose: fn(&Path)) {
             .expect("reattach succeeded");
         assert_eq!(
             store.get(sid).and_then(|s| s.permission_mode).as_deref(),
-            Some("default"),
-            "Ask, not the launch's Full access"
+            Some(want.mode),
+            "the agent's own mode, never the launch's Full access"
         );
         assert!(
             settles(|| store
@@ -569,9 +589,16 @@ fn a_lost_record_reattaches_asking(sid: &str, lose: fn(&Path)) {
             "approved on the user's behalf: {pane}"
         );
         assert!(
-            pane.contains("could not restore"),
-            "the user is told: {pane}"
+            pane.contains("could not restore") && pane.contains(want.notice),
+            "the user is told {:?}: {pane}",
+            want.notice
         );
+        if want.mode == "bypassPermissions" {
+            assert!(
+                !pane.contains("asks before each tool call"),
+                "no promise to ask in a mode that does not: {pane}"
+            );
+        }
         assert!(
             std::fs::read_to_string(&record).is_ok_and(|t| t.contains(r#""yolo":false"#)),
             "Ask is recorded for the next engine"
@@ -594,20 +621,36 @@ fn a_lost_record_reattaches_asking(sid: &str, lose: fn(&Path)) {
 
 #[test]
 fn a_deleted_approval_record_reattaches_asking() {
-    a_lost_record_reattaches_asking("reattach-acp-lost", |record| {
+    a_lost_record_reattaches_asking("reattach-acp-lost", ASKS, |record| {
         std::fs::remove_file(record).unwrap();
     });
 }
 
 #[test]
 fn a_cut_short_approval_record_reattaches_asking() {
-    a_lost_record_reattaches_asking("reattach-acp-cut", |record| {
+    a_lost_record_reattaches_asking("reattach-acp-cut", ASKS, |record| {
         let text = std::fs::read_to_string(record).unwrap();
         let cut = text
             .find(r#""yolo""#)
             .expect("the record holds the handling");
         std::fs::write(record, &text[..cut]).unwrap();
     });
+}
+
+/// The agent sits in its own full-access mode: Workspacer still answers
+/// nothing itself, but the notice names that mode instead of promising to
+/// ask, since the agent will not ask.
+#[test]
+fn a_lost_record_in_the_agents_own_full_access_mode_says_so() {
+    a_lost_record_reattaches_asking(
+        "reattach-acp-lost-full",
+        LostRecord {
+            modes: r#","modes":{"currentModeId":"full-access","availableModes":[{"id":"read-only","name":"Read Only"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full Access"}]}"#,
+            mode: "bypassPermissions",
+            notice: r#"Stub Agent is in its own \"full-access\" mode, which runs tool calls without asking"#,
+        },
+        |record| std::fs::remove_file(record).unwrap(),
+    );
 }
 
 #[test]

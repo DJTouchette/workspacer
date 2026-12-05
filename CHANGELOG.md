@@ -281,9 +281,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   again; before, it could go back to approving everything if it had been
   launched with full access. "Ask" chosen while the agent is still switching
   to its launch mode now reaches the agent too. When the record of the
-  approval handling is missing or unreadable, a reattached session asks
-  before each tool call and says so, instead of returning to the launch's
-  full access. The record is now readable by your user only, written to disk
+  approval handling is missing or unreadable, a reattached session approves
+  nothing on its own instead of returning to the launch's full access, and
+  says so: it asks before each tool call, or names the agent's own
+  full-access mode when the agent is in one. The record is now readable by your user only, written to disk
   before it replaces the old one, and a record cut short keeps its session
   id, so a resume still works.
 - An Antigravity resume that replays a long history is no longer stopped
