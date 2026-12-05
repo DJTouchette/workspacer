@@ -108,7 +108,7 @@ deleted.
 | Jump-to-next-attention | Hotkey to cycle to the next agent waiting on you | 🔵 Working |
 | OS notifications | Fire on needs-approval / needs-input and (optionally) done; suppressed for the watched agent; taskbar flash | 🔵 Working |
 | Notification config | `enabled` / `notifyDone` / `onlyWhenUnwatched` / `sound` | 🔵 Working |
-| Mobile push | Background Web Push to the `/m` PWA on needs-approval / needs-input (hub `internal/push`, VAPID, needs HTTPS); now also works under a pure headless `workspacer serve` (brain snapshots carry ambient state), but delivery is not yet reliable | 🟡 Partial |
+| Mobile push | Background Web Push to the `/m` and `/m-next` PWAs on needs-approval / needs-input, landed, ended and (opt-in) still-running (hub `topology/push`, VAPID, needs HTTPS), also under a headless `workspacer serve`. Per-kind TTL/Urgency, retries with backoff, delivery history per device, re-subscription and stale-key replacement, per-device test; owner device list in native Settings → Remote → Phone notifications. Fixes in place, not yet verified on a real device | 🟡 Partial |
 | Per-session budgets | Cost ceiling per session with a one-shot notification when crossed | 🔵 Working |
 | Tray / overlay badge | — | ⚪ Not built |
 
