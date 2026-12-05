@@ -225,6 +225,7 @@ pub(crate) fn all() -> Vec<Case> {
         ),
         ("provider_pi", Provider::Pi, Transport::Pty),
         ("provider_opencode", Provider::OpenCode, Transport::Pty),
+        ("provider_acp", Provider::Acp, Transport::Stream),
         (
             "provider_claude_stream",
             Provider::Claude,

@@ -152,6 +152,23 @@ impl EmbeddedClient {
         *super::PROVIDER_BINARIES.write().unwrap() = resolver;
         Ok(())
     }
+    /// Install the host's trusted lookup of configured ACP agents (the hub
+    /// owner's `acp.agents`), which `/providers/acp/models?agent=<id>` runs:
+    /// that route is a plain `GET`, so it takes an agent id and never a
+    /// command, argv or env from the request. Called on every probe, so a
+    /// host that reads its live config sees edits at once. Pass `None` to
+    /// remove it; it is cleared when this daemon stops.
+    pub fn set_acp_agents(
+        &self,
+        resolver: Option<crate::providers::acp_agent::AcpAgentResolver>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(*self.status.borrow(), Status::Ready(_)),
+            "embedded daemon is not ready"
+        );
+        *super::ACP_AGENTS.write().unwrap() = resolver;
+        Ok(())
+    }
     /// Subscribe before seeding snapshots so state changes during the seed are
     /// retained. Lagged receivers must re-read authoritative session state.
     pub fn subscribe(

@@ -1,0 +1,1718 @@
+//! The live ACP loop: one agent process speaking newline-delimited JSON-RPC
+//! 2.0 on stdin/stdout, driven for one Workspacer session.
+//!
+//! What differs between agents is a [`Preset`]: how the process starts, what
+//! the session is created with, how permission modes map, and what to do
+//! after a turn. Everything else (the handshake, resume, prompts, approvals,
+//! cancellation, model and mode switches, journal replay after an engine
+//! restart) is here, shared by Antigravity and every configured ACP agent.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot};
+
+use super::protocol::{
+    self as p, AgentCaps, Channels, ModeCatalog, ModeTarget, ModelChannel, ParkedPermission,
+    TranslateState, UpdateMeta,
+};
+use super::sidecar::Sidecar;
+use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
+use crate::background_process::BackgroundCommand;
+use crate::child_env::SanitizeChildEnvironment;
+use crate::providers::adapter::BoxFuture;
+use crate::providers::{apply_updates, note_user_send, set_mode, AgentUpdate, Facade, UsageAcc};
+use crate::session::conversation::ConversationItem;
+use crate::session::state::{PendingOwner, PendingWrite, Provider, SessionMode, Transport};
+use crate::session::store::{
+    ConfirmedModelSwitch, Delivery, ManagedDecision, ManagedPermissionSwitch, ManagedPrompt,
+    ManagedSessionControl, MessageSender, SessionControlAction,
+};
+use crate::session::{ConversationStore, ModelSwitch, SessionStore};
+
+/// What every ACP session is launched with, whatever the agent.
+#[derive(Clone, Default)]
+pub struct Run {
+    pub session_id: String,
+    pub cwd: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Requested permission mode, in Workspacer's spelling.
+    pub permission_mode: Option<String>,
+    /// Resume this prior Workspacer session's ACP session.
+    pub resume: Option<String>,
+    pub yolo: bool,
+    pub facade: Facade,
+}
+
+/// What differs between ACP agents. One value per session: it owns that
+/// session's launch configuration.
+pub trait Preset: Send + Sync + 'static {
+    /// The agent's name in errors and notices ("Antigravity", or a
+    /// configured agent's `name`).
+    fn label(&self) -> &str;
+    fn provider(&self) -> Provider;
+    fn run(&self) -> &Run;
+    /// The agent's command: program, argv, cwd and env. The driver pipes it.
+    fn command(&self) -> Command;
+    /// What a later engine needs to drive this agent again.
+    fn shim_record(&self) -> EngineRecord;
+    fn sidecar(&self) -> Sidecar;
+    /// `mcpServers` for `session/new`, `session/load` and `session/resume`.
+    fn mcp_servers(&self, caps: &AgentCaps) -> Value;
+    /// `_meta` for `session/new`, if the agent takes any.
+    fn session_new_meta(&self) -> Option<Value> {
+        None
+    }
+    /// Role instructions ride in front of the first prompt of each fresh
+    /// session (the agent has no system-prompt channel).
+    fn prepends_instructions(&self) -> bool {
+        false
+    }
+    /// The permission mode a launch asks for, in Workspacer's spelling.
+    fn launch_mode(&self) -> String {
+        let run = self.run();
+        match run
+            .permission_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            Some(mode) if !(run.yolo && p::canonical_mode(mode) == Some("default")) => {
+                mode.to_owned()
+            }
+            _ if run.yolo => "bypassPermissions".into(),
+            _ => "default".into(),
+        }
+    }
+    /// Where the launch's permission mode lands, once the agent's modes are
+    /// known.
+    fn launch_target(&self, modes: &ModeCatalog) -> Result<ModeTarget, String> {
+        self.resolve_mode(&self.launch_mode(), modes)
+    }
+    /// Where a requested permission mode lands on this agent.
+    fn resolve_mode(&self, requested: &str, modes: &ModeCatalog) -> Result<ModeTarget, String>;
+    /// Workspacer's spelling of the agent's mode `mode_id`.
+    fn observed_mode(&self, mode_id: &str, yolo: bool, modes: &ModeCatalog) -> String;
+    /// A model id may carry an effort suffix (`<base>-<effort>`).
+    fn splits_compound_models(&self) -> bool {
+        false
+    }
+    /// Estimate cost from token counts when the agent reports no dollars.
+    fn estimates_costs(&self) -> bool {
+        false
+    }
+    /// Send `session/close` on stop even when the agent does not advertise it.
+    fn closes_sessions(&self) -> bool {
+        false
+    }
+    /// Images ride inline as prompt blocks.
+    fn inline_images(&self, caps: &AgentCaps) -> bool {
+        caps.images
+    }
+    /// Prefix of reasoning block ids.
+    fn thought_prefix(&self) -> &'static str {
+        "acp-thought"
+    }
+    /// Call [`Self::after_turn`] once a second while the session is live.
+    fn ticks(&self) -> bool {
+        false
+    }
+    /// After a turn (`force`) or on a tick: provider-side bookkeeping.
+    fn after_turn<'a>(
+        &'a self,
+        _store: &'a SessionStore,
+        _session_id: &'a str,
+        _acp_session: &'a str,
+        _subagent_tool_ids: &'a [String],
+        _force: bool,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// How long the agent gets to act on stop before it is terminated.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
+/// How long an exit report waits for the agent's last stderr.
+const STDERR_GRACE: Duration = Duration::from_millis(500);
+
+/// Spawn a managed ACP session and drive it until it ends.
+pub fn spawn<P: Preset>(store: SessionStore, conv: ConversationStore, preset: Arc<P>) {
+    let session_id = preset.run().session_id.clone();
+    let generation = store.claim_generation(&session_id);
+    tokio::spawn(async move {
+        let result = async {
+            let mut cmd = preset.command();
+            cmd.scrub_host_authority()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .no_console_window();
+            let agent = AgentProcess::spawn(&mut cmd, Some(&preset.shim_record()))
+                .await
+                .with_context(|| format!("failed to launch {}", preset.label()))?;
+            drive(store.clone(), conv.clone(), preset.clone(), agent, None).await
+        }
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(session = %session_id, ?err, agent = preset.label(), "ACP driver failed");
+            report_failure(&store, &conv, &session_id, preset.label(), &err);
+        }
+        let _ = store.deregister_managed(&session_id, generation);
+    });
+}
+
+fn report_failure(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    label: &str,
+    err: &anyhow::Error,
+) {
+    let mut mode = SessionMode::Responding;
+    let mut acc = UsageAcc::new();
+    apply_updates(
+        store,
+        conv,
+        session_id,
+        vec![
+            AgentUpdate::Error(format!("{label} session error: {err:#}")),
+            AgentUpdate::Idle,
+        ],
+        &mut mode,
+        &mut acc,
+    );
+}
+
+/// A reattached shim's journal, and who waits for it to be replayed.
+struct Reattach {
+    records: Vec<Record>,
+    replayed: Option<oneshot::Sender<()>>,
+}
+
+/// Pick up an agent a previous engine left running under an agent shim:
+/// revive the session row, reconnect, and replay the journal (which rebuilds
+/// the conversation, the mode, parked permissions and in-flight requests)
+/// before going live. The receiver resolves once the replay is done, or is
+/// dropped if reattaching failed.
+pub fn reattach<P: Preset>(
+    store: SessionStore,
+    conv: ConversationStore,
+    preset: Arc<P>,
+    found: crate::agent_shim::Found,
+) -> oneshot::Receiver<()> {
+    let (replayed, done) = oneshot::channel();
+    tokio::spawn(async move {
+        let run = preset.run();
+        let session_id = run.session_id.clone();
+        store.register_managed(&session_id, &run.cwd, preset.provider());
+        store.set_transport(&session_id, Transport::Stream);
+        let generation = store.claim_generation(&session_id);
+        let result = match crate::agent_shim::attach(&found).await {
+            Ok((agent, records)) => {
+                let reattach = Reattach {
+                    records,
+                    replayed: Some(replayed),
+                };
+                drive(
+                    store.clone(),
+                    conv.clone(),
+                    preset.clone(),
+                    agent,
+                    Some(reattach),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(err) = result {
+            tracing::warn!(?err, session = %session_id, agent = preset.label(), "ACP reattach ended with error");
+        }
+        let _ = store.deregister_managed(&session_id, generation);
+    });
+    done
+}
+
+/// The agent's stdin, or a stand-in while a journal is replayed.
+type Out = Box<dyn AsyncWrite + Send + Unpin>;
+
+pub(crate) async fn write_json_line<W: AsyncWrite + Unpin + ?Sized>(
+    stdin: &mut W,
+    value: &Value,
+) -> anyhow::Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    stdin.write_all(&bytes).await?;
+    stdin.flush().await?;
+    Ok(())
+}
+
+/// Who waits for a request's outcome. Requests a reattached engine learns of
+/// from the journal have no caller left (theirs went with the old engine).
+struct Reply<T>(Option<oneshot::Sender<T>>);
+
+impl<T> Reply<T> {
+    fn none() -> Self {
+        Reply(None)
+    }
+
+    fn send(self, value: T) {
+        if let Some(sender) = self.0 {
+            let _ = sender.send(value);
+        }
+    }
+}
+
+impl<T> From<oneshot::Sender<T>> for Reply<T> {
+    fn from(sender: oneshot::Sender<T>) -> Self {
+        Reply(Some(sender))
+    }
+}
+
+struct QueuedPrompt {
+    prompt: ManagedPrompt,
+    is_compact: bool,
+}
+
+enum PendingRpc {
+    Initialize,
+    SessionNew,
+    /// `session/load` (replays history) or `session/resume`.
+    SessionLoad {
+        acp_id: String,
+        replays: bool,
+    },
+    InitialModel {
+        model: String,
+    },
+    InitialEffort,
+    InitialMode {
+        target: ModeTarget,
+    },
+    Prompt {
+        is_compact: bool,
+        pre_tokens: Option<u64>,
+    },
+    ModelSwitch {
+        model: String,
+        remaining_effort: Option<String>,
+        fallback_compound: Option<(String, String)>,
+        reply: Reply<Result<(), String>>,
+    },
+    EffortSwitch {
+        reply: Reply<Result<(), String>>,
+    },
+    PermissionMode {
+        target: ModeTarget,
+        reply: Reply<Result<String, String>>,
+    },
+    Close,
+}
+
+/// One line for the driver loop: from the replayed journal (what the agent
+/// wrote, or what the previous engine sent it) or live from the agent.
+enum Incoming {
+    Received(String),
+    Sent(Vec<u8>),
+}
+
+async fn next_incoming<R: AsyncBufRead + Unpin>(
+    replay: &mut VecDeque<(Stream, Vec<u8>)>,
+    lines: &mut tokio::io::Lines<R>,
+) -> std::io::Result<Option<Incoming>> {
+    if let Some((stream, line)) = replay.pop_front() {
+        return Ok(Some(match stream {
+            Stream::Stdin => Incoming::Sent(line),
+            _ => Incoming::Received(String::from_utf8_lossy(&line).trim_end().to_owned()),
+        }));
+    }
+    Ok(lines.next_line().await?.map(Incoming::Received))
+}
+
+/// A JSON-RPC message's identity on the wire: our request `n` or our answer
+/// to the agent's request `n`. Notifications have none.
+fn rpc_key(value: &Value) -> Option<String> {
+    let id = value.get("id")?;
+    Some(if value.get("method").is_some() {
+        format!("req:{id}")
+    } else {
+        format!("res:{id}")
+    })
+}
+
+/// The session's state while its agent runs.
+struct Driver<P: Preset> {
+    preset: Arc<P>,
+    store: SessionStore,
+    conv: ConversationStore,
+    session_id: String,
+    cur_mode: SessionMode,
+    acc: UsageAcc,
+    ts: TranslateState,
+    next_rpc_id: u64,
+    inflight: HashMap<u64, PendingRpc>,
+    acp_session: Option<String>,
+    ready: bool,
+    in_flight_prompt: bool,
+    replaying: bool,
+    suppress_replay: bool,
+    terminated_by_us: bool,
+    pending_prompts: VecDeque<QueuedPrompt>,
+    parked: VecDeque<ParkedPermission>,
+    caps: AgentCaps,
+    channels: Channels,
+    modes: ModeCatalog,
+    /// `configOptions[id="model"]` values (compound model splitting).
+    base_models: HashSet<String>,
+    yolo_live: Arc<AtomicBool>,
+    /// Role instructions armed for the first prompt of a fresh session.
+    instructions: Option<String>,
+}
+
+impl<P: Preset> Driver<P> {
+    fn label(&self) -> String {
+        self.preset.label().to_owned()
+    }
+
+    fn apply(&mut self, updates: Vec<AgentUpdate>) {
+        if !updates.is_empty() {
+            apply_updates(
+                &self.store,
+                &self.conv,
+                &self.session_id,
+                updates,
+                &mut self.cur_mode,
+                &mut self.acc,
+            );
+        }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_rpc_id;
+        self.next_rpc_id += 1;
+        id
+    }
+
+    async fn send(
+        &mut self,
+        out: &mut Out,
+        method: &str,
+        params: Value,
+        pending: PendingRpc,
+    ) -> anyhow::Result<()> {
+        let id = self.next_id();
+        self.inflight.insert(id, pending);
+        write_json_line(out, &p::request(id, method, params)).await
+    }
+
+    fn yolo(&self) -> bool {
+        self.yolo_live.load(Ordering::Relaxed)
+    }
+
+    /// The agent reports (or we set) its mode `mode_id`.
+    fn observe_mode(&mut self, mode_id: &str) {
+        self.modes.current = Some(mode_id.to_owned());
+        let canonical = self.preset.observed_mode(mode_id, self.yolo(), &self.modes);
+        self.store
+            .set_observed_permission_mode(&self.session_id, &canonical);
+    }
+
+    /// Show the head of the parked permission queue as the session's card.
+    fn show_head(&mut self) {
+        if let Some(card) = self.parked.front().map(ParkedPermission::card) {
+            self.apply(vec![card]);
+        }
+    }
+
+    /// Clear the session's approval card: the turn goes on, or it is over.
+    fn resolve_card(&mut self) {
+        let next = if self.in_flight_prompt {
+            SessionMode::Responding
+        } else {
+            SessionMode::Input
+        };
+        set_mode(
+            &self.store,
+            &self.session_id,
+            next,
+            PendingWrite::Resolve(PendingOwner::Primary),
+            &mut self.cur_mode,
+        );
+    }
+
+    /// After the head of the queue was answered: the next card, or none.
+    fn advance_cards(&mut self) {
+        if self.parked.is_empty() {
+            self.resolve_card();
+        } else {
+            self.show_head();
+        }
+    }
+
+    /// Answer every parked permission request as cancelled. Returns whether
+    /// there was any.
+    async fn cancel_parked(&mut self, out: &mut Out) -> bool {
+        let had = !self.parked.is_empty();
+        while let Some(perm) = self.parked.pop_front() {
+            let _ = write_json_line(out, &p::permission_reply(&perm, p::cancelled_outcome())).await;
+        }
+        had
+    }
+
+    /// Stop the running turn: `session/cancel` (a notification), and every
+    /// parked approval answered `cancelled`, as ACP requires. Returns whether
+    /// an approval card was cancelled.
+    async fn cancel_turn(&mut self, out: &mut Out) -> bool {
+        if let Some(sid) = self.acp_session.clone() {
+            let _ = write_json_line(out, &p::cancel(&sid)).await;
+        }
+        self.cancel_parked(out).await
+    }
+
+    /// Approve every parked request (approvals are bypassed now).
+    async fn approve_parked(&mut self, out: &mut Out) -> bool {
+        let had = !self.parked.is_empty();
+        while let Some(perm) = self.parked.pop_front() {
+            let outcome = p::permission_outcome(&perm, &ManagedDecision::from(true));
+            let _ = write_json_line(out, &p::permission_reply(&perm, outcome)).await;
+        }
+        had
+    }
+
+    // ── Session start ────────────────────────────────────────────────────
+
+    async fn on_initialize(&mut self, out: &mut Out, result: &Value) -> anyhow::Result<()> {
+        let label = self.label();
+        p::negotiate_version(result).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+        self.caps = p::AgentCaps::from_initialize(result);
+        let run = self.preset.run().clone();
+        let Some(resume) = run.resume.as_deref() else {
+            return self.send_new(out).await;
+        };
+        let recorded = self.preset.sidecar().lookup(resume);
+        match (recorded, self.caps.resume_method()) {
+            (Some(acp_id), Some(method)) => {
+                let replays = method == "session/load";
+                if replays {
+                    self.replaying = true;
+                    self.suppress_replay = self.conv.has_conversation(&self.session_id);
+                }
+                let params = json!({
+                    "sessionId": acp_id,
+                    "cwd": run.cwd,
+                    "mcpServers": self.preset.mcp_servers(&self.caps),
+                });
+                self.send(out, method, params, PendingRpc::SessionLoad { acp_id, replays })
+                    .await
+            }
+            (Some(_), None) => {
+                self.apply(vec![AgentUpdate::Notice(format!(
+                    "{label} cannot resume an earlier session, so this is a fresh one."
+                ))]);
+                self.send_new(out).await
+            }
+            (None, _) => {
+                tracing::warn!(session = %self.session_id, agent = %label, "resume requested but no ACP session recorded; starting fresh");
+                self.apply(vec![AgentUpdate::Notice(format!(
+                    "No earlier {label} session was recorded for this one, so this is a fresh one."
+                ))]);
+                self.send_new(out).await
+            }
+        }
+    }
+
+    /// `session/new`. Every fresh session arms the role instructions for its
+    /// first prompt, a resume that fell back to fresh included.
+    async fn send_new(&mut self, out: &mut Out) -> anyhow::Result<()> {
+        let run = self.preset.run().clone();
+        if self.preset.prepends_instructions() {
+            self.instructions = run
+                .facade
+                .instructions
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        let mut params = json!({
+            "cwd": run.cwd,
+            "mcpServers": self.preset.mcp_servers(&self.caps),
+        });
+        if let Some(meta) = self.preset.session_new_meta() {
+            params["_meta"] = meta;
+        }
+        self.send(out, "session/new", params, PendingRpc::SessionNew)
+            .await
+    }
+
+    /// The session exists: read what the agent reports (mode, model,
+    /// switches), then bring it to what the launch asked for.
+    async fn bootstrap(&mut self, out: &mut Out, result: &Value, sid: String) -> anyhow::Result<()> {
+        self.acp_session = Some(sid.clone());
+        self.preset.sidecar().record(&self.session_id, &sid);
+        self.channels = p::model_channels(result);
+        self.base_models = p::model_option_values(result);
+        self.modes = ModeCatalog::from_session(result);
+
+        let mut updates = Vec::new();
+        let mut meta = UpdateMeta::default();
+        if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
+            p::observe_config_options(opts, &mut self.ts, &mut updates, &mut meta);
+        }
+        if self.ts.current_model.is_none() {
+            if let Some(model) = p::current_model(result) {
+                updates.push(p::model_update(&model));
+                self.ts.current_model = Some(model);
+            }
+        }
+        self.apply(updates);
+        if let Some(current) = self.modes.current.clone() {
+            self.observe_mode(&current);
+        }
+
+        let run = self.preset.run().clone();
+        let label = self.label();
+        // Model and effort: switch when the launch asked for something the
+        // agent is not already running.
+        let mut requested_model = run.model.clone().filter(|m| !m.trim().is_empty());
+        let mut requested_effort = run.effort.clone().filter(|e| !e.trim().is_empty());
+        if let Some(model) = requested_model.clone() {
+            if self.preset.splits_compound_models() && !self.base_models.contains(&model) {
+                if let Some((base, eff)) = p::split_compound_model(&model) {
+                    if self.base_models.is_empty() || self.base_models.contains(base) {
+                        requested_model = Some(base.to_owned());
+                        requested_effort = requested_effort.or(Some(eff.to_owned()));
+                    }
+                }
+            }
+        }
+        if let Some(model) = requested_model {
+            if self.ts.current_model.as_deref() != Some(model.as_str()) {
+                match p::model_request(self.channels.model, &sid, &model) {
+                    Some((method, params)) => {
+                        self.send(out, method, params, PendingRpc::InitialModel { model })
+                            .await?;
+                    }
+                    None if model != "default" => {
+                        self.apply(vec![AgentUpdate::Notice(format!(
+                            "{label} offers no model choice, so it runs its own default instead of {model}."
+                        ))]);
+                    }
+                    None => {}
+                }
+            }
+        }
+        if let Some(effort) = requested_effort {
+            if self.channels.effort {
+                let (method, params) = p::effort_request(&sid, &effort);
+                self.send(out, method, params, PendingRpc::InitialEffort)
+                    .await?;
+            } else {
+                tracing::debug!(session = %self.session_id, %effort, "agent offers no effort setting");
+            }
+        }
+        // Permission mode.
+        match self.preset.launch_target(&self.modes) {
+            Ok(target) => {
+                self.yolo_live
+                    .store(target.yolo || run.yolo, Ordering::Relaxed);
+                self.store
+                    .set_observed_permission_mode(&self.session_id, &target.canonical);
+                let switch = match (&target.acp_mode, &self.modes.current) {
+                    (Some(want), Some(have)) => want != have,
+                    // Unknown current mode: assume the agent starts in its default.
+                    (Some(_), None) => target.canonical != "default",
+                    (None, _) => false,
+                };
+                if switch {
+                    let params = json!({
+                        "sessionId": sid,
+                        "modeId": target.acp_mode.clone().unwrap_or_default(),
+                    });
+                    self.send(out, "session/set_mode", params, PendingRpc::InitialMode { target })
+                        .await?;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(session = %self.session_id, %err, "launch permission mode unavailable");
+                self.apply(vec![AgentUpdate::Notice(err)]);
+            }
+        }
+        self.ready = true;
+        Ok(())
+    }
+
+    // ── Prompts ──────────────────────────────────────────────────────────
+
+    async fn dispatch_next_prompt(&mut self, out: &mut Out) -> anyhow::Result<()> {
+        if !self.ready || self.in_flight_prompt {
+            return Ok(());
+        }
+        let Some(sid) = self.acp_session.clone() else {
+            return Ok(());
+        };
+        let Some(QueuedPrompt { prompt, is_compact }) = self.pending_prompts.pop_front() else {
+            return Ok(());
+        };
+        note_user_send(&self.store, &self.session_id, &mut self.cur_mode);
+        if is_compact {
+            self.apply(vec![AgentUpdate::Compacting(true)]);
+        } else {
+            let display = if prompt.text.is_empty() && !prompt.images.is_empty() {
+                crate::session::images::with_markers(String::new(), &prompt.images)
+            } else {
+                prompt.text.clone()
+            };
+            self.apply(vec![AgentUpdate::UserText(display)]);
+        }
+        self.ts.close_thought_block();
+        set_mode(
+            &self.store,
+            &self.session_id,
+            SessionMode::Responding,
+            PendingWrite::Keep,
+            &mut self.cur_mode,
+        );
+        let text = match self.instructions.take().filter(|_| !is_compact) {
+            Some(instructions) => format!(
+                "{instructions}{}{}",
+                crate::session::launch_preamble::SEPARATOR,
+                prompt.text
+            ),
+            None => prompt.text.clone(),
+        };
+        let inline = self.preset.inline_images(&self.caps);
+        let blocks = p::build_prompt_blocks(&prompt, &text, inline);
+        let pre_tokens = self.ts.last_context_tokens;
+        self.in_flight_prompt = true;
+        self.send(
+            out,
+            "session/prompt",
+            json!({ "sessionId": sid, "prompt": blocks }),
+            PendingRpc::Prompt {
+                is_compact,
+                pre_tokens,
+            },
+        )
+        .await
+    }
+
+    // ── Lines from the agent ─────────────────────────────────────────────
+
+    async fn on_line(&mut self, out: &mut Out, line: &str) -> anyhow::Result<()> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+            tracing::debug!(session = %self.session_id, line = trimmed, "ignoring non-JSON line from ACP agent");
+            return Ok(());
+        };
+
+        // 1. Agent → client request (both `method` and `id`).
+        if let (Some(method), Some(req_id)) =
+            (msg.get("method").and_then(Value::as_str), msg.get("id"))
+        {
+            if method == "session/request_permission" {
+                let params = msg.get("params").unwrap_or(&Value::Null);
+                let perm = p::parse_permission_request(req_id.clone(), params);
+                if self.yolo() {
+                    let outcome = p::permission_outcome(&perm, &ManagedDecision::from(true));
+                    write_json_line(out, &p::permission_reply(&perm, outcome)).await?;
+                } else {
+                    let was_empty = self.parked.is_empty();
+                    self.parked.push_back(perm);
+                    if was_empty {
+                        self.show_head();
+                    }
+                }
+            } else {
+                // Workspacer offers no client methods (no fs, no terminal).
+                let _ = write_json_line(
+                    out,
+                    &p::error_reply(req_id, -32601, &format!("unsupported client method: {method}")),
+                )
+                .await;
+            }
+            return Ok(());
+        }
+
+        // 2. Notification.
+        if let Some(method) = msg.get("method").and_then(Value::as_str) {
+            if method == "session/update" {
+                if let Some(update) = msg.get("params").and_then(|p| p.get("update")) {
+                    let (updates, meta) = p::translate_update(update, &mut self.ts, self.replaying);
+                    if let Some(mode_id) = meta.observed_mode {
+                        self.observe_mode(&mode_id);
+                    }
+                    if let Some(commands) = meta.slash_commands {
+                        self.store.set_slash_commands(&self.session_id, commands);
+                    }
+                    if let Some(title) = meta.title {
+                        self.store.set_thread_name(&self.session_id, Some(title));
+                    }
+                    if !(self.replaying && self.suppress_replay) {
+                        self.apply(updates);
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        // 3. Response to one of our requests.
+        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+            if let Some(pending) = self.inflight.remove(&id) {
+                let err = msg.get("error").map(p::format_rpc_error);
+                let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                self.on_response(out, pending, err, &result).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_response(
+        &mut self,
+        out: &mut Out,
+        pending: PendingRpc,
+        err: Option<String>,
+        result: &Value,
+    ) -> anyhow::Result<()> {
+        let label = self.label();
+        match pending {
+            PendingRpc::Initialize => {
+                if let Some(err) = err {
+                    anyhow::bail!("{label} initialize failed: {err}");
+                }
+                self.on_initialize(out, result).await?;
+            }
+            PendingRpc::SessionLoad { acp_id, replays } => {
+                self.replaying = false;
+                self.suppress_replay = false;
+                match err {
+                    Some(err) => {
+                        tracing::warn!(session = %self.session_id, %err, "ACP resume failed; starting a fresh session");
+                        self.apply(vec![AgentUpdate::Notice(format!(
+                            "{label} could not resume the earlier session ({err}), so this is a fresh one."
+                        ))]);
+                        self.send_new(out).await?;
+                    }
+                    None => {
+                        let _ = replays;
+                        // A loaded session already holds the instructions.
+                        self.instructions = None;
+                        let sid = result
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&acp_id)
+                            .to_owned();
+                        self.bootstrap(out, result, sid).await?;
+                    }
+                }
+            }
+            PendingRpc::SessionNew => {
+                if let Some(err) = err {
+                    anyhow::bail!("{label} session/new failed: {err}");
+                }
+                let sid = result
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("{label} session/new returned no sessionId"))?
+                    .to_owned();
+                self.bootstrap(out, result, sid).await?;
+            }
+            PendingRpc::InitialModel { model } => match err {
+                Some(err) => {
+                    tracing::warn!(session = %self.session_id, %err, "initial ACP model switch failed");
+                    self.apply(vec![AgentUpdate::Notice(format!(
+                        "{label} did not switch to {model}: {err}"
+                    ))]);
+                }
+                None => self.observe_model_result(result, Some(&model)),
+            },
+            PendingRpc::InitialEffort => match err {
+                Some(err) => {
+                    tracing::warn!(session = %self.session_id, %err, "initial ACP effort switch failed")
+                }
+                None => self.observe_model_result(result, None),
+            },
+            PendingRpc::InitialMode { target } => match err {
+                Some(err) => {
+                    tracing::warn!(session = %self.session_id, %err, "initial ACP mode switch failed");
+                    self.apply(vec![AgentUpdate::Notice(format!(
+                        "{label} did not switch to the {} mode: {err}",
+                        target.canonical
+                    ))]);
+                    if let Some(current) = self.modes.current.clone() {
+                        self.observe_mode(&current);
+                    }
+                }
+                None => {
+                    if let Some(mode) = &target.acp_mode {
+                        self.modes.current = Some(mode.clone());
+                    }
+                    self.store
+                        .set_observed_permission_mode(&self.session_id, &target.canonical);
+                }
+            },
+            PendingRpc::Prompt {
+                is_compact,
+                pre_tokens,
+            } => {
+                self.in_flight_prompt = false;
+                self.ts.close_thought_block();
+                // Requests the agent left parked at turn end are moot.
+                if self.cancel_parked(out).await {
+                    self.resolve_card();
+                }
+                let mut updates = Vec::new();
+                if let Some(err) = err {
+                    if is_compact {
+                        updates.push(AgentUpdate::Compacting(false));
+                    }
+                    updates.push(AgentUpdate::Error(err));
+                } else {
+                    if let Some(usage) =
+                        p::extract_prompt_usage(result, self.ts.current_model.as_deref())
+                    {
+                        updates.push(usage);
+                    }
+                    if is_compact {
+                        updates.push(AgentUpdate::Compacted {
+                            trigger: Some("manual".into()),
+                            pre_tokens,
+                            post_tokens: self.ts.last_context_tokens,
+                            legacy: false,
+                        });
+                    }
+                    if let Some(notice) = p::stop_reason_notice(result, &label) {
+                        updates.push(AgentUpdate::Notice(notice));
+                    }
+                }
+                if let Some(sid) = self.acp_session.clone() {
+                    let ids = self.ts.subagent_tool_ids.clone();
+                    self.preset
+                        .after_turn(&self.store, &self.session_id, &sid, &ids, true)
+                        .await;
+                }
+                if self.pending_prompts.is_empty() {
+                    updates.push(AgentUpdate::Idle);
+                }
+                self.apply(updates);
+            }
+            PendingRpc::ModelSwitch {
+                model,
+                remaining_effort,
+                fallback_compound,
+                reply,
+            } => {
+                if let Some(err) = err {
+                    // A compound id (`gemini-4-neon-xhigh`): retry it split.
+                    match (fallback_compound, self.acp_session.clone()) {
+                        (Some((base, eff)), Some(sid)) => {
+                            let (method, params) =
+                                p::model_request(self.channels.model, &sid, &base)
+                                    .unwrap_or(("session/set_config_option", Value::Null));
+                            self.send(
+                                out,
+                                method,
+                                params,
+                                PendingRpc::ModelSwitch {
+                                    model: base,
+                                    remaining_effort: remaining_effort.or(Some(eff)),
+                                    fallback_compound: None,
+                                    reply,
+                                },
+                            )
+                            .await?;
+                        }
+                        _ => reply.send(Err(err)),
+                    }
+                } else {
+                    self.observe_model_result(result, Some(&model));
+                    match (remaining_effort, self.acp_session.clone()) {
+                        (Some(effort), Some(sid)) if self.channels.effort => {
+                            let (method, params) = p::effort_request(&sid, &effort);
+                            self.send(out, method, params, PendingRpc::EffortSwitch { reply })
+                                .await?;
+                        }
+                        _ => reply.send(Ok(())),
+                    }
+                }
+            }
+            PendingRpc::EffortSwitch { reply } => match err {
+                Some(err) => reply.send(Err(err)),
+                None => {
+                    self.observe_model_result(result, None);
+                    reply.send(Ok(()));
+                }
+            },
+            PendingRpc::PermissionMode { target, reply } => match err {
+                Some(err) => reply.send(Err(err)),
+                None => {
+                    let canonical = self.finish_mode_switch(out, target).await;
+                    reply.send(Ok(canonical));
+                }
+            },
+            PendingRpc::Close => {}
+        }
+        Ok(())
+    }
+
+    /// A model/effort switch went through: read the agent's `configOptions`
+    /// when it sent them, else take the model we asked for.
+    fn observe_model_result(&mut self, result: &Value, model: Option<&str>) {
+        let mut updates = Vec::new();
+        let mut meta = UpdateMeta::default();
+        if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
+            p::observe_config_options(opts, &mut self.ts, &mut updates, &mut meta);
+            if let Some(mode) = meta.observed_mode {
+                self.observe_mode(&mode);
+            }
+        }
+        if meta.model.is_none() {
+            if let Some(model) = model {
+                self.ts.current_model = Some(model.to_owned());
+                updates.push(p::model_update(model));
+            }
+        }
+        self.apply(updates);
+    }
+
+    /// A mode switch took effect (or needed no request).
+    async fn finish_mode_switch(&mut self, out: &mut Out, target: ModeTarget) -> String {
+        self.yolo_live.store(target.yolo, Ordering::Relaxed);
+        if let Some(mode) = &target.acp_mode {
+            self.modes.current = Some(mode.clone());
+        }
+        self.store
+            .set_observed_permission_mode(&self.session_id, &target.canonical);
+        if target.yolo && self.approve_parked(out).await {
+            self.resolve_card();
+        }
+        target.canonical
+    }
+
+    // ── Controls ─────────────────────────────────────────────────────────
+
+    async fn on_prompt(&mut self, out: &mut Out, prompt: ManagedPrompt) {
+        if self.in_flight_prompt && prompt.delivery == Delivery::Now {
+            // Send now: stop this turn and run the message next. A parked
+            // approval is cancelled with it, so its card goes too.
+            if self.cancel_turn(out).await {
+                self.resolve_card();
+            }
+            self.pending_prompts.push_front(QueuedPrompt {
+                prompt,
+                is_compact: false,
+            });
+        } else {
+            self.pending_prompts.push_back(QueuedPrompt {
+                prompt,
+                is_compact: false,
+            });
+        }
+    }
+
+    async fn on_decision(&mut self, out: &mut Out, decision: ManagedDecision) -> anyhow::Result<()> {
+        let Some(head) = self.parked.front() else {
+            return Ok(());
+        };
+        if decision
+            .request_id
+            .as_deref()
+            .is_some_and(|req| req != head.pending_id)
+        {
+            return Ok(());
+        }
+        if let Some(always_id) = decision.always_option.as_deref() {
+            if !head.always_map.iter().any(|(id, _)| id == always_id) {
+                return Ok(());
+            }
+        }
+        let Some(head) = self.parked.pop_front() else {
+            return Ok(());
+        };
+        let outcome = p::permission_outcome(&head, &decision);
+        write_json_line(out, &p::permission_reply(&head, outcome)).await?;
+        if !decision.approve {
+            if let Some(note) = decision
+                .note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let tool_name = head
+                    .tool
+                    .as_deref()
+                    .or(head.summary.as_deref())
+                    .unwrap_or("tool");
+                self.pending_prompts.push_back(QueuedPrompt {
+                    prompt: ManagedPrompt {
+                        text: format!("Denied {tool_name}: {note}"),
+                        delivery: Delivery::Steer,
+                        sender: MessageSender::Human,
+                        uuid: None,
+                        images: Vec::new(),
+                    },
+                    is_compact: false,
+                });
+            }
+        }
+        self.advance_cards();
+        Ok(())
+    }
+
+    async fn on_model_switch(
+        &mut self,
+        out: &mut Out,
+        switch: ModelSwitch,
+        reply: oneshot::Sender<Result<(), String>>,
+    ) -> anyhow::Result<()> {
+        let label = self.label();
+        let Some(sid) = self.acp_session.clone() else {
+            let _ = reply.send(Err(format!("the {label} session is still starting")));
+            return Ok(());
+        };
+        match switch {
+            ModelSwitch {
+                model: Some(model),
+                effort,
+            } => {
+                let Some((method, params)) = p::model_request(self.channels.model, &sid, &model)
+                else {
+                    let _ = reply.send(Err(format!("{label} offers no model choice")));
+                    return Ok(());
+                };
+                let fallback = (self.preset.splits_compound_models()
+                    && self.channels.model == ModelChannel::ConfigOption)
+                    .then(|| p::split_compound_model(&model))
+                    .flatten()
+                    .map(|(b, e)| (b.to_owned(), e.to_owned()));
+                self.send(
+                    out,
+                    method,
+                    params,
+                    PendingRpc::ModelSwitch {
+                        model,
+                        remaining_effort: effort,
+                        fallback_compound: fallback,
+                        reply: reply.into(),
+                    },
+                )
+                .await
+            }
+            ModelSwitch {
+                model: None,
+                effort: Some(effort),
+            } => {
+                if !self.channels.effort {
+                    let _ = reply.send(Err(format!("{label} has no reasoning-effort setting")));
+                    return Ok(());
+                }
+                let (method, params) = p::effort_request(&sid, &effort);
+                self.send(
+                    out,
+                    method,
+                    params,
+                    PendingRpc::EffortSwitch {
+                        reply: reply.into(),
+                    },
+                )
+                .await
+            }
+            ModelSwitch {
+                model: None,
+                effort: None,
+            } => {
+                let _ = reply.send(Ok(()));
+                Ok(())
+            }
+        }
+    }
+
+    async fn on_permission_switch(
+        &mut self,
+        out: &mut Out,
+        mode: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    ) -> anyhow::Result<()> {
+        let target = match self.preset.resolve_mode(&mode, &self.modes) {
+            Ok(target) => target,
+            Err(err) => {
+                let _ = reply.send(Err(err));
+                return Ok(());
+            }
+        };
+        let Some(sid) = self.acp_session.clone() else {
+            let _ = reply.send(Err(format!("the {} session is still starting", self.label())));
+            return Ok(());
+        };
+        match target.acp_mode.clone() {
+            Some(acp_mode) if self.modes.current.as_deref() != Some(acp_mode.as_str()) => {
+                self.send(
+                    out,
+                    "session/set_mode",
+                    json!({ "sessionId": sid, "modeId": acp_mode }),
+                    PendingRpc::PermissionMode {
+                        target,
+                        reply: reply.into(),
+                    },
+                )
+                .await
+            }
+            // Already there (or the agent has no modes): only Workspacer's
+            // own approval handling changes.
+            _ => {
+                let canonical = self.finish_mode_switch(out, target).await;
+                let _ = reply.send(Ok(canonical));
+                Ok(())
+            }
+        }
+    }
+
+    fn on_session_control(
+        &mut self,
+        action: SessionControlAction,
+        reply: oneshot::Sender<Result<Value, String>>,
+    ) {
+        let label = self.label();
+        match action {
+            SessionControlAction::Compact { instructions } => {
+                let args = instructions
+                    .map(|i| i.trim().to_string())
+                    .filter(|i| !i.is_empty());
+                let text = match &args {
+                    Some(args) => format!("/compact {args}"),
+                    None => "/compact".to_string(),
+                };
+                self.conv.push(
+                    &self.session_id,
+                    vec![ConversationItem::SlashCommand {
+                        name: "compact".into(),
+                        args,
+                        timestamp: None,
+                    }],
+                );
+                self.pending_prompts.push_back(QueuedPrompt {
+                    prompt: ManagedPrompt {
+                        text,
+                        delivery: Delivery::Steer,
+                        sender: MessageSender::Human,
+                        uuid: None,
+                        images: Vec::new(),
+                    },
+                    is_compact: true,
+                });
+                let _ = reply.send(Ok(json!({ "queued": true })));
+            }
+            SessionControlAction::RewindFiles { .. } => {
+                let _ = reply.send(Err(format!("file rewind is not supported by {label}")));
+            }
+            SessionControlAction::Revert { .. } => {
+                let _ = reply.send(Err(format!("turn revert is not supported by {label}")));
+            }
+            SessionControlAction::ForkPoint { .. } => {
+                let _ = reply.send(Err(format!("session fork is not supported by {label}")));
+            }
+        }
+    }
+
+    // ── Journal replay ───────────────────────────────────────────────────
+
+    /// One line the previous engine wrote to the agent, met while replaying
+    /// the journal. Requests of ours are remembered (continuing the id
+    /// sequence) so their responses are understood; an answer to one of the
+    /// agent's permission requests unparks it; a prompt marks the turn in
+    /// flight, shows in the conversation, and means the instructions went
+    /// out. Requests the replayed loop issues itself (the handshake,
+    /// bootstrap config) are already known and left as they are.
+    fn replay_sent(&mut self, value: &Value, sent_keys: &mut HashSet<String>) {
+        let Some(key) = rpc_key(value) else {
+            return;
+        };
+        sent_keys.insert(key);
+        let Some(method) = value.get("method").and_then(Value::as_str) else {
+            // Our answer to one of the agent's requests.
+            let id = value.get("id");
+            let was_head = self
+                .parked
+                .front()
+                .is_some_and(|head| Some(&head.rpc_id) == id);
+            self.parked.retain(|perm| Some(&perm.rpc_id) != id);
+            if was_head {
+                self.advance_cards();
+            }
+            return;
+        };
+        let Some(id) = value.get("id").and_then(Value::as_u64) else {
+            return;
+        };
+        self.next_rpc_id = self.next_rpc_id.max(id + 1);
+        if self.inflight.contains_key(&id) {
+            return;
+        }
+        let params = value.get("params").unwrap_or(&Value::Null);
+        let pending = match method {
+            "initialize" => PendingRpc::Initialize,
+            "session/new" => PendingRpc::SessionNew,
+            "session/load" | "session/resume" => PendingRpc::SessionLoad {
+                acp_id: params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                replays: method == "session/load",
+            },
+            "session/prompt" => {
+                let text: String = params
+                    .get("prompt")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // The previous engine sent the armed instructions with it.
+                let text = match self.instructions.take() {
+                    Some(instructions) => text
+                        .strip_prefix(&format!(
+                            "{instructions}{}",
+                            crate::session::launch_preamble::SEPARATOR
+                        ))
+                        .map(str::to_owned)
+                        .unwrap_or(text),
+                    None => text,
+                };
+                let is_compact = text == "/compact" || text.starts_with("/compact ");
+                note_user_send(&self.store, &self.session_id, &mut self.cur_mode);
+                let update = if is_compact {
+                    AgentUpdate::Compacting(true)
+                } else {
+                    AgentUpdate::UserText(text)
+                };
+                self.apply(vec![update]);
+                set_mode(
+                    &self.store,
+                    &self.session_id,
+                    SessionMode::Responding,
+                    PendingWrite::Keep,
+                    &mut self.cur_mode,
+                );
+                self.in_flight_prompt = true;
+                PendingRpc::Prompt {
+                    is_compact,
+                    pre_tokens: self.ts.last_context_tokens,
+                }
+            }
+            "session/set_config_option" => match params.get("configId").and_then(Value::as_str) {
+                Some("model") => PendingRpc::ModelSwitch {
+                    model: params
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    remaining_effort: None,
+                    fallback_compound: None,
+                    reply: Reply::none(),
+                },
+                _ => PendingRpc::EffortSwitch {
+                    reply: Reply::none(),
+                },
+            },
+            "session/set_model" => PendingRpc::ModelSwitch {
+                model: params
+                    .get("modelId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                remaining_effort: None,
+                fallback_compound: None,
+                reply: Reply::none(),
+            },
+            "session/set_mode" => {
+                let mode_id = params
+                    .get("modeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default")
+                    .to_owned();
+                // Whether the previous engine meant to bypass approvals is
+                // not on the wire: assume the one that keeps asking unless
+                // the mode itself skips them or the agent started bypassing.
+                let plain = self.preset.observed_mode(&mode_id, false, &self.modes);
+                let yolo = plain == "bypassPermissions"
+                    || (plain != "plan" && self.preset.run().yolo);
+                let canonical = self.preset.observed_mode(&mode_id, yolo, &self.modes);
+                PendingRpc::PermissionMode {
+                    target: ModeTarget {
+                        acp_mode: Some(mode_id),
+                        yolo,
+                        canonical,
+                    },
+                    reply: Reply::none(),
+                }
+            }
+            "session/close" => PendingRpc::Close,
+            _ => return,
+        };
+        self.inflight.insert(id, pending);
+    }
+}
+
+async fn drive<P: Preset>(
+    store: SessionStore,
+    conv: ConversationStore,
+    preset: Arc<P>,
+    mut agent: AgentProcess,
+    reattach: Option<Reattach>,
+) -> anyhow::Result<()> {
+    let run = preset.run().clone();
+    let session_id = run.session_id.clone();
+    let label = preset.label().to_owned();
+    let io = agent.take_io()?;
+
+    // Drain stderr so the child never blocks on a full pipe; keep a bounded
+    // tail for diagnostics.
+    let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+    let stderr_task = io.stderr.map(|stderr| {
+        let tail = stderr_tail.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                tracing::debug!(target: "acp_agent_stderr", "{line}");
+                if let Ok(mut buf) = tail.lock() {
+                    if !buf.is_empty() {
+                        buf.push('\n');
+                    }
+                    buf.push_str(&line);
+                    if buf.len() > 2048 {
+                        let cut = buf.len() - 2048;
+                        let boundary = buf.ceil_char_boundary(cut);
+                        buf.drain(..boundary);
+                    }
+                }
+            }
+        })
+    });
+
+    let (prompt_tx, mut prompt_rx) = mpsc::unbounded_channel::<ManagedPrompt>();
+    let (dec_tx, mut dec_rx) = mpsc::unbounded_channel::<ManagedDecision>();
+    let (model_tx, mut model_rx) = mpsc::unbounded_channel::<ConfirmedModelSwitch>();
+    let (perm_tx, mut perm_rx) = mpsc::unbounded_channel::<ManagedPermissionSwitch>();
+    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<ManagedSessionControl>();
+    let (int_tx, mut int_rx) = mpsc::unbounded_channel::<()>();
+    let yolo_live = Arc::new(AtomicBool::new(run.yolo));
+
+    // Register store channels BEFORE booting so queued first messages and live
+    // controls arrive cleanly even while `initialize` / `session/new` is in flight.
+    store.register_managed_prompt(&session_id, prompt_tx);
+    store.register_managed_decision(&session_id, dec_tx);
+    store.register_managed_confirmed_model_switch(&session_id, model_tx);
+    store.register_managed_permission_mode(&session_id, perm_tx);
+    store.register_managed_session_control(&session_id, ctl_tx);
+    store.register_managed_interrupt(&session_id, int_tx);
+    store.register_managed_yolo(&session_id, yolo_live.clone(), run.yolo);
+
+    // Seed the observed permission mode before the first turn.
+    let launch = preset.launch_mode();
+    let launch_canonical = p::canonical_mode(&launch).unwrap_or("default");
+    yolo_live.store(
+        run.yolo || launch_canonical == "bypassPermissions",
+        Ordering::Relaxed,
+    );
+    store.set_observed_permission_mode(&session_id, launch_canonical);
+
+    let mut acc = UsageAcc::new();
+    acc.additive();
+    if preset.estimates_costs() {
+        acc.estimate_costs();
+    }
+    acc.seed_model(run.model.as_deref());
+
+    let mut d = Driver {
+        preset: preset.clone(),
+        store: store.clone(),
+        conv: conv.clone(),
+        session_id: session_id.clone(),
+        cur_mode: SessionMode::Input,
+        acc,
+        // Never seeded from the launch model: see `TranslateState::current_model`.
+        ts: TranslateState::with_thought_prefix(preset.thought_prefix()),
+        next_rpc_id: 1,
+        inflight: HashMap::new(),
+        acp_session: None,
+        ready: false,
+        in_flight_prompt: false,
+        replaying: false,
+        suppress_replay: false,
+        terminated_by_us: false,
+        pending_prompts: VecDeque::new(),
+        parked: VecDeque::new(),
+        caps: AgentCaps::default(),
+        channels: Channels::default(),
+        modes: ModeCatalog::default(),
+        base_models: HashSet::new(),
+        yolo_live,
+        instructions: None,
+    };
+
+    // A reattached agent was initialized by the engine that spawned it: its
+    // journal is replayed through this loop first, with writes captured
+    // instead of sent (the agent already got them), and only what the
+    // previous engine never sent goes out once the replay is done.
+    let capture = crate::agent_shim::Capture::default();
+    let mut replay: VecDeque<(Stream, Vec<u8>)> = VecDeque::new();
+    let mut replayed: Option<oneshot::Sender<()>> = None;
+    let mut sent_keys: HashSet<String> = HashSet::new();
+    let mut live_stdin: Option<Out> = None;
+    let mut out: Out;
+    if let Some(Reattach {
+        records,
+        replayed: waiter,
+    }) = reattach
+    {
+        replay = crate::agent_shim::journal_lines(records).into();
+        replayed = waiter;
+        live_stdin = Some(io.stdin);
+        out = Box::new(capture.clone());
+    } else {
+        out = io.stdin;
+        d.send(&mut out, "initialize", p::initialize_params(), PendingRpc::Initialize)
+            .await?;
+    }
+
+    let mut stdout_lines = BufReader::new(io.stdout).lines();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let ticks = preset.ticks();
+
+    loop {
+        if replay.is_empty() {
+            if let Some(mut real) = live_stdin.take() {
+                for line in capture.lines() {
+                    let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                        continue;
+                    };
+                    if rpc_key(&value).is_some_and(|key| !sent_keys.contains(&key)) {
+                        tracing::info!(session = %session_id, "ACP: sending what the previous engine never sent");
+                        write_json_line(&mut real, &value).await?;
+                    }
+                }
+                out = real;
+                tracing::info!(session = %session_id, agent = %label, "ACP: reattached and replayed the shim journal");
+                if let Some(waiter) = replayed.take() {
+                    let _ = waiter.send(());
+                }
+            }
+        }
+        let live = live_stdin.is_none();
+        d.dispatch_next_prompt(&mut out).await?;
+
+        tokio::select! {
+            incoming = next_incoming(&mut replay, &mut stdout_lines) => {
+                match incoming? {
+                    None => break,
+                    Some(Incoming::Received(line)) => d.on_line(&mut out, &line).await?,
+                    Some(Incoming::Sent(bytes)) => {
+                        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                            d.replay_sent(&value, &mut sent_keys);
+                        }
+                    }
+                }
+            }
+
+            prompt = prompt_rx.recv(), if live => {
+                let Some(prompt) = prompt else {
+                    d.terminated_by_us = true;
+                    if let Some(sid) = d.acp_session.clone() {
+                        if preset.closes_sessions() || d.caps.close_session {
+                            let id = d.next_id();
+                            let _ = write_json_line(
+                                &mut out,
+                                &p::request(id, "session/close", json!({ "sessionId": sid })),
+                            )
+                            .await;
+                        }
+                    }
+                    break;
+                };
+                d.on_prompt(&mut out, prompt).await;
+            }
+
+            Some(decision) = dec_rx.recv(), if live => {
+                d.on_decision(&mut out, decision).await?;
+            }
+
+            Some(ConfirmedModelSwitch { switch, reply }) = model_rx.recv(), if live => {
+                d.on_model_switch(&mut out, switch, reply).await?;
+            }
+
+            Some(ManagedPermissionSwitch { mode, reply }) = perm_rx.recv(), if live => {
+                d.on_permission_switch(&mut out, mode, reply).await?;
+            }
+
+            Some(ManagedSessionControl { action, reply }) = ctl_rx.recv(), if live => {
+                d.on_session_control(action, reply);
+            }
+
+            Some(()) = int_rx.recv(), if live => {
+                // Stop: the turn and any approval it is parked on.
+                if d.cancel_turn(&mut out).await {
+                    d.resolve_card();
+                }
+            }
+
+            _ = tick.tick(), if live && ticks && d.acp_session.is_some() => {
+                if let Some(sid) = d.acp_session.clone() {
+                    let ids = d.ts.subagent_tool_ids.clone();
+                    preset.after_turn(&store, &session_id, &sid, &ids, false).await;
+                }
+            }
+        }
+    }
+
+    // Reject any outstanding callers cleanly before exiting.
+    for (_, pending) in d.inflight.drain() {
+        match pending {
+            PendingRpc::ModelSwitch { reply, .. } | PendingRpc::EffortSwitch { reply } => {
+                reply.send(Err(format!("the {label} session ended")));
+            }
+            PendingRpc::PermissionMode { reply, .. } => {
+                reply.send(Err(format!("the {label} session ended")));
+            }
+            _ => {}
+        }
+    }
+
+    // Close the agent's stdin first: an agent that reads to EOF exits on
+    // its own within the grace; one that does not is terminated, then killed.
+    drop(out);
+    drop(live_stdin);
+    let teardown = agent.shutdown(CLOSE_GRACE).await;
+    if d.terminated_by_us {
+        return Ok(());
+    }
+    // The agent went away by itself: report it, with its last words.
+    if let Some(task) = stderr_task {
+        let _ = tokio::time::timeout(STDERR_GRACE, task).await;
+    }
+    let tail = stderr_tail
+        .lock()
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    let detail = if tail.is_empty() {
+        format!("{teardown:?}")
+    } else {
+        format!("{teardown:?}: {tail}")
+    };
+    if !d.ready {
+        anyhow::bail!("{label} exited before its session started ({detail})");
+    }
+    if d.in_flight_prompt {
+        anyhow::bail!("{label} exited mid-turn ({detail})");
+    }
+    Ok(())
+}
+
+/// A short-lived handshake (`initialize` → `session/new` → `session/close`)
+/// for the agent's model catalog: the `session/new` result. `cmd` is the
+/// agent's command (program, argv, env); `close` sends `session/close` even
+/// when the agent does not advertise it.
+pub async fn probe_session(
+    mut cmd: Command,
+    cwd: &str,
+    label: &str,
+    close: bool,
+) -> anyhow::Result<Value> {
+    cmd.current_dir(cwd)
+        .scrub_host_authority()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .no_console_window();
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to launch {label}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("{label} stdin unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("{label} stdout unavailable"))?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    async fn read_reply(
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        expected_id: u64,
+        label: &str,
+    ) -> anyhow::Result<Value> {
+        while let Some(line) = lines.next_line().await? {
+            let Ok(val) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if val.get("id").and_then(Value::as_u64) == Some(expected_id)
+                && val.get("method").is_none()
+            {
+                return Ok(val);
+            }
+        }
+        anyhow::bail!("{label} closed stdout before replying to request {expected_id}")
+    }
+
+    let work = async {
+        write_json_line(
+            &mut stdin,
+            &p::request(1, "initialize", p::initialize_params()),
+        )
+        .await?;
+        let init = read_reply(&mut lines, 1, label).await?;
+        if let Some(err) = init.get("error") {
+            anyhow::bail!("{label} initialize failed: {}", p::format_rpc_error(err));
+        }
+        let init = init.get("result").cloned().unwrap_or(Value::Null);
+        p::negotiate_version(&init).map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+        let caps = AgentCaps::from_initialize(&init);
+        write_json_line(
+            &mut stdin,
+            &p::request(2, "session/new", json!({ "cwd": cwd, "mcpServers": [] })),
+        )
+        .await?;
+        let new_reply = read_reply(&mut lines, 2, label).await?;
+        if let Some(err) = new_reply.get("error") {
+            anyhow::bail!("{label} session/new failed: {}", p::format_rpc_error(err));
+        }
+        let result = new_reply.get("result").cloned().unwrap_or(Value::Null);
+        if let Some(sid) = result.get("sessionId").and_then(Value::as_str) {
+            if close || caps.close_session {
+                let _ = write_json_line(
+                    &mut stdin,
+                    &p::request(3, "session/close", json!({ "sessionId": sid })),
+                )
+                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(2), read_reply(&mut lines, 3, label))
+                        .await;
+            }
+        }
+        Ok::<Value, anyhow::Error>(result)
+    };
+
+    let outcome = tokio::time::timeout(Duration::from_secs(20), work)
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out waiting for {label}'s model catalog"))?;
+    let _ = child.kill().await;
+    outcome
+}

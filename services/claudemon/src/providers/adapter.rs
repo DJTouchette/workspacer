@@ -13,6 +13,7 @@
 //! | `AntigravityAdapter` | [`super::antigravity`] | Antigravity |
 //! | `OpenCodeAdapter` | [`super::opencode`] | OpenCode `serve` + SSE |
 //! | `PiAdapter` | [`super::pi`] | Pi |
+//! | `AcpAgentAdapter` | [`super::acp_agent`] | a configured ACP agent (`acp.agents`) |
 //!
 //! plus [`UnknownAdapter`] for a provider id this build does not know (a row
 //! from a newer engine): every capability off.
@@ -296,6 +297,7 @@ pub fn managed_adapter(provider: &Provider) -> Option<&'static dyn ProviderAdapt
         Provider::Antigravity => &super::antigravity::ADAPTER,
         Provider::OpenCode => &super::opencode::ADAPTER,
         Provider::Pi => &super::pi::ADAPTER,
+        Provider::Acp => &super::acp_agent::ADAPTER,
         Provider::Unknown(_) => return None,
     })
 }
@@ -343,6 +345,7 @@ mod tests {
             "antigravity",
             "opencode",
             "pi",
+            "acp",
         ];
         let row = |name: &str| adapter_for(&Provider::from(name), &Transport::Stream);
         let which = |flag: &dyn Fn(&dyn ProviderAdapter) -> bool| -> Vec<&str> {
@@ -352,11 +355,11 @@ mod tests {
 
         assert_eq!(
             which(&|a| a.lists_models()),
-            ["codex", "copilot", "antigravity", "opencode", "pi"]
+            ["codex", "copilot", "antigravity", "opencode", "pi", "acp"]
         );
         assert_eq!(
             which(&|a| a.honours_spawn_env()),
-            ["claude", "codex", "copilot", "antigravity"]
+            ["claude", "codex", "copilot", "antigravity", "acp"]
         );
         assert_eq!(which(&|a| a.stops_when_idle()), ["claude", "codex"]);
         assert_eq!(
@@ -366,7 +369,7 @@ mod tests {
         assert_eq!(which(&|a| a.claims_generation_at_spawn()), ["codex"]);
         assert_eq!(
             which(&|a| a.prepends_instructions()),
-            ["codex", "copilot", "opencode", "pi"]
+            ["codex", "copilot", "opencode", "pi", "acp"]
         );
         assert!(!adapter_for(&Provider::Claude, &Transport::Pty).prepends_instructions());
         assert_eq!(which(&|a| a.bills_claude_account()), ["claude"]);
@@ -384,7 +387,8 @@ mod tests {
                 ImageUse::Markers,
                 ImageUse::Inline,
                 ImageUse::Markers,
-                ImageUse::Markers
+                ImageUse::Markers,
+                ImageUse::Inline
             ]
         );
 

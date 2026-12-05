@@ -1,0 +1,570 @@
+//! The shared ACP driver against a fake agent: a shell script that speaks
+//! ACP on stdio, logs every line it receives, and behaves as its env and
+//! each prompt's text tell it to (`WAIT`, `PERM`, `REFUSE`, `DIE`, else echo).
+//!
+//! `HOME` points at a temp dir under `CARGO_TARGET_TMPDIR` for the whole
+//! binary, so session sidecars never touch the real `~/.workspacer`.
+#![cfg(unix)]
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use claudemon::providers::acp_agent::{spawn_session, SpawnConfig};
+use claudemon::providers::Facade;
+use claudemon::session::state::{Provider, SessionMode};
+use claudemon::session::store::{Delivery, ManagedDecision, ManagedPermissionSwitch};
+use claudemon::session::{ConversationStore, MessageOutcome, SessionStore};
+
+const AGENT: &str = r#"#!/bin/sh
+[ -n "$IGNORE_TERM" ] && trap '' TERM
+[ -n "$PIDFILE" ] && echo $$ > "$PIDFILE"
+[ -z "$CAPS" ] && CAPS='{}'
+emit() { printf '%s\n' "$1"; }
+reply() { emit "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
+update() { emit "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"acp-1\",\"update\":$1}}"; }
+say() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; }
+prompt=""
+perm=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      if [ "$VERSION" = none ]; then
+        reply "$id" "{\"agentCapabilities\":$CAPS}"
+      else
+        reply "$id" "{\"protocolVersion\":${VERSION:-1},\"agentCapabilities\":$CAPS}"
+      fi ;;
+    *'"method":"session/new"'*)
+      reply "$id" "{\"sessionId\":\"acp-1\"$EXTRA}" ;;
+    *'"method":"session/load"'*)
+      update '{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"old question"}}'
+      say "old answer"
+      reply "$id" "{\"loaded\":true$EXTRA}" ;;
+    *'"method":"session/resume"'*)
+      reply "$id" "{\"resumed\":true$EXTRA}" ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_mode"'*|*'"method":"session/set_config_option"'*|*'"method":"session/close"'*)
+      reply "$id" '{}' ;;
+    *'"method":"session/cancel"'*)
+      if [ -n "$prompt" ]; then
+        [ -n "$CANCEL_DELAY" ] && sleep "$CANCEL_DELAY"
+        reply "$prompt" '{"stopReason":"cancelled"}'
+        prompt=""
+      fi ;;
+    *'"method":"session/prompt"'*)
+      prompt=$id
+      case "$line" in
+        *WAIT*) ;;
+        *PERM*)
+          perm=$((perm+1))
+          emit "{\"jsonrpc\":\"2.0\",\"id\":\"perm-$perm\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"acp-1\",\"toolCall\":{\"toolCallId\":\"t$perm\",\"title\":\"Run ls\",\"kind\":\"execute\"},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"always\",\"name\":\"Always allow ls\",\"kind\":\"allow_always\"},{\"optionId\":\"reject\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
+        *REFUSE*)
+          reply "$id" '{"stopReason":"refusal"}'
+          prompt="" ;;
+        *DIE*)
+          echo "boom: the agent fell over" >&2
+          exit 3 ;;
+        *)
+          text=$(printf '%s' "$line" | sed -n 's/.*"text":"\([^"]*\)".*/\1/p')
+          say "echo: $text"
+          reply "$id" '{"stopReason":"end_turn"}'
+          prompt="" ;;
+      esac ;;
+    *'"perm-'*)
+      case "$line" in
+        *'"cancelled"'*) ;;
+        *)
+          opt=$(printf '%s' "$line" | sed -n 's/.*"optionId":"\([^"]*\)".*/\1/p')
+          say "approved $opt"
+          reply "$prompt" '{"stopReason":"end_turn"}'
+          prompt="" ;;
+      esac ;;
+  esac
+done
+if [ -n "$IGNORE_TERM" ]; then
+  while :; do sleep 1; done
+fi
+"#;
+
+/// The temp home every test in this binary shares, set before any driver
+/// can resolve `~`.
+fn home() -> &'static Path {
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "acp-conformance-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("HOME", &dir);
+        dir
+    })
+}
+
+struct Fake {
+    _tmp: tempfile::TempDir,
+    dir: PathBuf,
+    log: PathBuf,
+    store: SessionStore,
+    conv: ConversationStore,
+    sid: String,
+}
+
+fn fake_agent(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-acp-agent");
+    std::fs::write(&path, AGENT).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn config(sid: &str, dir: &Path, env: &[(&str, &str)]) -> SpawnConfig {
+    let mut vars: HashMap<String, String> = env
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    vars.insert("LOG".into(), dir.join("agent.log").to_string_lossy().into());
+    SpawnConfig {
+        session_id: sid.into(),
+        cwd: dir.to_string_lossy().into(),
+        agent: "fake".into(),
+        name: "Fake Agent".into(),
+        command: fake_agent(dir).to_string_lossy().into(),
+        args: vec![],
+        env: vars,
+        model: None,
+        effort: None,
+        permission_mode: None,
+        resume: None,
+        yolo: false,
+        facade: Facade::default(),
+    }
+}
+
+fn start(sid: &str, env: &[(&str, &str)], tweak: impl FnOnce(&mut SpawnConfig)) -> Fake {
+    home();
+    let tmp = tempfile::Builder::new()
+        .prefix("acp")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
+    let mut cfg = config(sid, &dir, env);
+    tweak(&mut cfg);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.register_managed(sid, &cfg.cwd, Provider::Acp);
+    spawn_session(store.clone(), conv.clone(), cfg);
+    Fake {
+        log: dir.join("agent.log"),
+        _tmp: tmp,
+        dir,
+        store,
+        conv,
+        sid: sid.into(),
+    }
+}
+
+async fn settles(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..1000 {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cond()
+}
+
+impl Fake {
+    fn sent(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn sent_method(&self, method: &str) -> Vec<String> {
+        let needle = format!("\"method\":\"{method}\"");
+        self.sent()
+            .into_iter()
+            .filter(|l| l.contains(&needle))
+            .collect()
+    }
+
+    fn pane(&self) -> String {
+        format!("{:?}", self.conv.snapshot(&self.sid))
+    }
+
+    fn mode(&self) -> Option<SessionMode> {
+        self.store.get(&self.sid).map(|s| s.mode)
+    }
+
+    fn has_card(&self) -> bool {
+        self.store
+            .get(&self.sid)
+            .is_some_and(|s| s.pending().is_some())
+    }
+
+    async fn send(&self, text: &str) {
+        self.send_with(text, Delivery::Steer).await;
+    }
+
+    async fn send_with(&self, text: &str, delivery: Delivery) {
+        assert!(
+            settles(|| matches!(
+                self.store.submit_message_with(&self.sid, text.into(), delivery),
+                MessageOutcome::Sent
+            ))
+            .await,
+            "the driver took the message"
+        );
+    }
+
+    async fn pane_has(&self, text: &str) {
+        assert!(
+            settles(|| self.pane().contains(text)).await,
+            "expected {text:?} in the pane: {}",
+            self.pane()
+        );
+    }
+
+    async fn idle(&self) {
+        assert!(
+            settles(|| self.mode() == Some(SessionMode::Input) && !self.has_card()).await,
+            "expected the turn to end, got {:?}",
+            self.mode()
+        );
+    }
+
+    async fn approval(&self) {
+        assert!(
+            settles(|| self.mode() == Some(SessionMode::Approval) && self.has_card()).await,
+            "expected an approval card, got {:?}",
+            self.mode()
+        );
+    }
+
+    async fn switch_mode(&self, mode: &str) -> Result<String, String> {
+        let (reply, verdict) = tokio::sync::oneshot::channel();
+        assert!(self.store.submit_managed_permission_mode(
+            &self.sid,
+            ManagedPermissionSwitch {
+                mode: mode.into(),
+                reply,
+            }
+        ));
+        tokio::time::timeout(Duration::from_secs(10), verdict)
+            .await
+            .expect("mode switch answered")
+            .expect("driver alive")
+    }
+
+    async fn stop(&self) {
+        self.store.terminate_managed(&self.sid);
+        assert!(settles(|| !self.store.is_managed(&self.sid)).await);
+    }
+}
+
+const HTTP_MCP: &str = r#"{"mcpCapabilities":{"http":true}}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn handshake_sends_version_capabilities_mcp_servers_and_instructions_once() {
+    let fx = start("acp-handshake", &[("CAPS", HTTP_MCP)], |cfg| {
+        cfg.facade = Facade {
+            mcp_url: Some("http://127.0.0.1:9/mcp".into()),
+            instructions: Some("ROLE BRIEF".into()),
+        };
+    });
+    fx.send("hello").await;
+    fx.pane_has("echo: ROLE BRIEF").await;
+    fx.idle().await;
+
+    let init = &fx.sent_method("initialize")[0];
+    assert!(init.contains(r#""protocolVersion":1"#), "{init}");
+    assert!(
+        init.contains(r#""clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}"#),
+        "{init}"
+    );
+    let new = &fx.sent_method("session/new")[0];
+    assert!(new.contains(r#""name":"workspacer""#), "{new}");
+    assert!(new.contains(r#""type":"http""#) && new.contains(r#""headers":[]"#), "{new}");
+    assert!(new.contains("http://127.0.0.1:9/mcp"), "{new}");
+    let first = &fx.sent_method("session/prompt")[0];
+    assert!(first.contains(r#"ROLE BRIEF\n\nhello"#), "{first}");
+
+    fx.send("again").await;
+    fx.pane_has("echo: again").await;
+    let second = &fx.sent_method("session/prompt")[1];
+    assert!(!second.contains("ROLE BRIEF"), "instructions go once: {second}");
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_http_mcp_gets_no_servers() {
+    let fx = start("acp-no-mcp", &[], |cfg| {
+        cfg.facade.mcp_url = Some("http://127.0.0.1:9/mcp".into());
+    });
+    fx.send("hi").await;
+    fx.pane_has("echo: hi").await;
+    let new = &fx.sent_method("session/new")[0];
+    assert!(new.contains(r#""mcpServers":[]"#), "{new}");
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_protocol_version_is_version_one() {
+    let fx = start("acp-noversion", &[("VERSION", "none")], |_| {});
+    fx.send("hi").await;
+    fx.pane_has("echo: hi").await;
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_speaks_only_a_newer_version_is_refused() {
+    let fx = start("acp-newer", &[("VERSION", "2")], |_| {});
+    fx.pane_has("version 2").await;
+    assert!(fx.pane().contains("Fake Agent"), "{}", fx.pane());
+    assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
+    assert!(fx.sent_method("session/new").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn permissions_round_trip_allow_and_always() {
+    let fx = start("acp-perm", &[], |_| {});
+    fx.send("PERM one").await;
+    fx.approval().await;
+    assert!(fx.store.submit_managed_decision(&fx.sid, true));
+    fx.pane_has("approved allow").await;
+    fx.idle().await;
+    let answer = fx
+        .sent()
+        .into_iter()
+        .find(|l| l.contains("\"perm-1\""))
+        .unwrap();
+    assert!(
+        answer.contains(r#""result":{"outcome":{"optionId":"allow","outcome":"selected"}}"#),
+        "{answer}"
+    );
+
+    fx.send("PERM two").await;
+    fx.approval().await;
+    assert!(fx.store.submit_managed_decision(
+        &fx.sid,
+        ManagedDecision {
+            approve: true,
+            always_option: Some("perm-2:0".into()),
+            ..Default::default()
+        }
+    ));
+    fx.pane_has("approved always").await;
+    fx.idle().await;
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_cancels_the_turn_and_a_parked_approval() {
+    let fx = start("acp-cancel", &[], |_| {});
+    fx.send("WAIT here").await;
+    assert!(settles(|| fx.mode() == Some(SessionMode::Responding)).await);
+    assert!(fx.store.interrupt_managed(&fx.sid));
+    fx.idle().await;
+    let cancel = &fx.sent_method("session/cancel")[0];
+    assert!(!cancel.contains("\"id\""), "a notification: {cancel}");
+
+    fx.send("PERM then stop").await;
+    fx.approval().await;
+    assert!(fx.store.interrupt_managed(&fx.sid));
+    fx.idle().await;
+    let answer = fx
+        .sent()
+        .into_iter()
+        .find(|l| l.contains("\"perm-1\""))
+        .unwrap();
+    assert!(
+        answer.contains(r#""result":{"outcome":{"outcome":"cancelled"}}"#),
+        "{answer}"
+    );
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_runs_the_new_message_after_cancelling() {
+    let fx = start("acp-now", &[], |_| {});
+    fx.send("WAIT first").await;
+    assert!(settles(|| fx.mode() == Some(SessionMode::Responding)).await);
+    fx.send_with("second", Delivery::Now).await;
+    fx.pane_has("echo: second").await;
+    fx.idle().await;
+    assert_eq!(fx.sent_method("session/cancel").len(), 1);
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_clears_the_card_while_the_cancelled_turn_winds_down() {
+    let fx = start("acp-now-card", &[("CANCEL_DELAY", "2")], |_| {});
+    fx.send("PERM first").await;
+    fx.approval().await;
+    fx.send_with("second", Delivery::Now).await;
+    // Well before the agent answers the cancelled prompt (2s), the card is gone.
+    assert!(
+        settles(|| !fx.has_card() && fx.mode() == Some(SessionMode::Responding)).await,
+        "the card clears at once, got {:?}",
+        fx.mode()
+    );
+    assert!(
+        !fx.pane().contains("echo: second"),
+        "the cancelled turn is still winding down"
+    );
+    fx.pane_has("echo: second").await;
+    fx.idle().await;
+    fx.stop().await;
+}
+
+const MODELS_AND_MODES: &str = r#","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"M1"},{"modelId":"m2","name":"M2"}]},"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_model_and_mode_are_sent_when_the_agent_runs_others() {
+    let fx = start("acp-launch-model", &[("EXTRA", MODELS_AND_MODES)], |cfg| {
+        cfg.model = Some("m2".into());
+        cfg.permission_mode = Some("plan".into());
+    });
+    assert!(settles(|| !fx.sent_method("session/set_model").is_empty()).await);
+    let set_model = &fx.sent_method("session/set_model")[0];
+    assert!(set_model.contains(r#""modelId":"m2""#), "{set_model}");
+    assert!(settles(|| !fx.sent_method("session/set_mode").is_empty()).await);
+    let set_mode = &fx.sent_method("session/set_mode")[0];
+    assert!(set_mode.contains(r#""modeId":"plan""#), "{set_mode}");
+    assert!(
+        settles(|| fx
+            .store
+            .get(&fx.sid)
+            .is_some_and(|s| s.permission_mode.as_deref() == Some("plan")))
+        .await
+    );
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_after_full_access_returns_to_the_starting_mode() {
+    let modes = r#","modes":{"currentModeId":"auto","availableModes":[{"id":"read-only","name":"Read Only"},{"id":"auto","name":"Auto"},{"id":"full-access","name":"Full Access"}]}"#;
+    let fx = start("acp-ask-back", &[("EXTRA", modes)], |_| {});
+    fx.send("hi").await;
+    fx.pane_has("echo: hi").await;
+    assert!(fx.sent_method("session/set_mode").is_empty(), "already where the launch asked");
+
+    assert_eq!(fx.switch_mode("bypassPermissions").await.unwrap(), "bypassPermissions");
+    assert!(fx.sent_method("session/set_mode")[0].contains(r#""modeId":"full-access""#));
+    assert_eq!(fx.switch_mode("default").await.unwrap(), "default");
+    let back = &fx.sent_method("session/set_mode")[1];
+    assert!(back.contains(r#""modeId":"auto""#), "{back}");
+    assert!(fx.switch_mode("acceptEdits").await.is_err());
+    fx.stop().await;
+}
+
+fn write_sidecar(sid: &str, acp_id: &str) {
+    let dir = home().join(".workspacer").join("acp-sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{sid}.json")),
+        format!(r#"{{"acp_session_id":"{acp_id}","agent":"fake"}}"#),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_loads_the_session_without_resending_instructions() {
+    let sid = "acp-resume-load";
+    write_sidecar(sid, "acp-old");
+    let fx = start(
+        sid,
+        &[("CAPS", r#"{"loadSession":true}"#)],
+        |cfg| {
+            cfg.resume = Some(sid.into());
+            cfg.facade.instructions = Some("ROLE BRIEF".into());
+        },
+    );
+    fx.pane_has("old question").await;
+    fx.pane_has("old answer").await;
+    let load = &fx.sent_method("session/load")[0];
+    assert!(load.contains(r#""sessionId":"acp-old""#), "{load}");
+    assert!(fx.sent_method("session/new").is_empty());
+    fx.send("next").await;
+    fx.pane_has("echo: next").await;
+    let prompt = &fx.sent_method("session/prompt")[0];
+    assert!(!prompt.contains("ROLE BRIEF"), "{prompt}");
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_on_an_agent_without_load_starts_fresh_with_instructions_and_a_notice() {
+    let sid = "acp-resume-fresh";
+    write_sidecar(sid, "acp-old");
+    let fx = start(sid, &[], |cfg| {
+        cfg.resume = Some(sid.into());
+        cfg.facade.instructions = Some("ROLE BRIEF".into());
+    });
+    fx.pane_has("cannot resume").await;
+    assert!(settles(|| !fx.sent_method("session/new").is_empty()).await);
+    fx.send("next").await;
+    fx.pane_has("echo: ROLE BRIEF").await;
+    let prompt = &fx.sent_method("session/prompt")[0];
+    assert!(prompt.contains(r#"ROLE BRIEF\n\nnext"#), "{prompt}");
+    // The new ACP session is what a later resume loads.
+    let sidecar = std::fs::read_to_string(
+        home()
+            .join(".workspacer")
+            .join("acp-sessions")
+            .join(format!("{sid}.json")),
+    )
+    .unwrap();
+    assert!(sidecar.contains("acp-1"), "{sidecar}");
+    fx.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_kills_an_agent_that_ignores_term() {
+    let pidfile_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let pidfile = pidfile_dir.path().join("pid");
+    let pidfile_str = pidfile.to_string_lossy().into_owned();
+    let fx = start(
+        "acp-stubborn",
+        &[("IGNORE_TERM", "1"), ("PIDFILE", &pidfile_str)],
+        |_| {},
+    );
+    fx.send("hi").await;
+    fx.pane_has("echo: hi").await;
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(alive(&pid));
+    fx.store.terminate_managed(&fx.sid);
+    assert!(
+        settles(|| !alive(&pid)).await,
+        "the agent ignored TERM and outlived Stop"
+    );
+    let _ = &fx.dir;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_exiting_mid_turn_shows_an_error() {
+    let fx = start("acp-dies", &[], |_| {});
+    fx.send("DIE now").await;
+    fx.pane_has("exited mid-turn").await;
+    assert!(fx.pane().contains("boom"), "stderr is in the error: {}", fx.pane());
+    assert!(settles(|| !fx.store.is_managed(&fx.sid)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_earns_a_notice() {
+    let fx = start("acp-refusal", &[], |_| {});
+    fx.send("REFUSE this").await;
+    fx.pane_has("refused").await;
+    fx.idle().await;
+    fx.stop().await;
+}
