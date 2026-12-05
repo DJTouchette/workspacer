@@ -249,13 +249,29 @@ async fn a_pairing_code_buys_one_strict_cookie_session_once_and_failures_are_rat
             "{foreign}"
         );
     }
-    // Behind HTTPS (Tailscale Serve says so), the cookie is Secure and
-    // __Host- prefixed.
+    // Behind HTTPS (Tailscale Serve says so), the page's origin is https and
+    // the cookie is Secure and __Host- prefixed. The http origin of the same
+    // host and port is another origin there.
+    let https_origin = origin.replacen("http://", "https://", 1);
+    assert_eq!(
+        redeem(
+            &client,
+            &running,
+            &fresh,
+            &[("origin", origin.as_str()), ("x-forwarded-proto", "https")],
+        )
+        .await
+        .status(),
+        403
+    );
     let secure = redeem(
         &client,
         &running,
         &fresh,
-        &[("origin", origin.as_str()), ("x-forwarded-proto", "https")],
+        &[
+            ("origin", https_origin.as_str()),
+            ("x-forwarded-proto", "https"),
+        ],
     )
     .await;
     assert_eq!(secure.status(), 200);
@@ -281,7 +297,80 @@ async fn a_pairing_code_buys_one_strict_cookie_session_once_and_failures_are_rat
     let limited = limited.expect("repeated failures were never throttled");
     assert!(limited.headers().contains_key("retry-after"));
     assert_eq!(redeem(&client, &running, &valid, &same).await.status(), 429);
-    assert_never_logged(&[&code, &secret, &stale, &fresh, &valid, HOST_TOKEN]);
+    // Per peer: another phone behind the same local proxy (Tailscale Serve
+    // forwards its address) is not locked out by the first one's guesses.
+    let (other, _) = crate::pairing::mint(&running.tokens, Scope::View).unwrap();
+    for _ in 0..12 {
+        redeem(
+            &client,
+            &running,
+            "CCCCCCCCCCCCCCCCCCCCCCCC",
+            &[
+                ("origin", origin.as_str()),
+                ("x-forwarded-for", "100.101.1.1"),
+            ],
+        )
+        .await;
+    }
+    assert_eq!(
+        redeem(
+            &client,
+            &running,
+            &other,
+            &[
+                ("origin", origin.as_str()),
+                ("x-forwarded-for", "100.101.1.2")
+            ],
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_never_logged(&[&code, &secret, &stale, &fresh, &valid, &other, HOST_TOKEN]);
+
+    // A store that cannot be read right now is not a sign-out: the status
+    // answers 503 and leaves the cookie alone. Once readable, the cookie
+    // still works.
+    let good = std::fs::read(&running.tokens).unwrap();
+    std::fs::write(&running.tokens, b"{ not json").unwrap();
+    let flaky = client
+        .get(format!("{}/auth/pair", running.base()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(flaky.status(), 503);
+    assert!(flaky.headers().get("set-cookie").is_none());
+    std::fs::write(&running.tokens, &good).unwrap();
+    let back = client
+        .get(format!("{}/auth/pair", running.base()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        back.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .starts_with("wks-session=")
+    );
+    assert_eq!(
+        back.json::<serde_json::Value>().await.unwrap()["paired"],
+        true
+    );
+    // Definitively unknown: cleared.
+    let gone = client
+        .get(format!("{}/auth/pair", running.base()))
+        .header("cookie", "wks-session=not-a-session")
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        gone.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
     running.stop().await;
 }
 
@@ -425,6 +514,20 @@ async fn legacy_token_links_move_to_a_clean_url_and_obey_the_flag() {
         assert_eq!(session.scope, "view");
         assert_eq!(session.parent, view.id());
     }
+    // A prefetch or a subresource fetch of an old link is redirected but
+    // buys no session: only a person opening the page does.
+    let before = crate::auth::load(&running.tokens).unwrap().len();
+    for (name, value) in [("sec-purpose", "prefetch"), ("sec-fetch-mode", "no-cors")] {
+        let moved = client
+            .get(format!("{}/m?token={}", running.base(), view.token))
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(moved.status(), 303, "{name}");
+        assert!(moved.headers().get("set-cookie").is_none(), "{name}");
+    }
+    assert_eq!(crate::auth::load(&running.tokens).unwrap().len(), before);
     // The old phone client's bus URL keeps working, with a warning.
     let bus = format!("ws://127.0.0.1:{}/bus?token={HOST_TOKEN}", running.port);
     assert_eq!(dial(&bus, &[]).await, Ok("operator".into()));
@@ -513,6 +616,7 @@ async fn the_tls_listener_serves_https_and_wss_and_plain_http_only_to_this_machi
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
+    let config = Arc::new(config);
     let mut request = format!("wss://127.0.0.1:{}/bus", running.port)
         .into_client_request()
         .unwrap();
@@ -527,13 +631,38 @@ async fn the_tls_listener_serves_https_and_wss_and_plain_http_only_to_this_machi
         request,
         None,
         false,
-        Some(tokio_tungstenite::Connector::Rustls(Arc::new(config))),
+        Some(tokio_tungstenite::Connector::Rustls(config.clone())),
     )
     .await
     .unwrap();
     let hello = socket.next().await.unwrap().unwrap();
     assert!(hello.to_text().unwrap().contains("\"triage\""));
     let _ = socket.close(None).await;
+    // The same host and port over plain http is another origin: a page
+    // anyone on the path could write. Its handshake is refused.
+    let mut request = format!("wss://127.0.0.1:{}/bus", running.port)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{}", running.port)
+            .parse()
+            .unwrap(),
+    );
+    match tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        false,
+        Some(tokio_tungstenite::Connector::Rustls(config.clone())),
+    )
+    .await
+    {
+        Err(tungstenite::Error::Http(response)) => assert_eq!(response.status(), 403),
+        other => panic!("an http origin dialled a TLS hub: {:?}", other.map(|_| ())),
+    }
 
     // Plain HTTP on the same port still serves this machine (plugin
     // sidecars, the TUI, the CLI on ws://127.0.0.1)…
@@ -565,4 +694,131 @@ fn rustls_pemfile_certs(
     CertificateDer::pem_slice_iter(pem)
         .collect::<Result<_, _>>()
         .unwrap()
+}
+
+fn headers(pairs: &[(&str, &str)]) -> axum::http::HeaderMap {
+    let mut map = axum::http::HeaderMap::new();
+    for (name, value) in pairs {
+        map.append(
+            axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            value.parse().unwrap(),
+        );
+    }
+    map
+}
+
+#[test]
+fn same_origin_binds_scheme_host_and_port_to_the_request() {
+    let plain = |origin: &str, host: &str| {
+        session::same_origin(&headers(&[("origin", origin), ("host", host)]), false)
+    };
+    assert!(plain("http://node", "node"));
+    assert!(plain("http://node:80", "node"));
+    assert!(plain("http://127.0.0.1:7895", "127.0.0.1:7895"));
+    // A plain-HTTP hub is not reached by an https page of the same name.
+    assert!(!plain("https://node", "node"));
+    assert!(!plain("https://node:80", "node:80"));
+    // On TLS (ours, or a proxy that says so) only the https origin matches,
+    // with Host's missing port read as 443, never the origin's own default.
+    let tls = |origin: &str, host: &str| {
+        session::same_origin(&headers(&[("origin", origin), ("host", host)]), true)
+    };
+    assert!(tls("https://node", "node"));
+    assert!(tls("https://node:443", "node"));
+    assert!(tls("https://node:8443", "node:8443"));
+    assert!(!tls("http://node", "node"));
+    assert!(!tls("http://node:443", "node:443"));
+    assert!(!tls("http://node:80", "node"));
+    let proxied = |origin: &str| {
+        session::same_origin(
+            &headers(&[
+                ("origin", origin),
+                ("host", "node.tail.ts.net"),
+                ("x-forwarded-proto", "https"),
+            ]),
+            false,
+        )
+    };
+    assert!(proxied("https://node.tail.ts.net"));
+    assert!(!proxied("http://node.tail.ts.net"));
+    // Opaque, missing, foreign, or not an origin at all.
+    assert!(!plain("null", "node"));
+    assert!(!tls("null", "node"));
+    assert!(!session::same_origin(&headers(&[("host", "node")]), false));
+    assert!(!session::same_origin(&headers(&[("host", "node")]), true));
+    assert!(!plain("http://other", "node"));
+    assert!(!plain("http://node:81", "node"));
+    assert!(!plain("ws://node", "node"));
+    assert!(!plain("http://user@node", "node"));
+    assert!(!plain("http://node/path", "node"));
+    // The page gate: a navigation sends no Origin, but one that does must
+    // match, scheme included.
+    assert!(session::navigation(&headers(&[("host", "node")]), true));
+    assert!(!session::navigation(
+        &headers(&[("host", "node"), ("origin", "http://node")]),
+        true
+    ));
+    assert!(!session::navigation(
+        &headers(&[("host", "node"), ("sec-fetch-site", "cross-site")]),
+        true
+    ));
+}
+
+#[test]
+fn pairing_attempts_are_counted_per_peer() {
+    let lan: std::net::IpAddr = "192.168.1.9".parse().unwrap();
+    let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    // Off this machine: the socket address, whatever a header claims.
+    assert_eq!(
+        session::peer_key(Some(lan), &headers(&[("x-forwarded-for", "1.2.3.4")])),
+        "192.168.1.9"
+    );
+    // Through a local proxy: the address it appended last.
+    assert_eq!(
+        session::peer_key(
+            Some(local),
+            &headers(&[("x-forwarded-for", "9.9.9.9, 100.101.1.1")])
+        ),
+        "via-proxy:100.101.1.1"
+    );
+    assert_eq!(session::peer_key(Some(local), &headers(&[])), "local");
+    assert_eq!(
+        session::peer_key(Some(local), &headers(&[("x-forwarded-for", "junk")])),
+        "local"
+    );
+}
+
+#[test]
+fn an_unreadable_config_refuses_legacy_links() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        LegacyLinks::configured(Some(dir.path())),
+        LegacyLinks::Accept
+    );
+    assert_eq!(LegacyLinks::configured(None), LegacyLinks::Accept);
+    std::fs::write(dir.path().join("config.yaml"), "remote: {}\n").unwrap();
+    assert_eq!(
+        LegacyLinks::configured(Some(dir.path())),
+        LegacyLinks::Accept
+    );
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        "remote:\n  legacyTokenLinks: reject\n",
+    )
+    .unwrap();
+    assert_eq!(
+        LegacyLinks::configured(Some(dir.path())),
+        LegacyLinks::Reject
+    );
+    for broken in [
+        "remote: [unclosed\n",
+        "remote:\n  legacyTokenLinks: maybe\n",
+    ] {
+        std::fs::write(dir.path().join("config.yaml"), broken).unwrap();
+        assert_eq!(
+            LegacyLinks::configured(Some(dir.path())),
+            LegacyLinks::Reject,
+            "{broken}"
+        );
+    }
 }

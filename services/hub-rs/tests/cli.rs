@@ -1667,3 +1667,21 @@ fn wks_hub_still_accepts_the_removed_webapp_directory() {
     );
     assert!(serde_json::from_slice::<Value>(&output.stdout).is_ok());
 }
+
+/// `wks-hub` has no TLS, so it refuses a plain-HTTP listener off this
+/// machine and the tailnet unless explicitly allowed, like `serve`.
+#[test]
+fn wks_hub_refuses_plain_http_off_loopback_unless_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = dir.path().join("token");
+    std::fs::write(&token, "owner-key").unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_wks-hub"))
+        .args(["--listen", "0.0.0.0:0", "--token-file"])
+        .arg(&token)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("refusing to serve plain HTTP"), "{stderr}");
+    assert!(stderr.contains("--allow-insecure-remote"), "{stderr}");
+}

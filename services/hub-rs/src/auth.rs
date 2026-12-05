@@ -296,10 +296,25 @@ pub(crate) fn new_session(scope: Scope, parent: &str) -> Result<(String, Record)
 pub fn mint_session(path: &Path, scope: Scope, parent: &str) -> Result<(String, Record)> {
     let (secret, record) = new_session(scope, parent)?;
     update_records(path, |records| {
+        prune_dead_sessions(records, chrono::Utc::now());
         records.push(record.clone());
         Ok(())
     })?;
     Ok((secret, record))
+}
+/// Drop device sessions that can never authenticate again: expired, or
+/// exchanged from a link that is gone or expired. Other records are never
+/// touched here, so the store cannot grow by one record per device forever.
+pub(crate) fn prune_dead_sessions(records: &mut Vec<Record>, now: chrono::DateTime<chrono::Utc>) {
+    let live_parents: std::collections::HashSet<String> = records
+        .iter()
+        .filter(|p| p.parent.is_empty() && !p.expired(now))
+        .map(Record::id)
+        .collect();
+    records.retain(|r| {
+        !r.is_session()
+            || (!r.expired(now) && (r.parent.is_empty() || live_parents.contains(&r.parent)))
+    });
 }
 /// Slide a live device session's expiry forward. Writes at most once a day
 /// per session; answers the record as it now stands, or `None` when the
@@ -888,5 +903,34 @@ mod session_tests {
         assert!(load(&path).unwrap().is_empty());
         // Sessions are for remote users only.
         assert!(mint_session(&path, Scope::Provider, "").is_err());
+    }
+    #[test]
+    fn minting_a_session_prunes_sessions_that_can_never_work_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tokens.json");
+        let link = mint(&path, Scope::Triage, "Remote Control: triage").unwrap();
+        let ordinary = mint(&path, Scope::View, "Remote Control: view").unwrap();
+        let (_, expired) = mint_session(&path, Scope::Operator, "").unwrap();
+        let (_, orphan) = mint_session(&path, Scope::Triage, &link.id()).unwrap();
+        let (_, live) = mint_session(&path, Scope::Triage, "").unwrap();
+        update_records(&path, |records| {
+            for r in records.iter_mut() {
+                if r.id() == expired.id() {
+                    r.expires = at(-1);
+                }
+            }
+            // The link the orphan came from is gone.
+            records.retain(|r| r.id() != link.id());
+            Ok(())
+        })
+        .unwrap();
+        // An expired ordinary record is not a session: never pruned here.
+        set_expiry(&path, 0, &at(-1));
+        let (_, fresh) = mint_session(&path, Scope::View, "").unwrap();
+        let ids: Vec<String> = load(&path).unwrap().iter().map(Record::id).collect();
+        assert!(ids.contains(&ordinary.id()));
+        assert!(ids.contains(&live.id()) && ids.contains(&fresh.id()));
+        assert!(!ids.contains(&expired.id()), "expired session pruned");
+        assert!(!ids.contains(&orphan.id()), "orphaned session pruned");
     }
 }

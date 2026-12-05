@@ -21,6 +21,7 @@ use axum::{
 use serde_json::json;
 use std::{
     collections::BTreeMap,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -55,15 +56,26 @@ impl std::str::FromStr for LegacyLinks {
 }
 impl LegacyLinks {
     /// `remote.legacyTokenLinks` from `<config>/config.yaml`; the default
-    /// (accept) when unset. An unreadable value refuses: fail closed.
+    /// (accept) when the file or the key is absent. A file that cannot be
+    /// read or parsed, or a value that is not accept or reject, refuses
+    /// (fail closed) and says so in the log.
     pub fn configured(config_dir: Option<&Path>) -> Self {
-        let Some(raw) =
-            config_dir.and_then(|dir| std::fs::read_to_string(dir.join("config.yaml")).ok())
-        else {
+        let Some(dir) = config_dir else {
             return Self::default();
         };
+        let raw = match std::fs::read_to_string(dir.join("config.yaml")) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Self::default();
+            }
+            Err(_) => {
+                log("hub: config.yaml could not be read; refusing ?token= links (remote.legacyTokenLinks)".into());
+                return Self::Reject;
+            }
+        };
         let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
-            return Self::default();
+            log("hub: config.yaml could not be parsed; refusing ?token= links (remote.legacyTokenLinks)".into());
+            return Self::Reject;
         };
         match value.get("remote").and_then(|r| r.get("legacyTokenLinks")) {
             None | Some(serde_yaml::Value::Null) => Self::default(),
@@ -156,18 +168,53 @@ pub(crate) fn cookie(headers: &HeaderMap) -> Option<String> {
     plain
 }
 
-/// Whether the browser reached this page over HTTPS: our own TLS listener, a
-/// TLS-terminating proxy that says so (Tailscale Serve sets
-/// `X-Forwarded-Proto`), or an `https:` page origin.
-pub(crate) fn secure(headers: &HeaderMap, tls: bool) -> bool {
+/// The scheme this request travelled over to reach the browser-facing end:
+/// our own TLS listener, or a TLS-terminating proxy that says so (Tailscale
+/// Serve and the Fly proxy set `X-Forwarded-Proto`). Never inferred from the
+/// `Origin`, which is what it is checked against.
+pub(crate) fn request_https(headers: &HeaderMap, tls: bool) -> bool {
     tls || headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+}
+
+/// Whether the cookie should be `Secure`: the request came over HTTPS (see
+/// [`request_https`]), or the page that sent it has an `https:` origin.
+pub(crate) fn secure(headers: &HeaderMap, tls: bool) -> bool {
+    request_https(headers, tls)
         || headers
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("https://"))
+}
+
+/// Who a pairing attempt is counted against. A peer off this machine is its
+/// own address. A peer on this machine is usually a proxy (Tailscale Serve
+/// puts every phone behind 127.0.0.1), so the client address it appended to
+/// `X-Forwarded-For` counts instead; a local process can forge that header,
+/// but it can only spread its own attempts, which the global ceiling bounds.
+pub(crate) fn peer_key(peer: Option<IpAddr>, headers: &HeaderMap) -> String {
+    let canonical = |ip: IpAddr| match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        other => other,
+    };
+    match peer.map(canonical) {
+        Some(ip) if !ip.is_loopback() => ip.to_string(),
+        _ => headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .last()
+            .and_then(|last| last.trim().parse::<IpAddr>().ok())
+            .map(|ip| format!("via-proxy:{}", canonical(ip)))
+            .unwrap_or_else(|| "local".to_owned()),
+    }
 }
 
 /// The `Set-Cookie` value carrying a device session secret.
@@ -200,10 +247,12 @@ fn default_port(scheme: &str) -> Option<u16> {
 }
 
 /// The strict check every cookie-authenticated request must pass: an
-/// `Origin` is present and names exactly the authority the request was sent
-/// to (scheme-default ports compared as equal). Not the looser socket policy,
-/// which lets any loopback origin through for local tools.
-pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
+/// `Origin` is present and names exactly the origin the request was sent to:
+/// the same scheme as the request itself ([`request_https`]), the same host,
+/// and the same port (a missing port is the request scheme's default). Not
+/// the looser socket policy, which lets any loopback origin through for
+/// local tools. `Origin: null` (an opaque origin) never matches.
+pub(crate) fn same_origin(headers: &HeaderMap, tls: bool) -> bool {
     let Some(origin) = headers
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
@@ -211,7 +260,17 @@ pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
     else {
         return false;
     };
-    let Some(scheme_port) = default_port(origin.scheme()) else {
+    let scheme = if request_https(headers, tls) {
+        "https"
+    } else {
+        "http"
+    };
+    // A page served over plain HTTP is not the HTTPS origin, even on the
+    // same host and port: anyone on the path can write such a page.
+    if origin.scheme() != scheme {
+        return false;
+    }
+    let Some(scheme_port) = default_port(scheme) else {
         return false;
     };
     if !origin.username().is_empty()
@@ -241,9 +300,9 @@ pub(crate) fn same_origin(headers: &HeaderMap) -> bool {
 /// looser than [`same_origin`]: with an `Origin` it must be ours, and a
 /// browser's `Sec-Fetch-Site` must not say another site or another port
 /// started it. Used only to decide whether to serve static page HTML.
-pub(crate) fn navigation(headers: &HeaderMap) -> bool {
+pub(crate) fn navigation(headers: &HeaderMap, tls: bool) -> bool {
     if headers.contains_key(header::ORIGIN) {
-        return same_origin(headers);
+        return same_origin(headers, tls);
     }
     !headers
         .get("sec-fetch-site")
@@ -311,17 +370,27 @@ impl Auth {
     /// The live device session a cookie secret names. Never the host token
     /// or an ordinary scoped token: only a hashed, expiring session record.
     pub(crate) fn session(&self, secret: &str) -> Option<Record> {
+        self.session_checked(secret).ok().flatten()
+    }
+    /// [`Auth::session`], telling "no such session" (`Ok(None)`) apart from
+    /// a store that could not be read (`Err`).
+    pub(crate) fn session_checked(&self, secret: &str) -> anyhow::Result<Option<Record>> {
         if secret.is_empty() || self.is_host(secret) {
-            return None;
+            return Ok(None);
         }
-        self.store()?.lookup(secret).filter(Record::is_session)
+        let Some(path) = self.scoped_tokens.as_ref() else {
+            return Ok(None);
+        };
+        Ok(auth::find(&auth::load(path)?, secret)
+            .filter(|r| r.is_session())
+            .cloned())
     }
     /// Operator authority to load a page: the host token or an operator
     /// record as a bearer, or an operator device session cookie on a
     /// [`navigation`] from this origin. A hub with no token admits everyone,
     /// as before. Only for serving static page HTML: the bus, not the page,
     /// is where authority is exercised.
-    pub(crate) fn operator(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn operator(&self, headers: &HeaderMap, tls: bool) -> bool {
         if self.token.is_empty() {
             return true;
         }
@@ -334,7 +403,7 @@ impl Auth {
                         .is_some_and(|r| r.scope() == Some(Scope::Operator))
             }
             Source::Cookie(secret) => {
-                navigation(headers)
+                navigation(headers, tls)
                     && self
                         .session(&secret)
                         .is_some_and(|r| r.scope() == Some(Scope::Operator))
@@ -424,28 +493,57 @@ pub(crate) async fn status(
     let Some(secret) = cookie(&headers) else {
         return no_store(Json(json!({"paired":false})).into_response());
     };
-    let refreshed = match (auth.session(&secret), auth.scoped_tokens.clone()) {
-        (Some(_), Some(path)) => {
-            let secret = secret.clone();
-            tokio::task::spawn_blocking(move || auth::refresh_session(&path, &secret))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
+    // The cookie is cleared only when the store says, definitively, that it
+    // names no live session. A store that cannot be read right now answers
+    // 503 and leaves the cookie alone.
+    let looked_up = {
+        let (auth, secret) = (auth.clone(), secret.clone());
+        tokio::task::spawn_blocking(move || auth.session_checked(&secret)).await
+    };
+    let found = match looked_up {
+        Ok(Ok(found)) => found,
+        _ => {
+            return no_store(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":"pairing store unavailable"})),
+                )
+                    .into_response(),
+            );
         }
-        _ => None,
     };
-    let mut response = match &refreshed {
-        Some(record) => Json(paired(record)).into_response(),
-        None => Json(json!({"paired":false})).into_response(),
+    let Some(found) = found else {
+        let mut response = Json(json!({"paired":false})).into_response();
+        response
+            .headers_mut()
+            .insert(header::SET_COOKIE, clear_cookie(secure));
+        return no_store(response);
     };
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        match refreshed {
-            Some(_) => set_cookie(&secret, secure),
-            None => clear_cookie(secure),
-        },
-    );
+    // Slide the expiry. If that write fails, the session is still live:
+    // answer from the lookup and keep the cookie.
+    let refreshed = match auth.scoped_tokens.clone() {
+        Some(path) => {
+            let secret = secret.clone();
+            tokio::task::spawn_blocking(move || auth::refresh_session(&path, &secret)).await
+        }
+        None => Ok(Ok(Some(found.clone()))),
+    };
+    let record = match refreshed {
+        // Revoked or expired between the lookup and the refresh.
+        Ok(Ok(None)) => {
+            let mut response = Json(json!({"paired":false})).into_response();
+            response
+                .headers_mut()
+                .insert(header::SET_COOKIE, clear_cookie(secure));
+            return no_store(response);
+        }
+        Ok(Ok(Some(record))) => record,
+        _ => found,
+    };
+    let mut response = Json(paired(&record)).into_response();
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, set_cookie(&secret, secure));
     no_store(response)
 }
 
@@ -455,13 +553,15 @@ pub(crate) async fn status(
 pub(crate) async fn pair(
     State(auth): State<Auth>,
     tls: Option<Extension<Tls>>,
+    socket: Option<axum::extract::ConnectInfo<super::policy::Socket>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if headers.contains_key(header::ORIGIN) && !same_origin(&headers) {
+    if headers.contains_key(header::ORIGIN) && !same_origin(&headers, tls.is_some()) {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
     }
-    if let Err(wait) = auth.limiter.check() {
+    let peer = peer_key(socket.and_then(|socket| socket.0.peer), &headers);
+    if let Err(wait) = auth.limiter.check(&peer) {
         let mut response = (
             StatusCode::TOO_MANY_REQUESTS,
             "too many failed pairing attempts; try again shortly",
@@ -502,7 +602,7 @@ pub(crate) async fn pair(
     let (secret, record) = match exchanged {
         Ok(Ok(Some(pair))) => pair,
         Ok(Ok(None)) => {
-            auth.limiter.fail();
+            auth.limiter.fail(&peer);
             return no_store(
                 (
                     StatusCode::UNAUTHORIZED,
@@ -521,6 +621,25 @@ pub(crate) async fn pair(
         set_cookie(&secret, secure(&headers, tls.is_some())),
     );
     no_store(response)
+}
+
+/// Whether a legacy-link request is a person opening the page, worth a
+/// device session: not a speculative prefetch or prerender, and (where the
+/// browser says) a navigation rather than a subresource fetch. Anything else
+/// still gets the redirect, just no new session record.
+fn opens_a_page(headers: &HeaderMap) -> bool {
+    let says = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase())
+    };
+    let speculative = says("sec-purpose")
+        .is_some_and(|v| v.contains("prefetch") || v.contains("prerender"))
+        || says("purpose").is_some_and(|v| v.contains("prefetch") || v.contains("prerender"))
+        || says("x-moz").is_some_and(|v| v == "prefetch");
+    let navigation = says("sec-fetch-mode").is_none_or(|mode| mode == "navigate");
+    !speculative && navigation
 }
 
 /// A page request whose URL carries `?token=`: move the browser to the same
@@ -559,7 +678,7 @@ pub(crate) async fn legacy_link(
         .into_response();
     let accepted = auth.legacy == LegacyLinks::Accept;
     warn_legacy(surface, accepted);
-    if accepted && !auth.holds_session_from(headers, &token) {
+    if accepted && opens_a_page(headers) && !auth.holds_session_from(headers, &token) {
         let exchange = {
             let auth = auth.clone();
             tokio::task::spawn_blocking(move || auth.exchange(&token)).await

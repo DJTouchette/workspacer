@@ -12,7 +12,7 @@ use crate::auth::{self, Scope};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -144,18 +144,31 @@ pub fn pair(tokens: &Path, code: &str) -> Result<Option<(String, auth::Record)>>
     auth::mint_session(tokens, scope, "").map(Some)
 }
 
-/// Failed pairing attempts allowed in [`WINDOW`] before `/auth/pair` answers
-/// 429 for everyone. Codes are 144 random bits, so this is not what stops a
-/// guess; it keeps a misbehaving client from turning the route into a CPU
-/// and disk-write loop, and makes a guessing run loud.
+/// Failed pairing attempts one peer may make in [`WINDOW`] before
+/// `/auth/pair` answers it 429. Codes are 144 random bits, so this is not
+/// what stops a guess; it keeps a misbehaving client from turning the route
+/// into a CPU and disk-write loop, and makes a guessing run loud.
 const MAX_FAILURES: usize = 10;
+/// Failed attempts from all peers together in [`WINDOW`] before everyone
+/// waits: the ceiling when many addresses guess at once.
+const MAX_GLOBAL_FAILURES: usize = 200;
+/// Peers remembered at once; past it the one idle longest is forgotten.
+const MAX_PEERS: usize = 1024;
 const WINDOW: Duration = Duration::from_secs(60);
 
-/// One limiter per hub listener: behind Tailscale Serve every caller is
-/// loopback, so per-address buckets would be one bucket anyway.
+#[derive(Default)]
+struct Failures {
+    global: VecDeque<Instant>,
+    peers: HashMap<String, VecDeque<Instant>>,
+}
+
+/// One limiter per hub listener, with a bucket per peer (see
+/// `session::peer_key`: the socket address, or for a proxy on this machine
+/// such as Tailscale Serve the client address it forwards) so one peer's
+/// failures do not lock out another, under a larger global ceiling.
 #[derive(Default)]
 pub struct Limiter {
-    failures: Mutex<VecDeque<Instant>>,
+    failures: Mutex<Failures>,
 }
 impl Limiter {
     fn prune(failures: &mut VecDeque<Instant>, now: Instant) {
@@ -166,22 +179,53 @@ impl Limiter {
             failures.pop_front();
         }
     }
-    /// `Err(seconds)` to wait while locked out.
-    pub fn check(&self) -> std::result::Result<(), u64> {
-        let now = Instant::now();
-        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune(&mut failures, now);
-        if failures.len() >= MAX_FAILURES {
+    fn wait(failures: &VecDeque<Instant>, limit: usize, now: Instant) -> Option<u64> {
+        (failures.len() >= limit).then(|| {
             let oldest = *failures.front().expect("non-empty");
-            let wait = WINDOW.saturating_sub(now.duration_since(oldest));
-            return Err(wait.as_secs().max(1));
+            WINDOW
+                .saturating_sub(now.duration_since(oldest))
+                .as_secs()
+                .max(1)
+        })
+    }
+    /// `Err(seconds)` to wait while `peer` (or everyone) is locked out.
+    pub fn check(&self, peer: &str) -> std::result::Result<(), u64> {
+        let now = Instant::now();
+        let mut state = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune(&mut state.global, now);
+        if let Some(wait) = Self::wait(&state.global, MAX_GLOBAL_FAILURES, now) {
+            return Err(wait);
+        }
+        if let Some(failures) = state.peers.get_mut(peer) {
+            Self::prune(failures, now);
+            if let Some(wait) = Self::wait(failures, MAX_FAILURES, now) {
+                return Err(wait);
+            }
         }
         Ok(())
     }
-    pub fn fail(&self) {
+    pub fn fail(&self, peer: &str) {
         let now = Instant::now();
-        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune(&mut failures, now);
+        let mut state = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune(&mut state.global, now);
+        state.global.push_back(now);
+        if !state.peers.contains_key(peer) && state.peers.len() >= MAX_PEERS {
+            state.peers.retain(|_, failures| {
+                Self::prune(failures, now);
+                !failures.is_empty()
+            });
+            if state.peers.len() >= MAX_PEERS
+                && let Some(idle) = state
+                    .peers
+                    .iter()
+                    .min_by_key(|(_, failures)| failures.back().copied())
+                    .map(|(peer, _)| peer.clone())
+            {
+                state.peers.remove(&idle);
+            }
+        }
+        let failures = state.peers.entry(peer.to_owned()).or_default();
+        Self::prune(failures, now);
         failures.push_back(now);
     }
 }
@@ -248,13 +292,36 @@ mod tests {
     }
 
     #[test]
-    fn limiter_locks_out_after_repeated_failures_only() {
+    fn limiter_locks_out_one_peer_under_a_global_ceiling() {
         let limiter = Limiter::default();
         for _ in 0..MAX_FAILURES {
-            assert!(limiter.check().is_ok());
-            limiter.fail();
+            assert!(limiter.check("203.0.113.5").is_ok());
+            limiter.fail("203.0.113.5");
         }
-        let wait = limiter.check().unwrap_err();
+        let wait = limiter.check("203.0.113.5").unwrap_err();
         assert!((1..=60).contains(&wait));
+        // Another peer is not locked out by the first one's failures.
+        assert!(limiter.check("203.0.113.6").is_ok());
+        // Many peers together hit the global ceiling, which binds everyone.
+        for n in 0..MAX_GLOBAL_FAILURES {
+            limiter.fail(&format!("peer-{n}"));
+        }
+        assert!(limiter.check("203.0.113.7").is_err());
+    }
+    #[test]
+    fn the_peer_table_is_bounded() {
+        let limiter = Limiter::default();
+        for n in 0..MAX_PEERS + 50 {
+            limiter.fail(&format!("peer-{n}"));
+        }
+        let state = limiter.failures.lock().unwrap();
+        assert!(state.peers.len() <= MAX_PEERS);
+        // The newest peer is remembered; one of the first is gone.
+        assert!(
+            state
+                .peers
+                .contains_key(&format!("peer-{}", MAX_PEERS + 49))
+        );
+        assert!(!state.peers.contains_key("peer-0"));
     }
 }

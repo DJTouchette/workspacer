@@ -111,9 +111,9 @@ pub(crate) async fn serve(
                 else {
                     return;
                 };
-                connection(stream, app, local, true).await;
+                connection(stream, app, local, Some(peer.ip()), true).await;
             } else if local.is_some_and(|local| same_machine(peer.ip(), local)) {
-                connection(stream, app, local, false).await;
+                connection(stream, app, local, Some(peer.ip()), false).await;
             }
             // Plain HTTP from another machine: closed without a reply, so no
             // credential is ever read off a cleartext connection.
@@ -121,8 +121,13 @@ pub(crate) async fn serve(
     }
 }
 
-async fn connection<S>(stream: S, app: Router, local: Option<IpAddr>, tls: bool)
-where
+async fn connection<S>(
+    stream: S,
+    app: Router,
+    local: Option<IpAddr>,
+    peer: Option<IpAddr>,
+    tls: bool,
+) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     use tower::ServiceExt;
@@ -130,7 +135,7 @@ where
         move |mut request: axum::extract::Request<hyper::body::Incoming>| {
             request
                 .extensions_mut()
-                .insert(axum::extract::ConnectInfo(policy::Socket { local }));
+                .insert(axum::extract::ConnectInfo(policy::Socket { local, peer }));
             if tls {
                 request.extensions_mut().insert(super::session::Tls);
             }

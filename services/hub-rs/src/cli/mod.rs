@@ -9,6 +9,7 @@ mod launcher_paths;
 mod parent;
 mod presentation;
 mod serve;
+pub use serve::plain_listen_allowed;
 mod usage;
 use anyhow::Result;
 use clap::builder::TypedValueParser;

@@ -104,6 +104,7 @@ async fn bus(
     Query(query): Query<Credential>,
     headers: HeaderMap,
     socket: Option<axum::extract::ConnectInfo<policy::Socket>>,
+    tls: Option<axum::Extension<session::Tls>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let local = socket.and_then(|socket| socket.0.local);
@@ -114,7 +115,7 @@ async fn bus(
         Source::Cookie(secret) => {
             // A cookie rides every request the browser makes to this site, so
             // the handshake must prove it came from this exact origin.
-            if !session::same_origin(&headers) {
+            if !session::same_origin(&headers, tls.is_some()) {
                 return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
             }
             // Only a live device session: never the host token or another

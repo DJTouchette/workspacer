@@ -30,7 +30,8 @@ pub fn plain_listen_allowed(host: IpAddr) -> bool {
     match host {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
-            // Tailscale's CGNAT range, 100.64.0.0/10.
+            // Shared address space (CGNAT, RFC 6598), 100.64.0.0/10, which
+            // includes every Tailscale address. Not only Tailscale uses it.
             a == 100 && (64..128).contains(&b)
         }
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -530,7 +531,26 @@ pub(super) async fn run(
     let result:Result<()>=async {
     if let Some(mcp)=mcp {tokio::select!{result=wait_mcp(mcp,&expected_mcp_hub)=>result?,result=&mut shutdown_signal=>return result,result=&mut parent_signal=>return result}}
     if let Some((source,_,_))=&dev {reload(&format!("http://{local_address}"),&token,source).await?;}
-    let banner = super::presentation::banner(&plan,advertised,advertised_mcp,&token,serve.upstream.is_some(),tls.as_ref().map(|identity|identity.fingerprint.as_str()));
+    // Operator pairing codes for the printed links: the host token itself
+    // never goes in a URL. Not minted when nothing is printed.
+    let pairing = if serve.quiet || token.is_empty() {
+        None
+    } else {
+        let mint = || -> Result<super::presentation::BannerPairing> {
+            let tokens = args.tokens_path()?;
+            let (mobile, expires) = crate::pairing::mint(&tokens, crate::auth::Scope::Operator)?;
+            let (remote, _) = crate::pairing::mint(&tokens, crate::auth::Scope::Operator)?;
+            Ok(super::presentation::BannerPairing { mobile, remote, expires })
+        };
+        match mint() {
+            Ok(pairing) => Some(pairing),
+            Err(error) => {
+                writeln!(err, "workspacer: could not create pairing links: {error:#}")?;
+                None
+            }
+        }
+    };
+    let banner = super::presentation::banner(&plan,advertised,advertised_mcp,&token,serve.upstream.is_some(),tls.as_ref().map(|identity|identity.fingerprint.as_str()),pairing.as_ref());
     if !serve.quiet {
         if args.json { print_json(out,&banner)?; }
         else { super::presentation::print_banner(&banner,out)?; }

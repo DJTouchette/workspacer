@@ -48,6 +48,11 @@ struct Args {
     /// Deprecated and ignored: the `/app` web client it served was removed.
     #[arg(long, hide = true, value_parser = clap::builder::OsStringValueParser::new().map(PathBuf::from))]
     webapp_dir: Option<PathBuf>,
+    /// Listen on a non-loopback, non-tailnet address over plain HTTP. This
+    /// program has no TLS; front it with a TLS proxy (or use `workspacer
+    /// serve --tls-cert/--tls-key`) before passing this.
+    #[arg(long)]
+    allow_insecure_remote: bool,
 }
 
 enum Owner {
@@ -84,6 +89,14 @@ async fn main() -> anyhow::Result<()> {
             serde_json::to_string_pretty(&workspacer_hub::mcp::migration_inventory())?
         );
         return Ok(());
+    }
+    // The same rule as `workspacer serve`: credentials and session cookies
+    // never cross a network in cleartext unless the operator says so.
+    if !args.allow_insecure_remote && !workspacer_hub::cli::plain_listen_allowed(args.listen.ip()) {
+        anyhow::bail!(
+            "refusing to serve plain HTTP on {}: credentials and session cookies would cross the network unencrypted. Listen on loopback or a Tailscale address, front it with a TLS proxy and pass --allow-insecure-remote, or use `workspacer serve --tls-cert <pem> --tls-key <pem>`",
+            args.listen
+        );
     }
     let token = std::fs::read_to_string(args.token_file.expect("clap requires token-file"))?
         .trim()

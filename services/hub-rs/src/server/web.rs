@@ -117,7 +117,7 @@ async fn remote(
     {
         return moved;
     }
-    if !state.operator(&headers) {
+    if !state.operator(&headers, tls.is_some()) {
         // Not (yet) an operator in this browser: the small pairing page,
         // which redeems a `#pair=` code or `#token=` from the address bar
         // and comes back here. Still a 401 for anything but a person.
