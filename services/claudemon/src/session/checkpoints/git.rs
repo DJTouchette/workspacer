@@ -11,9 +11,17 @@
 //! Before `add -A` does any hashing, `status --porcelain=v2 -z` is streamed
 //! and counted against the file and size budget, and stopped the moment the
 //! budget is exceeded. Every command shares one deadline.
+//!
+//! An untracked nested repository with no commit yet cannot be added (git
+//! refuses the whole `add`), so such folders are left out of the snapshot.
+//! A snapshot a restore may go back to also records what the tree cannot
+//! hold (see [`Untracked`]): the paths git ignored then, and the untracked
+//! folders that were empty.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -103,6 +111,158 @@ pub(crate) struct Meta {
     pub restored_tree: Option<String>,
 }
 
+/// What a snapshot's tree cannot hold but a restore to it must respect,
+/// recorded when the snapshot is taken: the paths git ignored then (a wholly
+/// ignored folder as `dir/`), so a file that was there, ignored, is never
+/// deleted or shown as new because a later `.gitignore` change made it
+/// visible; and the untracked folders that were empty, so a restore does not
+/// remove them. Rides in the snapshot commit's message after [`Meta`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Untracked {
+    ignored: HashSet<Vec<u8>>,
+    empty: HashSet<Vec<u8>>,
+}
+
+impl Untracked {
+    pub(crate) fn new(ignored: Vec<Vec<u8>>, empty: Vec<Vec<u8>>) -> Self {
+        Self {
+            ignored: ignored.into_iter().collect(),
+            empty: empty.into_iter().collect(),
+        }
+    }
+
+    /// Whether `path`, or a folder above it, was ignored.
+    pub(crate) fn was_ignored(&self, path: &[u8]) -> bool {
+        covered(&self.ignored, path)
+    }
+
+    /// Whether the folder `dir` was an empty untracked folder (or inside one).
+    pub(crate) fn was_empty(&self, dir: &[u8]) -> bool {
+        covered(&self.empty, dir)
+    }
+
+    fn to_line(&self) -> String {
+        let names = |set: &HashSet<Vec<u8>>| -> Vec<Name> {
+            let mut paths: Vec<&Vec<u8>> = set.iter().collect();
+            paths.sort();
+            paths.into_iter().map(|p| Name::of(p)).collect()
+        };
+        let record = Record {
+            ignored: names(&self.ignored),
+            empty: names(&self.empty),
+        };
+        format!(
+            "{UNTRACKED_TAG}{}",
+            serde_json::to_string(&record).expect("record serializes")
+        )
+    }
+
+    fn from_message(message: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(message);
+        let Some(record) = text
+            .lines()
+            .find_map(|line| line.strip_prefix(UNTRACKED_TAG))
+            .and_then(|json| serde_json::from_str::<Record>(json).ok())
+        else {
+            return Self::default();
+        };
+        let bytes = |names: Vec<Name>| names.into_iter().filter_map(Name::bytes).collect();
+        Self::new(bytes(record.ignored), bytes(record.empty))
+    }
+
+    /// `:(literal,top)` pathspecs naming every ignored entry, for `rm --cached`.
+    fn ignored_pathspecs(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for entry in &self.ignored {
+            out.extend_from_slice(b":(literal,top)");
+            out.extend_from_slice(entry.strip_suffix(b"/").unwrap_or(entry));
+            out.push(0);
+        }
+        out
+    }
+}
+
+/// `path` is an entry of `set`, or lies under a `dir/` entry of it.
+fn covered(set: &HashSet<Vec<u8>>, path: &[u8]) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    if set.contains(path) {
+        return true;
+    }
+    let mut dir = Vec::with_capacity(path.len() + 1);
+    for (i, b) in path.iter().enumerate() {
+        if *b == b'/' {
+            dir.clear();
+            dir.extend_from_slice(&path[..=i]);
+            if set.contains(&dir) {
+                return true;
+            }
+        }
+    }
+    dir.clear();
+    dir.extend_from_slice(path);
+    dir.push(b'/');
+    set.contains(&dir)
+}
+
+const UNTRACKED_TAG: &str = "untracked ";
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    #[serde(default)]
+    ignored: Vec<Name>,
+    #[serde(default)]
+    empty: Vec<Name>,
+}
+
+/// A path in the record: text, or hex for bytes that are not UTF-8.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Name {
+    Text(String),
+    Hex { hex: String },
+}
+
+impl Name {
+    fn of(bytes: &[u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::Text(text.to_owned()),
+            Err(_) => Self::Hex {
+                hex: bytes.iter().map(|b| format!("{b:02x}")).collect(),
+            },
+        }
+    }
+    fn bytes(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Text(text) => Some(text.into_bytes()),
+            Self::Hex { hex } => (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                .collect(),
+        }
+    }
+}
+
+/// How a snapshot is taken.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Capture<'a> {
+    /// Also record what the tree cannot hold ([`Untracked`]): for snapshots
+    /// a restore can go back to.
+    pub record: bool,
+    /// Leave out what this earlier record had ignored, even where a changed
+    /// `.gitignore` no longer ignores it: a turn's end against its start.
+    pub forget: Option<&'a Untracked>,
+}
+
+/// A work tree snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct Snapshot {
+    pub tree: String,
+    /// Filled when [`Capture::record`] asked for it.
+    pub untracked: Untracked,
+}
+
 /// One ref under a session's checkpoint prefix.
 #[derive(Debug, Clone)]
 pub(crate) struct RefRecord {
@@ -143,10 +303,16 @@ impl RawEntry {
     }
 }
 
-/// Configuration every checkpoint command runs with: nothing that executes a
-/// configured program, no auto-maintenance, no reflogs for our refs, no
-/// signing, and no refusal over line-ending conversions.
+/// Configuration every checkpoint command runs with: no hooks at all
+/// (`core.hooksPath` names nothing, so neither `reference-transaction` on
+/// `update-ref` nor `post-index-change` on the temporary index runs), no
+/// fsmonitor, ssh, askpass, credential helper or external diff, no
+/// auto-maintenance, no reflogs for our refs, no signing, and no refusal over
+/// line-ending conversions. Clean and smudge filters (Git LFS, for example)
+/// still run, as they would for `git add` and `git checkout`: `add` cleans
+/// what it hashes and a restore's `checkout-index` smudges what it writes.
 const CONFIG: &[&str] = &[
+    "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
     "core.splitIndex=false",
@@ -159,6 +325,7 @@ const CONFIG: &[&str] = &[
     "maintenance.auto=false",
     "commit.gpgSign=false",
     "advice.addEmbeddedRepo=false",
+    "advice.addIgnoredFile=false",
     "diff.external=",
 ];
 
@@ -328,10 +495,12 @@ impl Repo {
         let (Some(top), Some(git_dir)) = (lines.next(), lines.next()) else {
             return Err(Skip::new("not inside a git work tree"));
         };
-        Ok(Self {
+        let repo = Self {
             top: PathBuf::from(top),
             git_dir: PathBuf::from(git_dir),
-        })
+        };
+        sweep_stale_indexes(&repo.git_dir);
+        Ok(repo)
     }
 
     pub(crate) fn git(&self) -> Command {
@@ -381,20 +550,40 @@ impl Repo {
     ) -> Result<TempIndex, Skip> {
         self.wait_for_index(lock_tries, every).await?;
         let temp = TempIndex::new(&self.git_dir);
-        match std::fs::read(self.git_dir.join("index")) {
-            Ok(bytes) => std::fs::write(&temp.path, bytes)
-                .map_err(|e| Skip::new(format!("could not copy the index: {e}")))?,
+        let (from, to) = (self.git_dir.join("index"), temp.path.clone());
+        tokio::task::spawn_blocking(move || match std::fs::read(&from) {
+            // The copy keeps the index's mtime: git trusts an entry's cached
+            // stat only when the file is older than the index, so a fresh
+            // mtime would hide a same-size edit made in the same second as
+            // the user's last index write.
+            Ok(bytes) => std::fs::metadata(&from)
+                .and_then(|meta| meta.modified())
+                .and_then(|mtime| {
+                    std::fs::write(&to, bytes)?;
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&to)?
+                        .set_modified(mtime)
+                })
+                .map_err(|e| Skip::new(format!("could not copy the index: {e}"))),
             // No index yet (a fresh repository): an empty one.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Skip::new(format!("could not read the index: {e}"))),
-        }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Skip::new(format!("could not read the index: {e}"))),
+        })
+        .await
+        .map_err(|e| Skip::new(format!("could not copy the index: {e}")))??;
         Ok(temp)
     }
 
     /// Count what `add -A` would hash, stopping as soon as the budget is
     /// exceeded. Streams `status --porcelain=v2 -z`, so neither the file
     /// list nor a huge untracked build folder is ever held in memory.
-    pub(crate) async fn precheck(&self, index: &TempIndex, budget: &Budget) -> Result<(), Skip> {
+    /// Returns the untracked nested repositories (`dir/` entries).
+    pub(crate) async fn precheck(
+        &self,
+        index: &TempIndex,
+        budget: &Budget,
+    ) -> Result<Vec<Vec<u8>>, Skip> {
         let mut cmd = self.git();
         cmd.env("GIT_INDEX_FILE", &index.path).args([
             "status",
@@ -415,6 +604,7 @@ impl Repo {
         let count = async {
             let mut files = 0u64;
             let mut bytes = 0u64;
+            let mut nested = Vec::new();
             let mut pending: Vec<u8> = Vec::new();
             // After a `2` record, the next NUL field is its original path.
             let mut skip_next = false;
@@ -425,6 +615,7 @@ impl Repo {
                     break;
                 }
                 pending.extend_from_slice(&chunk[..n]);
+                let mut to_stat = Vec::new();
                 while let Some(end) = pending.iter().position(|b| *b == 0) {
                     let record: Vec<u8> = pending.drain(..=end).collect();
                     let record = &record[..record.len() - 1];
@@ -435,27 +626,39 @@ impl Repo {
                         continue;
                     };
                     files += 1;
-                    if let Some(rel) = rel_path(path) {
-                        if let Ok(meta) = std::fs::symlink_metadata(top.join(rel)) {
-                            if meta.is_file() {
-                                bytes = bytes.saturating_add(meta.len());
-                            }
-                        }
+                    // With `--untracked-files=all` only a nested repository
+                    // is listed as a folder.
+                    if record.first() == Some(&b'?') && path.ends_with(b"/") {
+                        nested.push(path.to_vec());
+                    } else if let Some(rel) = rel_path(path) {
+                        to_stat.push(top.join(rel));
                     }
                     if files > max_files {
                         return Err(Skip::new(format!(
                             "more than {max_files} changed or untracked files (the checkpoint file budget)"
                         )));
                     }
-                    if bytes > max_bytes {
-                        return Err(Skip::new(format!(
-                            "changed and untracked files exceed {} MB (the checkpoint size budget)",
-                            max_bytes / (1024 * 1024)
-                        )));
-                    }
+                }
+                if !to_stat.is_empty() {
+                    let size = tokio::task::spawn_blocking(move || {
+                        to_stat
+                            .iter()
+                            .filter_map(|path| std::fs::symlink_metadata(path).ok())
+                            .filter(|meta| meta.is_file())
+                            .fold(0u64, |sum, meta| sum.saturating_add(meta.len()))
+                    })
+                    .await
+                    .unwrap_or(0);
+                    bytes = bytes.saturating_add(size);
+                }
+                if bytes > max_bytes {
+                    return Err(Skip::new(format!(
+                        "changed and untracked files exceed {} MB (the checkpoint size budget)",
+                        max_bytes / (1024 * 1024)
+                    )));
                 }
             }
-            Ok(())
+            Ok(nested)
         };
         let verdict = tokio::time::timeout_at(budget.deadline, count)
             .await
@@ -464,11 +667,14 @@ impl Repo {
                     "counting changed files took longer than the checkpoint time budget",
                 ))
             });
-        if verdict.is_err() {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            return verdict;
-        }
+        let nested = match verdict {
+            Ok(nested) => nested,
+            Err(skip) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(skip);
+            }
+        };
         let status = tokio::time::timeout_at(budget.deadline, child.wait())
             .await
             .map_err(|_| Skip::new("git status took longer than the checkpoint time budget"))?
@@ -478,28 +684,54 @@ impl Repo {
             let err: String = String::from_utf8_lossy(&err).chars().take(300).collect();
             return Err(Skip::new(format!("git status failed: {}", err.trim())));
         }
-        Ok(())
+        Ok(nested)
     }
 
     /// The work tree as a tree object: everything tracked plus every
-    /// untracked, unignored file. Ignored files are never included.
+    /// untracked, unignored file. Ignored files are never included, nor is an
+    /// untracked nested repository with no commit (git cannot add one).
     pub(crate) async fn snapshot_tree(
         &self,
         budget: &Budget,
         lock_tries: u32,
         every: Duration,
-    ) -> Result<String, Skip> {
+        capture: Capture<'_>,
+    ) -> Result<Snapshot, Skip> {
         if let Some(reason) = self.in_progress() {
             return Err(Skip::new(reason));
         }
         let index = self.index_copy(lock_tries, every).await?;
-        self.precheck(&index, budget).await?;
-        let mut add = self.git();
-        add.env("GIT_INDEX_FILE", &index.path)
-            .args(["add", "-A", "--", "."]);
-        run(add, None, budget.deadline, SMALL)
+        let nested = self.precheck(&index, budget).await?;
+        let untracked = if capture.record {
+            self.untracked_now(&index, budget).await?
+        } else {
+            Untracked::default()
+        };
+        self.add_all(&index, &nested, budget.deadline).await?;
+        if let Some(earlier) = capture.forget.filter(|u| !u.ignored.is_empty()) {
+            // Paths ignored at the start stay out, even if the turn changed
+            // a `.gitignore` so they are no longer ignored: the turn did not
+            // create them.
+            let mut rm = self.git();
+            rm.env("GIT_INDEX_FILE", &index.path).args([
+                "rm",
+                "--cached",
+                "-r",
+                "-f",
+                "-q",
+                "--ignore-unmatch",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ]);
+            run(
+                rm,
+                Some(earlier.ignored_pathspecs()),
+                budget.deadline,
+                SMALL,
+            )
             .await?
-            .checked("add")?;
+            .checked("rm --cached")?;
+        }
         let mut write = self.git();
         write.env("GIT_INDEX_FILE", &index.path).arg("write-tree");
         let tree = run(write, None, budget.deadline, SMALL)
@@ -509,7 +741,127 @@ impl Repo {
         if !is_hash(&tree) {
             return Err(Skip::new("git write-tree gave no tree"));
         }
-        Ok(tree)
+        Ok(Snapshot { tree, untracked })
+    }
+
+    /// `add -A` into `index`. A nested repository with no commit makes git
+    /// refuse the whole add; each one it names is left out and the add run
+    /// again (only folders the status listed as nested repositories).
+    async fn add_all(
+        &self,
+        index: &TempIndex,
+        nested: &[Vec<u8>],
+        deadline: Instant,
+    ) -> Result<(), Skip> {
+        let mut excluded: Vec<&[u8]> = Vec::new();
+        loop {
+            let mut add = self.git();
+            // English messages, so a refusal can be read.
+            add.env("GIT_INDEX_FILE", &index.path)
+                .env("LC_ALL", "C")
+                .env("LANGUAGE", "");
+            let input = if excluded.is_empty() {
+                add.args(["add", "-A", "--", "."]);
+                None
+            } else {
+                add.args(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]);
+                let mut specs = b".\0".to_vec();
+                for path in &excluded {
+                    specs.extend_from_slice(b":(exclude,literal,top)");
+                    specs.extend_from_slice(path.strip_suffix(b"/").unwrap_or(path));
+                    specs.push(0);
+                }
+                Some(specs)
+            };
+            let out = run(add, input, deadline, SMALL).await?;
+            if out.ok {
+                return Ok(());
+            }
+            let refused: Vec<&[u8]> = no_commit_repos(&out.stderr)
+                .filter_map(|named| {
+                    nested
+                        .iter()
+                        .map(Vec::as_slice)
+                        .find(|path| path.strip_suffix(b"/").unwrap_or(path) == named.as_bytes())
+                })
+                .filter(|path| !excluded.contains(path))
+                .collect();
+            if refused.is_empty() {
+                return out.checked("add").map(|_| ());
+            }
+            excluded.extend(refused);
+        }
+    }
+
+    /// The paths git ignores now (wholly ignored folders as `dir/`) and the
+    /// untracked folders that are empty. Counted against the file budget.
+    async fn untracked_now(&self, index: &TempIndex, budget: &Budget) -> Result<Untracked, Skip> {
+        let list = |ignored: bool| {
+            let mut cmd = self.git();
+            cmd.env("GIT_INDEX_FILE", &index.path).args([
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+            ]);
+            if ignored {
+                cmd.arg("--ignored");
+            }
+            cmd
+        };
+        let too_many = || {
+            Skip::new(format!(
+                "more than {} ignored files and folders to record (the checkpoint file budget)",
+                budget.max_files
+            ))
+        };
+        let ignored = run(list(true), None, budget.deadline, SMALL)
+            .await?
+            .checked("ls-files")?;
+        if ignored.truncated {
+            return Err(too_many());
+        }
+        let ignored: Vec<Vec<u8>> = split_z(&ignored.stdout);
+        if ignored.len() as u64 > budget.max_files {
+            return Err(too_many());
+        }
+        let others = run(list(false), None, budget.deadline, SMALL)
+            .await?
+            .checked("ls-files")?;
+        let folders: Vec<Vec<u8>> = split_z(&others.stdout)
+            .into_iter()
+            .filter(|path| path.ends_with(b"/"))
+            .take(budget.max_files as usize)
+            .collect();
+        let top = self.top.clone();
+        let empty = tokio::task::spawn_blocking(move || {
+            let mut budget = 10_000usize;
+            folders
+                .into_iter()
+                .filter(|folder| {
+                    rel_path(folder).is_some_and(|rel| holds_no_file(&top.join(rel), &mut budget))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        Ok(Untracked::new(ignored, empty))
+    }
+
+    /// The [`Untracked`] record of a snapshot commit (empty for one taken
+    /// without a record).
+    pub(crate) async fn untracked(
+        &self,
+        commit: &str,
+        deadline: Instant,
+    ) -> Result<Untracked, Skip> {
+        let mut cmd = self.git();
+        cmd.args(["cat-file", "commit", commit]);
+        let out = run(cmd, None, deadline, 4 * SMALL)
+            .await?
+            .checked("cat-file")?;
+        Ok(Untracked::from_message(&out.stdout))
     }
 
     /// HEAD's commit, or `None` on an unborn branch.
@@ -528,6 +880,7 @@ impl Repo {
         tree: &str,
         parent: Option<&str>,
         meta: &Meta,
+        untracked: Option<&Untracked>,
         deadline: Instant,
     ) -> Result<String, Skip> {
         let mut cmd = self.git();
@@ -536,13 +889,19 @@ impl Repo {
             cmd.args(["-p", parent]);
         }
         cmd.args(["-F", "-"]);
-        let message = format!(
+        // The metadata is the third line (all `refs` reads); the record,
+        // which can be long, comes after it and is read one commit at a time.
+        let mut message = format!(
             "Workspacer turn checkpoint ({} {} {})\n\n{}\n",
             meta.session,
             meta.turn,
             meta.phase,
             serde_json::to_string(meta).expect("meta serializes")
         );
+        if let Some(untracked) = untracked {
+            message.push_str(&untracked.to_line());
+            message.push('\n');
+        }
         let commit = run(cmd, Some(message.into_bytes()), deadline, SMALL)
             .await?
             .checked("commit-tree")?
@@ -604,7 +963,8 @@ impl Repo {
         let mut cmd = self.git();
         cmd.args([
             "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(tree)%00%(contents:body)%00",
+            // Subject, blank line, metadata: not the record after it.
+            "--format=%(refname)%00%(objectname)%00%(tree)%00%(contents:lines=3)%00",
             prefix,
         ]);
         let out = run(cmd, None, deadline, SMALL)
@@ -623,8 +983,10 @@ impl Repo {
             else {
                 break;
             };
+            // `lines=N` indents every line after the first.
             let meta = body
                 .lines()
+                .map(str::trim_start)
                 .find(|line| line.starts_with('{'))
                 .and_then(|line| serde_json::from_str::<Meta>(line).ok());
             records.push(RefRecord {
@@ -778,6 +1140,44 @@ impl Repo {
     }
 }
 
+/// Remove temporary indexes an earlier, interrupted capture left in
+/// `git_dir` (older than ten minutes: no capture runs that long). Once per
+/// git dir per process, in the background.
+fn sweep_stale_indexes(git_dir: &Path) {
+    static SWEPT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let first = SWEPT
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(git_dir.to_path_buf());
+    if !first {
+        return;
+    }
+    let git_dir = git_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(&git_dir) else {
+            return;
+        };
+        let stale = std::time::SystemTime::now() - Duration::from_secs(600);
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !(name.starts_with("workspacer-checkpoint-")
+                && (name.ends_with(".index") || name.ends_with(".index.lock")))
+            {
+                continue;
+            }
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at < stale);
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    });
+}
+
 /// A temporary index file, removed when dropped.
 pub(crate) struct TempIndex {
     pub path: PathBuf,
@@ -800,6 +1200,45 @@ impl Drop for TempIndex {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("index.lock"));
     }
+}
+
+/// A folder with nothing in it but (empty) folders; `false` once `budget`
+/// entries have been looked at.
+fn holds_no_file(dir: &Path, budget: &mut usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Ok(entry) = entry else { return false };
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if !is_dir || !holds_no_file(&entry.path(), budget) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The paths a `-z` listing names.
+fn split_z(bytes: &[u8]) -> Vec<Vec<u8>> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|path| !path.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// The folders an `add` refused as nested repositories with no commit
+/// (`error: 'dir/' does not have a commit checked out`), without the `/`.
+fn no_commit_repos(stderr: &str) -> impl Iterator<Item = &str> {
+    stderr.lines().filter_map(|line| {
+        let rest = line.strip_prefix("error: '")?;
+        let path = rest.strip_suffix("' does not have a commit checked out")?;
+        Some(path.strip_suffix('/').unwrap_or(path))
+    })
 }
 
 pub(crate) fn is_hash(text: &str) -> bool {

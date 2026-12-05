@@ -20,26 +20,46 @@
 //! capture time; the session, turn, phase and times ride in its message (see
 //! [`git::Meta`]). Session ids must match [`valid_session_ref`] to be named
 //! in a ref. A turn that changed nothing keeps no refs. Refs are bounded per
-//! session by `maxPerSession` turns and [`MAX_RESTORE_SNAPSHOTS`]; `git gc`
+//! session, not per repository, by `maxPerSession` turns and
+//! [`MAX_RESTORE_SNAPSHOTS`] (so N sessions in one repository keep up to N
+//! times that); `git gc`
 //! packs them into `packed-refs` and keeps their objects reachable, and
 //! `fetch --prune` only prunes the remote-tracking namespace, so neither
-//! drops them. Nothing pushes them: Workspacer's push names an explicit
-//! `refs/heads/...` refspec.
+//! drops them. A plain branch push does not send them; a `--mirror` push or a
+//! `refs/*` push refspec would.
 //!
 //! **Capture** never touches the user's index, HEAD, branch or stash (see
 //! [`git`]) and is skipped, with the reason recorded, outside a git work
 //! tree, during a merge/rebase/cherry-pick/revert, while another git process
 //! holds `index.lock`, or when it would exceed the file, size or time
-//! budget (checked before any hashing).
+//! budget (checked before any hashing). No git hook runs; clean and smudge
+//! filters (Git LFS) do. An untracked nested repository with no commit is
+//! left out rather than failing the capture. Captures skipped
+//! [`STALLED_AFTER`] times in a row are reported as `stalled` in the list.
+//! A snapshot is of the whole work tree: when two sessions work in the same
+//! one at once, each turn also holds what the other session changed during
+//! it.
+//!
+//! **Ignored files.** A start snapshot (and a restore's safety snapshot)
+//! records the paths git ignored then ([`git::Untracked`]). The end snapshot
+//! leaves those out even if the turn changed a `.gitignore` so they are no
+//! longer ignored, so a turn never shows them as added; and a restore never
+//! deletes a file its target had recorded as ignored.
 //!
 //! **Restore** previews first; it is refused while the session works (and
 //! re-checked under the session's capture lock just before applying, which
-//! a new turn's start capture also takes). Applying takes a safety snapshot
-//! (returned as `undo`), deletes the files the target lacks, and writes the
-//! rest through a temporary index. Ignored files, submodules, `.git`, paths
-//! below a symbolic link or a nested repository, and anything outside the
-//! work tree are never touched; a symbolic link is replaced or removed as a
-//! link, never followed.
+//! a new turn's start capture also takes). The preview names the snapshot
+//! it compared (`previewTree`); applying must name it back and is refused
+//! (409) if the files changed since. Applying takes a safety snapshot
+//! (returned as `undo`), deletes the files the target lacks (and the folders
+//! that leaves empty, except those already empty when the target was taken),
+//! and then writes the rest through a temporary index, re-checking each
+//! against what the deletions cleared: a folder of the turn's files is
+//! replaced by the file it was, and a name that differs only in letter case
+//! is put back once its twin is deleted. Ignored files, submodules, `.git`,
+//! paths below a symbolic link or a nested repository, and anything outside
+//! the work tree are never touched; a symbolic link is replaced or removed as
+//! a link, never followed.
 
 pub(crate) mod git;
 #[cfg(test)]
@@ -54,7 +74,7 @@ pub(crate) mod tests_support {
     }
 }
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -65,7 +85,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tokio::time::Instant;
 
-use self::git::{Budget, Meta, RefRecord, Repo, Skip, REF_ROOT};
+use self::git::{Budget, Capture, Meta, RawEntry, RefRecord, Repo, Skip, Untracked, REF_ROOT};
 use super::conversation::ConversationStore;
 use super::state::SessionMode;
 use super::store::SessionStore;
@@ -76,6 +96,8 @@ pub const MAX_RESTORE_SNAPSHOTS: usize = 10;
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
 /// Skip records kept per session.
 const MAX_SKIPS: usize = 20;
+/// Captures skipped in a row before the list reports checkpoints as stalled.
+const STALLED_AFTER: u32 = 3;
 /// Time a read (list, diff) may take, whatever the capture budget is.
 const READ_BUDGET: Duration = Duration::from_secs(15);
 
@@ -216,6 +238,10 @@ pub struct RestoreRequest {
     /// Without it, only the preview.
     #[serde(default)]
     pub apply: bool,
+    /// Applying: the `previewTree` of the preview being confirmed. The work
+    /// tree must still be exactly as it was then.
+    #[serde(default, rename = "previewTree")]
+    pub preview_tree: Option<String>,
 }
 
 #[derive(Debug)]
@@ -238,6 +264,8 @@ struct ActiveTurn {
     repo: Repo,
     start_ref: String,
     start_tree: String,
+    /// What the start snapshot recorded as ignored: left out of the end.
+    start_untracked: Untracked,
     start_head: Option<String>,
     started_at: i64,
     ended_at: Option<i64>,
@@ -261,6 +289,8 @@ struct SlotState {
     skipped: VecDeque<SkipRecord>,
     /// The dispatcher's last forwarded working flag.
     last_working: Option<bool>,
+    /// Captures skipped since the last one that worked.
+    in_a_row: u32,
 }
 
 #[derive(Default)]
@@ -282,6 +312,10 @@ impl Slot {
     fn skip(&self, turn: Option<u64>, phase: &'static str, reason: &Skip) {
         tracing::debug!(turn, phase, reason = %reason, "turn checkpoint skipped");
         let mut state = self.state.lock().unwrap();
+        state.in_a_row = state.in_a_row.saturating_add(1);
+        if state.in_a_row == STALLED_AFTER {
+            tracing::warn!(reason = %reason, "turn checkpoints keep being skipped");
+        }
         state.skipped.push_back(SkipRecord {
             turn,
             phase,
@@ -291,6 +325,9 @@ impl Slot {
         while state.skipped.len() > MAX_SKIPS {
             state.skipped.pop_front();
         }
+    }
+    fn captured(&self) {
+        self.state.lock().unwrap().in_a_row = 0;
     }
 }
 
@@ -424,8 +461,16 @@ impl Checkpoints {
         let result = async {
             let repo = Repo::discover(Path::new(&cwd), deadline).await?;
             let budget = budget(&settings, deadline);
-            let tree = repo
-                .snapshot_tree(&budget, timing.lock_tries, timing.lock_every)
+            let snapshot = repo
+                .snapshot_tree(
+                    &budget,
+                    timing.lock_tries,
+                    timing.lock_every,
+                    Capture {
+                        record: true,
+                        forget: None,
+                    },
+                )
                 .await?;
             let head = repo.head(deadline).await?;
             let turn = self.allocate_turn(&repo, id, slot, deadline).await?;
@@ -439,14 +484,23 @@ impl Checkpoints {
                 started_at: Some(at),
                 ..Meta::default()
             };
-            let commit = repo.commit(&tree, head.as_deref(), &meta, deadline).await?;
+            let commit = repo
+                .commit(
+                    &snapshot.tree,
+                    head.as_deref(),
+                    &meta,
+                    Some(&snapshot.untracked),
+                    deadline,
+                )
+                .await?;
             let start_ref = turn_ref(id, turn, "start");
             repo.set_ref(&start_ref, &commit, deadline).await?;
             Ok::<_, Skip>(ActiveTurn {
                 turn,
                 repo,
                 start_ref,
-                start_tree: tree,
+                start_tree: snapshot.tree,
+                start_untracked: snapshot.untracked,
                 start_head: head,
                 started_at: at,
                 ended_at: None,
@@ -457,7 +511,10 @@ impl Checkpoints {
         }
         .await;
         match result {
-            Ok(active) => slot.state.lock().unwrap().active = Some(active),
+            Ok(active) => {
+                slot.captured();
+                slot.state.lock().unwrap().active = Some(active);
+            }
             Err(skip) => slot.skip(None, "start", &skip),
         }
     }
@@ -490,8 +547,13 @@ impl Checkpoints {
                     &budget(&settings, deadline),
                     timing.lock_tries,
                     timing.lock_every,
+                    Capture {
+                        record: false,
+                        forget: Some(&active.start_untracked),
+                    },
                 )
-                .await?;
+                .await?
+                .tree;
             if tree == active.start_tree {
                 return Ok(None);
             }
@@ -514,12 +576,17 @@ impl Checkpoints {
                 anchor_at: anchor(conv, id, active.conv_seq),
                 restored_tree: None,
             };
-            let commit = repo.commit(&tree, head.as_deref(), &meta, deadline).await?;
+            let commit = repo
+                .commit(&tree, head.as_deref(), &meta, None, deadline)
+                .await?;
             repo.set_ref(&turn_ref(id, active.turn, "end"), &commit, deadline)
                 .await?;
             Ok::<_, Skip>(Some(()))
         }
         .await;
+        if result.is_ok() {
+            slot.captured();
+        }
         match result {
             Ok(Some(())) => {
                 let _ = prune_repo(
@@ -574,6 +641,15 @@ impl Checkpoints {
     ) -> Result<Value, CheckpointError> {
         let cwd = session_cwd(store, db, id)?;
         let settings = self.settings();
+        let stalled = self.inner.slots.get(id).and_then(|slot| {
+            let state = slot.state.lock().unwrap();
+            (state.in_a_row >= STALLED_AFTER).then(|| {
+                json!({
+                    "count": state.in_a_row,
+                    "reason": state.skipped.back().map(|s| s.reason.clone()),
+                })
+            })
+        });
         let skipped: Vec<Value> = self
             .inner
             .slots
@@ -595,6 +671,7 @@ impl Checkpoints {
             "enabled": settings.enabled,
             "working": self.working(store, id),
             "skipped": skipped,
+            "stalled": stalled,
         });
         let deadline = Instant::now() + READ_BUDGET;
         let repo = match Repo::discover(&cwd, deadline).await {
@@ -681,6 +758,11 @@ impl Checkpoints {
                 "name exactly one of turn or undo".into(),
             ));
         }
+        if request.apply && !request.preview_tree.as_deref().is_some_and(git::is_hash) {
+            return Err(CheckpointError::BadRequest(
+                "applying needs the previewTree of a preview; preview the restore first".into(),
+            ));
+        }
         let undo_at = match &request.undo {
             Some(undo) => Some(
                 undo.parse::<i64>()
@@ -740,14 +822,24 @@ impl Checkpoints {
                 repo.top.display()
             )));
         }
+        let target_untracked = repo.untracked(&target.commit, deadline).await?;
         let budget = budget(&settings, deadline);
-        let current = repo
-            .snapshot_tree(&budget, timing.lock_tries, timing.lock_every)
+        let snapshot = repo
+            .snapshot_tree(
+                &budget,
+                timing.lock_tries,
+                timing.lock_every,
+                Capture {
+                    record: true,
+                    forget: None,
+                },
+            )
             .await
             .map_err(|skip| {
                 CheckpointError::failed(format!("cannot take the safety snapshot first: {skip}"))
             })?;
-        let plan = plan(&repo, &current, &target.tree, deadline).await?;
+        let current = snapshot.tree.clone();
+        let plan = plan(&repo, &current, &target.tree, &target_untracked, deadline).await?;
         let outside = match from_turn {
             Some(turn) => outside_changes(&repo, &turns, turn, &current, deadline).await?,
             None => match &target_meta.restored_tree {
@@ -770,9 +862,17 @@ impl Checkpoints {
         out["undoing"] = json!(request.undo);
         out["outsideChanges"] = json!(outside);
         out["headMoved"] = json!(head != target_meta.head);
+        out["previewTree"] = json!(current);
         out["applied"] = json!(false);
         if !request.apply {
             return Ok(out);
+        }
+        // Apply only what was previewed: any change to the files since
+        // (a file the agent or the user wrote) needs a fresh look.
+        if request.preview_tree.as_deref() != Some(current.as_str()) {
+            return Err(CheckpointError::Conflict(
+                "the files changed since the preview; preview the restore again".into(),
+            ));
         }
         // The safety snapshot: what Undo puts back.
         let mut at = now_ms();
@@ -790,7 +890,13 @@ impl Checkpoints {
             ..Meta::default()
         };
         let commit = repo
-            .commit(&current, head.as_deref(), &meta, deadline)
+            .commit(
+                &current,
+                head.as_deref(),
+                &meta,
+                Some(&snapshot.untracked),
+                deadline,
+            )
             .await?;
         repo.set_ref(&restore_ref(id, at), &commit, deadline)
             .await?;
@@ -799,7 +905,7 @@ impl Checkpoints {
         if store.get(id).is_some_and(|s| is_working(s.mode)) {
             return Err(working_conflict());
         }
-        let applied = apply(&repo, &plan, &target.tree, deadline).await;
+        let applied = apply(&repo, &plan, &target.tree, &target_untracked, deadline).await;
         let _ = prune_repo(
             &repo,
             id,
@@ -878,9 +984,13 @@ impl Checkpoints {
                 .active
                 .as_ref()
                 .map(|turn| turn.turn);
-            let _ = store;
             prune_repo(&repo, id, self.settings().max_per_session, active, deadline).await?
         };
+        drop(_guard);
+        // A session that is not live keeps no slot behind.
+        if store.get(id).is_none() {
+            self.close(id);
+        }
         Ok(json!({"deleted": deleted}))
     }
 }
@@ -1127,41 +1237,216 @@ impl Plan {
     }
 }
 
+/// Why an entry is left alone.
+const IGNORED_BEFORE: &str = "it was already there, ignored by git, when the snapshot was taken";
+const FOLDER_IN_THE_WAY: &str = "a folder is in the way";
+const CASE_IN_THE_WAY: &str = "a file whose name differs only in letter case is in the way";
+const IGNORED_IN_THE_WAY: &str = "an ignored file is in the way";
+
 /// Compare the current snapshot with the target and sort every difference
-/// into restore / delete / recreate, or skipped with a reason.
-async fn plan(repo: &Repo, current: &str, target: &str, deadline: Instant) -> Result<Plan, Skip> {
+/// into restore / delete / recreate, or skipped with a reason. `untracked`
+/// is the target's record: a file it had ignored is never deleted.
+async fn plan(
+    repo: &Repo,
+    current: &str,
+    target: &str,
+    untracked: &Untracked,
+    deadline: Instant,
+) -> Result<Plan, Skip> {
+    let entries = repo.raw(current, target, deadline).await?;
+    let top = repo.top.clone();
+    let untracked = untracked.clone();
+    tokio::task::spawn_blocking(move || classify(&top, entries, &untracked))
+        .await
+        .map_err(|e| Skip::new(format!("could not plan the restore: {e}")))
+}
+
+fn classify(top: &Path, entries: Vec<RawEntry>, untracked: &Untracked) -> Plan {
     let mut plan = Plan::default();
-    for entry in repo.raw(current, target, deadline).await? {
+    let mut rest = Vec::new();
+    // The deletions first: what they clear makes way for the rest.
+    for entry in entries {
         if entry.is_gitlink() {
             plan.skipped.push((entry.path, "a submodule"));
             continue;
         }
-        let full = match safe_path(&repo.top, &entry.path) {
+        if entry.status != b'D' {
+            rest.push(entry);
+            continue;
+        }
+        let full = match safe_path(top, &entry.path) {
             Ok(full) => full,
             Err(reason) => {
                 plan.skipped.push((entry.path, reason));
                 continue;
             }
         };
-        let on_disk = std::fs::symlink_metadata(&full).ok();
-        let is_real_dir = on_disk.as_ref().is_some_and(|m| m.is_dir());
-        match entry.status {
-            b'A' if on_disk.is_some() => plan
-                .skipped
-                .push((entry.path, "an ignored file is in the way")),
-            b'A' => plan.recreate.push(entry.path),
-            _ if is_real_dir => plan.skipped.push((entry.path, "a folder is in the way")),
-            b'D' => plan.delete.push(entry.path),
-            _ => plan.restore.push(entry.path),
+        if untracked.was_ignored(&entry.path) {
+            plan.skipped.push((entry.path, IGNORED_BEFORE));
+        } else if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
+            plan.skipped.push((entry.path, FOLDER_IN_THE_WAY));
+        } else {
+            plan.delete.push(entry.path);
         }
     }
-    Ok(plan)
+    // A file the target has goes where the deletions clear the way: a
+    // folder holding only files that go (`x/y.txt` back to a file `x`), a
+    // file that goes where the target has a folder (`x` back to `x/y.txt`),
+    // or a name that differs only in case on a case-insensitive file system.
+    let deleting: HashSet<&[u8]> = plan.delete.iter().map(Vec::as_slice).collect();
+    let mut restore = Vec::new();
+    let mut added = Vec::new();
+    let mut skipped = Vec::new();
+    for entry in rest {
+        let full = match safe_path_past(top, &entry.path, Some(&deleting)) {
+            Ok(full) => full,
+            Err(reason) => {
+                skipped.push((entry.path, reason));
+                continue;
+            }
+        };
+        let on_disk = std::fs::symlink_metadata(&full).ok();
+        match entry.status {
+            b'A' => added.push((entry.path, on_disk)),
+            _ if on_disk.as_ref().is_some_and(|m| m.is_dir()) => {
+                skipped.push((entry.path, FOLDER_IN_THE_WAY))
+            }
+            _ => restore.push(entry.path),
+        }
+    }
+    let mut recreate = Vec::new();
+    let mut skipped = Vec::new();
+    for (path, on_disk) in added {
+        let Some(meta) = on_disk else {
+            recreate.push(path);
+            continue;
+        };
+        match spelled_on_disk(top, &path) {
+            Some(actual) if actual != path => {
+                if clears(top, &actual, &deleting) {
+                    recreate.push(path);
+                } else {
+                    skipped.push((path, CASE_IN_THE_WAY));
+                }
+            }
+            _ if meta.is_dir() => {
+                if clears(top, &path, &deleting) {
+                    recreate.push(path);
+                } else {
+                    skipped.push((path, FOLDER_IN_THE_WAY));
+                }
+            }
+            _ => skipped.push((path, IGNORED_IN_THE_WAY)),
+        }
+    }
+    plan.restore = restore;
+    plan.recreate = recreate;
+    plan.skipped.extend(skipped);
+    plan
+}
+
+/// Whether deleting `deleting` removes everything at `rel` (a file, or a
+/// folder and all it holds; at most a few thousand entries are looked at).
+fn clears(top: &Path, rel: &[u8], deleting: &HashSet<&[u8]>) -> bool {
+    fn walk(top: &Path, rel: &[u8], deleting: &HashSet<&[u8]>, budget: &mut usize) -> bool {
+        let Some(full) = git::rel_path(rel).map(|r| top.join(r)) else {
+            return false;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+            return true;
+        };
+        if !meta.is_dir() {
+            return deleting.contains(rel);
+        }
+        let Ok(entries) = std::fs::read_dir(&full) else {
+            return false;
+        };
+        for entry in entries {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            let Ok(entry) = entry else { return false };
+            let Some(name) = name_bytes(&entry.file_name()) else {
+                return false;
+            };
+            let mut child = rel.to_vec();
+            child.push(b'/');
+            child.extend_from_slice(&name);
+            if !walk(top, &child, deleting, budget) {
+                return false;
+            }
+        }
+        true
+    }
+    let mut budget = 5_000;
+    walk(top, rel, deleting, &mut budget)
+}
+
+/// `rel` as the file system spells it: each component matched exactly, or
+/// else by letter case alone. `None` when nothing there matches.
+fn spelled_on_disk(top: &Path, rel: &[u8]) -> Option<Vec<u8>> {
+    let mut dir = top.to_path_buf();
+    let mut out: Vec<u8> = Vec::with_capacity(rel.len());
+    for part in rel.split(|b| *b == b'/') {
+        let mut exact = None;
+        let mut folded = None;
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let Some(name) = name_bytes(&entry.file_name()) else {
+                continue;
+            };
+            if name == part {
+                exact = Some(name);
+                break;
+            }
+            if folded.is_none() && same_but_case(&name, part) {
+                folded = Some(name);
+            }
+        }
+        let name = exact.or(folded)?;
+        dir = dir.join(git::rel_path(&name)?);
+        if !out.is_empty() {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&name);
+    }
+    Some(out)
+}
+
+fn same_but_case(a: &[u8], b: &[u8]) -> bool {
+    match (std::str::from_utf8(a), std::str::from_utf8(b)) {
+        (Ok(a), Ok(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => a.eq_ignore_ascii_case(b),
+    }
+}
+
+fn name_bytes(name: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(name.as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        name.to_str().map(|s| s.as_bytes().to_vec())
+    }
 }
 
 /// `top/rel` if writing or deleting it can only affect that entry inside the
 /// work tree: no empty, `.`, `..` or `.git` component, and no existing
 /// parent that is a symbolic link, a file, or a nested repository.
 fn safe_path(top: &Path, rel: &[u8]) -> Result<PathBuf, &'static str> {
+    safe_path_past(top, rel, None)
+}
+
+/// [`safe_path`], where a parent that is a file or a link about to be
+/// deleted (in `deleting`) counts as already gone. A plan only: the writes
+/// re-check with [`safe_path`] once the deletions are done.
+fn safe_path_past(
+    top: &Path,
+    rel: &[u8],
+    deleting: Option<&HashSet<&[u8]>>,
+) -> Result<PathBuf, &'static str> {
     if rel.is_empty() || rel.starts_with(b"/") {
         return Err("not a path inside the work tree");
     }
@@ -1179,10 +1464,14 @@ fn safe_path(top: &Path, rel: &[u8]) -> Result<PathBuf, &'static str> {
     }
     let relative = git::rel_path(rel).ok_or("the file name cannot be written on this system")?;
     let mut dir = top.to_path_buf();
+    let mut prefix_len = 0usize;
     for part in &parts[..parts.len() - 1] {
         dir =
             dir.join(git::rel_path(part).ok_or("the file name cannot be written on this system")?);
+        prefix_len += part.len() + usize::from(prefix_len > 0);
+        let goes = deleting.is_some_and(|set| set.contains(&rel[..prefix_len]));
         match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if goes && !meta.is_dir() => break,
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err("a parent folder is a symbolic link")
             }
@@ -1200,17 +1489,42 @@ fn safe_path(top: &Path, rel: &[u8]) -> Result<PathBuf, &'static str> {
 }
 
 /// Carry out a plan: deletions first (each re-checked), then every file to
-/// restore or recreate written from `target` through a temporary index.
-/// Returns entries skipped at the last moment.
+/// restore or recreate, re-checked against what the deletions cleared,
+/// written from `target` through a temporary index. Returns entries skipped
+/// at the last moment.
 async fn apply(
     repo: &Repo,
     plan: &Plan,
     target: &str,
+    untracked: &Untracked,
     deadline: Instant,
 ) -> Result<Vec<(Vec<u8>, &'static str)>, Skip> {
+    let top = repo.top.clone();
+    let delete = plan.delete.clone();
+    let restore = plan.restore.clone();
+    let recreate = plan.recreate.clone();
+    let untracked = untracked.clone();
+    let (writes, late) = tokio::task::spawn_blocking(move || {
+        clear_and_check(&top, &delete, &restore, &recreate, &untracked)
+    })
+    .await
+    .map_err(|e| Skip::new(format!("could not restore: {e}")))??;
+    repo.checkout(target, &writes, deadline).await?;
+    Ok(late)
+}
+
+type Late = Vec<(Vec<u8>, &'static str)>;
+
+fn clear_and_check(
+    top: &Path,
+    delete: &[Vec<u8>],
+    restore: &[Vec<u8>],
+    recreate: &[Vec<u8>],
+    untracked: &Untracked,
+) -> Result<(Vec<Vec<u8>>, Late), Skip> {
     let mut late = Vec::new();
-    for path in &plan.delete {
-        let full = match safe_path(&repo.top, path) {
+    for path in delete {
+        let full = match safe_path(top, path) {
             Ok(full) => full,
             Err(reason) => {
                 late.push((path.clone(), reason));
@@ -1223,33 +1537,60 @@ async fn apply(
                 std::fs::remove_file(&full).map_err(|e| {
                     Skip::new(format!("could not delete {}: {e}", git::lossy(path)))
                 })?;
-                let mut parent = full.parent();
-                while let Some(dir) = parent {
-                    if dir == repo.top
-                        || !dir.starts_with(&repo.top)
-                        || std::fs::remove_dir(dir).is_err()
-                    {
-                        break;
-                    }
-                    parent = dir.parent();
-                }
+                remove_emptied_parents(top, path, untracked);
             }
-            Ok(_) => late.push((path.clone(), "a folder is in the way")),
+            Ok(_) => late.push((path.clone(), FOLDER_IN_THE_WAY)),
             Err(_) => {}
         }
     }
     let mut writes = Vec::new();
-    for path in plan.restore.iter().chain(&plan.recreate) {
-        match safe_path(&repo.top, path) {
-            Ok(full) if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) => {
-                late.push((path.clone(), "a folder is in the way"))
+    let wanted = restore
+        .iter()
+        .map(|path| (path, false))
+        .chain(recreate.iter().map(|path| (path, true)));
+    for (path, fresh) in wanted {
+        let full = match safe_path(top, path) {
+            Ok(full) => full,
+            Err(reason) => {
+                late.push((path.clone(), reason));
+                continue;
             }
-            Ok(_) => writes.push(path.clone()),
-            Err(reason) => late.push((path.clone(), reason)),
+        };
+        // `checkout-index -f` replaces whatever is there, a folder included:
+        // only a file of the same name may be.
+        match std::fs::symlink_metadata(&full) {
+            Err(_) => writes.push(path.clone()),
+            Ok(meta) if !fresh && meta.is_dir() => late.push((path.clone(), FOLDER_IN_THE_WAY)),
+            Ok(_) if !fresh => writes.push(path.clone()),
+            // Something is where a file the target has is to be recreated.
+            Ok(_) if spelled_on_disk(top, path).is_some_and(|actual| actual != *path) => {
+                late.push((path.clone(), CASE_IN_THE_WAY))
+            }
+            Ok(meta) if meta.is_dir() => late.push((path.clone(), FOLDER_IN_THE_WAY)),
+            Ok(_) => late.push((path.clone(), IGNORED_IN_THE_WAY)),
         }
     }
-    repo.checkout(target, &writes, deadline).await?;
-    Ok(late)
+    Ok((writes, late))
+}
+
+/// After deleting `rel`, remove the folders above it that are now empty,
+/// up to the work tree, but not one that was already empty (and untracked)
+/// when the target snapshot was taken.
+fn remove_emptied_parents(top: &Path, rel: &[u8], untracked: &Untracked) {
+    let mut end = rel.len();
+    while let Some(slash) = rel[..end].iter().rposition(|b| *b == b'/') {
+        let dir = &rel[..slash];
+        if untracked.was_empty(dir) {
+            return;
+        }
+        let Some(full) = git::rel_path(dir).map(|d| top.join(d)) else {
+            return;
+        };
+        if std::fs::remove_dir(&full).is_err() {
+            return;
+        }
+        end = slash;
+    }
 }
 
 /// Follow the store's update broadcast and drive each session's worker.

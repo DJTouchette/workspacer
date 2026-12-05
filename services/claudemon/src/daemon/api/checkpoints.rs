@@ -62,9 +62,11 @@ pub(super) async fn get_turn_diff(
     )
 }
 
-/// `POST /sessions/:id/checkpoints/restore {turn | undo, apply?}` — what
-/// putting the files back to before `turn` would do (or undoing an earlier
-/// restore); with `apply`, do it. 409 while the session works.
+/// `POST /sessions/:id/checkpoints/restore {turn | undo, apply?,
+/// previewTree?}` — what putting the files back to before `turn` would do
+/// (or undoing an earlier restore), with the `previewTree` it compared; with
+/// `apply` and that `previewTree`, do it. 409 while the session works or when
+/// the files changed since the preview.
 pub(super) async fn post_restore_checkpoint(
     State(store): State<SessionStore>,
     State(db): State<Db>,
@@ -212,14 +214,36 @@ mod tests {
         assert_eq!(preview["applied"], false);
         assert_eq!(preview["restore"], serde_json::json!(["a.txt"]));
         assert_eq!(fx.read("a.txt").unwrap(), "agent\n");
-        let (status, body) = restore(serde_json::json!({"turn": turn, "apply": true})).await;
+        let (status, _) = restore(serde_json::json!({"turn": turn, "apply": true})).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "applying names its preview"
+        );
+        fx.write("a.txt", "agent, then the user\n");
+        let (status, _) = restore(serde_json::json!({
+            "turn": turn, "apply": true, "previewTree": preview["previewTree"]
+        }))
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "changed since the preview");
+        assert_eq!(fx.read("a.txt").unwrap(), "agent, then the user\n");
+        let (_, body) = restore(serde_json::json!({"turn": turn})).await;
+        let preview: Value = serde_json::from_slice(&body).unwrap();
+        let (status, body) = restore(serde_json::json!({
+            "turn": turn, "apply": true, "previewTree": preview["previewTree"]
+        }))
+        .await;
         assert_eq!(status, StatusCode::OK);
         let applied: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(fx.read("a.txt").unwrap(), "one\ntwo\nthree\n");
-        let (status, _) =
-            restore(serde_json::json!({"undo": applied["undo"], "apply": true})).await;
+        let (_, body) = restore(serde_json::json!({"undo": applied["undo"]})).await;
+        let preview: Value = serde_json::from_slice(&body).unwrap();
+        let (status, _) = restore(serde_json::json!({
+            "undo": applied["undo"], "apply": true, "previewTree": preview["previewTree"]
+        }))
+        .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(fx.read("a.txt").unwrap(), "agent\n");
+        assert_eq!(fx.read("a.txt").unwrap(), "agent, then the user\n");
         let (status, _) = restore(serde_json::json!({})).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 

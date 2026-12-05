@@ -2,7 +2,9 @@
 //! the user's index/HEAD/branch, odd names, symbolic links, skips (non-git,
 //! merge/rebase, index.lock, budget before hashing), diffs, restore + undo,
 //! refusal while working, linked worktrees, pruning, ref survival across
-//! fetch/gc/push, and the update-stream hook (approval pauses, flapping).
+//! fetch/gc/push, the update-stream hook (approval pauses, flapping), ignored
+//! files across a .gitignore change, preview-bound applies, hooks, folder and
+//! letter-case collisions, nested repositories without commits and stalls.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,9 +13,37 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::git::{Budget, Repo};
+use super::git::{Budget, Capture, Repo};
 use super::*;
 use crate::session::{PendingOwner, PendingWrite, Provider};
+
+impl Checkpoints {
+    /// [`Checkpoints::restore`] the way a client confirms one: an apply is
+    /// preceded by a preview whose `previewTree` it names.
+    pub(crate) async fn restore_previewed(
+        &self,
+        store: &SessionStore,
+        db: Option<&crate::store::Db>,
+        id: &str,
+        mut request: RestoreRequest,
+    ) -> Result<Value, CheckpointError> {
+        if request.apply && request.preview_tree.is_none() {
+            let preview = self
+                .restore(
+                    store,
+                    db,
+                    id,
+                    RestoreRequest {
+                        apply: false,
+                        ..request.clone()
+                    },
+                )
+                .await?;
+            request.preview_tree = preview["previewTree"].as_str().map(str::to_owned);
+        }
+        self.restore(store, db, id, request).await
+    }
+}
 
 /// A throwaway repository with one commit, driven by plain `git`.
 pub(crate) struct Fixture {
@@ -235,9 +265,10 @@ async fn capture_covers_every_kind_of_file_and_skips_ignored_ones() {
     let repo = Repo::discover(&fx.top, far()).await.unwrap();
     assert_eq!(repo.top, fx.top);
     let tree = repo
-        .snapshot_tree(&roomy(), 3, Duration::from_millis(10))
+        .snapshot_tree(&roomy(), 3, Duration::from_millis(10), Capture::default())
         .await
-        .unwrap();
+        .unwrap()
+        .tree;
     let paths = tree_paths(&fx, &tree);
     for present in [
         ".gitignore",
@@ -293,7 +324,7 @@ async fn the_users_index_head_branch_and_stash_are_untouched() {
     let t = complete_turns(&list)[0]["turn"].as_u64().unwrap();
     store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -301,6 +332,7 @@ async fn the_users_index_head_branch_and_stash_are_untouched() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -357,7 +389,7 @@ async fn merges_rebases_cherry_picks_and_reverts_in_progress_are_skipped() {
             std::fs::write(&path, "0000000000000000000000000000000000000000\n").unwrap();
         }
         let skip = repo
-            .snapshot_tree(&roomy(), 0, Duration::ZERO)
+            .snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
             .await
             .unwrap_err();
         assert!(skip.0.contains("in progress"), "{marker}: {skip}");
@@ -367,7 +399,7 @@ async fn merges_rebases_cherry_picks_and_reverts_in_progress_are_skipped() {
             std::fs::remove_file(&path).unwrap();
         }
     }
-    repo.snapshot_tree(&roomy(), 0, Duration::ZERO)
+    repo.snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
         .await
         .unwrap();
 }
@@ -379,7 +411,7 @@ async fn an_index_lock_is_waited_out_then_skipped() {
     let lock = fx.top.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     let skip = repo
-        .snapshot_tree(&roomy(), 3, Duration::from_millis(10))
+        .snapshot_tree(&roomy(), 3, Duration::from_millis(10), Capture::default())
         .await
         .unwrap_err();
     assert!(skip.0.contains("index.lock"), "{skip}");
@@ -391,7 +423,7 @@ async fn an_index_lock_is_waited_out_then_skipped() {
             std::fs::remove_file(lock).unwrap();
         })
     };
-    repo.snapshot_tree(&roomy(), 50, Duration::from_millis(10))
+    repo.snapshot_tree(&roomy(), 50, Duration::from_millis(10), Capture::default())
         .await
         .unwrap();
     release.await.unwrap();
@@ -416,6 +448,7 @@ async fn the_budget_is_enforced_before_anything_is_hashed() {
             },
             0,
             Duration::ZERO,
+            Capture::default(),
         )
         .await
         .unwrap_err();
@@ -437,6 +470,7 @@ async fn the_budget_is_enforced_before_anything_is_hashed() {
             },
             0,
             Duration::ZERO,
+            Capture::default(),
         )
         .await
         .unwrap_err();
@@ -451,6 +485,7 @@ async fn the_budget_is_enforced_before_anything_is_hashed() {
             },
             0,
             Duration::ZERO,
+            Capture::default(),
         )
         .await
         .unwrap_err();
@@ -516,17 +551,19 @@ async fn a_patch_over_the_cap_is_truncated() {
     let fx = Fixture::new();
     let repo = Repo::discover(&fx.top, far()).await.unwrap();
     let before = repo
-        .snapshot_tree(&roomy(), 0, Duration::ZERO)
+        .snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
         .await
-        .unwrap();
+        .unwrap()
+        .tree;
     let big: String = (0..40_000)
         .map(|n| format!("line {n} of a big file\n"))
         .collect();
     fx.write("big.txt", &big);
     let after = repo
-        .snapshot_tree(&roomy(), 0, Duration::ZERO)
+        .snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
         .await
-        .unwrap();
+        .unwrap()
+        .tree;
     let (patch, truncated) = repo.patch(&before, &after, 64 * 1024, far()).await.unwrap();
     assert!(truncated);
     assert!(patch.len() <= 64 * 1024);
@@ -552,7 +589,7 @@ async fn a_head_that_moves_during_the_turn_is_reported() {
     assert_eq!(diff["headMoved"], true);
     let preview = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -560,6 +597,7 @@ async fn a_head_that_moves_during_the_turn_is_reported() {
                 turn: Some(t),
                 undo: None,
                 apply: false,
+                preview_tree: None,
             },
         )
         .await
@@ -588,7 +626,7 @@ async fn restore_puts_files_back_and_undo_puts_them_all_back_again() {
 
     let preview = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -596,6 +634,7 @@ async fn restore_puts_files_back_and_undo_puts_them_all_back_again() {
                 turn: Some(t),
                 undo: None,
                 apply: false,
+                preview_tree: None,
             },
         )
         .await
@@ -627,7 +666,7 @@ async fn restore_puts_files_back_and_undo_puts_them_all_back_again() {
 
     let applied = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -635,6 +674,7 @@ async fn restore_puts_files_back_and_undo_puts_them_all_back_again() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -655,7 +695,7 @@ async fn restore_puts_files_back_and_undo_puts_them_all_back_again() {
 
     let undone = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -663,6 +703,7 @@ async fn restore_puts_files_back_and_undo_puts_them_all_back_again() {
                 turn: None,
                 undo: Some(undo),
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -749,7 +790,7 @@ async fn odd_file_names_survive_capture_diff_restore_and_undo() {
     }
     let applied = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -757,6 +798,7 @@ async fn odd_file_names_survive_capture_diff_restore_and_undo() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -767,7 +809,7 @@ async fn odd_file_names_survive_capture_diff_restore_and_undo() {
     assert!(fx.read("-new dash\nfile.txt").is_none());
     store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -775,6 +817,7 @@ async fn odd_file_names_survive_capture_diff_restore_and_undo() {
                 turn: None,
                 undo: Some(applied["undo"].as_str().unwrap().into()),
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -808,7 +851,7 @@ async fn symbolic_links_are_restored_as_links_and_never_followed_out() {
     .await;
     store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -816,6 +859,7 @@ async fn symbolic_links_are_restored_as_links_and_never_followed_out() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -883,7 +927,7 @@ async fn submodule_contents_and_ignored_files_in_the_way_are_skipped() {
     fx.git(&["rm", "-q", "--cached", "b.txt"]);
     let preview = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -891,6 +935,7 @@ async fn submodule_contents_and_ignored_files_in_the_way_are_skipped() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -915,7 +960,7 @@ async fn restore_is_refused_while_the_session_works() {
     until_working(&store, id).await;
     let refused = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -923,6 +968,7 @@ async fn restore_is_refused_while_the_session_works() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await;
@@ -934,7 +980,7 @@ async fn restore_is_refused_while_the_session_works() {
     mode(&store, id, SessionMode::Input);
     let refused = store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -942,6 +988,7 @@ async fn restore_is_refused_while_the_session_works() {
                 turn: Some(t),
                 undo: None,
                 apply: false,
+                preview_tree: None,
             },
         )
         .await;
@@ -952,7 +999,7 @@ async fn restore_is_refused_while_the_session_works() {
     until_list(&store, id, |l| l["working"] == false).await;
     store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -960,6 +1007,7 @@ async fn restore_is_refused_while_the_session_works() {
                 turn: Some(t),
                 undo: None,
                 apply: false,
+                preview_tree: None,
             },
         )
         .await
@@ -991,7 +1039,7 @@ async fn a_linked_worktree_session_snapshots_and_restores_its_own_tree() {
     fx.write("a.txt", "main checkout edit\n");
     store
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &store,
             None,
             id,
@@ -999,6 +1047,7 @@ async fn a_linked_worktree_session_snapshots_and_restores_its_own_tree() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await
@@ -1031,7 +1080,7 @@ async fn a_checkpoint_from_another_work_tree_is_not_restored_here() {
     };
     let refused = other
         .checkpoints()
-        .restore(
+        .restore_previewed(
             &other,
             None,
             id,
@@ -1039,6 +1088,7 @@ async fn a_checkpoint_from_another_work_tree_is_not_restored_here() {
                 turn: Some(t),
                 undo: None,
                 apply: true,
+                preview_tree: None,
             },
         )
         .await;
@@ -1189,7 +1239,7 @@ async fn pruning_keeps_the_newest_turns_and_forget_drops_everything() {
     for _ in 0..(MAX_RESTORE_SNAPSHOTS + 2) {
         store
             .checkpoints()
-            .restore(
+            .restore_previewed(
                 &store,
                 None,
                 id,
@@ -1197,6 +1247,7 @@ async fn pruning_keeps_the_newest_turns_and_forget_drops_everything() {
                     turn: Some(4),
                     undo: None,
                     apply: true,
+                    preview_tree: None,
                 },
             )
             .await
@@ -1281,4 +1332,458 @@ async fn fetch_prune_and_gc_keep_checkpoint_refs_and_push_never_sends_them() {
     fx.git(&["push", "-q"]);
     let remote_refs = git_in(&remote, &["for-each-ref", "--format=%(refname)"]);
     assert!(!remote_refs.contains("workspacer"), "{remote_refs}");
+}
+
+/// A restore request for `turn` or `undo`.
+fn ask(turn: Option<u64>, undo: Option<&Value>, apply: bool) -> RestoreRequest {
+    RestoreRequest {
+        turn,
+        undo: undo.and_then(Value::as_str).map(str::to_owned),
+        apply,
+        preview_tree: None,
+    }
+}
+
+fn names(value: &Value) -> Vec<String> {
+    let mut out: Vec<String> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn a_file_ignored_before_the_turn_is_never_deleted_or_shown_as_added() {
+    let fx = Fixture::new();
+    let id = "sess-unignored";
+    let (store, _conv) = session(&fx.top, id);
+    // There before the turn, ignored by `*.log`.
+    fx.write("secret.log", "the user's secret\n");
+    fx.write("cache/blob.log", "an ignored folder's file\n");
+    let t = turn(&store, id, || {
+        // The turn stops ignoring `*.log`, then writes a log of its own.
+        fx.write(".gitignore", "ignored/\n");
+        fx.write("made.log", "the agent's log\n");
+        fx.write("c.txt", "agent\n");
+    })
+    .await;
+    let diff = store
+        .checkpoints()
+        .turn_diff(&store, None, id, t)
+        .await
+        .unwrap();
+    let files: Vec<&str> = diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, [".gitignore", "c.txt", "made.log"], "{diff:#}");
+    assert!(!diff["patch"].as_str().unwrap().contains("secret"));
+
+    let preview = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&preview["delete"]),
+        ["c.txt", "made.log"],
+        "{preview:#}"
+    );
+    let skipped: Vec<(&str, &str)> = preview["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["path"].as_str().unwrap(), s["reason"].as_str().unwrap()))
+        .collect();
+    assert!(
+        skipped.contains(&("secret.log", super::IGNORED_BEFORE))
+            && skipped.contains(&("cache/blob.log", super::IGNORED_BEFORE)),
+        "{preview:#}"
+    );
+    let applied = store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("secret.log").unwrap(), "the user's secret\n");
+    assert_eq!(
+        fx.read("cache/blob.log").unwrap(),
+        "an ignored folder's file\n"
+    );
+    assert!(fx.read("made.log").is_none() && fx.read("c.txt").is_none());
+    assert_eq!(fx.read(".gitignore").unwrap(), "ignored/\n*.log\n");
+
+    // Undo puts the turn's files back and leaves the ignored ones alone.
+    store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(None, Some(&applied["undo"]), true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("made.log").unwrap(), "the agent's log\n");
+    assert_eq!(fx.read("secret.log").unwrap(), "the user's secret\n");
+}
+
+#[tokio::test]
+async fn applying_acts_only_on_what_was_previewed() {
+    let fx = Fixture::new();
+    let id = "sess-preview";
+    let (store, _conv) = session(&fx.top, id);
+    let t = turn(&store, id, || fx.write("a.txt", "agent\n")).await;
+    let preview = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap();
+    let tree = preview["previewTree"].as_str().unwrap().to_owned();
+    assert!(git::is_hash(&tree), "{preview:#}");
+    let missing = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, true))
+        .await;
+    assert!(
+        matches!(missing, Err(CheckpointError::BadRequest(_))),
+        "{missing:?}"
+    );
+    // Someone writes after the preview: the confirm is refused, nothing moves.
+    fx.write("late.txt", "written after the preview\n");
+    let stale = store
+        .checkpoints()
+        .restore(
+            &store,
+            None,
+            id,
+            RestoreRequest {
+                preview_tree: Some(tree.clone()),
+                ..ask(Some(t), None, true)
+            },
+        )
+        .await;
+    assert!(
+        matches!(&stale, Err(CheckpointError::Conflict(m)) if m.contains("since the preview")),
+        "{stale:?}"
+    );
+    assert_eq!(fx.read("a.txt").unwrap(), "agent\n");
+    assert_eq!(fx.read("late.txt").unwrap(), "written after the preview\n");
+    let list = store.checkpoints().list(&store, None, id).await.unwrap();
+    assert!(list["restores"].as_array().unwrap().is_empty(), "{list:#}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn no_git_hook_runs_during_capture_or_restore() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let hooks = fx.root.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for hook in [
+        "reference-transaction",
+        "post-index-change",
+        "post-checkout",
+    ] {
+        let marker = fx.root.join(format!("ran-{hook}"));
+        let script = hooks.join(hook);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fx.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    // The hooks work for plain git.
+    fx.git(&["update-ref", "refs/probe", "HEAD"]);
+    let marker = fx.root.join("ran-reference-transaction");
+    assert!(marker.exists(), "the test hook runs for plain git");
+    std::fs::remove_file(&marker).unwrap();
+    fx.git(&["update-ref", "-d", "refs/probe"]);
+    std::fs::remove_file(&marker).unwrap();
+    let _ = std::fs::remove_file(fx.root.join("ran-post-index-change"));
+
+    let id = "sess-hooks";
+    let (store, _conv) = session(&fx.top, id);
+    let t = turn(&store, id, || fx.write("a.txt", "agent\n")).await;
+    let applied = store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(applied["applied"], true);
+    store
+        .checkpoints()
+        .prune(&store, None, id, true)
+        .await
+        .unwrap();
+    for hook in [
+        "reference-transaction",
+        "post-index-change",
+        "post-checkout",
+    ] {
+        assert!(
+            !fx.root.join(format!("ran-{hook}")).exists(),
+            "{hook} ran during a checkpoint command"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_folder_of_the_turns_files_goes_back_to_the_file_it_was() {
+    let fx = Fixture::new();
+    let id = "sess-dir-file";
+    let (store, _conv) = session(&fx.top, id);
+    fx.write("x", "x was a file\n");
+    fx.write("w", "w was a file too\n");
+    let t = turn(&store, id, || {
+        std::fs::remove_file(fx.top.join("x")).unwrap();
+        fx.write("x/y.txt", "now a folder\n");
+        std::fs::remove_file(fx.top.join("w")).unwrap();
+        fx.write("w/z.txt", "a folder too\n");
+    })
+    .await;
+    // The user drops an ignored file into one of them: that one stays.
+    fx.write("w/keep.log", "ignored, the user's\n");
+    let preview = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap();
+    assert_eq!(names(&preview["delete"]), ["w/z.txt", "x/y.txt"]);
+    assert_eq!(names(&preview["recreate"]), ["x"], "{preview:#}");
+    assert_eq!(
+        preview["skipped"],
+        serde_json::json!([{"path": "w", "reason": super::FOLDER_IN_THE_WAY}])
+    );
+    let applied = store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("x").unwrap(), "x was a file\n");
+    assert_eq!(fx.read("w/keep.log").unwrap(), "ignored, the user's\n");
+    assert!(fx.read("w/z.txt").is_none());
+    store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(None, Some(&applied["undo"]), true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("x/y.txt").unwrap(), "now a folder\n");
+}
+
+/// Whether the fixture's file system ignores letter case.
+fn case_insensitive(fx: &Fixture) -> bool {
+    fx.write("CaseProbe", "");
+    let folded = fx.top.join("caseprobe").exists();
+    std::fs::remove_file(fx.top.join("CaseProbe")).unwrap();
+    folded
+}
+
+#[tokio::test]
+async fn a_case_only_rename_is_restored_without_losing_the_file() {
+    let fx = Fixture::new();
+    let id = "sess-case";
+    let (store, _conv) = session(&fx.top, id);
+    fx.write("README.md", "read me\n");
+    let t = turn(&store, id, || {
+        std::fs::rename(fx.top.join("README.md"), fx.top.join("readme.md")).unwrap();
+        fx.write("readme.md", "read me, edited\n");
+    })
+    .await;
+    let preview = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap();
+    assert_eq!(names(&preview["delete"]), ["readme.md"], "{preview:#}");
+    assert_eq!(names(&preview["recreate"]), ["README.md"], "{preview:#}");
+    store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("README.md").unwrap(), "read me\n");
+    if !case_insensitive(&fx) {
+        assert!(fx.read("readme.md").is_none());
+    }
+}
+
+#[test]
+fn names_are_matched_on_disk_by_case_when_not_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path();
+    std::fs::create_dir_all(top.join("Docs")).unwrap();
+    std::fs::write(top.join("Docs/ReadMe.md"), "x").unwrap();
+    assert_eq!(
+        super::spelled_on_disk(top, b"docs/README.md").as_deref(),
+        Some(&b"Docs/ReadMe.md"[..])
+    );
+    assert_eq!(
+        super::spelled_on_disk(top, b"Docs/ReadMe.md").as_deref(),
+        Some(&b"Docs/ReadMe.md"[..])
+    );
+    assert_eq!(super::spelled_on_disk(top, b"Docs/other.md"), None);
+    let deleting: HashSet<&[u8]> = [&b"Docs/ReadMe.md"[..]].into_iter().collect();
+    assert!(super::clears(top, b"Docs", &deleting));
+    assert!(super::clears(top, b"Docs/ReadMe.md", &deleting));
+    std::fs::write(top.join("Docs/kept.txt"), "y").unwrap();
+    assert!(!super::clears(top, b"Docs", &deleting));
+}
+
+#[tokio::test]
+async fn emptied_folders_go_but_ones_already_empty_stay() {
+    let fx = Fixture::new();
+    let id = "sess-empty";
+    let (store, _conv) = session(&fx.top, id);
+    std::fs::create_dir_all(fx.top.join("logs-dir/inner")).unwrap();
+    std::fs::create_dir_all(fx.top.join("spare")).unwrap();
+    let t = turn(&store, id, || {
+        fx.write("logs-dir/inner/a.txt", "agent\n");
+        fx.write("spare/b.txt", "agent\n");
+        fx.write("fresh/deep/c.txt", "agent\n");
+    })
+    .await;
+    store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert!(
+        fx.top.join("logs-dir/inner").is_dir(),
+        "already empty: kept"
+    );
+    assert!(fx.top.join("spare").is_dir(), "already empty: kept");
+    assert!(!fx.top.join("fresh").exists(), "the turn's folders go");
+    assert!(fx.read("spare/b.txt").is_none());
+}
+
+#[tokio::test]
+async fn an_untracked_repository_without_commits_does_not_stop_captures() {
+    let fx = Fixture::new();
+    let scratch = fx.top.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    git_in(&scratch, &["init", "-q", "--template="]);
+    std::fs::write(scratch.join("notes.txt"), "not committed\n").unwrap();
+    let repo = Repo::discover(&fx.top, far()).await.unwrap();
+    let tree = repo
+        .snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
+        .await
+        .unwrap()
+        .tree;
+    assert!(
+        !tree_paths(&fx, &tree)
+            .iter()
+            .any(|p| p.starts_with("scratch")),
+        "left out"
+    );
+    let id = "sess-nested-empty";
+    let (store, _conv) = session(&fx.top, id);
+    let t = turn(&store, id, || fx.write("a.txt", "agent\n")).await;
+    let list = store.checkpoints().list(&store, None, id).await.unwrap();
+    assert_eq!(list["stalled"], Value::Null);
+    let diff = store
+        .checkpoints()
+        .turn_diff(&store, None, id, t)
+        .await
+        .unwrap();
+    assert_eq!(diff["files"][0]["path"], "a.txt");
+}
+
+#[tokio::test]
+async fn captures_skipped_in_a_row_are_reported_until_one_works() {
+    let fx = Fixture::new();
+    let id = "sess-stalled";
+    let (store, _conv) = session(&fx.top, id);
+    let merge = fx.top.join(".git/MERGE_HEAD");
+    std::fs::write(&merge, "0000000000000000000000000000000000000000\n").unwrap();
+    let skips = |list: &Value| list["skipped"].as_array().map_or(0, Vec::len);
+    for n in 1..=super::STALLED_AFTER as usize {
+        mode(&store, id, SessionMode::Responding);
+        until_list(&store, id, |l| skips(l) == n).await;
+        mode(&store, id, SessionMode::Input);
+        until_list(&store, id, |l| l["working"] == false).await;
+    }
+    let list = store.checkpoints().list(&store, None, id).await.unwrap();
+    assert_eq!(list["stalled"]["count"], super::STALLED_AFTER, "{list:#}");
+    assert!(list["stalled"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("merge"));
+    std::fs::remove_file(&merge).unwrap();
+    // The next start capture works: no longer stalled.
+    mode(&store, id, SessionMode::Responding);
+    until_list(&store, id, |l| l["stalled"].is_null()).await;
+    fx.write("a.txt", "agent\n");
+    mode(&store, id, SessionMode::Input);
+    until_list(&store, id, |l| complete_turns(l).len() == 1).await;
+}
+
+#[tokio::test]
+async fn stale_temporary_indexes_are_swept_and_pruned_sessions_drop_their_slot() {
+    let fx = Fixture::new();
+    let git_dir = fx.top.join(".git");
+    let old = git_dir.join("workspacer-checkpoint-1-old.index");
+    let fresh = git_dir.join("workspacer-checkpoint-1-fresh.index");
+    std::fs::write(&old, "x").unwrap();
+    std::fs::write(&fresh, "x").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    Repo::discover(&fx.top, far()).await.unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while old.exists() {
+        assert!(std::time::Instant::now() < deadline, "stale index kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        fresh.exists(),
+        "a recent one may belong to a running capture"
+    );
+
+    let store = SessionStore::new();
+    let checkpoints = store.checkpoints();
+    checkpoints
+        .prune_at(&store, &fx.top, "gone-session", true)
+        .await
+        .unwrap();
+    assert!(!checkpoints.inner.slots.contains_key("gone-session"));
+}
+
+#[tokio::test]
+async fn a_same_size_edit_as_new_as_the_index_is_still_seen() {
+    let fx = Fixture::new();
+    // Only size and whole-second mtime compared: the edit below is visible
+    // to git solely because the entry is as new as the index (racy).
+    fx.git(&["config", "core.checkStat", "minimal"]);
+    fx.git(&["config", "core.trustctime", "false"]);
+    let then = std::time::SystemTime::now() - Duration::from_secs(120);
+    let touch = |path: &Path| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    };
+    fx.write("a.txt", "aaaa\n");
+    touch(&fx.top.join("a.txt"));
+    fx.git(&["add", "a.txt"]);
+    touch(&fx.top.join(".git/index"));
+    fx.write("a.txt", "bbbb\n");
+    touch(&fx.top.join("a.txt"));
+    let repo = Repo::discover(&fx.top, far()).await.unwrap();
+    let tree = repo
+        .snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
+        .await
+        .unwrap()
+        .tree;
+    assert_eq!(
+        fx.git(&["cat-file", "-p", &format!("{tree}:a.txt")]),
+        "bbbb"
+    );
 }
