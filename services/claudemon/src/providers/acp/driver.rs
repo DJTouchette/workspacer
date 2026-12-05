@@ -23,7 +23,7 @@ use super::protocol::{
     self as p, AgentCaps, Channels, ModeCatalog, ModeTarget, ModelChannel, ParkedPermission,
     TranslateState, UpdateMeta,
 };
-use super::sidecar::Sidecar;
+use super::sidecar::{PermissionState, Sidecar};
 use crate::agent_shim::{AgentProcess, EngineRecord, Record, Stream};
 use crate::background_process::BackgroundCommand;
 use crate::child_env::SanitizeChildEnvironment;
@@ -380,6 +380,13 @@ struct Driver<P: Preset> {
     yolo_live: Arc<AtomicBool>,
     /// Role instructions armed for the first prompt of a fresh session.
     instructions: Option<String>,
+    /// A reattaching engine is replaying the previous engine's journal:
+    /// nothing is answered on its own and nothing is recorded, because the
+    /// previous engine already did both.
+    journal_replay: bool,
+    /// The approval handling the previous engine recorded, restored once
+    /// its journal is replayed.
+    restored: PermissionState,
 }
 
 impl<P: Preset> Driver<P> {
@@ -420,6 +427,36 @@ impl<P: Preset> Driver<P> {
 
     fn yolo(&self) -> bool {
         self.yolo_live.load(Ordering::Relaxed)
+    }
+
+    /// Workspacer's approval handling changed: apply it, and record it for
+    /// an engine that reattaches later (which restores it rather than
+    /// guessing it from the launch).
+    fn set_permission(&mut self, live: &ModeTarget) {
+        self.yolo_live.store(live.yolo, Ordering::Relaxed);
+        if !self.journal_replay {
+            self.preset
+                .sidecar()
+                .record_permission(&self.session_id, live);
+        }
+    }
+
+    /// The previous engine's journal is replayed: restore the approval
+    /// handling it recorded, and answer what it would have answered itself.
+    async fn finish_replay(&mut self, out: &mut Out) {
+        self.journal_replay = false;
+        if let Some(live) = self.restored.live.take() {
+            self.yolo_live.store(live.yolo, Ordering::Relaxed);
+            match self.modes.current.clone() {
+                Some(mode) => self.observe_mode(&mode),
+                None => self
+                    .store
+                    .set_observed_permission_mode(&self.session_id, &live.canonical),
+            }
+        }
+        if self.yolo() && self.approve_parked(out).await {
+            self.resolve_card();
+        }
     }
 
     /// The agent reports (or we set) its mode `mode_id`.
@@ -643,8 +680,10 @@ impl<P: Preset> Driver<P> {
         // Permission mode.
         match self.preset.launch_target(&self.modes) {
             Ok(target) => {
-                self.yolo_live
-                    .store(target.yolo || run.yolo, Ordering::Relaxed);
+                self.set_permission(&ModeTarget {
+                    yolo: target.yolo || run.yolo,
+                    ..target.clone()
+                });
                 self.store
                     .set_observed_permission_mode(&self.session_id, &target.canonical);
                 let switch = match (&target.acp_mode, &self.modes.current) {
@@ -750,7 +789,7 @@ impl<P: Preset> Driver<P> {
             if method == "session/request_permission" {
                 let params = msg.get("params").unwrap_or(&Value::Null);
                 let perm = p::parse_permission_request(req_id.clone(), params);
-                if self.yolo() {
+                if self.yolo() && !self.journal_replay {
                     let outcome = p::permission_outcome(&perm, &ManagedDecision::from(true));
                     write_json_line(out, &p::permission_reply(&perm, outcome)).await?;
                 } else {
@@ -987,7 +1026,12 @@ impl<P: Preset> Driver<P> {
                 }
             },
             PendingRpc::PermissionMode { target, reply } => match err {
-                Some(err) => reply.send(Err(err)),
+                Some(err) => {
+                    if !self.journal_replay {
+                        self.preset.sidecar().clear_switching(&self.session_id);
+                    }
+                    reply.send(Err(err))
+                }
                 None => {
                     let canonical = self.finish_mode_switch(out, target).await;
                     reply.send(Ok(canonical));
@@ -1020,13 +1064,13 @@ impl<P: Preset> Driver<P> {
 
     /// A mode switch took effect (or needed no request).
     async fn finish_mode_switch(&mut self, out: &mut Out, target: ModeTarget) -> String {
-        self.yolo_live.store(target.yolo, Ordering::Relaxed);
+        self.set_permission(&target);
         if let Some(mode) = &target.acp_mode {
             self.modes.current = Some(mode.clone());
         }
         self.store
             .set_observed_permission_mode(&self.session_id, &target.canonical);
-        if target.yolo && self.approve_parked(out).await {
+        if target.yolo && !self.journal_replay && self.approve_parked(out).await {
             self.resolve_card();
         }
         target.canonical
@@ -1196,6 +1240,9 @@ impl<P: Preset> Driver<P> {
         };
         match target.acp_mode.clone() {
             Some(acp_mode) if self.modes.current.as_deref() != Some(acp_mode.as_str()) => {
+                self.preset
+                    .sidecar()
+                    .record_switching(&self.session_id, &target);
                 self.send(
                     out,
                     "session/set_mode",
@@ -1383,18 +1430,29 @@ impl<P: Preset> Driver<P> {
                     .unwrap_or("default")
                     .to_owned();
                 // Whether the previous engine meant to bypass approvals is
-                // not on the wire: assume the one that keeps asking unless
-                // the mode itself skips them or the agent started bypassing.
-                let plain = self.preset.observed_mode(&mode_id, false, &self.modes);
-                let yolo =
-                    plain == "bypassPermissions" || (plain != "plan" && self.preset.run().yolo);
-                let canonical = self.preset.observed_mode(&mode_id, yolo, &self.modes);
+                // not on the wire. A switch still unanswered was recorded
+                // before it went out; any other only shapes the replay, and
+                // the recorded handling is restored once it is done. Never
+                // the launch's: the user may have switched since.
+                let target = match self
+                    .restored
+                    .switching
+                    .clone()
+                    .filter(|t| t.acp_mode.as_deref() == Some(mode_id.as_str()))
+                {
+                    Some(target) => target,
+                    None => {
+                        let plain = self.preset.observed_mode(&mode_id, false, &self.modes);
+                        let yolo = plain == "bypassPermissions";
+                        ModeTarget {
+                            canonical: self.preset.observed_mode(&mode_id, yolo, &self.modes),
+                            acp_mode: Some(mode_id),
+                            yolo,
+                        }
+                    }
+                };
                 PendingRpc::PermissionMode {
-                    target: ModeTarget {
-                        acp_mode: Some(mode_id),
-                        yolo,
-                        canonical,
-                    },
+                    target,
                     reply: Reply::none(),
                 }
             }
@@ -1500,6 +1558,12 @@ async fn drive<P: Preset>(
         base_models: HashSet::new(),
         yolo_live,
         instructions: None,
+        journal_replay: reattach.is_some(),
+        restored: if reattach.is_some() {
+            preset.sidecar().permission(&session_id)
+        } else {
+            PermissionState::default()
+        },
     };
 
     // A reattached agent was initialized by the engine that spawned it: its
@@ -1550,6 +1614,7 @@ async fn drive<P: Preset>(
                     }
                 }
                 out = real;
+                d.finish_replay(&mut out).await;
                 tracing::info!(session = %session_id, agent = %label, "ACP: reattached and replayed the shim journal");
                 if let Some(waiter) = replayed.take() {
                     let _ = waiter.send(());
