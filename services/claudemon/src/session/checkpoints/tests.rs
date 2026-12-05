@@ -4,7 +4,8 @@
 //! refusal while working, linked worktrees, pruning, ref survival across
 //! fetch/gc/push, the update-stream hook (approval pauses, flapping), ignored
 //! files across a .gitignore change, preview-bound applies, hooks, folder and
-//! letter-case collisions, nested repositories without commits and stalls.
+//! letter-case collisions, nested repositories without commits, stalls,
+//! ignored-file records too long to keep and ones that cannot be read.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::git::{Budget, Capture, Repo};
+use super::git::{Budget, Capture, Repo, Skip, Untracked};
 use super::*;
 use crate::session::{PendingOwner, PendingWrite, Provider};
 
@@ -1786,4 +1787,285 @@ async fn a_same_size_edit_as_new_as_the_index_is_still_seen() {
         fx.git(&["cat-file", "-p", &format!("{tree}:a.txt")]),
         "bbbb"
     );
+}
+
+/// `count` ignored object files scattered over `count / 10` folders, as an
+/// in-tree build leaves them.
+fn scatter_objects(fx: &Fixture, count: usize) {
+    for n in 0..count {
+        fx.write(
+            &format!("src/part-{}/unit-{n}.o", n / 10),
+            &format!("object {n}\n"),
+        );
+    }
+}
+
+/// A file budget of `max_files` for every capture in `store`.
+fn file_budget(store: &SessionStore, max_files: u64) {
+    store
+        .checkpoints()
+        .set_settings_source(Arc::new(move || CheckpointSettings {
+            max_files,
+            ..CheckpointSettings::default()
+        }));
+}
+
+/// The record of the commit `name` (a ref) points at.
+async fn record_of(fx: &Fixture, name: &str) -> Result<Untracked, Skip> {
+    let repo = Repo::discover(&fx.top, far()).await.unwrap();
+    let commit = fx.git(&["rev-parse", name]);
+    repo.untracked(&commit, far()).await
+}
+
+fn start_ref(fx: &Fixture, turn: u64) -> String {
+    fx.refs()
+        .into_iter()
+        .find(|r| r.ends_with(&format!("/{turn}/start")))
+        .expect("a start ref")
+}
+
+fn skipped_reasons(preview: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = preview["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["path"].as_str().unwrap().to_owned(),
+                s["reason"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn scattered_ignored_files_over_the_file_budget_still_capture() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "ignored/\n*.log\n*.o\n");
+    fx.git(&["commit", "-q", "-am", "ignore objects"]);
+    scatter_objects(&fx, 150);
+    let id = "sess-overflow";
+    let (store, _conv) = session(&fx.top, id);
+    file_budget(&store, 100);
+    let t = turn(&store, id, || fx.write("c.txt", "agent\n")).await;
+    let list = store.checkpoints().list(&store, None, id).await.unwrap();
+    assert!(list["stalled"].is_null(), "{list:#}");
+    assert_eq!(
+        list["skipped"].as_array().map_or(0, Vec::len),
+        0,
+        "{list:#}"
+    );
+    // The start snapshot says its record overflowed rather than list a part.
+    let record = record_of(&fx, &start_ref(&fx, t)).await.unwrap();
+    assert!(record.overflow(), "{record:?}");
+    assert!(!record.was_ignored(b"src/part-0/unit-0.o"));
+    let diff = store
+        .checkpoints()
+        .turn_diff(&store, None, id, t)
+        .await
+        .unwrap();
+    let files: Vec<&str> = diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["c.txt"], "{diff:#}");
+}
+
+#[tokio::test]
+async fn a_restore_to_an_overflowed_snapshot_never_deletes_an_ignored_file() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "ignored/\n*.log\n*.o\n");
+    fx.git(&["commit", "-q", "-am", "ignore objects"]);
+    scatter_objects(&fx, 150);
+    // There before the turn, ignored by `*.log`.
+    fx.write("secret.log", "the user's secret\n");
+    fx.write("deep/er/trace.log", "an ignored file in a folder\n");
+    let id = "sess-overflow-restore";
+    let (store, _conv) = session(&fx.top, id);
+    file_budget(&store, 100);
+    let t = turn(&store, id, || {
+        // The turn stops ignoring `*.log`, then writes a file of its own.
+        fx.write(".gitignore", "ignored/\n*.o\n");
+        fx.write("c.txt", "agent\n");
+    })
+    .await;
+    assert!(record_of(&fx, &start_ref(&fx, t)).await.unwrap().overflow());
+    // The start's own rules still say the logs were ignored then: the
+    // turn's diff does not claim them.
+    let diff = store
+        .checkpoints()
+        .turn_diff(&store, None, id, t)
+        .await
+        .unwrap();
+    let files: Vec<&str> = diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, [".gitignore", "c.txt"], "{diff:#}");
+
+    let preview = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap();
+    assert_eq!(names(&preview["delete"]), ["c.txt"], "{preview:#}");
+    assert_eq!(
+        skipped_reasons(&preview),
+        [
+            (
+                "deep/er/trace.log".into(),
+                super::IGNORED_BY_ITS_RULES.into()
+            ),
+            ("secret.log".into(), super::IGNORED_BY_ITS_RULES.into()),
+        ],
+        "{preview:#}"
+    );
+    store
+        .checkpoints()
+        .restore_previewed(&store, None, id, ask(Some(t), None, true))
+        .await
+        .unwrap();
+    assert_eq!(fx.read("secret.log").unwrap(), "the user's secret\n");
+    assert_eq!(
+        fx.read("deep/er/trace.log").unwrap(),
+        "an ignored file in a folder\n"
+    );
+    assert_eq!(fx.read("src/part-14/unit-149.o").unwrap(), "object 149\n");
+    assert!(fx.read("c.txt").is_none());
+    assert_eq!(fx.read(".gitignore").unwrap(), "ignored/\n*.log\n*.o\n");
+}
+
+#[tokio::test]
+async fn a_snapshots_own_ignore_rules_decide_what_it_ignored() {
+    let fx = Fixture::new();
+    fx.write(".gitignore", "*.log\nbuild/\n");
+    fx.write("sub/.gitignore", "*.o\n!keep.o\n");
+    std::fs::create_dir_all(fx.top.join(".git/info")).unwrap();
+    std::fs::write(fx.top.join(".git/info/exclude"), "local-only\n").unwrap();
+    let repo = Repo::discover(&fx.top, far()).await.unwrap();
+    let tree = repo
+        .snapshot_tree(&roomy(), 0, Duration::ZERO, Capture::default())
+        .await
+        .unwrap()
+        .tree;
+    // The work tree's rules now say otherwise; the snapshot's decide.
+    fx.write(".gitignore", "");
+    std::fs::remove_file(fx.top.join("sub/.gitignore")).unwrap();
+    let asked: Vec<Vec<u8>> = [
+        "a.log",
+        "deep/er/q.log",
+        "build/x/y.c",
+        "sub/x.o",
+        "sub/keep.o",
+        "local-only",
+        "plain.txt",
+        ":(glob)*.txt",
+        ":(top)odd.log",
+    ]
+    .iter()
+    .map(|p| p.as_bytes().to_vec())
+    .collect();
+    let ignored = repo.ignored_by(&tree, &asked, far()).await.unwrap();
+    let mut ignored: Vec<String> = ignored.iter().map(|p| git::lossy(p)).collect();
+    ignored.sort();
+    assert_eq!(
+        ignored,
+        [
+            ":(top)odd.log",
+            "a.log",
+            "build/x/y.c",
+            "deep/er/q.log",
+            "local-only",
+            "sub/x.o"
+        ]
+    );
+    assert!(repo.ignored_by(&tree, &[], far()).await.unwrap().is_empty());
+    // Nothing is left behind in the temporary folder.
+    let left = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name().to_string_lossy().starts_with(&format!(
+                "workspacer-checkpoint-rules-{}-",
+                std::process::id()
+            ))
+        })
+        .count();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_record_that_cannot_be_read_in_full_is_an_error_not_an_empty_one() {
+    let meta = "Workspacer turn checkpoint (s 1 start)\n\n{\"session\":\"s\"}\n";
+    // No record (a snapshot taken without one): empty.
+    assert_eq!(
+        Untracked::from_message(meta.as_bytes()).unwrap(),
+        Untracked::default()
+    );
+    let good = Untracked::new(vec![b"secret.log".to_vec(), vec![0xff, b'x']], vec![]);
+    let message = format!("{meta}{}\n", good.to_line());
+    assert_eq!(Untracked::from_message(message.as_bytes()).unwrap(), good);
+    let overflowed = format!("{meta}{}\n", Untracked::overflowed().to_line());
+    assert!(Untracked::from_message(overflowed.as_bytes())
+        .unwrap()
+        .overflow());
+    for bad in [
+        "untracked {\"ignored\":[\"secret.log\"",
+        "untracked {\"ignored\":[{\"hex\":\"zz\"}]}",
+        "untracked {\"ignored\":[{\"hex\":\"abc\"}]}",
+        "untracked [1,2]",
+    ] {
+        let message = format!("{meta}{bad}\n");
+        assert!(
+            Untracked::from_message(message.as_bytes()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_restore_to_a_snapshot_with_an_unreadable_record_is_refused() {
+    let fx = Fixture::new();
+    fx.write("secret.log", "the user's secret\n");
+    let id = "sess-bad-record";
+    let (store, _conv) = session(&fx.top, id);
+    let t = turn(&store, id, || {
+        fx.write(".gitignore", "ignored/\n");
+        fx.write("c.txt", "agent\n");
+    })
+    .await;
+    // Cut the start snapshot's record short, as a capped read would.
+    let name = start_ref(&fx, t);
+    let commit = fx.git(&["rev-parse", &name]);
+    let message = fx.git(&["log", "-1", "--format=%B", &commit]);
+    assert!(message.contains("\nuntracked "), "{message}");
+    let cut: String = message
+        .lines()
+        .map(|line| match line.strip_prefix("untracked ") {
+            Some(json) => format!("untracked {}", &json[..json.len() / 2]),
+            None => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tree = fx.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
+    let parent = fx.git(&["rev-parse", &format!("{commit}^")]);
+    let broken = fx.git(&["commit-tree", &tree, "-p", &parent, "-m", &cut]);
+    fx.git(&["update-ref", &name, &broken]);
+    let err = store
+        .checkpoints()
+        .restore(&store, None, id, ask(Some(t), None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("cannot restore to this snapshot"),
+        "{err:?}"
+    );
+    assert_eq!(fx.read("secret.log").unwrap(), "the user's secret\n");
+    assert_eq!(fx.read("c.txt").unwrap(), "agent\n");
 }

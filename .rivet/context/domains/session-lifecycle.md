@@ -338,9 +338,14 @@ turn's file changes can be shown as a diff and put back.
   refs, nor does one whose end capture was skipped. A start snapshot and a
   restore's safety snapshot also carry, on a later line of the message, the
   `untracked` record: the paths git ignored then (a wholly ignored folder as
-  `dir/`) and the untracked folders that were empty. `for-each-ref` reads
-  only the first three message lines; the record is read with `cat-file`
-  for the one commit a restore targets.
+  `dir/`) and the untracked folders that were empty. Neither list is ever
+  cut short: when either is longer than `maxFiles` (an in-tree build's
+  scattered `*.o`), the record names nothing and says `"overflow":true`,
+  and the snapshot is still taken. `for-each-ref` reads only the first three
+  message lines; the record is read with `cat-file` for the one commit a
+  restore targets. A record that is there but cannot be read in full (bad
+  JSON, a bad hex name, more than 32 MiB) refuses the restore ("cannot
+  restore to this snapshot"); it is never taken as empty.
 - **Capture** copies the index to a temporary file in the git directory
   (waiting up to 10 × 100 ms while another git process holds `index.lock`,
   then skipping), runs `add -A`/`write-tree` against the copy, and commits the
@@ -357,7 +362,10 @@ turn's file changes can be shown as a diff and put back.
   the add retried; one with a commit is recorded as a gitlink. The end
   snapshot drops (`rm --cached`) every path the start's record had ignored,
   so a turn that edits a `.gitignore` never shows a file that was already
-  there as added. Captures skipped three times in a row are reported as
+  there as added. After an overflowed start record it drops instead every
+  file new since the start that the start snapshot's own ignore rules cover
+  (`Repo::ignored_by`, below), which also hides a file the agent made that
+  those rules ignored; if those rules cannot be read it drops nothing. Captures skipped three times in a row are reported as
   `stalled {count, reason}` in the list (native shows a dismissible notice);
   a capture that works clears it. The budget (`maxFiles`, `maxMegabytes`,
   `timeoutSeconds`) is checked from `git status --porcelain=v2 -z` before
@@ -386,7 +394,14 @@ turn's file changes can be shown as a diff and put back.
   is in the way", "a file whose name differs only in letter case is in the
   way", "an ignored file is in the way"). A file the target's record had as
   ignored is never deleted ("it was already there, ignored by git, when the
-  snapshot was taken"). Native's Undo previews too: with no
+  snapshot was taken"). When the target's record overflowed, every file the
+  restore would delete is first checked against the target snapshot's own
+  ignore rules (`Repo::ignored_by`: its `.gitignore` blobs written to a
+  scratch folder outside the work tree, then `check-ignore --no-index` with
+  that folder as the work tree, so `info/exclude` and `core.excludesFile`
+  count too). Those it covers are kept ("the snapshot's ignore rules cover
+  it…"); if the rules cannot be read, no file is deleted ("…could not be
+  read to confirm…"). Such a restore removes no folder it empties. Native's Undo previews too: with no
   `outsideChanges` it applies at once, otherwise it shows them and asks; it
   is withdrawn once the agent's next turn starts. Ignored files, submodules, `.git`, paths below a symbolic link
   or a nested repository, and anything outside the work tree are never
