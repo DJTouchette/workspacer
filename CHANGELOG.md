@@ -10,6 +10,19 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Phones and browsers pair with a single-use pairing link that works for ten
+  minutes (Settings → Remote, or `workspacer token pair --scope triage --url
+  https://<node>`). The code travels in the link's `#` fragment, so it never
+  reaches a server, proxy or log. Opening it gives the phone its own device
+  session, held in an HttpOnly cookie that no page script can read. A session
+  lasts 30 days from last use. Each one is listed under Settings → Remote →
+  Paired devices and in `workspacer token list`, and can be revoked there or
+  with `workspacer token revoke <id>`.
+- `workspacer serve --tls-cert <pem> --tls-key <pem>` (or `remote.tlsCert` and
+  `remote.tlsKey` in `config.yaml`) serves the hub over HTTPS and WSS and
+  prints the certificate's SHA-256 fingerprint. The same port still answers
+  plain HTTP from this machine, so the TUI and plugins are unaffected.
+- Settings → Remote says whether the share path is encrypted.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`
@@ -55,6 +68,25 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Windows it reports what it would skip and removes nothing.
 
 ### Changed
+- A new pairing link defaults to triage access, the lowest level that can
+  approve and reply from a phone. Full control asks for confirmation and shows
+  a warning first. Links created before this release keep their access level.
+  Triage's description no longer says it can answer an agent's questions:
+  answering a multiple-choice question has always needed full control.
+- Credentials no longer go in URLs. The phone and browser clients authenticate
+  the bus with their session cookie, and the TUI sends an `Authorization`
+  header. Old `?token=` links still work by default: they are redirected to a
+  clean URL, given a session cookie, and logged as a warning that never
+  includes the token. Set `remote.legacyTokenLinks: reject` to refuse them.
+  `workspacer serve` now prints `/m#token=…` links instead of `/m?token=…`.
+- `workspacer serve` refuses to listen on a non-loopback address over plain
+  HTTP unless you pass `--allow-insecure-remote`. Tailscale addresses and
+  `tailscale serve` (which fronts a loopback hub) are unaffected. The Fly
+  deployments pass the flag, because they are reached only through the Fly
+  proxy or WireGuard.
+- `/auth/pair` refuses a pairing attempt after ten failures in a minute.
+- The `remote` config section can be changed only on the host. A `config.save`
+  sent over the bus drops it.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native
   Rust Preview". Installing over a preview upgrades it in place and leaves one
   entry in Windows Settings → Apps.

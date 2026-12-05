@@ -10,9 +10,12 @@ related_paths:
   - "apps/native/src/embedded/rust_local.rs"
   - "services/hub-rs/assets/web/m-next/**"
   - "services/hub-rs/src/server/web.rs"
+  - "services/hub-rs/src/server/session.rs"
+  - "services/hub-rs/src/server/tls.rs"
+  - "services/hub-rs/src/pairing.rs"
   - "services/hub-rs/src/services/sessions/kept_sessions.rs"
 owner: Damien Touchette
-last_reviewed: 2026-11-14
+last_reviewed: 2026-12-05
 ---
 
 # Remote and mobile clients
@@ -36,7 +39,52 @@ default install's hub prefers port 7895, the Electron app's port, so sharing
 and paired devices set up under Electron keep pointing at it.
 
 The mobile shell contains no session data or credentials and can load from
-cache without a token. Data/control requires an authenticated bus connection.
+cache without a credential. Data/control requires an authenticated bus
+connection.
+
+### Pairing and browser sessions
+
+Browsers never hold a long-lived token any more (`server/session.rs`,
+`pairing.rs`):
+
+- A pairing link is `https://<node>/m#pair=<code>`: a single-use code, ten
+  minutes, stored hashed in `pairing-codes.json` beside `tokens.json`, minted
+  by `remote.pairingCode {scope}` (owner only, defaults to triage) or
+  `workspacer token pair`. The page strips the fragment with
+  `history.replaceState` and POSTs the code to `/auth/pair`.
+- `/auth/pair` answers with a **device session**: a record labelled
+  `Remote Control: <scope> device`, `tokenHash` only (no `token`), `expires`
+  30 days out and sliding (rewritten at most daily). The secret rides only in
+  an HttpOnly `SameSite=Strict` cookie, `__Host-wks-session` (Secure) over
+  HTTPS or `wks-session` over plain HTTP.
+- `/bus` takes that cookie only with an `Origin` equal to the request's
+  `Host` (`session::same_origin`), stricter than `policy.rs`, because another
+  localhost port is the same site. A cookie holding the host token or a
+  non-session record is refused.
+- Old `?token=` links: page routes answer 303 to the clean URL and (with
+  `remote.legacyTokenLinks: accept`, the default) set a session cookie that
+  is a child (`parent`) of the link's record, so revoking the link signs those
+  devices out. `/bus?token=` is accepted or ignored by the same key, always
+  with a warning that never contains the token. `/m-next`'s service worker
+  serves the cached shell for navigations, so `js/bus.js` also strips and
+  redeems a `?token=` itself.
+- `/remote` stays operator-guarded; a cookie passes on a navigation with no
+  foreign `Origin`/`Sec-Fetch-Site`. Everyone else gets `pair.html` (401).
+- Native, TUI and CLI keep `Authorization: Bearer`. The TUI used to put the
+  token in the bus URL; it now sends the header.
+- `remote.tokensList` lists device sessions with an `id`; `remote.tokenRevoke`
+  takes `{id}` (or `{token}`) and cascades to child sessions.
+
+`workspacer serve` refuses plain HTTP on a non-loopback, non-tailnet address
+unless `--allow-insecure-remote`; `--tls-cert/--tls-key` (or
+`remote.tlsCert/tlsKey`) serve HTTPS/WSS while still answering plain HTTP from
+the same machine. The whole `remote` config section is host-trusted (dropped
+from bus `config.save`).
+
+Triage is the default share. It approves and replies but cannot
+`sessions.answer` (AskUserQuestion answers become PTY keystrokes, so that
+stays operator-only by design).
+
 The host `remote-token` differs from scoped records in `tokens.json`; revoke a
 specific device record rather than deleting the store. Live scoped connections
 are revalidated and closed after revocation/change.
@@ -167,8 +215,9 @@ sleep. Abandoned handshakes are always closed, never left to finish.
 - `scripts/test-mobile-next-bus.mjs` runs `js/bus.js` against scripted sockets
   and a mocked clock (handshake race, resume probe, zombie swap, backoff).
 
-The data layer (bus/store/push) is a port of `/m`'s: token in
-`localStorage.hubToken` (shared with `/m`), hello-scope gating, machine-stop
+The data layer (bus/store/push) is a port of `/m`'s: the device session
+cookie (shared with `/m`; an old `localStorage.hubToken` is redeemed once and
+deleted), hello-scope gating, machine-stop
 pause/Wake, federation `hub:<peer>/` routing, sparse folds, peer tombstones,
 archive ordering, conversation polling. The reconnect is NOT `/m`'s (which
 still kills and redials on a watchdog); it is built for reopening the app:
