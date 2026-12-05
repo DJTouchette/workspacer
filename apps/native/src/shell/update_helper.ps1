@@ -85,13 +85,22 @@ $signature = ''
 # On a signed build the installer must be signed, validly, by the same
 # signer; an unsigned build has nothing to compare and records that.
 function Test-Signature {
+    # Only a build with no signature at all skips the comparison; a running
+    # build whose signature is present but not Valid (HashMismatch,
+    # NotTrusted, revoked or expired, UnknownError, ...) fails closed.
     $current = Get-AuthenticodeSignature -LiteralPath $plan.exe
-    if ($current.Status -ne 'Valid' -or -not $current.SignerCertificate) {
+    if ($current.Status -eq 'NotSigned') {
         $script:signature = 'unsigned'
         Write-Log 'this build is unsigned; the installer signature is not compared'
         return $true
     }
+    if ($current.Status -ne 'Valid' -or -not $current.SignerCertificate) {
+        $script:signature = 'invalid build'
+        Write-Log ('this build has signature status ' + $current.Status + '; nothing is installed')
+        return $false
+    }
     $subject = [string]$current.SignerCertificate.Subject
+    $issuer = [string]$current.SignerCertificate.Issuer
     $offered = Get-AuthenticodeSignature -LiteralPath $plan.installer
     if ($offered.Status -ne 'Valid' -or -not $offered.SignerCertificate) {
         $script:signature = 'invalid'
@@ -99,13 +108,16 @@ function Test-Signature {
         return $false
     }
     $signer = [string]$offered.SignerCertificate.Subject
-    if (-not [string]::Equals($signer, $subject, [StringComparison]::OrdinalIgnoreCase)) {
+    $signerIssuer = [string]$offered.SignerCertificate.Issuer
+    $sameSubject = [string]::Equals($signer, $subject, [StringComparison]::OrdinalIgnoreCase)
+    $sameIssuer = [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)
+    if (-not ($sameSubject -and $sameIssuer)) {
         $script:signature = 'other signer'
-        Write-Log ('installer signed by ' + $signer + ', expected ' + $subject)
+        Write-Log ('installer signed by ' + $signer + ' (issuer ' + $signerIssuer + '), expected ' + $subject + ' (issuer ' + $issuer + ')')
         return $false
     }
     $script:signature = 'valid'
-    Write-Log ('installer signed by ' + $signer)
+    Write-Log ('installer signed by ' + $signer + ' (issuer ' + $signerIssuer + ')')
     return $true
 }
 $installDir = Normalize-ImagePath ([string]$plan.installDir)

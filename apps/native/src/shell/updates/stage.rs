@@ -77,7 +77,9 @@ fn verify(file: &mut std::fs::File, sha256: &str) -> Result<()> {
 
 /// Stage `download` (already checked against `sha256`) for `kind`'s install.
 /// `name` is the release asset's file name; `version` the release version.
+/// Refused while a swap journal in `state_dir` is unsettled.
 pub fn stage(
+    state_dir: &Path,
     kind: &InstallKind,
     download: &Path,
     sha256: &str,
@@ -88,6 +90,7 @@ pub fn stage(
         .target()
         .context("This install cannot update itself")?
         .to_path_buf();
+    swap::ensure_no_journal(state_dir)?;
     let mut file = open_download(download)?;
     verify(&mut file, sha256)?;
     let staged = swap::staged_path(&target);
@@ -141,7 +144,9 @@ pub fn stage_archive(
             entries <= MAX_ENTRIES,
             "The update archive has more than {MAX_ENTRIES} entries"
         );
-        let size = entry.header().size()?;
+        // `entry.size()`, not the header's field: a PAX `size` record
+        // overrides the header, and it is what the reader will consume.
+        let size = entry.size();
         bytes = bytes.saturating_add(size);
         ensure!(
             bytes <= MAX_BYTES,
@@ -779,12 +784,39 @@ pub(crate) mod tests {
         let kind = InstallKind::Archive {
             target: lib.clone(),
         };
+        let state = root.join("state");
+        let name = format!("{TOP}.tar.gz");
         let wrong = "0".repeat(64);
-        let error = stage(&kind, &tarball, &wrong, "2.0.0", &format!("{TOP}.tar.gz")).unwrap_err();
+        let error = stage(&state, &kind, &tarball, &wrong, "2.0.0", &name).unwrap_err();
         assert!(format!("{error:#}").contains("checksum"));
         assert!(!swap::staged_path(&lib).exists());
         let right = sha256_of(&mut std::fs::File::open(&tarball).unwrap()).unwrap();
-        let staged = stage(&kind, &tarball, &right, "2.0.0", &format!("{TOP}.tar.gz")).unwrap();
+
+        // Nothing is staged while an earlier swap is unsettled, and the
+        // refusal says which file to remove once the install is checked.
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let journal = swap::Journal::new(
+            swap::Op::Update,
+            &lib,
+            &other,
+            &swap::previous_path(&lib),
+            false,
+        )
+        .unwrap();
+        swap::write_journal(&state, &journal).unwrap();
+        let error = format!(
+            "{:#}",
+            stage(&state, &kind, &tarball, &right, "2.0.0", &name).unwrap_err()
+        );
+        assert!(
+            error.contains(&swap::journal_path(&state).display().to_string()),
+            "{error}"
+        );
+        assert!(!swap::staged_path(&lib).exists());
+        swap::remove_journal(&state).unwrap();
+
+        let staged = stage(&state, &kind, &tarball, &right, "2.0.0", &name).unwrap();
         assert_eq!(staged, swap::staged_path(&lib));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -834,5 +866,226 @@ pub(crate) mod tests {
         assert!(!valid_team("AB12CD34E"));
         assert!(!valid_team("AB12CD34EF1"));
         assert!(!valid_team("AB12CD34E-"));
+    }
+}
+
+#[cfg(test)]
+mod raw_archives {
+    //! Archives written block by block, for headers `tar::Builder` will not
+    //! produce: PAX and GNU extensions, odd type flags, sizes that disagree.
+    use super::tests::*;
+    use super::*;
+
+    fn raw_header(name: &str, kind: u8, size: u64, mode: u32) -> [u8; 512] {
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(tar::EntryType::new(kind));
+        h.set_size(size);
+        h.set_mode(mode);
+        let b = name.as_bytes();
+        h.as_old_mut().name[..b.len()].copy_from_slice(b);
+        h.set_cksum();
+        *h.as_bytes()
+    }
+
+    fn pax_record(key: &str, value: &str) -> Vec<u8> {
+        let body = format!(" {key}={value}\n");
+        let mut len = body.len() + 1;
+        loop {
+            let total = len.to_string().len() + body.len();
+            if total == len {
+                break;
+            }
+            len = total;
+        }
+        format!("{len}{body}").into_bytes()
+    }
+
+    fn pad(w: &mut dyn std::io::Write, n: u64) {
+        let rem = (512 - (n % 512)) % 512;
+        w.write_all(&vec![0u8; rem as usize]).unwrap();
+    }
+
+    fn pax(w: &mut dyn std::io::Write, key: &str, value: &str) {
+        let rec = pax_record(key, value);
+        w.write_all(&raw_header("pax", b'x', rec.len() as u64, 0o644))
+            .unwrap();
+        w.write_all(&rec).unwrap();
+        pad(w, rec.len() as u64);
+    }
+
+    /// The release's entries, then `extra`'s raw blocks, then the end
+    /// marker unless `extra` leaves the archive truncated on purpose.
+    fn with_raw(path: &Path, end: bool, extra: impl FnOnce(&mut dyn std::io::Write)) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        for (name, kind, mode, data) in release("2.0.0") {
+            let k = if kind == tar::EntryType::Directory {
+                b'5'
+            } else {
+                b'0'
+            };
+            gz.write_all(&raw_header(&name, k, data.len() as u64, mode))
+                .unwrap();
+            gz.write_all(&data).unwrap();
+            pad(&mut gz, data.len() as u64);
+        }
+        extra(&mut gz);
+        if end {
+            gz.write_all(&[0u8; 1024]).unwrap();
+        }
+        gz.finish().unwrap();
+    }
+
+    fn stage_it(tarball: &Path, root: &Path) -> Result<()> {
+        let lib = installed(&root.join("prefix"));
+        let staged = swap::staged_path(&lib);
+        stage_archive(open_download(tarball).unwrap(), &lib, &staged, TOP, "2.0.0")
+    }
+
+    #[test]
+    fn a_hand_written_release_stages() {
+        let root = scratch("raw-base");
+        let t = root.join("a.tar.gz");
+        with_raw(&t, true, |_| {});
+        stage_it(&t, &root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pax_path_with_dotdot_is_refused() {
+        let root = scratch("raw-paxpath");
+        let t = root.join("a.tar.gz");
+        with_raw(&t, true, |w| {
+            pax(
+                w,
+                "path",
+                &format!("{TOP}/lib/workspacer-native/../../../escape"),
+            );
+            w.write_all(&raw_header(
+                &format!("{TOP}/lib/workspacer-native/ok"),
+                b'0',
+                1,
+                0o644,
+            ))
+            .unwrap();
+            w.write_all(b"x").unwrap();
+            pad(w, 1);
+        });
+        assert!(stage_it(&t, &root).is_err());
+        assert!(!root.join("escape").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_gnu_long_name_with_dotdot_is_refused() {
+        let root = scratch("raw-longname");
+        let t = root.join("a.tar.gz");
+        with_raw(&t, true, |w| {
+            let long = format!(
+                "{TOP}/lib/workspacer-native/{}/../../../../escape\0",
+                "a".repeat(120)
+            );
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::GNULongName);
+            h.set_size(long.len() as u64);
+            h.as_old_mut().name[..13].copy_from_slice(b"././@LongLink");
+            h.set_cksum();
+            w.write_all(h.as_bytes()).unwrap();
+            w.write_all(long.as_bytes()).unwrap();
+            pad(w, long.len() as u64);
+            let mut f = tar::Header::new_gnu();
+            f.set_entry_type(tar::EntryType::Regular);
+            f.set_size(1);
+            f.set_mode(0o644);
+            f.as_old_mut().name[..5].copy_from_slice(b"short");
+            f.set_cksum();
+            w.write_all(f.as_bytes()).unwrap();
+            w.write_all(b"x").unwrap();
+            pad(w, 1);
+        });
+        assert!(stage_it(&t, &root).is_err());
+        assert!(!root.join("escape").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pax_global_header_is_refused() {
+        let root = scratch("raw-global");
+        let t = root.join("a.tar.gz");
+        with_raw(&t, true, |w| {
+            let rec = pax_record("comment", "hi");
+            w.write_all(&raw_header(
+                "pax_global_header",
+                b'g',
+                rec.len() as u64,
+                0o644,
+            ))
+            .unwrap();
+            w.write_all(&rec).unwrap();
+            pad(w, rec.len() as u64);
+        });
+        assert!(stage_it(&t, &root).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_dot_prefixed_duplicate_is_refused() {
+        let root = scratch("raw-dup");
+        let t = root.join("a.tar.gz");
+        with_raw(&t, true, |w| {
+            w.write_all(&raw_header(
+                &format!("./{TOP}/lib/workspacer-native/wks-shim"),
+                b'0',
+                1,
+                0o644,
+            ))
+            .unwrap();
+            w.write_all(b"x").unwrap();
+            pad(w, 1);
+        });
+        assert!(format!("{:#}", stage_it(&t, &root).unwrap_err()).contains("twice"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unknown_and_contiguous_type_flags_are_refused() {
+        for k in [b'7', b'Z', b'V', b'M'] {
+            let root = scratch("raw-type");
+            let t = root.join("a.tar.gz");
+            with_raw(&t, true, |w| {
+                w.write_all(&raw_header(
+                    &format!("{TOP}/lib/workspacer-native/odd"),
+                    k,
+                    1,
+                    0o644,
+                ))
+                .unwrap();
+                w.write_all(b"x").unwrap();
+                pad(w, 1);
+            });
+            assert!(stage_it(&t, &root).is_err(), "type {}", k as char);
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    /// A PAX `size` record overrides the header's size field, so the cap
+    /// counts the size the reader will consume. The data is never written:
+    /// the entry is refused before any of it is read, so a truncated
+    /// archive fails on the cap, not on the missing bytes.
+    #[test]
+    fn a_pax_size_over_the_cap_is_refused_before_its_data_is_read() {
+        let root = scratch("raw-paxsize");
+        let t = root.join("a.tar.gz");
+        let big: u64 = MAX_BYTES + 64 * 1024 * 1024;
+        with_raw(&t, false, |w| {
+            pax(w, "size", &big.to_string());
+            // The header says 0 bytes, outside lib/ (an entry that is
+            // skipped, never unpacked).
+            w.write_all(&raw_header(&format!("{TOP}/share/big"), b'0', 0, 0o644))
+                .unwrap();
+        });
+        let error = format!("{:#}", stage_it(&t, &root).unwrap_err());
+        assert!(error.contains("larger than 2 GiB"), "{error}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

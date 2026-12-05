@@ -82,6 +82,7 @@ pub fn arm(helper: &InstallerHelper) -> Result<ReadyHelper> {
             _ => bail!("This install cannot update itself"),
         }
     };
+    swap::ensure_no_journal(&helper.state_dir)?;
     if helper.rollback {
         let offer = trial::rollback_offer(&helper.state_dir, &super::installed_version())
             .context("There is no kept version to roll back to")?;
@@ -266,6 +267,13 @@ pub fn perform_armed() -> Option<Result<()>> {
 
 /// Run `swap` unless the arm expired, and tell the watcher how it went.
 /// The arm comes back with its pipe still open.
+///
+/// An arm that expired is not run: the app was closed some other way after
+/// the update gave up waiting (Install and restart itself re-checks the arm
+/// and withdraws it instead of quitting). The watcher hears end-of-file
+/// with no message, so nothing is relaunched after a deliberate quit, and
+/// an update's outcome is recorded so the next launch says why it was not
+/// installed.
 fn perform(
     mut armed: Armed,
     now: Instant,
@@ -274,6 +282,14 @@ fn perform(
     if now >= armed.expires {
         drop(armed.stdin.take());
         let _ = std::fs::remove_file(&armed.plan_file);
+        if !armed.plan.rollback {
+            trial::write_outcome(
+                &armed.plan.state_dir,
+                "failed",
+                &armed.plan.version,
+                &format!("{Expired}. Choose Install and restart again."),
+            );
+        }
         return (Err(Expired.into()), armed);
     }
     let result = swap(&armed);
@@ -702,7 +718,7 @@ mod tests {
 
         // Expired: the swap does not run and the watcher hears nothing.
         let out = root.join("expired");
-        let ready = arm_with(kind.clone(), &helper(&root), &mut shell_watcher(&out)).unwrap();
+        let mut ready = arm_with(kind.clone(), &helper(&root), &mut shell_watcher(&out)).unwrap();
         let armed_now = armed().take().unwrap();
         let swapped = std::cell::Cell::new(false);
         let (result, _armed) = perform(
@@ -715,7 +731,21 @@ mod tests {
         );
         assert!(result.unwrap_err().is::<Expired>());
         assert!(!swapped.get());
-        assert_eq!(wait_for(&out, "eof"), "eof\n");
+        assert_eq!(wait_for(&out, "eof"), "eof\n", "nothing is relaunched");
+        let outcome: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join("state").join(super::super::STATE_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(outcome["state"], "failed");
+        assert_eq!(outcome["expected"], "2.0.0");
+        assert!(
+            outcome["detail"]
+                .as_str()
+                .unwrap()
+                .contains("waited too long"),
+            "{outcome}"
+        );
+        assert!(!ready.is_waiting().unwrap(), "the probe no longer confirms");
         drop(ready);
 
         // In time: the watcher is told to go, and the plan says how.

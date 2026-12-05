@@ -95,9 +95,10 @@ Windows install: the constant PowerShell helper is run by the system
 app quits. After the app exits and nothing else runs from the install folder,
 it records `verifying` and runs `Test-Signature`: when the running exe has a
 `Valid` Authenticode signature, the installer must be `Valid` with the same
-signer subject (OrdinalIgnoreCase), else the state is `failed`, the app is
-relaunched and the helper exits 9; an unsigned running build records
-`signature: unsigned` and continues. The app treats a `verifying` state older
+signer subject and issuer (OrdinalIgnoreCase), else the state is `failed`, the
+app is relaunched and the helper exits 9. Only a running build whose status is
+`NotSigned` records `signature: unsigned` and continues; any other non-`Valid`
+status of the running build fails closed (`invalid build`). The app treats a `verifying` state older
 than `VERIFY_GRACE` (120 s) as failed (`take_outcome`). Then
 it runs the installer silently in place (`/S /D=<install folder>`), requires
 exit code 0 and the expected version in `build-stamp.json`, and relaunches the
@@ -142,12 +143,20 @@ Windows.
   version, never `st_dev`) is written durably before every swap (update,
   automatic and manual rollback); `trial::recover` runs first thing in `main`
   and finishes the swap if the new side is in place, else undoes it. A failed
-  `perform` whose own undo also fails keeps the journal. `clear_previous`
+  `perform` whose own undo also fails keeps the journal. While one exists,
+  `swap::ensure_no_journal` refuses download, `stage`, `arm`, install and
+  rollback; a journal `resolve` cannot settle is never auto-deleted, and the
+  launch notice and refusals carry `swap::stuck_help` (what to check, rename
+  `.<name>.exchanging` back, delete `update-swap.json`). `clear_previous`
   sets an undeletable copy aside as `.<name>.stale-<n>`.
 - **Relaunch** (`relaunch.rs`): Install and restart arms a watcher (the
   current exe, or the `$APPIMAGE` file, run with `WKS_UPDATE_WATCH`) which
   reads a close-on-exec stdin pipe. The arm lapses after 13 minutes and Keep
-  editing disarms it (`ReadyHelper::cancel`). The quit hook (`after_quit`,
+  editing disarms it (`ReadyHelper::cancel`). Save after the arm lapsed
+  re-runs Install and restart, whose probe no longer confirms: the UI
+  withdraws the arm and stays open with a notice. A lapsed arm reached by
+  any other quit is not run; the watcher gets end-of-file (no relaunch) and
+  an update records a `failed` outcome for the next launch. The quit hook (`after_quit`,
   after `backend.stop()`) performs the swap and writes `go` or `fail`; the
   watcher relaunches with the same args and cwd without `APPIMAGE`, `APPDIR`
   or `WKS_UPDATE_WATCH`. Failed starts: non-zero exits other than 130 and
@@ -157,9 +166,11 @@ Windows.
   up 15 s or on a normal quit after it came up; two unhealthy starts roll back
   at the next launch (`on_launch`, which then execs the kept version via
   `restart_as`). A rollback only exchanges; the version rolled back from
-  stays as `.previous`, is skipped, and is pruned after 14 days. Before any
-  rollback the session database the app actually opened
-  (`RustOptions.database`) is read (`user_version`, SQLite with a file-header
+  stays as `.previous`, is skipped, and is pruned after 14 days. Every launch
+  of the new version records the database it opened (`RustOptions.database`)
+  in the trial, in any state and before the other-copy-alive return. Before
+  any rollback those databases and `trial::database()` (this process's) are
+  read (`user_version`, SQLite with a file-header
   fallback); newer than `previous_formats` (claudemon
   `store::schema::USER_VERSION` at install time) means `blocked`, About
   explains, both copies stay. A rollback does not undo config or other data
@@ -378,7 +389,8 @@ was dry-run with stub macOS tools in both modes (ad-hoc calls and
 notarization, makepkg run, AUR push or workflow run has been exercised.
 
 The macOS/Linux installer (2026-12-05) is covered by unit tests in
-`shell::updates` (kind detection, tar adversarial entries, swap and journal
+`shell::updates` (kind detection, tar adversarial entries including PAX and
+GNU headers and a PAX size over the cap, swap and journal
 recovery at each crash point, schema-blocked rollback against real SQLite,
 watcher classification with `/bin/sh`) and an About UI test. It has not been
 exercised end to end against a real release, and the dmg path has not been

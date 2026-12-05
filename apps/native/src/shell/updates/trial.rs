@@ -231,10 +231,14 @@ pub fn database_format(path: &Path) -> Option<i64> {
     })
 }
 
-/// Why rolling back to `trial.from` would leave a database it cannot read.
-pub fn schema_block(trial: &Trial) -> Option<String> {
+/// Why rolling back to `trial.from` would leave a database it cannot read:
+/// any database a copy of `trial.to` recorded, and `current`, the one this
+/// process opened (which a launch records too, but it is checked directly
+/// in case the record could not be written).
+pub fn schema_block(trial: &Trial, current: Option<&Path>) -> Option<String> {
     let supported = trial.previous_formats?;
-    trial.databases.iter().find_map(|database| {
+    let current = current.filter(|c| !trial.databases.iter().any(|d| d == c));
+    trial.databases.iter().map(PathBuf::as_path).chain(current).find_map(|database| {
         let format = database_format(database)?;
         (format > supported).then(|| {
             format!(
@@ -280,10 +284,7 @@ pub fn install(
     steps: Steps,
 ) -> Result<Trial> {
     let _lock = lock(dir)?;
-    ensure!(
-        swap::read_journal(dir)?.is_none(),
-        "An earlier update is still being recovered; restart Workspacer first"
-    );
+    swap::ensure_no_journal(dir)?;
     let target = kind.target().context("This install cannot update itself")?;
     let staged = swap::staged_path(target);
     let previous = swap::previous_path(target);
@@ -361,10 +362,7 @@ pub fn rollback(dir: &Path, why: Why, steps: Steps) -> Result<Trial> {
 }
 
 fn rollback_locked(dir: &Path, why: Why, steps: Steps) -> Result<Trial> {
-    ensure!(
-        swap::read_journal(dir)?.is_none(),
-        "An earlier update is still being recovered; restart Workspacer first"
-    );
+    swap::ensure_no_journal(dir)?;
     let mut trial = load(dir).context("There is no update to roll back")?;
     ensure!(
         matches!(trial.state, TrialState::Pending | TrialState::Healthy),
@@ -381,7 +379,7 @@ fn rollback_locked(dir: &Path, why: Why, steps: Steps) -> Result<Trial> {
         trial.from,
         trial.previous.display()
     );
-    if let Some(reason) = schema_block(&trial) {
+    if let Some(reason) = schema_block(&trial, database().as_deref()) {
         trial.state = TrialState::Blocked;
         trial.detail = Some(reason.clone());
         trial.settled_at = Some(now());
@@ -420,13 +418,14 @@ pub fn recover(dir: &Path) -> Result<Option<String>> {
         Op::Update => "update",
         Op::Rollback => "rollback",
     };
-    let resolved = swap::resolve(&journal).with_context(|| {
-        format!(
-            "An interrupted {what} to {} could not be finished or undone; the journal is kept at {}",
+    let resolved = match swap::resolve(&journal) {
+        Ok(resolved) => resolved,
+        Err(error) => bail!(
+            "An interrupted {what} to {} could not be finished or undone ({error:#}). {}",
             journal.to,
-            swap::journal_path(dir).display()
-        )
-    })?;
+            swap::stuck_help(dir, &journal)
+        ),
+    };
     match resolved {
         Resolved::Finished => {
             finish(dir, &journal)?;
@@ -495,7 +494,21 @@ pub fn on_launch(
     let Some(mut trial) = load(dir) else {
         return Launch::Continue;
     };
+    // Every database a copy of the new version opens is one a rollback must
+    // check, whatever state the trial is in and whichever copy is counted.
+    let mut recorded = false;
+    if let Some(database) = database
+        && installed == trial.to
+        && trial.state != TrialState::RolledBack
+        && !trial.databases.iter().any(|d| d == database)
+    {
+        trial.databases.push(database.to_path_buf());
+        recorded = true;
+    }
     if trial.state != TrialState::Pending {
+        if recorded {
+            let _ = save(dir, &trial);
+        }
         return Launch::Continue;
     }
     if installed != trial.to {
@@ -511,16 +524,15 @@ pub fn on_launch(
     if let Some(start) = trial.starting.take() {
         if start.pid != pid && alive(start.pid) {
             // Another copy is on trial right now; it counts for itself.
+            trial.starting = Some(start);
+            if recorded {
+                let _ = save(dir, &trial);
+            }
             return Launch::Continue;
         }
         if start.pid != pid {
             trial.unhealthy += 1;
         }
-    }
-    if let Some(database) = database
-        && !trial.databases.iter().any(|d| d == database)
-    {
-        trial.databases.push(database.to_path_buf());
     }
     if trial.unhealthy >= UNHEALTHY_LIMIT {
         if save(dir, &trial).is_err() {
@@ -576,12 +588,24 @@ pub fn mark_healthy(dir: &Path, installed: &str, pid: u32) {
 
 /// What About offers for the running version.
 pub fn rollback_offer(dir: &Path, installed: &str) -> Option<RollbackOffer> {
+    rollback_offer_with(dir, installed, None)
+}
+
+/// `rollback_offer`, checking `current` as the database this process
+/// opened (tests; the app passes `None` and `database()` is used).
+pub fn rollback_offer_with(
+    dir: &Path,
+    installed: &str,
+    current: Option<&Path>,
+) -> Option<RollbackOffer> {
     let trial = load(dir)?;
     if trial.to != installed || std::fs::symlink_metadata(&trial.previous).is_err() {
         return None;
     }
     let blocked = match trial.state {
-        TrialState::Pending | TrialState::Healthy => schema_block(&trial),
+        TrialState::Pending | TrialState::Healthy => {
+            schema_block(&trial, current.or(database().as_deref()))
+        }
         TrialState::Blocked => Some(trial.detail.clone().unwrap_or_default()),
         TrialState::RolledBack => return None,
     };
@@ -867,6 +891,128 @@ mod tests {
             header[60..64].copy_from_slice(&(version as i32).to_be_bytes());
             std::fs::write(path, header).unwrap();
         }
+    }
+
+    /// The case with 2.0.0 installed and the kept 1.0.0 reading `supported`.
+    fn trial_reading(case: &Case, supported: i64) {
+        case.update(vec![]);
+        let mut trial = load(&case.state).unwrap();
+        trial.previous_formats = Some(supported);
+        save(&case.state, &trial).unwrap();
+    }
+
+    /// After the trial is healthy, 2.0.0 opens another data folder
+    /// (`--rust-local-dir`) and migrates it: the rollback must see it.
+    #[test]
+    fn a_database_opened_after_the_trial_settled_blocks_the_rollback() {
+        let case = Case::new("healthy-db");
+        let supported = supported_format().unwrap_or(8);
+        trial_reading(&case, supported);
+        let pid = std::process::id();
+        on_launch(&case.state, "2.0.0", None, pid, Steps::default());
+        mark_healthy(&case.state, "2.0.0", pid);
+        assert_eq!(load(&case.state).unwrap().state, TrialState::Healthy);
+        let custom = case.root.join("elsewhere/state.db");
+        database(&custom, supported);
+        on_launch(&case.state, "2.0.0", Some(&custom), 4242, Steps::default());
+        assert_eq!(load(&case.state).unwrap().databases, vec![custom.clone()]);
+        database(&custom, supported + 1); // 2.0.0 migrated it
+        let offer = rollback_offer(&case.state, "2.0.0").unwrap();
+        assert!(offer.blocked.is_some(), "{offer:?}");
+        let error = rollback(&case.state, Why::Manual, Steps::default()).unwrap_err();
+        assert!(error.is::<Blocked>(), "{error:#}");
+        assert_eq!(case.installed(), "2.0.0", "nothing moved");
+    }
+
+    /// Two copies on trial with different data folders: the one that is
+    /// not counted still records its database.
+    #[test]
+    fn a_second_copy_on_trial_records_its_database() {
+        let case = Case::new("concurrent-db");
+        trial_reading(&case, supported_format().unwrap_or(8));
+        // SAFETY: getppid has no preconditions; the test runner is alive.
+        let parent = unsafe { libc::getppid() } as u32;
+        on_launch(&case.state, "2.0.0", None, parent, Steps::default());
+        let custom = case.root.join("elsewhere/state.db");
+        on_launch(
+            &case.state,
+            "2.0.0",
+            Some(&custom),
+            std::process::id(),
+            Steps::default(),
+        );
+        let trial = load(&case.state).unwrap();
+        assert_eq!(trial.databases, vec![custom]);
+        assert_eq!(
+            trial.starting.map(|s| s.pid),
+            Some(parent),
+            "the copy that started first is still the one counted"
+        );
+        assert_eq!(trial.unhealthy, 0);
+    }
+
+    /// The database this process opened is checked even when no launch
+    /// recorded it.
+    #[test]
+    fn the_running_database_is_checked_even_unrecorded() {
+        let case = Case::new("current-db");
+        let supported = supported_format().unwrap_or(8);
+        trial_reading(&case, supported);
+        let current = case.root.join("current/state.db");
+        database(&current, supported + 1);
+        assert!(load(&case.state).unwrap().databases.is_empty());
+        assert!(
+            rollback_offer(&case.state, "2.0.0")
+                .unwrap()
+                .blocked
+                .is_none()
+        );
+        let offer = rollback_offer_with(&case.state, "2.0.0", Some(&current)).unwrap();
+        let reason = offer.blocked.unwrap();
+        assert!(reason.contains(&current.display().to_string()), "{reason}");
+    }
+
+    /// A journal nobody could settle: every refusal and the launch notice
+    /// say what to check and which file to delete; nothing deletes it.
+    #[test]
+    fn an_unsettled_journal_says_how_to_recover_by_hand() {
+        let case = Case::new("stuck");
+        let staged = swap::staged_path(case.target());
+        let journal = Journal::new(
+            Op::Update,
+            case.target(),
+            &staged,
+            &swap::previous_path(case.target()),
+            false,
+        )
+        .unwrap();
+        swap::write_journal(&case.state, &journal).unwrap();
+        // Something else replaced the staged copy: neither side matches.
+        std::fs::remove_dir_all(&staged).unwrap();
+        folder(&staged, "9.9.9");
+        let journal_file = swap::journal_path(&case.state).display().to_string();
+        let exchanging = swap::exchanging_path(case.target()).display().to_string();
+        let notice = format!("{:#}", recover(&case.state).unwrap_err());
+        assert!(notice.contains(&journal_file), "{notice}");
+        assert!(notice.contains(&exchanging), "{notice}");
+        assert!(
+            swap::journal_path(&case.state).exists(),
+            "kept for the user"
+        );
+        let refused = format!(
+            "{:#}",
+            install(
+                &case.state,
+                &case.kind,
+                "1.0.0",
+                "2.0.0",
+                vec![],
+                Steps::default()
+            )
+            .unwrap_err()
+        );
+        assert!(refused.contains(&journal_file), "{refused}");
+        assert!(swap::journal_path(&case.state).exists());
     }
 
     #[test]

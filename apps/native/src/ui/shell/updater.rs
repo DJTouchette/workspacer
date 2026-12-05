@@ -211,12 +211,28 @@ impl Workspace {
     /// installs; Keep editing leaves the app open (and on macOS and Linux
     /// withdraws the update, see `cancel_update`).
     fn quit_for_update(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
-            .extras
-            .update_helper_ready
-            .as_mut()
-            .is_some_and(|helper| helper.is_waiting().unwrap_or(false))
-        {
+        let Some(helper) = self.extras.update_helper_ready.as_mut() else {
+            return;
+        };
+        let waiting = helper.is_waiting().unwrap_or(false);
+        if !waiting && helper.can_cancel() {
+            // macOS and Linux: the arm lapsed (it waits 13 minutes) or its
+            // watcher stopped. Withdraw it and stay open; nothing changes.
+            helper.cancel();
+            self.extras.update_helper_ready = None;
+            wks_native::embedded::stop_keeping_agents();
+            let action = if std::mem::take(&mut self.extras.update_rolling_back) {
+                "Roll back"
+            } else {
+                "Install and restart"
+            };
+            self.extras.update_notice = format!(
+                "The update stopped waiting for Workspacer to close (it waits up to 13 minutes), so nothing was changed and Workspacer stays open. Choose {action} again when you are ready."
+            );
+            cx.notify();
+            return;
+        }
+        if !waiting {
             self.extras.update_notice = "Update could not continue: the helper no longer confirms readiness. Restart Workspacer before retrying, or install the downloaded update manually.".into();
             cx.notify();
             return;

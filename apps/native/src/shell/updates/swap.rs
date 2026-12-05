@@ -141,6 +141,36 @@ pub fn read_journal(dir: &Path) -> Result<Option<Journal>> {
     }
 }
 
+/// What to do by hand about a journal `resolve` could not settle. The app
+/// never deletes it itself: it is the only record of which copy is which.
+pub fn stuck_help(dir: &Path, journal: &Journal) -> String {
+    let target = journal.target.display();
+    format!(
+        "Updates stay paused until this is fixed by hand: quit Workspacer, make sure {target} \
+         holds a working copy (if it is missing, rename {} back to it), then delete {}.",
+        exchanging_path(&journal.target).display(),
+        journal_path(dir).display()
+    )
+}
+
+/// Refuse to start anything while a swap journal exists: the next launch
+/// settles it, or, when it cannot, the user does (`stuck_help`).
+pub fn ensure_no_journal(dir: &Path) -> Result<()> {
+    match read_journal(dir) {
+        Ok(None) => Ok(()),
+        Ok(Some(journal)) => bail!(
+            "An earlier update or rollback was interrupted and is not settled yet; restart \
+             Workspacer first. If it still says this after a restart: {}",
+            stuck_help(dir, &journal)
+        ),
+        Err(error) => bail!(
+            "{error:#}. Updates stay paused until it is removed: quit Workspacer, check that the \
+             install holds a working copy, then delete {}.",
+            journal_path(dir).display()
+        ),
+    }
+}
+
 /// Write `bytes` to `path` so a crash leaves either the old file or the new
 /// one, both durable: a temporary sibling, fsynced, renamed, folder fsynced.
 pub fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

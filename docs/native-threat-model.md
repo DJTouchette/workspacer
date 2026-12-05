@@ -190,11 +190,14 @@ Download and install, Windows:
   and arguments passed in a JSON plan file, not interpolated into the script.
 - The helper waits for the app to exit and records `verifying`. When the
   running executable has a valid Authenticode signature, the installer must
-  have a `Valid` signature whose signer subject matches it
-  (case-insensitively), or nothing is installed, the outcome is `failed` and
-  the helper exits 9. An unsigned (or not validly signed) running build
-  records `unsigned` and continues, so an unsigned build gets no signature
-  check. The app reports a `verifying` state older than 120 seconds as failed.
+  have a `Valid` signature whose signer certificate has the same subject and
+  the same issuer (compared case-insensitively), or nothing is installed, the
+  outcome is `failed` and the helper exits 9. A running build with no
+  signature at all (`NotSigned`) records `unsigned` and continues, so an
+  unsigned build gets no signature check; a running build whose signature is
+  present but not `Valid` (a hash mismatch, an untrusted, revoked or expired
+  certificate, an unknown error) fails closed the same way. The app reports a
+  `verifying` state older than 120 seconds as failed.
 - It then runs the installer silently in the existing install folder and
   checks that `build-stamp.json` reports the expected version. The app is
   relaunched whether or not the install worked.
@@ -236,20 +239,26 @@ folder of the install is writable by this user; `kind.rs`):
   between the first and second rename where the install path does not exist
   (the old copy is at `.<name>.exchanging`); a crash there is repaired at the
   next launch from the journal, or by hand with `mv`. An AppImage file is
-  hard-linked aside first, so its path is never missing.
+  hard-linked aside first, so its path is never missing. While a journal
+  exists, nothing new is downloaded, staged, armed or swapped. A journal the
+  next launch cannot settle is never deleted by the app: About says which
+  copy to check, what to rename back, and which file to delete.
 - The new version is on trial; two starts that never stayed up, or three quick
   abnormal exits seen by the relaunch watcher, swap the kept version back. A
   rollback does not undo data or config upgrades. It is refused (and About
-  says so) when a session database the new version opened has a newer format
-  than the kept version supports; other stores, including the config file,
-  are not checked.
+  says so) when a session database any copy of the new version opened (each
+  launch records its database, whatever state the trial is in) or the one the
+  running process opened has a newer format than the kept version supports;
+  other stores, including the config file, are not checked.
+- The tar size cap counts each entry's effective size (a PAX `size` record
+  included), before any of its data is read.
 
 Known limits:
 
 - **Signing is conditional.** Release installers are signed only on `v*` tags
   when the `AZURE_CODESIGN_PROFILE` repository variable is set
   (`.github/workflows/release.yml`); nightlies and unsigned tag builds are not,
-  and an unsigned running build skips the signature check. Integrity then
+  and a running build with no signature skips the signature check. Integrity then
   rests on TLS to GitHub plus the digest above.
 - **No rollback on Windows.** A failed install is reported with a log path; the
   previous version is not restored.

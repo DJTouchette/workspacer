@@ -1021,6 +1021,35 @@ fn about_offers_rollback_explains_blocks_and_hints_package_managers(cx: &mut Tes
     });
     assert_eq!(notice(&mut visual), "Roll back cancelled.");
 
+    // The arm lapses while the editor asks about unsaved edits: Save asks
+    // to install again, the probe no longer confirms, and the app stays
+    // open with the arm withdrawn instead of quitting.
+    let lapsed = Arc::new(AtomicBool::new(false));
+    workspace.update(&mut visual, |this, _| {
+        let lapsed = lapsed.clone();
+        this.extras.update_starter = Arc::new(move |_| {
+            let probes = std::sync::atomic::AtomicUsize::new(0);
+            let lapsed = lapsed.clone();
+            Ok(ReadyHelper::with_cancel(
+                move || Ok(probes.fetch_add(1, Ordering::SeqCst) == 0),
+                move || lapsed.store(true, Ordering::SeqCst),
+            ))
+        });
+    });
+    click(&mut visual, "rollback-update");
+    visual.run_until_parked();
+    assert_eq!(notice(&mut visual), "Closing to roll back to 0.170.0…");
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.install_update(window, cx)));
+    visual.run_until_parked();
+    assert!(lapsed.load(Ordering::SeqCst), "the lapsed arm is withdrawn");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.extras.update_helper_ready.is_none());
+        assert!(!this.extras.update_rolling_back);
+    });
+    let said = notice(&mut visual);
+    assert!(said.contains("stays open"), "{said}");
+    assert!(said.contains("Choose Roll back again"), "{said}");
+
     // A package manager's copy: its own command, no Install button.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

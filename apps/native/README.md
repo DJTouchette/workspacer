@@ -270,14 +270,17 @@ the version rolled back from is kept as `.previous` for 14 days and not
 offered again (`updates/skipped-version.json`); a newer release is. About also
 offers **Roll back to <version>** while the kept copy exists, which restarts
 on it the same way. A rollback does not undo data or config upgrades: when a
-session database the new version opened has a newer format than the kept
-version reads, the rollback is refused, About explains why, and both copies
-stay. The kept copy is deleted 14 days after the new version became healthy,
+session database the new version opened (any data folder it was started
+with, recorded at each launch) has a newer format than the kept version
+reads, the rollback is refused, About explains why, and both copies stay. The kept copy is deleted 14 days after the new version became healthy,
 or when the next update replaces it. State: `updates/update-trial.json`,
 `updates/relaunch.log`, and `updates/last-update.json` for the outcome About
 reports.
 
-If an interrupted three-rename swap ever leaves the install missing and the
+While an interrupted swap is unsettled nothing new is downloaded or
+installed. If the next launch cannot settle it, About says what to check and
+which file to delete (`updates/update-swap.json`); the app never deletes it
+itself. If an interrupted three-rename swap ever leaves the install missing and the
 app does not start, put it back by hand, for an archive install:
 
 ```sh
@@ -1350,9 +1353,10 @@ be expanded, and attachment controls share the composer action row.
   preview folder until it has been renamed);
   the next launch reports the outcome under Settings → About. Before
   installing, the helper records `verifying`: on a signed build the installer
-  must have a `Valid` Authenticode signature from the same signer (subject
-  compared case-insensitively), or nothing is installed (exit 9); an unsigned
-  build records `unsigned` and continues. A `verifying` state older than 120
+  must have a `Valid` Authenticode signature from the same signer (subject and
+  issuer compared case-insensitively), or nothing is installed (exit 9); a
+  build with no signature records `unsigned` and continues, and a build whose
+  own signature is present but not valid installs nothing. A `verifying` state older than 120
   seconds is reported as failed. On macOS and Linux an `install.sh` archive, an
   AppImage or a writable `Workspacer.app` installs the update itself and can
   roll back (see "In-app updates on macOS and Linux"); other installs get

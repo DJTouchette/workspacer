@@ -605,6 +605,8 @@ pub fn preparing_elsewhere(downloads: &std::path::Path) -> bool {
 #[cfg(unix)]
 async fn download_package(asset: &Value) -> Result<PathBuf> {
     let kind = tokio::task::spawn_blocking(kind::current).await?;
+    let state = state_dir()?;
+    swap::ensure_no_journal(&state)?;
     if kind.target().is_none() {
         match kind {
             kind::InstallKind::PackageManager { hint } => bail!("{hint}"),
@@ -639,7 +641,7 @@ async fn download_package(asset: &Value) -> Result<PathBuf> {
         Checksum::Digest(digest) => digest,
         Checksum::Sidecar(url) => fetch_sidecar(&url, &name).await?,
     };
-    let preparing = Preparing::start(&state_dir()?)?;
+    let preparing = Preparing::start(&state)?;
     let folder = preparing.folder()?;
     let path = folder.join(&name);
     let result = async {
@@ -649,7 +651,7 @@ async fn download_package(asset: &Value) -> Result<PathBuf> {
             "The update's checksum does not match the release"
         );
         let staged = tokio::task::spawn_blocking(move || {
-            stage::stage(&kind, &path, &expected, &version, &name)
+            stage::stage(&state, &kind, &path, &expected, &version, &name)
         })
         .await??;
         Ok(staged)
@@ -1674,10 +1676,12 @@ mod tests {
         let checked = HELPER_SCRIPT.find("if (-not (Test-Signature))").unwrap();
         assert!(verifying < checked && checked < installing);
         assert!(HELPER_SCRIPT.contains("exit 9"));
-        assert!(
-            HELPER_SCRIPT
-                .contains("OrdinalIgnoreCase)) {\n        $script:signature = 'other signer'")
-        );
+        assert!(HELPER_SCRIPT.contains(
+            "if ($current.Status -eq 'NotSigned') {\n        $script:signature = 'unsigned'"
+        ));
+        assert!(HELPER_SCRIPT.contains("$script:signature = 'invalid build'"));
+        assert!(HELPER_SCRIPT.contains("if (-not ($sameSubject -and $sameIssuer)) {\n        $script:signature = 'other signer'"));
+        assert!(HELPER_SCRIPT.contains("$sameIssuer = [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)"));
         assert!(HELPER_SCRIPT.contains("$script:signature = 'unsigned'"));
         assert!(HELPER_SCRIPT.contains("$offered.Status -ne 'Valid'"));
 
