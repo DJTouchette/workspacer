@@ -764,12 +764,70 @@ async fn pull(params: Repo) -> Result<Value> {
     act(&root, args(&["pull", "--ff-only"])).await
 }
 
-/// `git.push`. A branch with no upstream yet (an agent's new worktree
-/// branch) is published and tracked on its first push, as
-/// `push -u <remote> <branch>`, instead of failing.
+/// `git.push`: the checked-out branch, published under its own name exactly
+/// as `pr.create` publishes it ([`publish_branch`]: `git push [-u] <remote>
+/// refs/heads/<b>:refs/heads/<b>`, never forced). Never the upstream's
+/// merge ref: a branch made from `origin/main` tracks `refs/heads/main`,
+/// and following that would push the branch onto main. `-u` only when the
+/// branch has no upstream yet (an agent's new worktree branch), so its first
+/// push also tracks it. The remote is [`push_remote`]'s; a detached HEAD is
+/// refused.
 async fn push(params: Repo) -> Result<Value> {
+    use crate::services::workspace::pull_requests::create::check_name;
     let (_, root) = repository(&params.cwd).await?;
-    act_remote(&root, args(&["-c", "push.autoSetupRemote=true", "push"])).await
+    let branch = read(&root, &["symbolic-ref", "--quiet", "HEAD"])
+        .await?
+        .and_then(|head| head.strip_prefix("refs/heads/").map(str::to_owned))
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| anyhow!("HEAD is detached. Check out a branch, then push."))?;
+    check_name(&branch, "the checked-out branch")?;
+    let remote = push_remote(&root, &branch).await?;
+    if check_name(&remote, "remote").is_err() {
+        bail!("refusing to push to the remote {remote:?}: not a usable remote name");
+    }
+    let upstream = config_value(&root, &format!("branch.{branch}.merge"))
+        .await?
+        .is_some();
+    publish_branch(&root, &remote, &branch, !upstream).await
+}
+
+/// One config value, None when unset or empty.
+async fn config_value(root: &Path, key: &str) -> Result<Option<String>> {
+    Ok(read(root, &["config", "--get", key])
+        .await?
+        .filter(|v| !v.is_empty()))
+}
+
+/// Where `git.push` sends `branch`: `branch.<b>.pushRemote`, then
+/// `remote.pushDefault`, then the upstream's remote, then `origin`, then the
+/// only remote. `.` (the repository itself, a local upstream) is never a
+/// destination and is passed over.
+async fn push_remote(root: &Path, branch: &str) -> Result<String> {
+    for key in [
+        format!("branch.{branch}.pushRemote"),
+        "remote.pushDefault".to_owned(),
+        format!("branch.{branch}.remote"),
+    ] {
+        if let Some(remote) = config_value(root, &key).await?.filter(|r| r != ".") {
+            return Ok(remote);
+        }
+    }
+    let remotes = read(root, &["remote"]).await?.unwrap_or_default();
+    let remotes: Vec<&str> = remotes
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect();
+    if remotes.contains(&"origin") {
+        return Ok("origin".to_owned());
+    }
+    match remotes.as_slice() {
+        [only] => Ok((*only).to_owned()),
+        [] => bail!("This repository has no remote to push to. Add one, then push."),
+        _ => bail!(
+            "No upstream branch is configured and there is no origin. Set an upstream with git push --set-upstream, then retry."
+        ),
+    }
 }
 
 /// The argv that publishes exactly `branch` to `remote`, never forced: an

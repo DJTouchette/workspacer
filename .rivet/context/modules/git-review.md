@@ -68,6 +68,13 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
   still pushed (`pushed`), and a failed push is `pushError` rather than an
   error that hides the pull request. A create that loses a race also
   returns the winner.
+- `git.push` (`git::push`) is the same publish (`publish_branch`), not a
+  bare `git push`: the branch's own name, never its upstream's merge ref (a
+  branch made from `origin/main` tracks `refs/heads/main`, and following it
+  pushed the branch onto main). Remote order: `branch.<b>.pushRemote`,
+  `remote.pushDefault`, `branch.<b>.remote`, `origin`, the only remote; `.`
+  is passed over; a name failing `check_name` is refused. `-u` only when
+  `branch.<b>.merge` is unset. Detached HEAD is refused.
 - The branch is `symbolic-ref HEAD` with `refs/heads/` stripped, never
   `--short` (which answers `heads/<b>` when a tag has the same name).
 - `sessionId` links through `Sessions::link_opened_pull_request`, the same

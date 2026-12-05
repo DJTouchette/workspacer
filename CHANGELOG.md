@@ -113,6 +113,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own, and the native app still imports its data.
 
 ### Fixed
+- Push in Review publishes the branch under its own name. A branch made
+  from `origin/main` (which tracks main) is pushed as itself instead of onto
+  main, and an upstream that names another branch is never pushed to. The
+  remote is the branch's push remote, then `remote.pushDefault`, then its
+  upstream's remote, then `origin`, then the only remote; a detached HEAD is
+  refused with a clear message.
 - Push in Review works again on HTTPS remotes that sign in through a
   credential helper (`gh auth setup-git`, Git Credential Manager): the hub
   uses the helpers from your global and system git config for pushes, and

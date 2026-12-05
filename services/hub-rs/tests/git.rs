@@ -699,3 +699,145 @@ async fn pull_fast_forwards_and_discard_reverts_one_file_only() {
     assert!(root.join("dir/keep.txt").exists());
     assert!(outside.path().join("x.txt").exists());
 }
+
+/// A bare repository at a new temporary path.
+fn bare_remote(root: &std::path::Path) -> tempfile::TempDir {
+    let remote = tempfile::tempdir().unwrap();
+    let template = tempfile::tempdir().unwrap();
+    fixture_git(
+        root,
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--template",
+            template.path().to_str().unwrap(),
+            remote.path().to_str().unwrap(),
+        ],
+    );
+    remote
+}
+
+fn tip(repo: &std::path::Path, reference: &str) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["rev-parse", "--verify", "--quiet", reference])
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[tokio::test]
+async fn push_publishes_the_branch_under_its_own_name_never_its_upstreams() {
+    if isolated("push_publishes_the_branch_under_its_own_name_never_its_upstreams") {
+        return;
+    }
+    let directory = setup();
+    let root = directory.path();
+    let cwd = root.to_str().unwrap();
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "base"]);
+    fixture_git(root, &["branch", "-M", "main"]);
+    let origin = bare_remote(root);
+    fixture_git(
+        root,
+        &["remote", "add", "origin", origin.path().to_str().unwrap()],
+    );
+    fixture_git(root, &["push", "--quiet", "origin", "main"]);
+    let main = tip(origin.path(), "refs/heads/main");
+    // A branch made from `origin/main` tracks `refs/heads/main`.
+    fixture_git(
+        root,
+        &[
+            "checkout",
+            "--quiet",
+            "--track",
+            "-b",
+            "feature/x",
+            "origin/main",
+        ],
+    );
+    assert_eq!(
+        fixture_git(root, &["config", "branch.feature/x.merge"]),
+        "refs/heads/main"
+    );
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "feature"]);
+    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(
+        tip(origin.path(), "refs/heads/feature/x"),
+        tip(root, "HEAD"),
+        "the branch is published under its own name"
+    );
+    assert_eq!(
+        tip(origin.path(), "refs/heads/main"),
+        main,
+        "origin's main is untouched"
+    );
+    // An upstream already exists, so it is left as it was (no `-u`).
+    assert_eq!(
+        fixture_git(root, &["config", "branch.feature/x.merge"]),
+        "refs/heads/main"
+    );
+
+    // `branch.<b>.pushRemote` comes before the upstream's remote.
+    let fork = bare_remote(root);
+    fixture_git(
+        root,
+        &["remote", "add", "fork", fork.path().to_str().unwrap()],
+    );
+    fixture_git(root, &["config", "branch.feature/x.pushRemote", "fork"]);
+    let on_origin = tip(origin.path(), "refs/heads/feature/x");
+    std::fs::write(root.join("c.txt"), "c\n").unwrap();
+    fixture_git(root, &["add", "-A"]);
+    fixture_git(root, &["commit", "--quiet", "-m", "more"]);
+    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(tip(fork.path(), "refs/heads/feature/x"), tip(root, "HEAD"));
+    assert_eq!(tip(origin.path(), "refs/heads/feature/x"), on_origin);
+    assert_eq!(tip(origin.path(), "refs/heads/main"), main);
+
+    // `.` (a local upstream) is passed over for `origin`; a new branch with
+    // no upstream is published and tracked.
+    fixture_git(root, &["config", "--unset", "branch.feature/x.pushRemote"]);
+    fixture_git(
+        root,
+        &["checkout", "--quiet", "--track", "-b", "local", "main"],
+    );
+    assert_eq!(fixture_git(root, &["config", "branch.local.remote"]), ".");
+    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(tip(origin.path(), "refs/heads/local"), tip(root, "HEAD"));
+    fixture_git(root, &["checkout", "--quiet", "-b", "fresh"]);
+    call("git.push", json!({"cwd":cwd})).await.unwrap();
+    assert_eq!(
+        fixture_git(root, &["config", "branch.fresh.remote"]),
+        "origin"
+    );
+    assert_eq!(
+        fixture_git(root, &["config", "branch.fresh.merge"]),
+        "refs/heads/fresh"
+    );
+
+    // A remote name that reads as an option is refused before git runs.
+    let config = root.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[branch \"fresh\"]\n\tpushRemote = -oops\n");
+    std::fs::write(&config, text).unwrap();
+    let error = call("git.push", json!({"cwd":cwd}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("refusing to push"), "{error}");
+
+    // A detached HEAD is refused.
+    fixture_git(root, &["checkout", "--quiet", "--detach"]);
+    let error = call("git.push", json!({"cwd":cwd}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("detached"), "{error}");
+}
