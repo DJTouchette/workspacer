@@ -1559,6 +1559,7 @@ impl Workspace {
         }
         self.sync_projects(&view);
         self.view = view;
+        self.sync_linked(window, cx);
         self.mark_viewed_seen(window, cx);
         self.resume_summary_handoff(window, cx);
         self.lift_child_clears(cx);

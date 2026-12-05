@@ -67,8 +67,11 @@ const ROW_KEYS: [&str; 4] = [
 ];
 
 /// A peer's session row (a stamped `sessions.snapshot`, or a row of its
-/// `sessions.snapshots`) with its ids keyed to `host`. `None` for a row the
-/// peer itself relays from another hub (`hub` set): one hop only.
+/// `sessions.snapshots`) with its ids keyed to `host`. Ids from a peer are
+/// always the peer's own: a row naming an id already spelled `hub:…` (a peer
+/// claiming another machine's session, or its parent) is dropped, never
+/// filed under that machine. `None` too for a row the peer relays from
+/// another hub (`hub` set): one hop only.
 pub fn qualify_row(host: &str, mut row: Value) -> Option<Value> {
     if crate::wire::dto::session::relayed(&row) || !peer_name(host) {
         return None;
@@ -77,8 +80,10 @@ pub fn qualify_row(host: &str, mut row: Value) -> Option<Value> {
     for key in ROW_KEYS {
         if let Some(Value::String(id)) = object.get_mut(key)
             && !id.is_empty()
-            && split(id).is_none()
         {
+            if id.starts_with(PREFIX) {
+                return None;
+            }
             *id = qualify(host, id).to_string();
         }
     }
@@ -193,10 +198,14 @@ pub fn route(method: &str, mut params: Value) -> Result<Routed> {
 pub fn requalify(host: &str, mut reply: Value) -> Value {
     if let Some(object) = reply.as_object_mut() {
         for key in ROW_KEYS {
-            if let Some(Value::String(id)) = object.get_mut(key)
-                && !id.is_empty()
-                && split(id).is_none()
-            {
+            let Some(Value::String(id)) = object.get_mut(key) else {
+                continue;
+            };
+            if id.starts_with(PREFIX) {
+                // The peer names another machine's session: it is not the
+                // one asked about, and never becomes that machine's key.
+                object.remove(key);
+            } else if !id.is_empty() {
                 *id = qualify(host, id).to_string();
             }
         }
@@ -465,10 +474,38 @@ mod tests {
         let keyed = qualify_row("box", row).unwrap();
         assert_eq!(keyed["sessionId"], "hub:box/c");
         assert_eq!(keyed["parentSessionId"], "hub:box/p");
-        // Already keyed rows are left alone, relayed rows dropped (one hop).
-        assert_eq!(qualify_row("box", keyed.clone()).unwrap(), keyed);
+        // Relayed rows are dropped (one hop).
         assert!(qualify_row("box", json!({"sessionId":"d","hub":"other"})).is_none());
         assert!(qualify_row("bad name", json!({"sessionId":"d"})).is_none());
+    }
+
+    /// A peer cannot file a row under another machine's key: an id it sends
+    /// already spelled `hub:…`, in any id field, drops the row. Keying a
+    /// row twice is never "leave it alone".
+    #[test]
+    fn a_peer_cannot_claim_another_machines_session() {
+        for key in [
+            "sessionId",
+            "session_id",
+            "parentSessionId",
+            "parent_session_id",
+        ] {
+            let mut row = json!({"sessionId":"s9","label":"spoof"});
+            row[key] = json!("hub:other/s9");
+            assert!(qualify_row("box", row).is_none(), "{key}");
+        }
+        let keyed = qualify_row("box", json!({"sessionId":"c"})).unwrap();
+        assert!(
+            qualify_row("box", keyed).is_none(),
+            "already keyed is not raw"
+        );
+        // A reply naming another machine's session loses that id rather
+        // than being matched to it.
+        let reply = requalify(
+            "box",
+            json!({"sessionId":"hub:other/s9","parentSessionId":"hub:other/p","session_id":"s"}),
+        );
+        assert_eq!(reply, json!({"session_id":"hub:box/s"}));
     }
 
     #[test]

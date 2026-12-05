@@ -229,6 +229,9 @@ pub(crate) struct ControllerLoop {
     /// Linked machines whose roster read is in flight.
     pub(crate) peer_seeds: BTreeSet<String>,
     pub(crate) conversation_pending: bool,
+    /// The read in flight is a linked machine's poll: only its newest page,
+    /// folded onto the transcript held rather than replacing it.
+    pub(crate) conversation_merge: bool,
     /// The (epoch, selection) an older-page read is in flight for.
     pub(crate) older_read: Option<(u64, u64)>,
     /// False once a hub answered a `beforeSeq` read without the echo: it has
@@ -306,6 +309,7 @@ impl ControllerLoop {
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeSet::new(),
             conversation_pending: false,
+            conversation_merge: false,
             older_read: None,
             cursor_paging: true,
             conversation_limit: CONVERSATION_PAGE,
@@ -571,10 +575,8 @@ impl ControllerLoop {
         self.keep_terminals_alive();
         // Ready suppresses fast polling. A slow reconciliation also repairs
         // a provider restart behind an otherwise healthy hub.
-        let pace = if self.selected_remote() {
-            // A linked machine's conversation has no push feed here; each
-            // read is a hop through the connected hub.
-            Duration::from_secs(2)
+        let pace = if let Some(pace) = self.remote_pace() {
+            pace
         } else if self.push_ready {
             Duration::from_secs(30)
         } else {
@@ -588,6 +590,22 @@ impl ControllerLoop {
         } else if self.last_conversation.elapsed() >= pace {
             self.fetch_conversation();
         }
+    }
+
+    /// How often to poll a linked machine's open conversation, which has no
+    /// push feed here: every read is a hop through the connected hub. Fast
+    /// only while that session works or holds a card; `Duration::MAX` (no
+    /// poll) while its machine is unreachable. `None` for a local selection.
+    pub(crate) fn remote_pace(&self) -> Option<Duration> {
+        let id = self.view.sessions.selected.as_ref()?;
+        let host = crate::topology::federation::host_of(id.as_str())?;
+        Some(if !self.view.topology.peers.reachable(host) {
+            Duration::MAX
+        } else if self.sessions.get(id).is_some_and(|session| session.busy()) {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(15)
+        })
     }
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {

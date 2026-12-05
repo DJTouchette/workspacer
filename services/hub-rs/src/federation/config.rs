@@ -23,6 +23,29 @@ pub const MAX_TOKEN_BYTES: usize = 4096;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_PATH_BYTES: usize = 1024;
 
+/// This hub's own files in the config directory: its pairing identity,
+/// trust list and port, and the stores beside them. None is ever a peer's
+/// token, and naming one would send this hub's secret (or a store's
+/// contents) to the peer.
+const OWN_FILES: &[&str] = &[
+    "remote-token",
+    "hub-trusted-hosts",
+    "hub-port",
+    "peers.json",
+    "tokens.json",
+    "pairing-codes.json",
+    "vapid.json",
+    "push-subscriptions.json",
+    "remote-server.json",
+    "config.yaml",
+];
+
+/// Extensions of the hub's stores (JSON, journals, YAML, SQLite, locks): a
+/// token file is a plain file holding one token, never one of these.
+const STORE_EXTENSIONS: &[&str] = &[
+    "json", "jsonl", "yaml", "yml", "db", "db-wal", "db-shm", "sqlite", "lock",
+];
+
 /// The rows of `peers.json` as written, unknown keys and all; a missing file
 /// (or `null`) has none.
 pub fn read_rows(path: &Path) -> Result<Vec<Value>> {
@@ -88,6 +111,20 @@ pub fn resolve_token_file(directory: &Path, raw: &str) -> Result<PathBuf> {
         base.display()
     );
     ensure!(path.is_file(), "the token file is not a file");
+    // Checked on the resolved path, so a link to a store is refused too.
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let store = name.starts_with('.')
+        || OWN_FILES.contains(&name)
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| STORE_EXTENSIONS.contains(&extension));
+    ensure!(
+        !store,
+        "the token file names one of this hub's own files ({name}); use a file holding the peer's token alone"
+    );
     Ok(path)
 }
 
@@ -409,6 +446,24 @@ mod tests {
         std::fs::write(root.path().join("outside.token"), "secret-token").unwrap();
         std::fs::write(config.join("store.json"), "{\n \"token\": \"x\"\n}").unwrap();
         std::fs::write(config.join("empty.token"), "  \n").unwrap();
+        // This hub's own secrets and stores are never a peer's token, even
+        // when they hold one visible line, or are reached through a link.
+        for own in [
+            "remote-token",
+            "peers.json",
+            "tokens.json",
+            "pairing-codes.json",
+            "hub-trusted-hosts",
+            ".remote-token.lock",
+            "state.db",
+        ] {
+            std::fs::write(config.join(own), "secret-token").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(config.join("remote-token"), config.join("linked.token"))
+            .unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(config.join("linked.token"), "secret-token").unwrap();
         assert_eq!(
             read_token_file(&config, "box.token").unwrap(),
             "secret-token"
@@ -425,6 +480,14 @@ mod tests {
             ".".into(),
             "store.json".into(),
             "empty.token".into(),
+            "remote-token".into(),
+            "peers.json".into(),
+            "tokens.json".into(),
+            "pairing-codes.json".into(),
+            "hub-trusted-hosts".into(),
+            ".remote-token.lock".into(),
+            "state.db".into(),
+            "linked.token".into(),
         ] {
             let error = read_token_file(&config, &refused).unwrap_err().to_string();
             assert!(!error.contains("secret-token"), "{error}");
@@ -434,6 +497,12 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("inside the config directory")
+        );
+        assert!(
+            read_token_file(&config, "remote-token")
+                .unwrap_err()
+                .to_string()
+                .contains("this hub's own files")
         );
     }
 

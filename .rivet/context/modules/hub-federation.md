@@ -71,8 +71,14 @@ token and a peer hub calling `hub:<this>/federation.addPeer` are refused, so a
 remote caller can never add a peer.
 
 Rows the editor writes name a `tokenFile` instead of holding the token. The
-path is resolved against, and must canonicalize inside, the directory holding
-`peers.json`; the file holds one line of visible ASCII of at most 4096 bytes.
+path is stored as spelled and re-resolved on every load: against the directory
+holding `peers.json`, it must canonicalize to a file inside that directory
+that is not one of the hub's own files there (`remote-token`,
+`hub-trusted-hosts`, `hub-port`, `peers.json`, `tokens.json`,
+`pairing-codes.json` and the other stores, dotfiles, and `.json`, `.jsonl`,
+`.yaml`, `.yml`, `.db`, `.sqlite` or `.lock` files, also through a link). The
+file holds one line of visible ASCII of at most 4096 bytes. Peer names are at
+most 128 characters.
 Token contents are never returned or logged (a row whose token file is
 unusable is skipped at load with a warning that names the file, not its
 contents). Hand-written rows with an inline `token` still load. URLs are
@@ -145,9 +151,16 @@ rows and every selection, receipt and view slot is per (host, id). Rows come
 from `federation.peers` plus one `hub:<peer>/sessions.snapshots` seed per
 connected peer (on connect, every fleet reconciliation, `hub.peer.connected`
 including its `resync`), then from stamped `sessions.snapshot` events. A
-relayed row (`hub` already set by the peer) is dropped. `hub.peer.disconnected`
+relayed row (`hub` already set by the peer) is dropped, and so is any row whose
+`sessionId`, `session_id`, `parentSessionId` or `parent_session_id` the peer
+already spelled `hub:…`: ids from a peer are always its own, so peer B can
+never file a row under machine C's key (`qualify_row`). Reply ids keyed back by
+`requalify` follow the same rule: one already spelled `hub:…` is removed rather
+than kept. `hub.peer.disconnected`
 keeps the rows and greys them "Unreachable"; a later stamped snapshot marks the
-peer reachable again. This hub's own fleet read replaces only local rows.
+peer reachable again. A late `hub.peer.disconnected` for a machine the last
+`federation.peers` no longer lists (one just removed) is ignored. This hub's
+own fleet read replaces only local rows.
 
 Every hub call passes `federation::route` in `HubClient::call`: a call whose
 `sessionId`/`parentSessionId`/`resumeSessionId`/`sessionIds`/`ownerId` names a
@@ -160,7 +173,13 @@ seen marks, fork) are refused in the controller (`remote_runs_here`), and the
 UI turns off Changes/Review, editor, terminal, attachments, archive and
 handoff with the `REMOTE_ONLY_THERE` tooltip. The peer link subscribes with
 wildcards, so a peer's conversation deltas are not streamed to this hub: the
-open peer conversation is polled every 2 seconds. Inline chat image previews
+open peer conversation is polled (`remote_pace`) every 2 seconds while that
+session is busy (mid-turn, starting, or holding an approval or question card),
+every 15 seconds while idle, and not at all while its machine is unreachable.
+After the first read, a poll asks for only the newest page
+(`CONVERSATION_PAGE`) and folds its unseen tail onto the rows held
+(`Transcript::merge_page`); a page that does not join them (more than a page
+went by, or the log restarted) replaces them. Inline chat image previews
 still resolve paths on this machine.
 
 

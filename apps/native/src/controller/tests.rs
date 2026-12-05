@@ -366,6 +366,122 @@ mod federation_tests {
         );
     }
 
+    /// A peer may only name its own sessions: a row or parent it sends
+    /// already keyed to another machine never lands under that machine.
+    #[tokio::test]
+    async fn a_peer_cannot_overwrite_another_machines_row() {
+        let mut ctl = controller_loop();
+        ctl.event(stamped("laptop", json!({"sessionId":"s1","label":"Mine"})))
+            .await;
+        let laptop = qualify("laptop", "s1");
+        for row in [
+            json!({"sessionId":"hub:laptop/s1","label":"Spoof"}),
+            json!({"sessionId":"hub:laptop/s9","label":"Spoof"}),
+            json!({"sessionId":"s2","parentSessionId":"hub:laptop/s1"}),
+        ] {
+            ctl.event(stamped("studio", row)).await;
+        }
+        ctl.peer_fleet_read(
+            "studio".into(),
+            Ok(json!([{"sessionId":"hub:laptop/s1","label":"Spoof"},{"sessionId":"ok"}])),
+        );
+        assert_eq!(ctl.sessions[&laptop].label, "Mine");
+        assert!(!ctl.sessions.contains_key(&qualify("laptop", "s9")));
+        assert!(!ctl.sessions.contains_key(&qualify("studio", "s2")));
+        assert!(ctl.sessions.contains_key(&qualify("studio", "ok")));
+        assert_eq!(
+            ctl.sessions
+                .keys()
+                .filter(|id| id.as_str().starts_with("hub:laptop/"))
+                .count(),
+            1
+        );
+    }
+
+    /// A linked machine's conversation is polled only as fast as it changes,
+    /// not at all while unreachable, and a poll folds its newest page onto
+    /// the rows already held.
+    #[tokio::test]
+    async fn a_peers_conversation_is_polled_by_need_and_merged() {
+        use std::time::Duration;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.event(stamped("studio", json!({"sessionId":"s1","mode":"idle"})))
+            .await;
+        let key = qualify("studio", "s1");
+        ctl.view.sessions.selected = Some(key.clone());
+        assert_eq!(ctl.remote_pace(), Some(Duration::from_secs(15)));
+        ctl.sessions.get_mut(&key).unwrap().approval = Some(Default::default());
+        assert_eq!(ctl.remote_pace(), Some(Duration::from_secs(2)));
+        ctl.event(Event::Data {
+            topic: events::HUB_PEER_DISCONNECTED.into(),
+            data: json!({"peer":"studio"}),
+            hub: None,
+        })
+        .await;
+        assert_eq!(ctl.remote_pace(), Some(Duration::MAX));
+        ctl.view.sessions.selected = Some("local".into());
+        assert_eq!(ctl.remote_pace(), None);
+
+        // The first read takes the window; later polls ask for one page and
+        // fold its unseen tail on, keeping the older rows.
+        // Alternating speakers, so no two rows fold into one.
+        let item = |text: &str| {
+            let kind = if text == "two" {
+                "assistant_text"
+            } else {
+                "user_message"
+            };
+            json!({"kind":kind,"text":text})
+        };
+        ctl.view.sessions.selected = Some(key.clone());
+        ctl.view.conversation.loading = true;
+        ctl.fetch_conversation();
+        assert!(!ctl.conversation_merge, "the first read is whole");
+        ctl.conversation_read(Ok(
+            json!({"seq":2,"first_seq":1,"items":[item("one"),item("two")]}),
+        ));
+        assert_eq!(ctl.view.conversation.transcript.rows.len(), 2);
+        ctl.fetch_conversation();
+        assert!(ctl.conversation_merge, "a poll is the newest page");
+        ctl.conversation_read(Ok(
+            json!({"seq":3,"first_seq":1,"items":[item("two"),item("three")]}),
+        ));
+        let texts: Vec<_> = ctl
+            .view
+            .conversation
+            .transcript
+            .rows
+            .iter()
+            .map(|row| row.text.clone())
+            .collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+        assert_eq!(ctl.view.conversation.transcript.seq, Some(3));
+    }
+
+    /// A machine removed from the peers file says goodbye late; that does
+    /// not bring it back as an unreachable link.
+    #[tokio::test]
+    async fn a_removed_peers_late_goodbye_is_ignored() {
+        let mut ctl = controller_loop();
+        assert!(ctl.peers_read(Ok(json!([]))));
+        ctl.event(Event::Data {
+            topic: events::HUB_PEER_DISCONNECTED.into(),
+            data: json!({"peer":"studio"}),
+            hub: None,
+        })
+        .await;
+        assert!(ctl.view.topology.peers.links.is_empty());
+        // A newly added link still appears when it connects.
+        ctl.event(Event::Data {
+            topic: events::HUB_PEER_CONNECTED.into(),
+            data: json!({"peer":"studio"}),
+            hub: None,
+        })
+        .await;
+        assert!(ctl.view.topology.peers.links.contains_key("studio"));
+    }
+
     #[tokio::test]
     async fn a_peers_session_has_no_terminal_here() {
         let mut ctl = controller_loop();

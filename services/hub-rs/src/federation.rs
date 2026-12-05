@@ -71,8 +71,15 @@ pub struct Peer {
     pub token: String,
     pub dispatch: bool,
 }
+/// The longest peer name: it keys the peer's sessions (`hub:<name>/…`) in
+/// every client, which accept no longer one.
+pub const MAX_PEER_NAME: usize = 128;
+
 impl Peer {
     pub fn validate(&self) -> Result<()> {
+        if self.name.len() > MAX_PEER_NAME {
+            bail!("peer name must be at most {MAX_PEER_NAME} characters");
+        }
         if self.name.is_empty()
             || !self
                 .name
@@ -622,6 +629,17 @@ pub(crate) fn install_resume(registrar: &mut crate::Registrar, routes: Routes) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_names_are_short_keys() {
+        let peer = |name: String| Peer {
+            name,
+            url: "ws://box/bus".into(),
+            ..Default::default()
+        };
+        assert!(peer("a".repeat(MAX_PEER_NAME)).validate().is_ok());
+        assert!(peer("a".repeat(MAX_PEER_NAME + 1)).validate().is_err());
+        assert!(peer("a b".into()).validate().is_err());
+    }
     #[test]
     fn forwarding_is_one_hop_and_excludes_remote_control_topics() {
         let event = Event::new("sessions.updated", "brain", json!({"cwd":"/remote/path"}));

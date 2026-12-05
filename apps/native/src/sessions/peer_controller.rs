@@ -107,6 +107,12 @@ impl ControllerLoop {
         };
         let host = host.to_owned();
         let connected = topic == events::HUB_PEER_CONNECTED;
+        let peers = &self.view.topology.peers;
+        if !connected && peers.read && !peers.links.contains_key(&host) {
+            // A link removed from the peers file says goodbye after the
+            // roster that no longer lists it: it is gone, not unreachable.
+            return;
+        }
         let link = self
             .view
             .topology
@@ -137,14 +143,5 @@ impl ControllerLoop {
             self.fleet_dirty = true;
             self.seed_peer(host.to_owned());
         }
-    }
-
-    /// The open conversation is on a linked machine.
-    pub(crate) fn selected_remote(&self) -> bool {
-        self.view
-            .sessions
-            .selected
-            .as_ref()
-            .is_some_and(|id| federation::host_of(id.as_str()).is_some())
     }
 }

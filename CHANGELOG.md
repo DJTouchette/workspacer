@@ -63,8 +63,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Settings → Remote → Linked machines lists the hub's peers with their link
   state, and adds (name, address, token file) or removes one. Changes apply
   without a restart. The token stays in a file in the config folder; the
-  editor names the file and never shows its contents. Only the hub's own
-  owner can change peers.
+  editor names the file and never shows its contents, and refuses the hub's
+  own files there (its pairing token, trust list and stores). Only the hub's
+  own owner can change peers.
 
 ### Changed
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native

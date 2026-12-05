@@ -217,9 +217,20 @@ impl ControllerLoop {
         let backend = self.backend.clone();
         let epoch = self.epoch;
         let selection = self.selection;
+        // A linked machine's poll reads only the newest page and folds it
+        // onto the rows held; the first read, and a wider one for older
+        // pages, reads the whole window.
+        self.conversation_merge = crate::topology::federation::host_of(id.as_str()).is_some()
+            && !self.view.conversation.loading
+            && !self.view.conversation.loading_older
+            && self.view.conversation.transcript.seq.is_some();
         // Reconciliation and gap repairs re-read the same window, never the
         // whole retained log.
-        let limit = Some(self.conversation_limit);
+        let limit = Some(if self.conversation_merge {
+            CONVERSATION_PAGE
+        } else {
+            self.conversation_limit
+        });
         self.push_in_flight(Box::pin(async move {
             Completion::Conversation(
                 epoch,
@@ -425,11 +436,11 @@ impl ControllerLoop {
                     return false;
                 }
                 let streaming = self.streaming();
-                self.view.conversation.transcript.snapshot_page(
-                    snapshot,
-                    window_first_seq,
-                    streaming,
-                );
+                let merge = std::mem::take(&mut self.conversation_merge);
+                let transcript = &mut self.view.conversation.transcript;
+                if !merge || !transcript.merge_page(&snapshot, streaming) {
+                    transcript.snapshot_page(snapshot, window_first_seq, streaming);
+                }
                 if self
                     .view
                     .shell

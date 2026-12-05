@@ -28,6 +28,9 @@ pub(in crate::ui) struct LinkedUi {
     dispatch: bool,
     /// The peer whose Remove was clicked once.
     confirm_remove: Option<String>,
+    /// The editor answer last looked at, so a successful Add clears the
+    /// form once.
+    settled: u64,
 }
 
 impl LinkedUi {
@@ -43,6 +46,7 @@ impl LinkedUi {
             }),
             dispatch: false,
             confirm_remove: None,
+            settled: 0,
         }
     }
 }
@@ -154,7 +158,7 @@ impl Workspace {
             .max_w(gpui::relative(0.4))
             .flex()
             .items_center()
-            .gap(px(3.))
+            .gap_1()
             .text_color(rgb(if self.host_reachable(host) {
                 p.accent
             } else {
@@ -181,6 +185,26 @@ impl Workspace {
         }
         self.linked.confirm_remove = None;
         self.request(TopologyRequest::PeerAction(action), cx);
+    }
+
+    /// A peer the hub took empties the add form; a refused one keeps it to
+    /// correct.
+    pub(in crate::ui) fn sync_linked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let slot = &self.view.topology.peer_action;
+        if slot.is_loading() || slot.number == self.linked.settled {
+            return;
+        }
+        self.linked.settled = slot.number;
+        let added = matches!(
+            slot.request,
+            Some(TopologyRequest::PeerAction(PeerAction::Add { .. }))
+        ) && slot.ready().is_some();
+        if added {
+            for input in [&self.linked.name, &self.linked.url, &self.linked.token_file] {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            self.linked.dispatch = false;
+        }
     }
 
     fn add_peer(&mut self, cx: &mut Context<Self>) {

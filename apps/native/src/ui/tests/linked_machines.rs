@@ -292,6 +292,37 @@ fn the_peer_editor_lists_adds_and_removes_linked_machines(cx: &mut TestAppContex
             name, url, token_file, dispatch: false
         })) if name == "laptop" && url == "wss://laptop.example.ts.net" && token_file == "laptop.token"
     )));
+    // A refused Add keeps the form to correct; one the hub took empties it.
+    let settle = |number: u64, error: Option<&str>| {
+        let mut next = linked("s1", true);
+        next.put_request(RequestState {
+            number,
+            request: TopologyRequest::PeerAction(PeerAction::Add {
+                name: "laptop".into(),
+                url: "wss://laptop.example.ts.net".into(),
+                token_file: "laptop.token".into(),
+                dispatch: false,
+            })
+            .into(),
+            loading: false,
+            error: error.map(str::to_owned),
+            value: Arc::new(serde_json::json!({
+                "configDir": "/home/u/.config/workspacer",
+                "peers": [{"name": "laptop", "url": "wss://laptop.example.ts.net",
+                    "tokenFile": "laptop.token", "dispatch": false,
+                    "inlineToken": false, "linked": true, "connected": false}],
+                "others": [],
+            })),
+        });
+        next
+    };
+    let typed = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| workspace.read(cx).linked.name.read(cx).value().to_string())
+    };
+    show(&workspace, &mut visual, settle(2, Some("refused")));
+    assert_eq!(typed(&mut visual), "laptop");
+    show(&workspace, &mut visual, settle(3, None));
+    assert_eq!(typed(&mut visual), "");
     // Remove asks once, then sends.
     click(&mut visual, "peer-remove-0");
     assert!(requests(&mut commands).is_empty());
@@ -299,6 +330,6 @@ fn the_peer_editor_lists_adds_and_removes_linked_machines(cx: &mut TestAppContex
     assert!(requests(&mut commands).iter().any(|r| matches!(
         r,
         ContextRequest::Topology(TopologyRequest::PeerAction(PeerAction::Remove { name }))
-            if name == "studio"
+            if name == "laptop"
     )));
 }

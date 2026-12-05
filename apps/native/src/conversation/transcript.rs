@@ -401,6 +401,26 @@ impl Transcript {
         true
     }
 
+    /// The newest page of a log this transcript already holds a prefix of
+    /// (a poll where no push feed exists): its unseen tail is folded on as
+    /// one delta would be, so the older rows on screen stay. False when the
+    /// page does not join the rows held (more than a page went by, or the
+    /// counters restarted); the caller then takes the page in their place.
+    pub fn merge_page(&mut self, page: &ConversationSnapshot, streaming: bool) -> bool {
+        let Some(seq) = self.seq else {
+            return false;
+        };
+        if page.seq < seq {
+            return false;
+        }
+        let delta = Delta {
+            seq: page.seq,
+            items: page.items.clone(),
+            ..Delta::default()
+        };
+        self.delta(delta, streaming) != Fold::Gap
+    }
+
     pub fn delta(&mut self, delta: Delta, streaming: bool) -> Fold {
         if delta.ready {
             return Fold::Unchanged;
