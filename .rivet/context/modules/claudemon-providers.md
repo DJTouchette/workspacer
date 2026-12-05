@@ -884,3 +884,25 @@ catalog get one `default` row. Cost stays unknown unless the agent reports USD.
 The reattach key is `("acp", "acp")`. Conformance tests:
 `services/claudemon/tests/acp_conformance.rs` (a shell fake agent; `HOME` is a
 temp dir under `CARGO_TARGET_TMPDIR`).
+
+### ACP driver: reattach, handshake and limits
+
+- The approval handling in force (`yolo`, canonical mode) is written to the
+  session's sidecar by `Driver::set_permission`, and a mode switch is written
+  before its `session/set_mode` goes out (`record_switching`). A reattaching
+  engine reads both before replaying the journal, never answers a permission
+  request during the replay, and restores the recorded handling in
+  `finish_replay`; a replayed `set_mode` takes its yolo from the recorded
+  pending switch, never from `run.yolo`.
+- `wanted_mode` is the mode the latest `set_mode` asks for: a user switch
+  compares with it, so Ask chosen while the launch's own switch is unanswered
+  still goes on the wire, and the late launch answer does not repaint the mode
+  (`user_switched`).
+- `Preset::checks_protocol_version`, `resume_method` and `pinned_channels`
+  keep Antigravity as its own client drove it (no version check, always
+  `session/load`, always `set_config_option` for model and `thought_level`).
+- `initialize` + `session/new`/`load` share a deadline
+  (`Preset::handshake_timeout`, 45 s; `SpawnConfig::handshake_timeout_ms` for
+  tests). Agent lines go through `BoundedLines` (8 MiB stdout, 4 KiB stderr).
+  `session/update` naming another ACP session is ignored. Approve picks
+  `allow_once` only, else `cancelled` with a notice.

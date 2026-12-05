@@ -175,6 +175,13 @@ records `settings.acpAgent` and `settings.acpAgentName`; a resume refills
 `launch.models` takes `acpAgent`; `launch.providers` adds one row per agent
 after the built-ins (`check_all` itself is unchanged, so remote readiness still
 sees only built-ins). `acp` is a host-trusted config section:
-`drop_host_trusted` removes it from a bus `config.save`. Its `env` is still
-returned by `config.get` and MCP `get_config`, so it must not hold secrets.
+`drop_host_trusted` removes it from a bus `config.save`. Its `env` values are
+the owner's alone: `config::redact_host_secrets` (in the `config.get`,
+`config.reload` and `config.save` handlers, keyed on
+`Caller::keeps_host_trusted_config`) shows anyone else `<redacted>`, which MCP
+`get_config` and catalog relays inherit because they read through
+`config.get`. `merge_patch` puts the stored value back when the placeholder
+returns for the same agent id. No other config section holds env values
+(profiles name a token's variable only). The native app defaults ACP launches
+to Ask (`Settings::default_access`).
 Pi stays refused: it has no MCP bridge and its ACP wrapper lacks `mcpServers`.

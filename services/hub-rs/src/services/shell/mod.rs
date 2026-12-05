@@ -84,17 +84,31 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
 
 /// `config.*` over the shared file.
 fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
+    // Every config a caller reads (get, reload, the result of a save) hides
+    // ACP agents' env values from anyone but the hub owner
+    // (`config::redact_host_secrets`); MCP `get_config` and a catalog relay
+    // read through `config.get`.
     blocking(
         registrar,
         methods::CONFIG_GET,
         &config,
-        |c, _, _: NoParams| Ok(c.get()),
+        |c, caller, _: NoParams| {
+            Ok(config::redact_host_secrets(
+                c.get(),
+                caller.keeps_host_trusted_config(),
+            ))
+        },
     );
     blocking(
         registrar,
         methods::CONFIG_RELOAD,
         &config,
-        |c, _, _: NoParams| Ok(c.reload()),
+        |c, caller, _: NoParams| {
+            Ok(config::redact_host_secrets(
+                c.reload(),
+                caller.keeps_host_trusted_config(),
+            ))
+        },
     );
     blocking(
         registrar,
@@ -112,15 +126,18 @@ fn install_config(registrar: &mut Registrar, config: Arc<config::Config>) {
     registrar.handler(methods::CONFIG_SAVE, move |caller, params| {
         let service = service.clone();
         async move {
+            let owner = caller.keeps_host_trusted_config();
             tokio::task::spawn_blocking(move || {
-                service.save(
-                    if params.is_null() {
-                        serde_json::json!({})
-                    } else {
-                        params
-                    },
-                    caller.keeps_host_trusted_config(),
-                )
+                service
+                    .save(
+                        if params.is_null() {
+                            serde_json::json!({})
+                        } else {
+                            params
+                        },
+                        owner,
+                    )
+                    .map(|saved| config::redact_host_secrets(saved, owner))
             })
             .await?
         }

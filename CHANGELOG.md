@@ -17,8 +17,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   tool cards, model and mode choices, stop and resume, and Workspacer's tools
   when it accepts HTTP MCP servers. Commands run as argv, never through a
   shell, and only the hub owner can change `acp` (a bus `config.save` drops
-  it). `env` is visible through `config.get` and `get_config`, so keep secrets
-  out of it. See `docs/acp-agents.md`.
+  it). Only the hub owner reads `env` values: `config.get` and `get_config`
+  show anyone else each key as `<redacted>`, and saving that placeholder back
+  keeps the stored value. An agent that does not start its session within
+  45 seconds is stopped with an error that shows its last output. In the
+  native app an ACP agent starts in "Ask to approve". See
+  `docs/acp-agents.md`.
 - Settings → Remote → Phone notifications lists the phones subscribed to
   notifications with their push service, access level, last delivery and the
   reason deliveries fail, and sends a test notification to one of them.
@@ -105,7 +109,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   an approval it was waiting on. Error messages name Antigravity. An agent that
   exits mid-turn shows an error, with its last stderr output when there is any.
   The launch's model and access mode are compared with what the agent reports
-  at start, and changed only when they differ.
+  at start, and changed only when they differ. Model and thinking-level
+  switches, resume and the protocol version are handled as before.
+- An ACP session (Antigravity or a configured agent) switched to "Ask to
+  approve" keeps asking after Workspacer restarts and picks the agent up
+  again; before, it could go back to approving everything if it had been
+  launched with full access. "Ask" chosen while the agent is still switching
+  to its launch mode now reaches the agent too.
+- Approving an ACP permission request picks the agent's one-time option
+  only. An agent that offers none is answered "cancelled" with a notice, not
+  with an "always allow" option or whichever option came first.
 - Phone notifications are delivered more reliably. The hub keeps a
   needs-you notification for an offline phone for 6 hours (landed and ended
   1 hour, still-running 15 minutes, a test 10 minutes; it was 60 seconds),

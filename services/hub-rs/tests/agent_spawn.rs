@@ -508,6 +508,7 @@ async fn explicit_daemon_rejection_releases_claim_without_claiming_unknown_execu
 struct RemoteExecution {
     coordinator: Arc<SpawnCoordinator>,
     cwd: String,
+    provider: &'static str,
 }
 impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteExecution {
     fn capabilities(
@@ -521,7 +522,7 @@ impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteEx
                 executes: true,
                 scope: "local".into(),
                 providers: vec![Provider {
-                    provider: "claude".into(),
+                    provider: self.provider.into(),
                     found: true,
                     authenticated: Some(true),
                     note: String::new(),
@@ -582,6 +583,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
         Arc::new(RemoteExecution {
             coordinator: fixture.coordinator.clone(),
             cwd: fixture.project.clone(),
+            provider: "claude",
         }),
     )
     .unwrap();
@@ -637,6 +639,136 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
     receiver.close().await;
     fixture.coordinator.close().await;
     hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_cannot_launch_an_acp_agent_even_with_a_consumed_lease() {
+    use workspacer_hub::{Caller, Hub, Options, services::topology::remote_dispatch::Receiver};
+    let mut fixture = Fixture::new(None);
+    fixture.project =
+        workspacer_hub::services::platform::paths::canonicalize(Path::new(&fixture.project))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+    fixture
+        .config
+        .save(
+            json!({"acp":{"agents":[{"id":"gem","command":"/usr/bin/gemini"}]}}),
+            true,
+        )
+        .unwrap();
+    let hub = Hub::start(Options::default()).unwrap();
+    hub.ready().await.unwrap();
+    let receiver = Receiver::open(
+        fixture.dir.path().join("remote"),
+        hub.handle(),
+        Arc::new(RemoteExecution {
+            coordinator: fixture.coordinator.clone(),
+            cwd: fixture.project.clone(),
+            provider: "acp",
+        }),
+    )
+    .unwrap();
+    let caller = Caller {
+        call_id: 1,
+        activity_seq: 0,
+        connection_id: 1,
+        federated: true,
+        authenticated_host: false,
+        trusted: false,
+        scope: "operator".into(),
+        plugin_id: String::new(),
+        token_id: "paired-fingerprint".into(),
+        relay_scope: None,
+    };
+    let origin =
+        json!({"protocol":2,"dispatchId":"acpdispatchabcdef","ownerKey":"paired-fingerprint"});
+    let prepared = receiver
+        .prepare(
+            caller.clone(),
+            json!({"remoteOrigin":origin,"cwd":fixture.project,"provider":"acp"}),
+        )
+        .await;
+    // The lease is granted (the peer's readiness offers `acp`); the launch
+    // behind it is what this hub refuses.
+    prepared.unwrap();
+    let error = receiver
+        .spawn(
+            caller,
+            json!({"remoteOrigin":origin,"cwd":fixture.project,"provider":"acp","acpAgent":"gem","message":"remote work"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ACP agents launch only on the hub"),
+        "{error}"
+    );
+    assert!(
+        fixture.fake.plans.lock().unwrap().is_empty(),
+        "nothing reached the engine"
+    );
+    receiver.close().await;
+    fixture.coordinator.close().await;
+    hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn resume_relaunches_the_same_acp_agent_from_current_config() {
+    let fixture = Fixture::new(None);
+    fixture
+        .config
+        .save(
+            json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":"/opt/gemini","args":["--acp"]}]}}),
+            true,
+        )
+        .unwrap();
+    let first = fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":fixture.project,"provider":"acp","acpAgent":"gem"}))
+        .await
+        .unwrap();
+    let id = first["sessionId"].as_str().unwrap();
+    {
+        let plans = fixture.fake.plans.lock().unwrap();
+        assert_eq!(plans[0].request["acp_agent"], "gem");
+        assert_eq!(plans[0].metadata["settings"]["acpAgent"], "gem");
+    }
+    let generation = fixture.coordinator.lifecycle.records()[id]
+        .generation
+        .clone();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(id, &generation)
+        .await
+        .unwrap();
+    // The owner moves the agent; the resume runs what config says now.
+    fixture
+        .config
+        .save(
+            json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":"/srv/gemini","args":["--acp"]}]}}),
+            true,
+        )
+        .unwrap();
+    fixture
+        .coordinator
+        .spawn_sanitized(json!({"resumeSessionId":id}))
+        .await
+        .unwrap();
+    let plans = fixture.fake.plans.lock().unwrap();
+    let plan = &plans[0];
+    assert_eq!(plan.provider, "acp");
+    assert_eq!(plan.request["acp_agent"], "gem");
+    assert_eq!(plan.metadata["settings"]["acpAgent"], "gem");
+    assert_eq!(plan.metadata["settings"]["acpAgentName"], "Gemini");
+    assert!(
+        plan.request.to_string().contains("/srv/gemini"),
+        "{}",
+        plan.request
+    );
+    assert!(!plan.request.to_string().contains("/opt/gemini"));
 }
 
 #[tokio::test]

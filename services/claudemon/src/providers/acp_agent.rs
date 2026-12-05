@@ -20,6 +20,12 @@
 //! (`acp_agent` on `/sessions/spawn-managed`). The hub resolves the command
 //! from its own config; `GET /providers/acp/models?agent=<id>` resolves it
 //! through the host-installed [`AcpAgentResolver`], never from the request.
+//!
+//! **Trust boundary.** `/sessions/spawn-managed` trusts its loopback caller
+//! for `bin`, `args` and `env`, as it does for every provider: the hub that
+//! owns this engine resolves them from `acp.agents` (owner-only config) and
+//! the engine runs what it is given. Only the model probe resolves an agent
+//! here, by id, through the host's resolver.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
