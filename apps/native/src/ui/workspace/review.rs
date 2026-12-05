@@ -20,7 +20,8 @@ use wks_native::{
 };
 
 const EXPLORER_WIDTH: f32 = 300.;
-const ROW_HEIGHT: f32 = 20.;
+/// One diff line's height (shared with the chat's turn diffs).
+pub(in crate::ui) const ROW_HEIGHT: f32 = 20.;
 const CHANGE_ROW_HEIGHT: f32 = 36.;
 const COMMIT_ROW_HEIGHT: f32 = 40.;
 
@@ -1691,8 +1692,8 @@ struct ParsedDiff {
 }
 
 /// One numbered diff line: old and new line numbers, marker, text in its
-/// file's syntax colors.
-fn diff_row(
+/// file's syntax colors. The chat's turn diffs use it too.
+pub(in crate::ui) fn diff_row(
     row: &diff::Row,
     highlights: &[(std::ops::Range<usize>, gpui::HighlightStyle)],
     ix: usize,

@@ -48,6 +48,28 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   prints the certificate's SHA-256 fingerprint. The same port still answers
   plain HTTP from this machine, so the TUI and plugins are unaffected.
 - Settings → Remote says whether the share path is encrypted.
+- Turn checkpoints, for every provider. When an agent's turn starts and when
+  it ends, Workspacer snapshots the session's git work tree into refs under
+  `refs/workspacer/checkpoints/`, without touching your index, HEAD, branch
+  or stash. Under each turn that changed files the chat shows "Changes in
+  this turn · N files +a −d", which opens the turn's files and diff. For
+  providers without a rewind of their own, "Restore files to before this
+  turn" previews what would change, warns when files were edited again
+  later, applies only if nothing changed since the preview, and can be
+  undone (Undo previews too, and asks first when files changed since the
+  restore). Ignored files, submodules and anything outside the repository
+  are never touched: a file that was ignored before the turn is neither
+  shown as added nor deleted, even if the turn edits `.gitignore`. No git
+  hook runs during a capture or restore; clean and smudge filters (Git LFS)
+  do. When two sessions work in the same folder at once, each turn also
+  holds the other session's changes. Settings live under
+  `sessions.checkpoints` (`enabled`, `maxPerSession`, `maxFiles`,
+  `maxMegabytes`, `timeoutSeconds`); a turn over the size or time budget, in
+  a folder that is not a git work tree, or during a merge or rebase is not
+  recorded, and a notice says so when that keeps happening. Hiding or
+  forgetting a session trims or drops its refs. New bus
+  methods: `sessions.checkpoints`, `sessions.turnDiff` and
+  `sessions.restoreCheckpoint`.
 - Settings → Remote → Phone notifications lists the phones subscribed to
   notifications with their push service, access level, last delivery and the
   reason deliveries fail, and sends a test notification to one of them.

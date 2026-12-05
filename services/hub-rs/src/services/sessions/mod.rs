@@ -108,6 +108,17 @@ pub(crate) async fn install(
                 eprintln!("idle shutdown unavailable: {error:#}");
             }
         }
+        // Turn checkpoints (`sessions.checkpoints.*`): read live at every
+        // capture, so an edit applies to the next turn. See
+        // `checkpoint_settings`.
+        if let Some(engine) = &host.engine {
+            let config = config.clone();
+            let source: claudemon::session::checkpoints::CheckpointSettingsSource =
+                Arc::new(move || checkpoint_settings(&config.get()));
+            if let Err(error) = engine.set_checkpoint_settings_source(source) {
+                eprintln!("turn checkpoint settings unavailable: {error:#}");
+            }
+        }
         if let Some(home) = host.home_dir.clone() {
             discovery::install(registrar, home);
         }
@@ -174,6 +185,13 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
     let many_archive = archive.clone();
     let many_open = open.clone();
     let many_live = live_check.clone();
+    // Hiding a session that is not live trims its turn checkpoint refs (see
+    // `prune_checkpoints`).
+    let engine = services.host.engine.clone();
+    let set_engine = engine.clone();
+    let many_engine = engine.clone();
+    let cleanup_live = live_check.clone();
+    let cleanup_engine = engine;
     registrar
         .handler(methods::SESSION_ARCHIVE_GET, move |_, _| {
             let service = get.clone();
@@ -185,23 +203,30 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
                 let service = set_archive.clone();
                 let open = set_open.clone();
                 let live = set_live.clone();
+                let engine = set_engine.clone();
                 async move {
-                    tokio::task::spawn_blocking(move || {
+                    let (document, hidden) = tokio::task::spawn_blocking(move || {
                         let before = service.get()["version"].clone();
                         let document = service.set(params.clone())?;
+                        let mut hidden = Vec::new();
                         // Only an accepted change moves the sidebar.
                         if document["version"] != before
                             && let Some(id) = params.session_id.as_ref().map(SessionId::as_str)
                         {
                             if params.archived == Some(true) {
                                 open.forget(id);
+                                if !live(id) {
+                                    hidden.push(id.to_string());
+                                }
                             } else {
                                 open.restore(id, live(id));
                             }
                         }
-                        Ok(document)
+                        anyhow::Ok((document, hidden))
                     })
-                    .await?
+                    .await??;
+                    prune_checkpoints(engine, hidden);
+                    Ok(document)
                 }
             },
         )
@@ -210,17 +235,22 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
             let service = many_archive.clone();
             let open = many_open.clone();
             let live = many_live.clone();
+            let engine = many_engine.clone();
             async move {
-                tokio::task::spawn_blocking(move || {
+                let (document, hidden) = tokio::task::spawn_blocking(move || {
                     let (document, changed) = service.set_many(params.clone())?;
+                    let mut hidden = Vec::new();
                     if params["archived"] == true {
                         open.forget_many(&changed);
+                        hidden = changed.into_iter().filter(|id| !live(id)).collect();
                     } else {
                         open.restore_many(&changed, |id| live(id));
                     }
-                    Ok(document)
+                    anyhow::Ok((document, hidden))
                 })
-                .await?
+                .await??;
+                prune_checkpoints(engine, hidden);
+                Ok(document)
             }
         });
     let get = open.clone();
@@ -242,6 +272,8 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
         .handler(methods::SESSION_OPEN_CLEANUP, move |_, params| {
             let open = cleanup_open.clone();
             let archive = cleanup_archive.clone();
+            let live = cleanup_live.clone();
+            let engine = cleanup_engine.clone();
             async move {
                 let older = match &params["olderThanMs"] {
                     serde_json::Value::Null => None,
@@ -257,16 +289,19 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
                         anyhow::anyhow!("sessionOpen.cleanup: dryRun must be a boolean")
                     })?,
                 };
-                tokio::task::spawn_blocking(move || {
+                let (result, quiet) = tokio::task::spawn_blocking(move || {
                     let ids = open.cleanup_candidates(older);
                     if dry_run {
-                        return Ok(serde_json::json!({"wouldHide": ids}));
+                        return anyhow::Ok((serde_json::json!({"wouldHide": ids}), Vec::new()));
                     }
                     let (_, hidden) = archive.set_ids(&ids, true)?;
                     open.forget_many(&hidden);
-                    Ok(serde_json::json!({"hidden": hidden}))
+                    let quiet = hidden.iter().filter(|id| !live(id)).cloned().collect();
+                    Ok((serde_json::json!({"hidden": hidden}), quiet))
                 })
-                .await?
+                .await??;
+                prune_checkpoints(engine, quiet);
+                Ok(result)
             }
         })
         // Historical shape (`{sessions:[{sessionId,since}]}`, newest first),
@@ -275,6 +310,41 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
             let service = open.clone();
             async move { Ok(service.kept()) }
         });
+}
+
+/// Trims the turn checkpoint refs of sessions that were just hidden and are
+/// not live (`POST /sessions/:id/checkpoints/prune`): their most recent
+/// `sessions.checkpoints.maxPerSession` turns stay, so Unhide still finds
+/// them. In the background, best effort: a session the engine does not know
+/// (another host's) answers 404, which is fine. Forgetting a session in the
+/// engine drops all of its refs.
+fn prune_checkpoints(
+    engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
+    ids: Vec<String>,
+) {
+    let Some(engine) = engine else { return };
+    if ids.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        for id in ids {
+            if !claudemon::session::checkpoints::valid_session_ref(&id) {
+                continue;
+            }
+            let request = claudemon::daemon::embedded::Command::Request {
+                method: "POST".into(),
+                path: format!("/sessions/{id}/checkpoints/prune"),
+                payload: Some(serde_json::json!({})),
+            };
+            if let Err(error) = engine.request(request).await
+                && !error
+                    .downcast_ref::<claudemon::daemon::embedded::CommandRejected>()
+                    .is_some_and(|rejected| rejected.status == 404)
+            {
+                tracing::debug!(session = %id, "checkpoint prune failed: {error:#}");
+            }
+        }
+    });
 }
 
 /// Minutes a quiet Claude or Codex session keeps its process when hub config
@@ -293,6 +363,106 @@ pub(crate) fn idle_shutdown_after(config: &serde_json::Value) -> Option<std::tim
         _ => DEFAULT_IDLE_SHUTDOWN_MINUTES,
     };
     (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)))
+}
+
+/// `sessions.checkpoints.*` as the engine's turn checkpoint settings. A
+/// missing or unreadable key keeps its default; numbers are clamped so a typo
+/// cannot make a capture unbounded (`maxPerSession` 1..=500, `maxFiles`
+/// 100..=1,000,000, `maxMegabytes` 1..=10,000, `timeoutSeconds` 1..=120).
+pub(crate) fn checkpoint_settings(
+    config: &serde_json::Value,
+) -> claudemon::session::checkpoints::CheckpointSettings {
+    let defaults = claudemon::session::checkpoints::CheckpointSettings::default();
+    let section = &config["sessions"]["checkpoints"];
+    let number = |key: &str, default: u64, min: u64, max: u64| match &section[key] {
+        serde_json::Value::Number(n) => n
+            .as_u64()
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.round() as u64)
+            })
+            .map_or(default, |v| v.clamp(min, max)),
+        _ => default,
+    };
+    claudemon::session::checkpoints::CheckpointSettings {
+        enabled: section["enabled"].as_bool().unwrap_or(defaults.enabled),
+        max_per_session: number("maxPerSession", defaults.max_per_session as u64, 1, 500) as usize,
+        max_files: number("maxFiles", defaults.max_files, 100, 1_000_000),
+        max_megabytes: number("maxMegabytes", defaults.max_megabytes, 1, 10_000),
+        timeout: std::time::Duration::from_secs(number(
+            "timeoutSeconds",
+            defaults.timeout.as_secs(),
+            1,
+            120,
+        )),
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_settings_tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn checkpoint_settings_default_clamp_and_ignore_unreadable_values() {
+        let defaults = checkpoint_settings(&json!({}));
+        assert!(defaults.enabled);
+        assert_eq!(defaults.max_per_session, 50);
+        assert_eq!(defaults.max_files, 20_000);
+        assert_eq!(defaults.max_megabytes, 100);
+        assert_eq!(defaults.timeout, Duration::from_secs(5));
+        let shipped = checkpoint_settings(&crate::services::shell::config::defaults());
+        assert_eq!(
+            (
+                shipped.enabled,
+                shipped.max_per_session,
+                shipped.max_files,
+                shipped.max_megabytes,
+                shipped.timeout
+            ),
+            (
+                defaults.enabled,
+                defaults.max_per_session,
+                defaults.max_files,
+                defaults.max_megabytes,
+                defaults.timeout
+            ),
+            "config-defaults.json and the engine agree"
+        );
+
+        let set = checkpoint_settings(&json!({"sessions": {"checkpoints": {
+            "enabled": false, "maxPerSession": 7, "maxFiles": 5000,
+            "maxMegabytes": 20, "timeoutSeconds": 9
+        }}}));
+        assert!(!set.enabled);
+        assert_eq!(
+            (set.max_per_session, set.max_files, set.max_megabytes),
+            (7, 5000, 20)
+        );
+        assert_eq!(set.timeout, Duration::from_secs(9));
+
+        let clamped = checkpoint_settings(&json!({"sessions": {"checkpoints": {
+            "maxPerSession": 0, "maxFiles": 1, "maxMegabytes": 1e12, "timeoutSeconds": 3600
+        }}}));
+        assert_eq!(
+            (
+                clamped.max_per_session,
+                clamped.max_files,
+                clamped.max_megabytes
+            ),
+            (1, 100, 10_000)
+        );
+        assert_eq!(clamped.timeout, Duration::from_secs(120));
+
+        let junk = checkpoint_settings(&json!({"sessions": {"checkpoints": {
+            "enabled": "no", "maxPerSession": "lots", "maxFiles": -4, "timeoutSeconds": null
+        }}}));
+        assert!(junk.enabled, "an unreadable switch keeps checkpoints on");
+        assert_eq!((junk.max_per_session, junk.max_files), (50, 20_000));
+        assert_eq!(junk.timeout, Duration::from_secs(5));
+    }
 }
 
 #[cfg(test)]

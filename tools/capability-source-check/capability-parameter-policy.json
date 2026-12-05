@@ -187,7 +187,8 @@
     "projects.removeLink": "deletes the saved link for (localPath, peer) from the hub's own project-links.json; owner only (is_owner). localPath is an absolute path STRING used only as the lookup key and peer a peer-shaped name; nothing is opened, deleted on disk, executed or stopped, and removing an absent link changes nothing",
     "federation.peerConfig": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Takes no caller values. Returns the rows of the hub's own peers.json (name, URL, dispatch flag, the token file a row names and whether that file is usable or an inline token is set) and each link's connected state; never a token's contents.",
     "federation.addPeer": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Appends one row to the hub's own 0600 peers.json (atomic replace) and applies the new peer set to the running links. name is a federation peer name (letters, digits, - or _) and must be new; url must be ws/wss/http/https with a host and no user, password, query or fragment (http(s) becomes ws(s), /bus by default); tokenFile is stored as spelled and re-checked on every load: it must canonicalize to an existing file inside the directory holding peers.json that is not one of the hub's own files or stores there, and holds one line of visible characters at most 4096 bytes, which becomes the link's bearer credential to that URL and is never returned. dispatch is a boolean worker-execution opt-in. The saved credential can authorize later calls on that peer, which re-checks its own authority for every call.",
-    "federation.removePeer": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Removes the peers.json row named by name (a peer name, compared as data) with an atomic 0600 replace and stops that link. Peers configured outside the file (options, a paired worker) are refused. Nothing is executed or opened beyond peers.json and the token files the remaining rows name."
+    "federation.removePeer": "requires the authenticated local server owner (federation::config::require_owner: authenticated host credential, operator, not federated, no plugin, no provider relay); scoped operators, peer links, plugins and relayed callers are refused. Removes the peers.json row named by name (a peer name, compared as data) with an atomic 0600 replace and stops that link. Peers configured outside the file (options, a paired worker) are refused. Nothing is executed or opened beyond peers.json and the token files the remaining rows name.",
+    "sessions.restoreCheckpoint": "puts a session's work tree back to how it was before one of its own recorded turns (or undoes such a restore), for any provider, with sessions.rewindFiles as its authority. The caller names the session and a turn number or a digits-only restore id: which files and what content come from the session's own git snapshots. preview (default) only reports. Applying is refused while the session works, takes a safety snapshot first, and never touches ignored files, submodules, .git, paths below a symbolic link or nested repository, or anything outside the work tree"
   },
   "inertMethods": {
     "fleet.dispatchTargets": "Read-only discovery of explicitly enabled paired or linked worker targets. Returns remote protocol, actual provider readiness and remote repository choices, never the pairing credential.",
@@ -252,7 +253,9 @@
     "pr.providers": "no params; reports whether the gh and az CLIs are on the hub's PATH (with that binary path) and signed in, by running their fixed token commands with hub-chosen argv. The token is held only in the hub's memory and never returned; nothing the caller supplies reaches a process",
     "tickets.providers": "no params; reads tickets.jira from config and reports which Jira transport is available (an API token or acli on the hub's PATH), asking Jira who the user is with fixed hub-chosen requests or argv; the token is never persisted or returned",
     "usage.refresh": "no params; the hub's daemon re-reads every configured Claude login's plan usage by running the installed claude CLI with daemon-chosen argv and one get_usage control request (no prompt), coalesced to one refresh per ten seconds, and returns the usage.report projection. Nothing the caller supplies reaches a process",
-    "pr.session": "sessionId only, validated as one segment; returns that session's stored pull request link from the hub's own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access"
+    "pr.session": "sessionId only, validated as one segment; returns that session's stored pull request link from the hub's own pr-links.json, the same pullRequest value the agent.snapshot feed already carries. No path, network or process access",
+    "sessions.checkpoints": "sessionId only, validated as one segment; the engine lists that session's own checkpoint refs in the work tree of the session's own cwd with fixed read-only git commands. No caller path, argv or provider value",
+    "sessions.turnDiff": "sessionId plus a non-negative integer turn selecting one of that session's own recorded turns; the engine diffs that turn's two snapshots with fixed read-only git commands (no external diff or textconv) in the session's own work tree. No caller path, argv or provider value"
   },
   "parameterDecisions": {
     "fleet.selectDispatchModel": {
@@ -1206,7 +1209,14 @@
     "regex": "regex",
     "glob": "regex"
   },
-  "pathNamespaces": ["fs.", "search.", "library.", "git.", "providers.", "brief."],
+  "pathNamespaces": [
+    "fs.",
+    "search.",
+    "library.",
+    "git.",
+    "providers.",
+    "brief."
+  ],
   "opaqueDecisions": {
     "agents.spawn": {
       "$": "Authenticated spawn payload is transformed into a provider launch plan by agent_spawn::spawn_owned. Internal project/reservation claims are removed and recomposed by host admission. Dynamic templateParams are validated against the selected template and used as prompt substitutions, never as shell argv; explicit executable, permission and cwd decisions remain separately required."

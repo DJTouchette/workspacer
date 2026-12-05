@@ -18,7 +18,7 @@ fn remote_settings_read_push_devices_and_send_a_test(cx: &mut TestAppContext) {
              "lastError":"the push service refused this hub's VAPID credentials (403)"}}
     ]});
     let sent = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
-        std::iter::from_fn(|| commands.try_recv().ok())
+        std::iter::from_fn(|| commands.try_effect().ok())
             .filter_map(|c| match c {
                 Command::Request(ContextRequest::Topology(request)) => Some(request),
                 _ => None,

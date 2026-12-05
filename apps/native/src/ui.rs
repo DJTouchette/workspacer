@@ -30,7 +30,7 @@ use tokens::{alpha, control, icon_size, radius, scale};
 use conversation::{island, plan, tools, transcript};
 use sessions::{
     async_questions, background_tasks, children, cleanup, kept, message_queue, session_tools,
-    terminal,
+    terminal, turn_changes,
 };
 use shell::{bus_commands, features, portrait, settings, theme_editor};
 use topology::remote;
@@ -624,6 +624,8 @@ pub struct Workspace {
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
     tools: session_tools::ToolsUi,
+    /// Turn checkpoints placed in the chat, and their open panel.
+    turn_changes: turn_changes::TurnChangesUi,
     pr: pull_request::PrUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
@@ -1025,6 +1027,7 @@ impl Workspace {
             main,
             extras,
             tools,
+            turn_changes: Default::default(),
             pr,
             tickets: Default::default(),
             refs: Default::default(),
@@ -1232,6 +1235,7 @@ impl Workspace {
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
         self.sync_message_action(&view, cx);
+        self.sync_turn_changes(&view, cx);
         self.sync_tasks(&view, cx);
         self.sync_explorer(&view, cx);
         self.arm_cache_clock(&view, cx);

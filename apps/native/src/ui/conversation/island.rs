@@ -175,11 +175,12 @@ const GLOW: Duration = Duration::from_millis(700);
 /// How far content drifts as it fades: in from under the seam, out into it.
 const DRIFT: f32 = 4.;
 /// The island's rows in the order they stack.
-const SLOTS: [&str; 6] = [
+const SLOTS: [&str; 7] = [
     "connection",
     "status",
     "feature",
     "context",
+    "checkpoints",
     "refresh",
     "omitted",
 ];

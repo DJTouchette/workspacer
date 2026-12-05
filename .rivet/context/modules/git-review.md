@@ -31,6 +31,11 @@ Key invariants:
 - Renderer status types remain backward-compatible with older hosts.
 - Remote view/triage/operator method policy remains separate from repo paths.
 
+Turn diffs are a separate read: the engine's turn checkpoints
+(`sessions.turnDiff`, see the session-lifecycle doc) diff two snapshots of a
+session's own work tree, never the caller's choice of repository; native
+renders them with the review pane's `diff_row`.
+
 Run desktop git parser/service tests, renderer git query tests, headless git
 tests (especially untracked selected-repo containment), overlap checks and the
 review-pane browser flow for user-visible changes.

@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod attachments;
 pub mod background_tasks;
+pub mod checkpoints;
 pub mod child_agents;
 pub mod codex_extras;
 pub mod controls;

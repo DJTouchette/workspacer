@@ -276,5 +276,14 @@
     "legacyTokenLinks": "accept",
     "tlsCert": "",
     "tlsKey": ""
+  },
+  "sessions": {
+    "checkpoints": {
+      "enabled": true,
+      "maxPerSession": 50,
+      "maxFiles": 20000,
+      "maxMegabytes": 100,
+      "timeoutSeconds": 5
+    }
   }
 }

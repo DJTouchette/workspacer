@@ -251,7 +251,7 @@ fn font_controls_preserve_drafts_and_survive_theme_changes(cx: &mut TestAppConte
             );
         });
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -276,7 +276,7 @@ fn switching_themes_preserves_session_and_draft(cx: &mut TestAppContext) {
             }
         });
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -326,7 +326,7 @@ fn keyboard_controls_skip_disabled_actions_and_keep_their_geometry(cx: &mut Test
         assert!(!this.new_session);
         assert_eq!(this.composer.read(cx).value().as_str(), "Keyboard draft");
     });
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 /// A pressed control keeps focus (Enter/Space then act on it), but only

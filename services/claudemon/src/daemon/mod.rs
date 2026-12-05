@@ -215,6 +215,9 @@ async fn run_controlled(
     // History for every provider: hook persistence above only ever saw Claude
     // hooks. Rows from the session-update stream, plus transcript copies.
     history::spawn(store.clone(), db.clone());
+    // Turn checkpoints for every provider: one worker per session snapshots
+    // its work tree when a turn starts and ends (session::checkpoints).
+    crate::session::checkpoints::spawn(store.clone(), conv.clone());
 
     // Periodic durability sweep: bound the in-memory session map and trim old
     // event rows (session rows are permanent history). The FIRST

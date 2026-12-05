@@ -227,6 +227,64 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/:id/checkpoints",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_checkpoints"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "lists a session's turn checkpoints: per-turn file counts, line counts and times read from its own git refs, plus recent capture skips. sessions.checkpoints is FULL-tier on the bus; the caller names a session only, never a path",
+      "twin": "sessions.checkpoints",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/:id/checkpoints/:turn/diff",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_turn_diff"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "one recorded turn's changed files and unified patch (capped at 1 MiB), read with git from the session's own work tree and refs. sessions.turnDiff is FULL-tier on the bus; the caller names a session and a turn number only",
+      "twin": "sessions.turnDiff",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/:id/checkpoints/restore",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_restore_checkpoint"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "previews, or applies, putting a session's work tree back to how it was before one of its recorded turns (or undoing such a restore) after taking a safety snapshot; refused while the session works. Ignored files, submodules, .git and paths below links or outside the work tree are never touched. sessions.restoreCheckpoint is FULL-tier on the bus with sessions.rewindFiles as its authority; the caller names a session and a turn number or restore id only, never a path",
+      "twin": "sessions.restoreCheckpoint",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
+      "pattern": "/sessions/:id/checkpoints/prune",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "POST": "post_prune_checkpoints"
+      },
+      "proofs": {
+        "POST": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "trims a session's turn checkpoint refs to the configured bound, or (all) drops them. The hub calls it when a session is hidden (sessionArchive.set/setMany, sessionOpen.cleanup) and the daemon itself when a session is forgotten; it deletes only refs under refs/workspacer/checkpoints/<session>, never a file"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/sessions/:id/conversation",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

@@ -1182,6 +1182,27 @@ impl crate::requests::Reply for crate::sessions::terminal::ShellSettings {
     }
 }
 
+/// `sessions.checkpoints`.
+impl crate::requests::Reply for crate::sessions::checkpoints::CheckpointList {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `sessions.turnDiff`.
+impl crate::requests::Reply for crate::sessions::checkpoints::TurnDiff {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `sessions.restoreCheckpoint` (a preview, a restore or an Undo).
+impl crate::requests::Reply for crate::sessions::checkpoints::RestorePlan {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// `sessions.rewindFiles` (a preview or a real rewind).
 impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
     fn parse(reply: &Value) -> Option<Self> {

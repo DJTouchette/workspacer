@@ -39,9 +39,9 @@ fn sidebar_nests_sessions_and_opens_native_child_from_another_parent(cx: &mut Te
     // selects its parent first.
     visual.simulate_click(native.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(matches!(commands.try_recv().unwrap(),
+    assert!(matches!(commands.try_effect().unwrap(),
         Command::ViewChild(Some(t)) if t.parent == "a" && t.agent == "codex-child"));
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 
     visual.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -54,7 +54,7 @@ fn sidebar_nests_sessions_and_opens_native_child_from_another_parent(cx: &mut Te
     assert!(rail_child.right() <= px(56.));
     visual.simulate_click(rail_child.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(matches!(commands.try_recv().unwrap(),
+    assert!(matches!(commands.try_effect().unwrap(),
         Command::ViewChild(Some(t)) if t.parent == "a" && t.agent == "codex-child"));
 }
 
@@ -94,7 +94,7 @@ fn viewed_subagent_reads_as_its_own_chat_without_a_composer(cx: &mut TestAppCont
     visual.simulate_click(back.center(), gpui::Modifiers::default());
     visual.run_until_parked();
     assert!(matches!(
-        commands.try_recv().unwrap(),
+        commands.try_effect().unwrap(),
         Command::ViewChild(None)
     ));
 }
@@ -675,8 +675,8 @@ fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContex
     visual.run_until_parked();
     let open = visual.debug_bounds("open-spawned-session").unwrap();
     visual.simulate_click(open.center(), gpui::Modifiers::default());
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "b"));
-    assert!(commands.try_recv().is_err());
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "b"));
+    assert!(commands.try_effect().is_err());
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value().as_ref(), "Parent draft")
     });
@@ -690,7 +690,7 @@ fn workspacer_spawn_receipt_opens_only_an_available_child(cx: &mut TestAppContex
     visual.run_until_parked();
     let open = visual.debug_bounds("open-spawned-session").unwrap();
     visual.simulate_click(open.center(), gpui::Modifiers::default());
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
 }
 
 #[gpui::test]
@@ -739,9 +739,9 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     let bounds = visual.debug_bounds("child-agent-native-one").unwrap();
     visual.simulate_click(bounds.center(), gpui::Modifiers::default());
     assert!(
-        matches!(commands.try_recv().unwrap(),Command::Request(wks_native::requests::ContextRequest::Conversation(wks_native::requests::ConversationRequest::SubagentHistory{session,agent})) if session=="a" && agent=="native-one")
+        matches!(commands.try_effect().unwrap(),Command::Request(wks_native::requests::ContextRequest::Conversation(wks_native::requests::ConversationRequest::SubagentHistory{session,agent})) if session=="a" && agent=="native-one")
     );
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.update(|window,cx|workspace.update(cx,|this,cx|{
         let mut view=(*this.view).clone();
         Arc::make_mut(&mut view.sessions.roster)[0].merge(&serde_json::json!({"subagents":[
@@ -779,7 +779,7 @@ fn inline_children_update_and_open_parent_scoped_transcripts_without_losing_draf
     // GPUI Frame::clear retains historical debug_bounds. A newly painted
     // closed marker proves the transition; absence of the old selector does not.
     assert!(visual.debug_bounds("closed-child-transcript").is_some());
-    assert!(commands.try_recv().is_err());
+    assert!(commands.try_effect().is_err());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut other = state("b");
@@ -844,7 +844,7 @@ fn worktree_workers_stay_nested_under_their_manager_when_its_project_is_open(
     let worker = visual.debug_bounds("sidebar-session-1").unwrap();
     visual.simulate_click(worker.center(), gpui::Modifiers::default());
     visual.run_until_parked();
-    assert!(matches!(commands.try_recv().unwrap(), Command::Select(id) if id == "worker-3"));
+    assert!(matches!(commands.try_effect().unwrap(), Command::Select(id) if id == "worker-3"));
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut next = state("worker-3");

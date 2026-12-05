@@ -19,7 +19,7 @@ fn question_choices_preserve_punctuation_and_custom_answers(cx: &mut TestAppCont
 
 /// Every action sent since the last call (all for session "a").
 fn sent_actions(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Action> {
-    std::iter::from_fn(|| commands.try_recv().ok())
+    std::iter::from_fn(|| commands.try_effect().ok())
         .filter_map(|command| match command {
             Command::Act { session, action } => {
                 assert_eq!(session, "a");
