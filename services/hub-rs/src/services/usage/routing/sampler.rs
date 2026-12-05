@@ -11,6 +11,10 @@ use std::sync::{
 type Fetch = Shared<BoxFuture<'static, std::result::Result<Value, String>>>;
 const CALLER_WAIT: Duration = Duration::from_secs(3);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// The oldest cached reading a spawn routes on when its fresh fetch is late.
+/// The poller idles for 15 minutes after its last use, and neither capacity
+/// nor pacing ages a report, so anything older counts as no reading.
+pub(crate) const SPAWN_READING_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// A refresh waits on one CLI probe per account (20 s ceiling each, run side by side).
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(29);
 struct Flight {
@@ -439,11 +443,13 @@ impl UsageSampler {
             .map_err(anyhow::Error::msg)
     }
     /// A spawn's reading: [`Self::report`] if it answers within `wait`, else
-    /// the last reading this sampler holds whatever its age. The second value
-    /// says why the reading is not a fresh one; `None` for the report means
-    /// there is none at all and capacity is unknown. A spawn never waits out
-    /// the full fetch deadline: the shared fetch stays open and fills the
-    /// cache for the next reader.
+    /// the last reading this sampler holds if it is younger than
+    /// [`SPAWN_READING_LIMIT`]. The second value says why the reading is not a
+    /// fresh one; `None` for the report means there is no usable reading and
+    /// capacity is unknown (the matrix's `when_unknown` assumption, as for
+    /// `routing.select` when its fetch fails). A spawn never waits out the
+    /// full fetch deadline: the shared fetch stays open and fills the cache
+    /// for the next reader.
     pub(crate) async fn report_for_spawn(
         &self,
         max_age: Duration,
@@ -456,10 +462,17 @@ impl UsageSampler {
         };
         let cached = self.cache.lock().unwrap().report.clone();
         match cached {
-            Some((at, report)) => (
+            Some((at, report)) if at.elapsed() < SPAWN_READING_LIMIT => (
                 Some(report),
                 Some(format!(
                     "{why}; using the last usage reading, {} s old",
+                    at.elapsed().as_secs()
+                )),
+            ),
+            Some((at, _)) => (
+                None,
+                Some(format!(
+                    "{why}; the last usage reading is {} s old, too old to route on; capacity remains unknown",
                     at.elapsed().as_secs()
                 )),
             ),

@@ -585,7 +585,7 @@
       "rust": {
         "observed": true,
         "disposition": "supported",
-        "reason": "Attribution only: copied into the automatic routing request and recorded on its decision event. Grants no authority.",
+        "reason": "Attribution only: copied into the automatic routing request and recorded on its decision row in the routing decision log (automatic selection publishes no routing.decision event). Grants no authority.",
         "evidenceKind": "implementation",
         "evidence": [
           "services::launch::auto_routing::route|\"ticketId\",",

@@ -549,3 +549,68 @@ async fn a_remote_execution_keeps_its_leased_selection() {
     fixture.coordinator.close().await;
     hub.shutdown().unwrap();
 }
+
+/// The receipt's `routing.auto` names exactly what launched.
+fn assert_receipt_is_the_launch(receipt: &Value, plan: &Plan) {
+    let auto = &receipt["routing"]["auto"];
+    assert_eq!(auto["applied"], true, "{receipt}");
+    assert_eq!(auto["provider"], plan.provider.as_str(), "{receipt}");
+    assert_eq!(auto["model"], model(plan).as_str(), "{receipt}");
+    assert_eq!(
+        auto["effort"],
+        plan.request["effort"].as_str().unwrap_or_default(),
+        "{receipt}"
+    );
+    assert_eq!(
+        auto["contextWindow"], plan.request["context_window"],
+        "{receipt}"
+    );
+    assert_eq!(
+        auto["escalationScrubbed"], plan.metadata["escalationScrubbed"],
+        "{receipt}"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_effort_above_the_ceiling_gives_way_to_the_routed_effort() {
+    // The shipped ceiling is frontier; opus at max is frontier_max.
+    let fixture = fixture(None, &["claude", "codex"], json!({}));
+    let (receipt, plan) = spawn(
+        &fixture,
+        json!({"role":"implementer","provider":"claude","effort":"max"}),
+    )
+    .await;
+    assert_receipt_is_the_launch(&receipt, &plan);
+    assert_eq!(plan.provider, "claude");
+    assert_eq!(model(&plan), "opus");
+    assert_eq!(plan.request["effort"], "high");
+    // Nothing was scrubbed, so the routed Claude window is kept.
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    assert_eq!(plan.request["context_window"], 1_000_000);
+    let auto = &receipt["routing"]["auto"];
+    assert_eq!(auto["effortClampedFrom"], "max");
+    assert!(auto.get("proposed").is_none(), "{receipt}");
+    fixture.coordinator.close().await;
+}
+
+#[tokio::test]
+async fn a_spend_down_effort_step_stays_inside_the_ceiling() {
+    // spend_down moves the implementer to frontier_max; the frontier ceiling
+    // clamps it back and its effort step (high -> xhigh) would be scrubbed.
+    let fixture = fixture(
+        Some("modes:\n  global: spend_down\n".into()),
+        &["claude", "codex"],
+        cross(),
+    );
+    let (receipt, plan) = spawn(&fixture, json!({"role":"implementer"})).await;
+    assert_receipt_is_the_launch(&receipt, &plan);
+    assert_eq!(plan.provider, "codex");
+    assert_eq!(model(&plan), "gpt-5.6-sol");
+    assert_eq!(plan.request["effort"], "high");
+    assert!(plan.metadata["escalationScrubbed"].is_null(), "{receipt}");
+    assert_eq!(receipt["routing"]["auto"]["mode"], "spend_down");
+    let decision = &rows(&fixture, "decision")[0]["decision"];
+    assert_eq!(decision["effort"], "high", "{decision}");
+    assert_eq!(decision["effortStep"]["to"], "high", "{decision}");
+    fixture.coordinator.close().await;
+}

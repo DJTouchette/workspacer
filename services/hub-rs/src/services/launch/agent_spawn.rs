@@ -851,7 +851,8 @@ impl SpawnCoordinator {
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;
-            if let Some(auto)=&auto_route{receipt["routing"]["auto"]=auto.clone();}
+            // What launched, after the ceiling scrub, not what routing proposed.
+            if let Some(auto)=&auto_route{receipt["routing"]["auto"]=super::auto_routing::launched(auto,&effective(&params,&plan,&routing_project),plan.metadata.get("escalationScrubbed"));}
             if params["manager"]==true
                 && let Some(state)=&replacements {
                     let mut options=json!({"manager":true,"toolScope":"operator","provider":plan.provider,"transport":plan.metadata["transport"],"cwd":execution,"permissionMode":plan.metadata["settings"]["permissionMode"],"skipPermissions":plan.full_access});

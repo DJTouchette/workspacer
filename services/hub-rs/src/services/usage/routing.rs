@@ -279,6 +279,26 @@ fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
     }
     strongest
 }
+/// Whether a spawn of `model` at `effort` stays inside the directory ceiling
+/// for `cwd`, by the same named-selection test the spawn's ceiling scrub
+/// ([`sanitize`]) applies. Routing uses it so it never proposes an effort the
+/// scrub would then replace.
+pub(crate) fn within_ceiling(
+    matrix: &Value,
+    cwd: &str,
+    provider_id: &str,
+    model_name: &str,
+    effort: &str,
+) -> bool {
+    let Some((_, c)) = ceiling(matrix, cwd) else {
+        return true;
+    };
+    let max = word(&c["max_capability"]);
+    let limit = rank(matrix, max);
+    max.is_empty()
+        || limit == i64::MAX
+        || named_rank(matrix, &provider(provider_id), model_name, effort) <= limit
+}
 // Read the same model carriers as actual spawn admission. A canonical-only
 // selection must not disappear at the ceiling lookup, and two conflicting
 // companions must not let policy authorize one model while a provider uses another.
@@ -816,6 +836,30 @@ pub fn select(matrix: &Value, params: &Value, report: &Value, now: i64) -> Resul
     } else {
         effort_step(matrix, &mut row, &cap, step_mode)
     };
+    // A step the directory ceiling would scrub at spawn is not taken: the
+    // decision must name what can actually launch.
+    let stepped = stepped.map(|mut step| {
+        let from = word(&step["from"]).to_owned();
+        if step["to"] != step["from"]
+            && !within_ceiling(
+                matrix,
+                word(&params["cwd"]),
+                word(&row["provider"]),
+                word(&row["model"]),
+                word(&row["effort"]),
+            )
+        {
+            row["effort"] = json!(from);
+            step["to"] = json!(from);
+            step["because"] = json!("the directory ceiling caps this effort; step refused");
+            reasons.push(format!(
+                "directory ceiling keeps {} {} at effort {from}",
+                word(&row["provider"]),
+                word(&row["model"])
+            ));
+        }
+        step
+    });
     let eligible = row["enabled"] != false
         && matrix["providers"][word(&row["provider"])]["enabled"] != false
         && !word(&row["model"]).is_empty()

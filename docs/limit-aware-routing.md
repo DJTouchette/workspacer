@@ -89,10 +89,14 @@ and `ticketId` go into the decision request too.
 **Usage wait.** A spawn waits at most 2 seconds for the usage report
 (`SPAWN_USAGE_WAIT`; the shared fetch itself keeps running and fills the cache
 for later callers). When the report does not arrive in time, or the fetch
-fails, the spawn routes on the last cached reading if there is one, and
-otherwise routes with capacity unknown, as `routing.select` does when usage is
-unavailable. Either way the decision's `reason` says so. This matches the
-existing rule that a routing problem never blocks a launch.
+fails, the spawn routes on the last cached reading if it is younger than 5
+minutes (`SPAWN_READING_LIMIT` in `sampler.rs`). With no reading, or an older
+one, it routes with capacity unknown (each provider's `when_unknown`
+assumption), as `routing.select` does when usage is unavailable. An older
+reading is never used, because the poller idles for 15 minutes after its last
+use and neither capacity nor pacing ages a report. Either way the decision's
+`reason` says so. This matches the existing rule that a routing problem never
+blocks a launch.
 
 Only what the caller sent counts as a pin. The MCP facade's own model defaults
 are not filled for a local `spawn_agent` call that names a role or capability
@@ -137,9 +141,22 @@ effort is kept and only raised to the row's `min_effort`; mode effort steps
 apply only when the caller pinned no effort. A caller's effort that the routed
 provider's ladder does not have (Claude's `max` when `crossProvider` lands the
 spawn on Codex) gives way to the routed effort, and `effortClampedFrom` names
-what the caller sent. The routing ceiling's escalation scrub still applies to
-the result, as it does to any spawn. When the route lands on Claude the
-configured `claude.contextWindow` is kept, as "Provider default" gets it.
+what the caller sent.
+
+Routing never proposes an effort the directory ceiling would scrub at launch.
+It uses the scrub's own test (`within_ceiling`, the named provider/model/effort
+rank against the ceiling's `max_capability`). A mode effort step that would
+cross the ceiling is not taken: `select()` keeps the row's effort, and
+`effortStep` and `reason` say so. This holds for `routing.select` and
+`routing.preview` too. A caller's effort that would cross it (Claude `max` on
+opus under the shipped `frontier` ceiling) gives way to the decision's effort,
+with `effortClampedFrom`. When the route lands on Claude the configured
+`claude.contextWindow` is kept, as "Provider default" gets it.
+
+The ceiling test matches only efforts that some matrix row names for that
+model. An effort no row names for it (Claude opus at `xhigh`; the matrix lists
+opus only at `high` and `max`) ranks 0 and passes the ceiling, for routed and
+explicit spawns alike. This is a known gap in the ceiling, not in routing.
 
 **The record.** Each routed spawn writes exactly one `kind:"decision"` row with
 `auto:true` and a fresh `decisionId`, and that id is ALWAYS written onto the
@@ -148,7 +165,11 @@ row joins it. Automatic selection does **not** publish the `routing.decision`
 bus event; that event reports explicit `routing.select` answers. The spawn
 result carries `routing.auto`: `applied`, `decisionId`, `constraint` (which rule
 held the provider), `mode`, `capability`, `reason`, and when applied the
-`provider`, `model`, `effort` and `effortClampedFrom`. A skipped spawn says why
+`provider`, `model`, `effort` and `contextWindow` that actually launched, read
+from the final launch plan after the ceiling scrub, plus `effortClampedFrom`.
+If the scrub still changed anything, `escalationScrubbed` lists the fields,
+and `proposed` keeps the provider, model and effort routing chose (the
+decision row records the proposal). A skipped spawn says why
 in `skipped`. An ineligible decision does not block the launch: the spawn
 starts unrouted with the provider's defaults and `applied: false` says why.
 

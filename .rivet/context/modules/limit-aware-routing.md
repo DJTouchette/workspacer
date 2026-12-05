@@ -113,12 +113,21 @@ Non-obvious rules, learned while fixing review findings:
   provider named the plan starts Claude, so a Codex profile is ignored by both,
   and the outcome must not depend on `autoSelect`.
 - A caller effort off the routed provider's ladder (`max` on Codex) gives way to
-  the routed effort, with `effortClampedFrom`. The routing ceiling's escalation
-  scrub runs after this and can still lower it (an `xhigh` on the Codex
-  frontier row arrives as `high` with `escalationScrubbed:["effort"]`).
+  the routed effort, with `effortClampedFrom`.
+- The spawn's ceiling scrub (`routing::sanitize`, run in `routed()`) comes
+  AFTER `auto_routing::route`. Routing must check `routing::within_ceiling`
+  for both the mode `effort_step` (in `select()`) and a kept caller effort, or
+  it proposes what the scrub replaces (and the scrub also drops the routed
+  Claude window). `routing.auto` is rebuilt from the final plan via
+  `auto_routing::launched`; `proposed` and `escalationScrubbed` appear only if
+  the launch still differs.
+- Known ceiling gap: `named_rank` matches exact efforts only, so an effort no
+  row names for that model (opus `xhigh`) ranks 0 and passes any ceiling.
 - A spawn waits `SPAWN_USAGE_WAIT` (2 s) for usage via
-  `Sampler::report_for_spawn`, then uses the cached reading, else routes with
-  capacity unknown and says so in `reason`.
+  `Sampler::report_for_spawn`, then uses a cached reading younger than
+  `SPAWN_READING_LIMIT` (5 min), else routes with capacity unknown and says so
+  in `reason`. The poller idles 15 min and capacity/pacing never age a report,
+  so an unbounded fallback could route on an hours-old window.
 - The capability-source guard traces every `launch.spawn` root read, including
   the routing request keys. New roots need `contracts/spawn-parameter-keys.json`
   (key, reservation, alias case, count in `policy.rs`) and a

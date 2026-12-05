@@ -18,9 +18,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   result. An explicit model, a resume, a workflow step, the Fleet Manager,
   jobs and the work queue are not routed. A selected profile counts only
   where the launch would apply it, so a Codex profile with no provider named
-  never moves a spawn. An effort the routed provider does not offer gives way
-  to the routed effort. A spawn waits at most 2 seconds for usage, then
-  routes on the last reading, or with capacity unknown when there is none.
+  never moves a spawn. An effort the routed provider does not offer, or one
+  above the directory ceiling, gives way to the routed effort, and routing
+  never proposes an effort step the ceiling would remove. `routing.auto`
+  reports what actually launched. A spawn waits at most 2 seconds for
+  usage, then routes on the last reading if it is under 5 minutes old, or
+  with capacity unknown otherwise.
   New Agent's model menu has an "Auto (routing)" choice for direct local
   launches with a live preview of the route; the Usage window has a "Routing
   mode" row; Settings → Providers has "Route new agents automatically" and

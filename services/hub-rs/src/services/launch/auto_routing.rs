@@ -113,6 +113,44 @@ fn routed_effort(provider: &str, caller: &str, decision: &Value) -> (String, Opt
     (effort, clamped)
 }
 
+/// The `routing.auto` receipt for what actually launched. `launch` is the
+/// final plan's effective selection (`provider`, `modelIdentity`/`model`,
+/// `effort`, `contextWindow`) after the ceiling scrub; `scrubbed` is the
+/// plan's `escalationScrubbed`. When the launch differs from the decision,
+/// `proposed` keeps what routing chose.
+pub(super) fn launched(auto: &Value, launch: &Value, scrubbed: Option<&Value>) -> Value {
+    let mut receipt = auto.clone();
+    if auto["applied"] != true {
+        return receipt;
+    }
+    let model = match text(launch, "modelIdentity") {
+        "" => text(launch, "model"),
+        identity => identity,
+    };
+    let actual =
+        json!({"provider":text(launch, "provider"),"model":model,"effort":text(launch, "effort")});
+    let proposed =
+        json!({"provider":auto["provider"],"model":auto["model"],"effort":auto["effort"]});
+    if actual != proposed {
+        receipt["proposed"] = proposed;
+    }
+    for key in ["provider", "model", "effort"] {
+        receipt[key] = actual[key].clone();
+    }
+    match launch.get("contextWindow").filter(|w| !w.is_null()) {
+        Some(window) => receipt["contextWindow"] = window.clone(),
+        None => {
+            if let Some(map) = receipt.as_object_mut() {
+                map.remove("contextWindow");
+            }
+        }
+    }
+    if let Some(fields) = scrubbed.filter(|f| f.as_array().is_some_and(|f| !f.is_empty())) {
+        receipt["escalationScrubbed"] = fields.clone();
+    }
+    receipt
+}
+
 /// Route `params` in place. `None` when the spawn declares no role or
 /// capability (nothing to route); otherwise the `routing.auto` receipt.
 pub(super) async fn route(
@@ -189,14 +227,29 @@ pub(super) async fn route(
         return Some(receipt);
     }
     let caller_effort = text(params, "effort").to_owned();
-    let (effort, clamped) = routed_effort(&provider, &caller_effort, &decision);
+    let (mut effort, mut clamped) = routed_effort(&provider, &caller_effort, &decision);
+    // A caller's effort above the directory ceiling (Claude `max` on opus
+    // under a `frontier` ceiling) would be scrubbed at launch together with
+    // the routed model; the decision's own effort is kept inside the ceiling.
+    if !effort.is_empty()
+        && !routing::within_ceiling(&routing.matrix(), project, &provider, &model, &effort)
+    {
+        let routed = text(&decision, "effort");
+        if !caller_effort.is_empty() && routed != caller_effort {
+            clamped = Some(caller_effort.clone());
+        }
+        effort = routed.to_owned();
+    }
     params["provider"] = json!(provider);
     params["model"] = json!(model);
     params["capability"] = decision["capability"].clone();
-    // Empty only when the caller sent none and the row names none: the
-    // caller's absent effort stays absent.
+    // Empty when the row names none and the caller sent none (absent stays
+    // absent) or sent one above the ceiling (dropped, so the provider default
+    // runs rather than an effort the ceiling scrub would replace).
     if !effort.is_empty() {
         params["effort"] = json!(effort);
+    } else if !caller_effort.is_empty() {
+        params["effort"] = Value::Null;
     }
     // Auto keeps the configured Claude window that "Provider default" gets.
     if provider == "claude"
@@ -213,4 +266,39 @@ pub(super) async fn route(
         receipt["effortClampedFrom"] = json!(caller);
     }
     Some(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launched;
+    use serde_json::json;
+
+    #[test]
+    fn the_receipt_names_the_scrubbed_launch_and_keeps_the_proposal() {
+        let auto = json!({"applied":true,"provider":"claude","model":"opus","effort":"max",
+            "contextWindow":1_000_000,"decisionId":"d"});
+        let launch = json!({"provider":"claude","modelIdentity":"opus","model":"opus",
+            "effort":"high"});
+        let scrubbed = json!(["effort", "contextWindow"]);
+        let receipt = launched(&auto, &launch, Some(&scrubbed));
+        assert_eq!(receipt["effort"], "high");
+        assert_eq!(receipt["model"], "opus");
+        assert!(receipt.get("contextWindow").is_none(), "{receipt}");
+        assert_eq!(receipt["escalationScrubbed"], scrubbed);
+        assert_eq!(
+            receipt["proposed"],
+            json!({"provider":"claude","model":"opus","effort":"max"})
+        );
+        assert_eq!(receipt["decisionId"], "d");
+        // An unrouted receipt is left as it was.
+        let skipped = json!({"applied":false,"skipped":"why"});
+        assert_eq!(launched(&skipped, &launch, Some(&scrubbed)), skipped);
+        // A launch that matches the decision adds nothing.
+        let same = launched(
+            &json!({"applied":true,"provider":"codex","model":"gpt-5.6-sol","effort":"high"}),
+            &json!({"provider":"codex","modelIdentity":"gpt-5.6-sol","effort":"high"}),
+            None,
+        );
+        assert!(same.get("proposed").is_none() && same.get("escalationScrubbed").is_none());
+    }
 }

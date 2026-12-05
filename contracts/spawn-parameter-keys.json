@@ -71,7 +71,7 @@
     "difficulty": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
     "risk": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
     "decisionDensity": "Automatic limit-aware routing reads this caller signal as a capability floor (routing signal_floors); a string only, it can only raise the routed capability and grants no authority.",
-    "ticketId": "Automatic limit-aware routing records this caller ticket reference on its routing decision for attribution; a string only, grants no authority."
+    "ticketId": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority."
   },
   "vocabulary": {
     "blocks": {
@@ -154,7 +154,7 @@
       "name": "ticketId canonical spelling",
       "key": "ticketId",
       "alias": "TICKETID",
-      "why": "Automatic limit-aware routing records this caller ticket reference on its routing decision for attribution; a string only, grants no authority."
+      "why": "Automatic limit-aware routing records this caller ticket reference on its decision row in the routing decision log for attribution; a string only, grants no authority."
     }
   ]
 }
