@@ -10,6 +10,18 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Workspacer updates itself on macOS and Linux. An archive installed with
+  `./install.sh`, an AppImage, or a `Workspacer.app` in a folder you can write
+  gets Install and restart under Settings → About: the update is checked
+  against the release's SHA-256 (and, for a `.dmg`, with `codesign`), staged
+  beside the install, and swapped in when the app closes. The replaced
+  version is kept for 14 days. If the new one fails to start it is rolled
+  back automatically, and About offers Roll back by hand; a rollback does not
+  undo data or config upgrades, and is refused when the session database is
+  already in a newer format. A copy installed by a package manager is never
+  replaced; About shows its update command (`yay -Syu workspacer-bin` for the
+  AUR package). An interrupted update is finished or undone at the next
+  start.
 - Agents keep running while Workspacer updates or restarts, on Linux, macOS
   and Windows, for every provider (Claude, Codex, OpenCode, Antigravity, Pi,
   Copilot, and terminal agents). Each agent runs under a small `wks-shim`
@@ -55,6 +67,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Windows it reports what it would skip and removes nothing.
 
 ### Changed
+- On Windows the update helper now checks the downloaded installer's
+  signature before running it: a signed build installs only an installer
+  validly signed by the same publisher, and reports the update as failed
+  otherwise. Unsigned builds record that no check was made.
+- On macOS and Linux, choosing Keep editing while closing for an update
+  withdraws it instead of installing it at the next quit.
 - The Windows app is named "Workspacer Native" instead of "Workspacer Native
   Rust Preview". Installing over a preview upgrades it in place and leaves one
   entry in Windows Settings → Apps.

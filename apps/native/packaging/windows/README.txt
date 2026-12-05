@@ -19,7 +19,9 @@ workspacer-rust.exe is the standalone server and command-line client.
 
 Updates
   The app checks for new releases and installs them in place from
-  Settings > About. You can also download a newer
+  Settings > About. On a signed build the downloaded installer must be
+  validly signed by the same publisher, or nothing is installed. There is
+  no rollback on Windows. You can also download a newer
   Workspacer-Setup-<version>-x64.exe and run it; it upgrades this
   installation where it is.
 

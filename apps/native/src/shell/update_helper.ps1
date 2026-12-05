@@ -7,6 +7,9 @@
 #
 # Steps, each recorded in the plan's state file and log:
 #   waiting    holding a handle to the app, until it exits
+#   verifying  on a signed build, the installer must carry a valid
+#              Authenticode signature from the same signer (exit 9 if not);
+#              an unsigned build records 'unsigned' and continues
 #   installing no process runs from the install folder; the silent per-user
 #              installer runs in place (/S /D=<install folder>)
 #   succeeded  installer exit code 0 and build-stamp.json reports the
@@ -33,6 +36,7 @@ function Set-State([string]$name, [string]$detail) {
         log = $plan.log
         parent = $plan.parentId
         helper = $PID
+        signature = $script:signature
         time = (Get-Date).ToUniversalTime().ToString('o')
     }
     $temporary = $plan.state + '.tmp'
@@ -76,6 +80,34 @@ function Get-ImagePath($process) {
 
 $exited = $false
 $ownsLease = $false
+$signature = ''
+
+# On a signed build the installer must be signed, validly, by the same
+# signer; an unsigned build has nothing to compare and records that.
+function Test-Signature {
+    $current = Get-AuthenticodeSignature -LiteralPath $plan.exe
+    if ($current.Status -ne 'Valid' -or -not $current.SignerCertificate) {
+        $script:signature = 'unsigned'
+        Write-Log 'this build is unsigned; the installer signature is not compared'
+        return $true
+    }
+    $subject = [string]$current.SignerCertificate.Subject
+    $offered = Get-AuthenticodeSignature -LiteralPath $plan.installer
+    if ($offered.Status -ne 'Valid' -or -not $offered.SignerCertificate) {
+        $script:signature = 'invalid'
+        Write-Log ('installer signature status ' + $offered.Status)
+        return $false
+    }
+    $signer = [string]$offered.SignerCertificate.Subject
+    if (-not [string]::Equals($signer, $subject, [StringComparison]::OrdinalIgnoreCase)) {
+        $script:signature = 'other signer'
+        Write-Log ('installer signed by ' + $signer + ', expected ' + $subject)
+        return $false
+    }
+    $script:signature = 'valid'
+    Write-Log ('installer signed by ' + $signer)
+    return $true
+}
 $installDir = Normalize-ImagePath ([string]$plan.installDir)
 # A second app/helper must not race an already accepted installation. Plans
 # are per nonce; only the lease owner may replace the shared outcome record.
@@ -116,6 +148,13 @@ try {
             exit 4
         }
         Start-Sleep -Milliseconds 250
+    }
+
+    Set-State 'verifying' ''
+    if (-not (Test-Signature)) {
+        Set-State 'failed' ('The downloaded installer is not signed by the same publisher as this Workspacer (' + $signature + '), so nothing was installed.')
+        Start-App
+        exit 9
     }
 
     Set-State 'installing' ''

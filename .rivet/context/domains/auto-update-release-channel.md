@@ -6,6 +6,12 @@ related_paths:
   - "scripts/check-version.mjs"
   - "apps/native/src/shell/updates.rs"
   - "apps/native/src/shell/update_helper.ps1"
+  - "apps/native/src/shell/updates/kind.rs"
+  - "apps/native/src/shell/updates/stage.rs"
+  - "apps/native/src/shell/updates/swap.rs"
+  - "apps/native/src/shell/updates/trial.rs"
+  - "apps/native/src/shell/updates/relaunch.rs"
+  - "apps/native/packaging/linux/uninstall.sh"
   - "apps/native/src/ui/shell/updater.rs"
   - "apps/native/src/shell/data_dir.rs"
   - "apps/native/packaging/windows/installer.nsi"
@@ -38,7 +44,8 @@ last_reviewed: 2026-11-14
 
 The released product is the native app. Its updater is
 `apps/native/src/shell/updates.rs` with the Windows helper
-`apps/native/src/shell/update_helper.ps1`. The Electron updater is covered only by
+`apps/native/src/shell/update_helper.ps1` and, on macOS and Linux, the modules
+under `apps/native/src/shell/updates/`. The Electron updater is covered only by
 the short note at the end.
 
 ## Version source
@@ -55,19 +62,24 @@ the rolling `nightly` tag, anything else checks `/releases/latest` (which
 excludes prereleases). There is no channel selector.
 
 `check_result` resolves the latest version from this platform's package name
-(`Workspacer-<v>-macos-<arch>.dmg`, `workspacer-<v>-linux-<arch>.tar.gz`; the
-Linux AppImage `Workspacer-<v>-linux-<arch>.AppImage` is a separate asset the
-updater does not select), on
+(`Workspacer-<v>-macos-<arch>.dmg`, `workspacer-<v>-linux-<arch>.tar.gz`, or
+`Workspacer-<v>-linux-<arch>.AppImage` when the running install is an
+AppImage; `package_asset_for`), on
 Windows from the installer name, then from any other platform's package, then
 from the release tag. An update is offered only when that version compares
 newer. A development build (unparseable version) reports no comparison.
 
-In-app install is **Windows-only** (`installable` is
-`cfg!(target_os = "windows") && asset.is_some()`). On macOS and Linux the
-Download button opens `download_url`, this platform's package on the release,
-which is offered only when its URL starts with this repository's
-`releases/download/` prefix; with no package it opens the release page.
-Installing is manual there.
+`check_result_with` also reports the install kind (`install`), a
+package-manager hint, a reason the install is manual, and a version this
+machine rolled back from (`skipped`, from `updates/skipped-version.json`;
+that version is not offered again, a newer one is). `installable` is true on
+Windows with an installer asset, and on macOS and Linux for a self-updating
+kind (below) whose package carries a SHA-256 (GitHub's asset digest, or a
+`.sha256` sidecar URL on the release-download prefix) and whose version
+matches. Otherwise the Download button opens `download_url`, this platform's
+package on the release, offered only when its URL starts with this
+repository's `releases/download/` prefix; with no package it opens the release
+page.
 
 Windows download (`download`): the asset name must match
 `Workspacer-Setup-<v>-x64.exe` or the pre-0.170
@@ -75,17 +87,87 @@ Windows download (`download`): the asset name must match
 the URL must start with the repository's release-download prefix; size must be
 1 byte to 256 MiB and match exactly; when the API supplies GitHub's
 `sha256:` asset digest it must match. Without a digest there is no checksum
-check. The app does not read the published `.sha256` file and does not verify
-an Authenticode signature.
+check on Windows. The file goes into a new random folder under the per-user
+`%TEMP%`.
 
 Windows install: the constant PowerShell helper is run by the system
 `powershell.exe` with a JSON plan file. It must report `waiting` before the
 app quits. After the app exits and nothing else runs from the install folder,
+it records `verifying` and runs `Test-Signature`: when the running exe has a
+`Valid` Authenticode signature, the installer must be `Valid` with the same
+signer subject (OrdinalIgnoreCase), else the state is `failed`, the app is
+relaunched and the helper exits 9; an unsigned running build records
+`signature: unsigned` and continues. The app treats a `verifying` state older
+than `VERIFY_GRACE` (120 s) as failed (`take_outcome`). Then
 it runs the installer silently in place (`/S /D=<install folder>`), requires
 exit code 0 and the expected version in `build-stamp.json`, and relaunches the
 app with its original arguments either way. State and log are in
 `<data folder>/updates/last-update.{json,log}`; `state_dir` uses the preview
-folder name until the data folder has been renamed. There is no rollback.
+folder name until the data folder has been renamed. There is no rollback on
+Windows.
+
+### macOS and Linux install (`updates/*.rs`)
+
+- **Kind** (`kind.rs`, cached in `kind::current()`): `Archive` when an
+  `installed-files` line canonicalises to the running exe (the
+  `install.sh` layout `<prefix>/lib/workspacer-native`); `AppImage` only when
+  the canonical `current_exe` is under the canonical `$APPDIR` and `$APPIMAGE`
+  is a `workspacer*.appimage` file (case-insensitive), so an inherited
+  `APPIMAGE` is ignored; `MacApp` for a `.app` outside AppTranslocation;
+  `PackageManager` for anything under `/usr` but not `/usr/local`, or a
+  pacman/dpkg-owned `workspacer*` package (`AUR_HINT` =
+  `yay -Syu workspacer-bin`); `Manual` otherwise, with a reason.
+  `tree_writable` checks `access(W_OK)` on every folder of the install and on
+  its parent; a root-owned tree is `Manual`.
+- **Download** (`download_package`): asset at most 1 GiB, checksum required,
+  sidecar capped at 4 KiB of bytes actually read. Each download goes in a new
+  random 0700 folder under `<state>/downloads/` (`create_dir`, file
+  `create_new`); a `PREPARING` pid file marks the folder in use so
+  housekeeping leaves it.
+- **Stage** (`stage.rs`): reopen with `O_NOFOLLOW`, re-hash on that handle and
+  unpack from it into `.<name>.staged`. Tar: only `lib/workspacer-native/*`,
+  regular files and folders only, `set_preserve_permissions(false)`,
+  `set_mask(0o022)`, 10,000 entries / 2 GiB, build stamp must equal the
+  release version; `installed-files` and `uninstall.sh` (the archive's, mode
+  0755, else the installed one) are carried over. AppImage: ELF with the
+  `AI\x02` magic. dmg (macOS only, not compiled or run on Linux CI):
+  `hdiutil attach -nobrowse -readonly`, `codesign --verify --deep --strict`,
+  plus `-R=anchor apple generic and certificate leaf[subject.OU] = "<team>"`
+  when the running app has a Developer ID team (validated as 10
+  alphanumerics); always detached.
+- **Swap** (`swap.rs`): `renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`;
+  EPERM is a failure. Fallback: three renames through `.<name>.exchanging` for
+  a folder, a hard link aside for a file. The parent folder is fsynced after
+  each rename. Journal `update-swap.json` (identity = inode + build-stamp
+  version, never `st_dev`) is written durably before every swap (update,
+  automatic and manual rollback); `trial::recover` runs first thing in `main`
+  and finishes the swap if the new side is in place, else undoes it. A failed
+  `perform` whose own undo also fails keeps the journal. `clear_previous`
+  sets an undeletable copy aside as `.<name>.stale-<n>`.
+- **Relaunch** (`relaunch.rs`): Install and restart arms a watcher (the
+  current exe, or the `$APPIMAGE` file, run with `WKS_UPDATE_WATCH`) which
+  reads a close-on-exec stdin pipe. The arm lapses after 13 minutes and Keep
+  editing disarms it (`ReadyHelper::cancel`). The quit hook (`after_quit`,
+  after `backend.stop()`) performs the swap and writes `go` or `fail`; the
+  watcher relaunches with the same args and cwd without `APPIMAGE`, `APPDIR`
+  or `WKS_UPDATE_WATCH`. Failed starts: non-zero exits other than 130 and
+  crash signals; exit 0 and TERM/HUP/INT/KILL/PIPE end the watch. Three
+  failures within 45 s each roll back once.
+- **Trial** (`trial.rs`, `update-trial.json`): healthy after the window stays
+  up 15 s or on a normal quit after it came up; two unhealthy starts roll back
+  at the next launch (`on_launch`, which then execs the kept version via
+  `restart_as`). A rollback only exchanges; the version rolled back from
+  stays as `.previous`, is skipped, and is pruned after 14 days. Before any
+  rollback the session database the app actually opened
+  (`RustOptions.database`) is read (`user_version`, SQLite with a file-header
+  fallback); newer than `previous_formats` (claudemon
+  `store::schema::USER_VERSION` at install time) means `blocked`, About
+  explains, both copies stay. A rollback does not undo config or other data
+  upgrades. The kept copy is pruned 14 days after healthy or replaced by the
+  next update. Housekeeping does nothing while a journal exists.
+- **UI**: Settings → About shows Roll back (hidden with an explanation when
+  blocked), the package-manager hint, an install caption and the notices
+  (`ui/shell/updater.rs`).
 
 ## Release pipeline
 
@@ -294,6 +376,13 @@ was dry-run with stub macOS tools in both modes (ad-hoc calls and
 `Info.plist` identical to before); the PKGBUILD's `package()` and
 `.SRCINFO` are covered by `scripts/test_aur_update.py`. No real macOS signing,
 notarization, makepkg run, AUR push or workflow run has been exercised.
+
+The macOS/Linux installer (2026-12-05) is covered by unit tests in
+`shell::updates` (kind detection, tar adversarial entries, swap and journal
+recovery at each crash point, schema-blocked rollback against real SQLite,
+watcher classification with `/bin/sh`) and an About UI test. It has not been
+exercised end to end against a real release, and the dmg path has not been
+compiled or run on macOS in this review.
 
 Reviewed 2026-11-14 by reading `updates.rs`, `update_helper.ps1`,
 `installer.nsi`, the packaging scripts and `release.yml` in the working tree.

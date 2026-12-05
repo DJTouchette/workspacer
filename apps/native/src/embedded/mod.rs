@@ -24,11 +24,30 @@ pub use rust_local::{DEFAULT_HUB_PORT, DEFAULT_MCP_PORT, RustOptions};
 pub fn keep_agents_through_restart() -> bool {
     #[cfg(feature = "rust-hub")]
     {
+        use std::sync::atomic::Ordering;
+        let before = if claudemon::agent_shim::detaching() { 2 } else { 1 };
+        let _ = KEPT_FROM.compare_exchange(0, before, Ordering::SeqCst, Ordering::SeqCst);
         claudemon::agent_shim::set_detach_on_shutdown(true);
         claudemon::agent_shim::settings().is_some()
     }
     #[cfg(not(feature = "rust-hub"))]
     false
+}
+
+/// What shutdown did with agents before `keep_agents_through_restart`:
+/// 0 unchanged, 1 stop them, 2 leave them (`WORKSPACER_AGENT_SHIM=detach`).
+#[cfg(feature = "rust-hub")]
+static KEPT_FROM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The restart was called off (the user kept editing instead of closing):
+/// a later ordinary quit treats agents as it did before.
+pub fn stop_keeping_agents() {
+    #[cfg(feature = "rust-hub")]
+    match KEPT_FROM.swap(0, std::sync::atomic::Ordering::SeqCst) {
+        1 => claudemon::agent_shim::set_detach_on_shutdown(false),
+        2 => claudemon::agent_shim::set_detach_on_shutdown(true),
+        _ => {}
+    }
 }
 
 pub enum Mode {

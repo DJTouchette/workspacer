@@ -1,6 +1,7 @@
 //! Native self-update UI: background checks on the build's own channel, the
-//! Settings → About card, the sidebar "Update" pill, and the installer
-//! handoff once a verified download lands.
+//! Settings → About card, the sidebar "Update" pill, the handoff once a
+//! verified download lands, and (macOS and Linux) rolling back to the kept
+//! previous version.
 use super::*;
 use wks_native::requests::ShellRequest;
 use wks_native::shell::updates::UpdateCheck;
@@ -12,13 +13,33 @@ impl Workspace {
     /// Called by the app after the window opens; tests never start it, so
     /// they make no network requests and read no update state.
     pub fn start_update_checks(&mut self, cx: &mut Context<Self>) {
+        use wks_native::shell::updates;
         // What the previous update did, reported once after the relaunch.
-        if let Some(outcome) = wks_native::shell::updates::state_dir()
+        if let Some(outcome) = updates::state_dir()
             .ok()
-            .and_then(|dir| wks_native::shell::updates::take_outcome(&dir))
+            .and_then(|dir| updates::take_outcome(&dir))
         {
-            self.extras.update_notice = wks_native::shell::updates::outcome_notice(&outcome);
+            self.extras.update_notice = updates::outcome_notice(&outcome);
         }
+        // A swap recovered at launch, then a rollback (or a refused one).
+        for notice in updates::take_launch_notices() {
+            self.extras.update_notice = notice;
+        }
+        if let Some(notice) = updates::take_trial_notice() {
+            self.extras.update_notice = notice;
+        }
+        self.extras.update_rollback = updates::rollback_offer();
+        // A version on trial is healthy once its window stays up.
+        updates::window_came_up();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(updates::HEALTHY_AFTER)
+                .await;
+            cx.background_executor()
+                .spawn(async { updates::mark_healthy() })
+                .await;
+        })
+        .detach();
         self.extras._update_timer = Some(cx.spawn(async move |this, cx| {
             let mut wait = std::time::Duration::from_secs(8);
             loop {
@@ -74,6 +95,7 @@ impl Workspace {
             return;
         };
         self.extras.update_installer = Some((installer.to_owned(), version.to_owned()));
+        self.extras.update_rolling_back = false;
         self.install_update(window, cx);
     }
 
@@ -82,11 +104,35 @@ impl Workspace {
             .is_some_and(|pane| pane.read(cx).dirty())
     }
 
+    /// About → Roll back: restart on the kept previous version, through the
+    /// same handoff and unsaved-edits guard as an update.
+    pub(in crate::ui) fn roll_back_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.extras.update_handing_off || self.extras.update_helper_ready.is_some() {
+            self.extras.update_notice =
+                "An update is already waiting for Workspacer to close.".into();
+            cx.notify();
+            return;
+        }
+        self.extras.update_rolling_back = true;
+        self.install_update(window, cx);
+    }
+
     /// Start the helper, and quit only once it reports that it is waiting,
     /// through the same unsaved-edits guard as Quit. It installs after this
     /// process exits and relaunches the app; any failure keeps the app open.
     pub(in crate::ui) fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((installer, version)) = self.extras.update_installer.clone() else {
+        let rolling_back = self.extras.update_rolling_back;
+        let plan = if rolling_back {
+            self.extras
+                .update_rollback
+                .as_ref()
+                .filter(|offer| offer.blocked.is_none())
+                .map(|offer| (offer.previous.display().to_string(), offer.version.clone()))
+        } else {
+            self.extras.update_installer.clone()
+        };
+        let Some((installer, version)) = plan else {
+            self.extras.update_rolling_back = false;
             return;
         };
         if self.extras.update_handing_off {
@@ -99,23 +145,35 @@ impl Workspace {
             return;
         }
         if self.has_unsaved_edits(cx) {
-            self.extras.update_notice = UNSAVED_BEFORE_UPDATE.into();
+            self.extras.update_notice = if rolling_back {
+                UNSAVED_BEFORE_ROLLBACK
+            } else {
+                UNSAVED_BEFORE_UPDATE
+            }
+            .into();
+            self.extras.update_rolling_back = false;
             cx.notify();
             return;
         }
-        let handoff = match wks_native::shell::updates::InstallerHelper::current(
+        let mut handoff = match wks_native::shell::updates::InstallerHelper::current(
             installer.into(),
             &version,
         ) {
             Ok(handoff) => handoff,
             Err(error) => {
                 self.extras.update_notice = format!("Update could not start: {error:#}");
+                self.extras.update_rolling_back = false;
                 cx.notify();
                 return;
             }
         };
+        handoff.rollback = rolling_back;
         self.extras.update_handing_off = true;
-        self.extras.update_notice = "Starting the installer…".into();
+        self.extras.update_notice = if rolling_back {
+            format!("Preparing to roll back to {version}…")
+        } else {
+            "Starting the installer…".into()
+        };
         cx.notify();
         let starter = self.extras.update_starter.clone();
         let start = cx
@@ -131,10 +189,17 @@ impl Workspace {
                         this.quit_for_update(&version, window, cx);
                     }
                     Err(error) => {
-                        if error.is::<wks_native::shell::updates::MissingInstaller>() {
+                        if !rolling_back
+                            && error.is::<wks_native::shell::updates::MissingInstaller>()
+                        {
                             this.extras.update_installer = None;
                         }
-                        this.extras.update_notice = format!("Update could not start: {error:#}");
+                        this.extras.update_rolling_back = false;
+                        this.extras.update_notice = if rolling_back {
+                            format!("Roll back could not start: {error:#}")
+                        } else {
+                            format!("Update could not start: {error:#}")
+                        };
                     }
                 }
                 cx.notify();
@@ -145,7 +210,8 @@ impl Workspace {
 
     /// Quit through the unsaved-edits guard, like Quit. When the editor asks
     /// first, its Save or Discard closes the app and the waiting helper
-    /// installs; Keep editing leaves the app open.
+    /// installs; Keep editing leaves the app open (and on macOS and Linux
+    /// withdraws the update, see `cancel_update`).
     fn quit_for_update(&mut self, version: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self
             .extras
@@ -153,7 +219,7 @@ impl Workspace {
             .as_mut()
             .is_some_and(|helper| helper.is_waiting().unwrap_or(false))
         {
-            self.extras.update_notice = "Update could not continue: the helper no longer confirms readiness. Restart Workspacer before retrying, or run the downloaded installer manually.".into();
+            self.extras.update_notice = "Update could not continue: the helper no longer confirms readiness. Restart Workspacer before retrying, or install the downloaded update manually.".into();
             cx.notify();
             return;
         }
@@ -162,11 +228,35 @@ impl Workspace {
         let keeping = wks_native::embedded::keep_agents_through_restart();
         tracing::info!(keeping_agents = keeping, "closing for an update");
         if self.confirm_update_close(window, cx) {
-            self.extras.update_notice = format!("Closing to install {version}…");
+            self.extras.update_notice = if self.extras.update_rolling_back {
+                format!("Closing to roll back to {version}…")
+            } else {
+                format!("Closing to install {version}…")
+            };
             cx.quit();
         } else {
             self.extras.update_notice = UNSAVED_DURING_UPDATE.into();
         }
+        cx.notify();
+    }
+
+    /// The editor's Keep editing answered an update's close: withdraw the
+    /// armed swap so a later ordinary quit installs nothing. (The Windows
+    /// helper cannot be withdrawn; it installs whenever the app closes.)
+    pub(in crate::ui) fn cancel_update(&mut self, cx: &mut Context<Self>) {
+        let Some(helper) = self.extras.update_helper_ready.as_mut() else {
+            return;
+        };
+        if !helper.cancel() {
+            return;
+        }
+        self.extras.update_helper_ready = None;
+        wks_native::embedded::stop_keeping_agents();
+        self.extras.update_notice = if std::mem::take(&mut self.extras.update_rolling_back) {
+            "Roll back cancelled.".into()
+        } else {
+            "Update cancelled. Choose Install and restart when you are ready.".into()
+        };
         cx.notify();
     }
 
@@ -184,16 +274,26 @@ impl Workspace {
             .is_some_and(|s| s.update_available == Some(true));
         let installable = status.as_ref().is_some_and(|s| s.installable);
         let latest = status.as_ref().and_then(|s| s.latest.clone());
+        let package_hint = status.as_ref().and_then(|s| s.package_hint.clone());
+        let manual_reason = status
+            .as_ref()
+            .and_then(|s| s.manual_reason.clone())
+            .filter(|_| available && !installable);
+        let skipped = status.as_ref().and_then(|s| s.skipped.clone());
+        let swaps = status
+            .as_ref()
+            .is_some_and(|s| matches!(s.install.as_str(), "archive" | "appimage" | "app"));
         let release_url = status
             .as_ref()
             .and_then(|s| s.release_url.clone())
             .unwrap_or_else(|| wks_native::shell::updates::RELEASES_URL.to_owned());
         // Where the app cannot install the update itself, Download fetches
-        // this platform's package directly.
+        // this platform's package directly. A package manager's copy gets
+        // the release notes and its own update command instead.
         let download_url = status
             .as_ref()
             .and_then(|s| s.download_url.clone())
-            .filter(|_| available && !installable);
+            .filter(|_| available && !installable && package_hint.is_none());
         let asset = status.as_ref().map(|s| s.asset.clone());
         let (line, tone) = match (&status, latest.as_deref()) {
             (_, _) if checking => ("Checking…".to_owned(), p.muted),
@@ -207,6 +307,14 @@ impl Workspace {
             (Some(_), Some(_)) => ("You're up to date".to_owned(), p.success),
             (Some(_), None) => ("No release found on this channel".to_owned(), p.muted),
             (None, _) => ("Not checked yet".to_owned(), p.muted),
+        };
+        let rollback = self.extras.update_rollback.clone();
+        let caption = |text: String, selector: &'static str| {
+            div()
+                .debug_selector(move || selector.into())
+                .text_size(px(scale::CAPTION))
+                .text_color(rgb(p.disabled))
+                .child(text)
         };
         div()
             .flex()
@@ -243,6 +351,14 @@ impl Workspace {
                     .text_color(rgb(tone))
                     .child(line),
             )
+            .when_some(skipped.filter(|_| !checking), |d, skipped| {
+                d.child(caption(
+                    format!(
+                        "{skipped} was rolled back on this device and is not offered again. A newer release will be."
+                    ),
+                    "update-skipped",
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -265,6 +381,7 @@ impl Workspace {
                             .debug_selector(|| "install-update".into())
                             .when(!downloading && !handing_off, |d| {
                                 d.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.extras.update_rolling_back = false;
                                     // A verified download is reused, never fetched again.
                                     if this.extras.update_installer.is_some() {
                                         this.install_update(window, cx);
@@ -296,7 +413,7 @@ impl Workspace {
                     .child(
                         self.quiet_button(
                             "open-releases",
-                            if available && !installable {
+                            if download_url.is_some() {
                                 "Download"
                             } else {
                                 "Release notes"
@@ -309,6 +426,12 @@ impl Workspace {
                         }),
                     ),
             )
+            .when_some(package_hint, |d, hint| {
+                d.child(caption(package_hint_line(&hint), "update-package-hint"))
+            })
+            .when_some(manual_reason, |d, reason| {
+                d.child(caption(reason, "update-manual-reason"))
+            })
             .child(self.feature_message("updates"))
             .child(self.feature_message("update-download"))
             .when(!self.extras.update_notice.is_empty(), |d| {
@@ -319,21 +442,68 @@ impl Workspace {
                 )
             })
             .when(available && installable, |d| {
-                d.child(
-                    div()
-                        .text_size(px(scale::CAPTION))
-                        .text_color(rgb(p.disabled))
-                        .child(
-                            "The app closes, the installer runs silently, and the app reopens. \
-                             Unsaved edits are saved or discarded first.",
-                        ),
-                )
+                d.child(caption(
+                    if swaps {
+                        "The app closes, the new version replaces this one, and the app reopens. \
+                         The current version is kept for 14 days so you can roll back. \
+                         Unsaved edits are saved or discarded first."
+                    } else {
+                        "The app closes, the installer runs silently, and the app reopens. \
+                         Unsaved edits are saved or discarded first."
+                    }
+                    .into(),
+                    "update-install-caption",
+                ))
             })
+            .when_some(rollback, |d, offer| match offer.blocked {
+                None => d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            self.button(
+                                "rollback-update",
+                                format!("Roll back to {}", offer.version),
+                                !handing_off && !downloading,
+                            )
+                            .debug_selector(|| "rollback-update".into())
+                            .when(!handing_off && !downloading, |d| {
+                                d.on_click(cx.listener(|this, _, window, cx| {
+                                    this.roll_back_update(window, cx)
+                                }))
+                            }),
+                        )
+                        .child(caption(
+                            format!(
+                                "Restarts on {}, which is kept beside this version. \
+                                 Sessions and settings stay as they are: a rollback does not undo data or config upgrades.",
+                                offer.version
+                            ),
+                            "rollback-caption",
+                        )),
+                ),
+                Some(reason) => d.child(caption(
+                    format!("Rolling back to {} is not possible. {reason}", offer.version),
+                    "rollback-blocked",
+                )),
+            })
+    }
+}
+
+/// The package-manager hint: the AUR's command, or the generic sentence.
+fn package_hint_line(hint: &str) -> String {
+    if hint.starts_with("yay ") {
+        format!("Installed from the AUR, so updates come from there: {hint}")
+    } else {
+        hint.to_owned()
     }
 }
 
 const UNSAVED_BEFORE_UPDATE: &str =
     "Save or discard your unsaved edits, then choose Install and restart.";
+const UNSAVED_BEFORE_ROLLBACK: &str =
+    "Save or discard your unsaved edits, then choose Roll back.";
 const UNSAVED_DURING_UPDATE: &str = "Save or discard your unsaved edits to finish the update. \
      It installs when Workspacer closes.";
 
