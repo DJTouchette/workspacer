@@ -7,7 +7,7 @@
 //   'open'         a socket opened (seed now; scope is not known yet)
 //   'hello'        the bus said what this token may do (bus.scope)
 //   'event'        a published event envelope {type, data, hub?}
-//   'unauthorized' the token was refused; it has been forgotten
+//   'unauthorized' this browser is not (or no longer) paired
 //   'paused'       a machine stop was requested; reconnect is paused
 import { errText } from './util.js';
 
@@ -26,9 +26,112 @@ function emit(type, arg) {
 const qs = new URLSearchParams(location.search);
 const busURL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/bus`;
 
-/** Shared with /m on purpose: the same origin, the same paired token. */
+// ── pairing ───────────────────────────────────────────────────────────────
+// This phone's credential is a hub device session in an HttpOnly,
+// SameSite=Strict cookie that no script can read; the bus handshake carries
+// it (shared with /m: the same origin, the same cookie). A pairing link
+// brings a one-time code in the fragment (#pair=); an old link or an older
+// copy of these pages a long-lived token (#token=, ?token=, localStorage).
+// Each is traded ONCE at POST /auth/pair, after it has been wiped from the
+// address bar, history and storage, before the router reads the hash.
+const PAIR_CODE = /^[A-Za-z0-9_-]{24}$/;
+const arrivedWith = (() => {
+  const fragment = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+  const inFragment = fragment.has('pair') || fragment.has('token');
+  const stored = localStorage.getItem('hubToken');
+  // A token an older copy of these pages kept in storage stays there until
+  // the hub has answered for it (see authenticate).
+  const found = fragment.get('pair') ? { code: fragment.get('pair') }
+    : fragment.get('token') ? { token: fragment.get('token') }
+    : qs.get('token') ? { token: qs.get('token') }
+    : stored ? { token: stored, stored: true } : null;
+  if (inFragment || qs.has('token')) {
+    qs.delete('token');
+    const rest = qs.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + (inFragment ? '' : location.hash));
+  }
+  return found;
+})();
+/** A pasted pairing link, bare code, or (old) token; null if none. */
+export function credentialFrom(text) {
+  text = (text || '').trim();
+  if (!text) return null;
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const url = new URL(text);
+      const fragment = new URLSearchParams(url.hash.replace(/^#/, ''));
+      const query = new URLSearchParams(url.search);
+      if (fragment.get('pair')) return { code: fragment.get('pair') };
+      if (fragment.get('token')) return { token: fragment.get('token') };
+      if (query.get('token')) return { token: query.get('token') };
+    } catch { /* not a URL after all */ }
+    return null;
+  }
+  return PAIR_CODE.test(text) ? { code: text } : { token: text };
+}
+async function pairDevice(credential) {
+  const init = { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' } };
+  if (credential.code) init.body = JSON.stringify({ code: credential.code });
+  else { init.headers.authorization = 'Bearer ' + credential.token; init.body = '{}'; }
+  const fail = (message, status) => Object.assign(new Error(message), { status });
+  let response;
+  try { response = await fetch('/auth/pair', init); }
+  catch { throw fail('Workspacer is not reachable; try again', 0); }
+  if (response.status === 429) throw fail(`Too many failed attempts; try again in ${response.headers.get('retry-after') || 60}s`, 429);
+  if (!response.ok) throw fail((await response.text()) || 'Pairing failed', response.status);
+  return response.json();
+}
+/** Is this browser paired? true / false, or null when the hub is unreachable
+ *  or cannot tell (its store is briefly unavailable). */
+async function pairedNow() {
+  try {
+    const response = await fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) return null;
+    const state = await response.json();
+    return !!(state.paired || state.open);
+  } catch { return null; }
+}
+function signedOut() {
+  stopDialing();
+  dropSocket();
+  bus.token = '';
+  bus.scope = { name: '', methods: [], fullAccess: false };
+  emit('unauthorized');
+}
+/** At start: redeem what the page arrived with, else ask whether this browser
+ *  is paired. Unreachable counts as paired, so an offline start keeps trying. */
+export async function authenticate() {
+  if (arrivedWith) {
+    try {
+      await pairDevice(arrivedWith);
+      if (arrivedWith.stored) localStorage.removeItem('hubToken');
+      bus.token = 'session';
+      return null;
+    } catch (e) {
+      // Forget an old stored token only once the hub has refused it.
+      if (arrivedWith.stored && e.status === 401) localStorage.removeItem('hubToken');
+      if (await pairedNow() === false) { bus.token = ''; return arrivedWith.stored ? null : errText(e); }
+      return null;
+    }
+  }
+  bus.token = (await pairedNow()) === false ? '' : 'session';
+  return null;
+}
+/** The gate: pair with a pasted link or code, then connect. Resolves to an
+ *  error message, or '' once paired. */
+export async function pairWith(text) {
+  const credential = credentialFrom(text);
+  if (!credential) return 'That is not a pairing link or code';
+  try { await pairDevice(credential); } catch (e) { return errText(e); }
+  bus.token = 'session';
+  connect();
+  return '';
+}
+
+/** Shared with /m on purpose: the same origin, the same device session. */
 export const bus = {
-  token: qs.get('token') || localStorage.getItem('hubToken') || '',
+  /** Not a credential: 'session' while this browser is (taken as) paired. */
+  token: 'session',
   connected: false,
   /** What the hello frame said this token may do. Empty = not known yet. */
   scope: { name: '', methods: [], fullAccess: false },
@@ -38,7 +141,6 @@ export const bus = {
   machinePower: null,
   machineWakeURL: '',
 };
-if (bus.token) localStorage.setItem('hubToken', bus.token);
 
 /** May this token call `method`? Permissive before hello (older hubs send no
  *  method list); the bus enforces the real boundary either way. */
@@ -138,11 +240,6 @@ function dropSocket() {
   setConnected(false);
 }
 
-export function setToken(token) {
-  bus.token = token;
-  localStorage.setItem('hubToken', token);
-  connect();
-}
 
 /** Start over: drop the socket and every handshake, then dial. */
 export function connect() {
@@ -156,7 +253,7 @@ export function connect() {
 
 function dial() {
   let sock;
-  try { sock = new WebSocket(`${busURL}?token=${encodeURIComponent(bus.token)}`); } catch { return false; }
+  try { sock = new WebSocket(busURL); } catch { return false; }
   lastDialAt = Date.now();
   const budget = STALL_MS[Math.min(attempt++, STALL_MS.length - 1)];
   dialing.set(sock, setTimeout(() => stalled(sock), budget));
@@ -182,11 +279,15 @@ function stalled(sock) {
   if (bus.machinePaused || dialing.size) return;
   if (!dial()) scheduleReconnect();
 }
-/** A handshake failed: the hub (or the path to it) answered no. Back off. */
+/** A handshake failed: the hub (or the path to it) answered no. Back off.
+ *  An expired or revoked session is refused here too, and a browser reports
+ *  that like a network failure: every few misses, ask the hub. */
+let misses = 0;
 function lost(sock) {
   clearTimeout(dialing.get(sock));
   dialing.delete(sock);
   killSocket(sock);
+  if (++misses % 3 === 0) pairedNow().then((paired) => { if (paired === false && bus.token) signedOut(); });
   if (dialing.size) return;
   if (!ws) scheduleReconnect();
 }
@@ -199,7 +300,7 @@ function adopt(sock) {
   const old = ws;
   ws = sock;
   if (old) { killSocket(old); failPending(old); }
-  backoff = 500; attempt = 0; lastActivity = Date.now();
+  backoff = 500; attempt = 0; misses = 0; lastActivity = Date.now();
   setConnected(true);
   reportInteraction(true);
   sock.send(JSON.stringify({ op: 'subscribe', topics: TOPICS }));
@@ -236,15 +337,7 @@ function received(ev) {
 }
 function closed(sock, ev) {
   if (ev.code === 4001) { pauseForMachineStop(); return; }
-  if (ev.code === 1008 || ev.code === 4401) {
-    stopDialing();
-    dropSocket();
-    bus.token = '';
-    localStorage.removeItem('hubToken');
-    bus.scope = { name: '', methods: [], fullAccess: false };
-    emit('unauthorized');
-    return;
-  }
+  if (ev.code === 1008 || ev.code === 4401) { signedOut(); return; }
   if (dialing.has(sock)) return lost(sock);
   if (ws !== sock) return;
   dropSocket();

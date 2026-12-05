@@ -5,7 +5,7 @@
 //   #/                    Sessions        #/new[?cwd=]   New agent
 //   #/s/<id>              Chat            #/history      Session history
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
-import { bus, connect, on as onBus } from './bus.js';
+import { bus, connect, authenticate, on as onBus } from './bus.js';
 import { onChange, changed, drafts } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onShellUpdate } from './push.js';
@@ -100,7 +100,7 @@ function openPending() {
 }
 onOpenAgent((id) => { pendingAgent = id; openPending(); });
 if (pendingAgent) {
-  // Drop ?agent= so a reload does not reopen it; keep the token query.
+  // Drop ?agent= so a reload does not reopen it.
   qs.delete('agent');
   history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + location.hash);
 }
@@ -177,5 +177,9 @@ document.addEventListener('visibilitychange', reloadIfUnseen);
 
 registerSW();
 route();
-connect();
+authenticate().then((error) => {
+  route();
+  connect();
+  if (error) document.querySelector('[data-error]')?.replaceChildren(error);
+});
 onBus('open', openPending);

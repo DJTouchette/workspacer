@@ -12,8 +12,11 @@ umask 077
 mkdir -p /data/logs
 # Generic single-user combined deployment. Existing protected dual-UID
 # installations use the separately validated upgrade-supervisor.py migration.
+# --allow-insecure-remote: the hub refuses plain HTTP off loopback, but a Fly
+# machine is reached only through the Fly proxy (TLS) or WireGuard.
 exec setpriv --reuid=wks --regid=wks --init-groups \
   /usr/local/bin/workspacer-rust serve --quiet --host 0.0.0.0 --hub-port 7895 \
+  --allow-insecure-remote \
   --trusted-host "${HUB_TRUSTED_HOSTS:-${FLY_APP_NAME:?}.fly.dev}" \
   --home-dir "$WKS_HOME" --config-dir "$XDG_CONFIG_HOME/workspacer" \
   --data-dir "$XDG_CONFIG_HOME/workspacer-hub" \

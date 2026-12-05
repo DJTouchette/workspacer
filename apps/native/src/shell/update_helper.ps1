@@ -7,6 +7,9 @@
 #
 # Steps, each recorded in the plan's state file and log:
 #   waiting    holding a handle to the app, until it exits
+#   verifying  on a signed build, the installer must carry a valid
+#              Authenticode signature from the same signer (exit 9 if not);
+#              an unsigned build records 'unsigned' and continues
 #   installing no process runs from the install folder; the silent per-user
 #              installer runs in place (/S /D=<install folder>)
 #   succeeded  installer exit code 0 and build-stamp.json reports the
@@ -33,6 +36,7 @@ function Set-State([string]$name, [string]$detail) {
         log = $plan.log
         parent = $plan.parentId
         helper = $PID
+        signature = $script:signature
         time = (Get-Date).ToUniversalTime().ToString('o')
     }
     $temporary = $plan.state + '.tmp'
@@ -76,6 +80,61 @@ function Get-ImagePath($process) {
 
 $exited = $false
 $ownsLease = $false
+$signature = ''
+
+# On a signed build the installer must be signed, validly, by the same
+# signer; an unsigned build has nothing to compare and records that.
+# The O= (organization) of a certificate's issuer, from .NET's own parse of
+# the name (one component per line), without quotes; empty when it has none.
+function Get-IssuerOrganization($certificate) {
+    foreach ($line in ($certificate.IssuerName.Format($true) -split '\r?\n')) {
+        $part = $line.Trim()
+        if ($part.StartsWith('O=', [StringComparison]::OrdinalIgnoreCase)) {
+            return $part.Substring(2).Trim().Trim([char]34)
+        }
+    }
+    return ''
+}
+function Test-Signature {
+    # Only a build with no signature at all skips the comparison; a running
+    # build whose signature is present but not Valid (HashMismatch,
+    # NotTrusted, revoked or expired, UnknownError, ...) fails closed.
+    $current = Get-AuthenticodeSignature -LiteralPath $plan.exe
+    if ($current.Status -eq 'NotSigned') {
+        $script:signature = 'unsigned'
+        Write-Log 'this build is unsigned; the installer signature is not compared'
+        return $true
+    }
+    if ($current.Status -ne 'Valid' -or -not $current.SignerCertificate) {
+        $script:signature = 'invalid build'
+        Write-Log ('this build has signature status ' + $current.Status + '; nothing is installed')
+        return $false
+    }
+    # Valid already means the chain ends at a trusted root. The issuing
+    # intermediate itself may change between releases (short-lived
+    # certificates from more than one CA), so only its organization has to
+    # stay the same, with the signer's subject.
+    $subject = [string]$current.SignerCertificate.Subject
+    $issuer = Get-IssuerOrganization $current.SignerCertificate
+    $offered = Get-AuthenticodeSignature -LiteralPath $plan.installer
+    if ($offered.Status -ne 'Valid' -or -not $offered.SignerCertificate) {
+        $script:signature = 'invalid'
+        Write-Log ('installer signature status ' + $offered.Status)
+        return $false
+    }
+    $signer = [string]$offered.SignerCertificate.Subject
+    $signerIssuer = Get-IssuerOrganization $offered.SignerCertificate
+    $sameSubject = [string]::Equals($signer, $subject, [StringComparison]::OrdinalIgnoreCase)
+    $sameIssuer = $issuer -ne '' -and [string]::Equals($signerIssuer, $issuer, [StringComparison]::OrdinalIgnoreCase)
+    if (-not ($sameSubject -and $sameIssuer)) {
+        $script:signature = 'other signer'
+        Write-Log ('installer signed by ' + $signer + ' (issuer O=' + $signerIssuer + '), expected ' + $subject + ' (issuer O=' + $issuer + ')')
+        return $false
+    }
+    $script:signature = 'valid'
+    Write-Log ('installer signed by ' + $signer + ' (issuer O=' + $signerIssuer + ')')
+    return $true
+}
 $installDir = Normalize-ImagePath ([string]$plan.installDir)
 # A second app/helper must not race an already accepted installation. Plans
 # are per nonce; only the lease owner may replace the shared outcome record.
@@ -116,6 +175,13 @@ try {
             exit 4
         }
         Start-Sleep -Milliseconds 250
+    }
+
+    Set-State 'verifying' ''
+    if (-not (Test-Signature)) {
+        Set-State 'failed' ('The downloaded installer is not signed by the same publisher as this Workspacer (' + $signature + '), so nothing was installed.')
+        Start-App
+        exit 9
     }
 
     Set-State 'installing' ''

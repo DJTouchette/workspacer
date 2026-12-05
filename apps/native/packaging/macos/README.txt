@@ -17,6 +17,13 @@ Then open Workspacer normally. It runs its own local engine and picks up the
 PATH from your login shell, so Claude Code, Codex, Node and Git are found the
 same way as in a terminal. Agent providers are separate installs.
 
-Updates: Workspacer checks for new releases and tells you when one exists;
-install it by downloading the new .dmg and replacing the app. Your sessions,
-settings and logs are kept.
+Updates: Workspacer checks for new releases and, when Workspacer.app is in a
+folder you can write (Applications normally is for an administrator),
+installs them from Settings > About > Install and restart. The new .dmg is
+checked against the release's SHA-256 and with codesign (a notarized build
+must come from the same Developer ID team; an ad hoc build gets the integrity
+check only), copied beside the app, and swapped in when the app closes. The
+version it replaced is kept as .Workspacer.app.previous for 14 days so you can
+roll back from the same page; a rollback does not undo data or config
+upgrades. Otherwise, download the new .dmg and replace the app. Your
+sessions, settings and logs are kept either way.

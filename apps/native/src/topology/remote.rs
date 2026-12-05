@@ -1,6 +1,7 @@
 //! Remote access over Tailscale: the hub is served at `https://<node>.ts.net`
-//! by Tailscale Serve, and phones pair with scoped, revocable tokens. Every
-//! change runs on the connected hub as its owner; nothing here shells out.
+//! by Tailscale Serve, and phones pair with single-use, ten-minute pairing
+//! codes that become revocable, expiring device sessions. Every change runs on
+//! the connected hub as its owner; nothing here shells out.
 use crate::kernel::methods;
 use crate::wire::backend::Backend;
 use anyhow::{Result, ensure};
@@ -10,8 +11,9 @@ use serde_json::{Value, json};
 pub enum Action {
     /// `tailscale serve` the hub over HTTPS, or reset Serve.
     Serve(bool),
-    /// Create (or reuse) the pairing token for one scope.
+    /// Mint a single-use pairing code for one scope.
     Pair(String),
+    /// Revoke a pairing or device session by its non-secret id.
     Revoke(String),
 }
 
@@ -26,28 +28,68 @@ pub const SCOPES: [(&str, &str, &str); 3] = [
     (
         "triage",
         "Triage",
-        "Can approve, answer, chat and interrupt. Cannot start sessions, open terminals or change Git.",
+        "Can approve tool use, reply in chat and interrupt. Cannot answer an agent's questions, start sessions, open terminals or change Git.",
     ),
     (
         "operator",
         "Full control",
-        "Full session control, including starting sessions and terminals. Anyone with this link controls this machine.",
+        "Full session control, including starting sessions and terminals. Whoever pairs with it controls this machine.",
     ),
 ];
 
 pub const TAILSCALE_DOWNLOAD: &str = "https://tailscale.com/download";
 
-/// The hub labels pairings this way and only lists, reuses and revokes
-/// records labelled like this.
+/// The scope a share starts on: the lowest that can approve and reply from
+/// a phone. Full control has to be chosen.
+pub const DEFAULT_SCOPE: &str = "triage";
+
+/// The hub labels long-lived pairing links `Remote Control: <scope>` and the
+/// device sessions phones hold `Remote Control: <scope> device`; it only
+/// lists and revokes records labelled like this.
 fn pairing_label(scope: &str) -> String {
     format!("Remote Control: {scope}")
 }
+fn device_label(scope: &str) -> String {
+    format!("Remote Control: {scope} device")
+}
 
+/// A paired device, or a long-lived link from before pairing codes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pairing {
-    pub token: String,
+    /// Non-secret: what revoking names.
+    pub id: String,
     pub scope: String,
     pub created: String,
+    /// When a device session ends unless used (sliding); empty for an old link.
+    pub expires: String,
+    /// A device session (true), or an old long-lived link (false).
+    pub device: bool,
+}
+
+/// A pairing code just minted for the link on screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PairingCode {
+    pub code: String,
+    pub scope: String,
+    pub expires: String,
+}
+
+impl PairingCode {
+    fn parse(value: &Value) -> Option<Self> {
+        let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+        let code = Self {
+            code: text("code"),
+            scope: text("scope"),
+            expires: text("expires"),
+        };
+        (!code.code.is_empty() && !code.scope.is_empty()).then_some(code)
+    }
+    /// Whole minutes left to redeem it, or `None` once it has expired.
+    pub fn minutes_left(&self, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+        let at = chrono::DateTime::parse_from_rfc3339(&self.expires).ok()?;
+        let left = at.with_timezone(&chrono::Utc) - now;
+        (left > chrono::Duration::zero()).then(|| (left.num_seconds() + 59) / 60)
+    }
 }
 
 /// What the Remote settings show, read from [`state`].
@@ -66,6 +108,8 @@ pub struct Remote {
     pub error: String,
     pub can_manage_tokens: bool,
     pub pairings: Vec<Pairing>,
+    /// The code minted by the change this state answers, if it was a pairing.
+    pub code: Option<PairingCode>,
 }
 
 impl Remote {
@@ -76,16 +120,19 @@ impl Remote {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|record| {
+            .filter_map(|record| {
                 let scope = record["scope"].as_str().unwrap_or_default();
-                record["label"].as_str() == Some(pairing_label(scope).as_str())
+                let label = record["label"].as_str().unwrap_or_default();
+                let device = label == device_label(scope);
+                (device || label == pairing_label(scope)).then(|| Pairing {
+                    id: text(&record["id"]),
+                    scope: text(&record["scope"]),
+                    created: text(&record["created"]),
+                    expires: text(&record["expires"]),
+                    device,
+                })
             })
-            .map(|record| Pairing {
-                token: text(&record["token"]),
-                scope: text(&record["scope"]),
-                created: text(&record["created"]),
-            })
-            .filter(|pairing| !pairing.token.is_empty())
+            .filter(|pairing| !pairing.id.is_empty())
             .collect();
         Self {
             available: tailscale["available"] == true,
@@ -96,31 +143,41 @@ impl Remote {
             error: text(&value["tailscaleError"]),
             can_manage_tokens: value["pairing"]["canManageTokens"] == true,
             pairings,
+            code: PairingCode::parse(&value["code"]),
         }
     }
     /// HTTPS is live, so a phone can open the hub by name.
     pub fn reachable(&self) -> bool {
         self.available && self.serving && !self.magic_name.is_empty()
     }
-    pub fn pairing(&self, scope: &str) -> Option<&Pairing> {
-        self.pairings.iter().find(|pairing| pairing.scope == scope)
-    }
-    /// The phone client link for a scope's pairing, once HTTPS is live.
-    pub fn phone_url(&self, scope: &str) -> Option<String> {
-        let pairing = self.pairing(scope)?;
+    /// The phone link for `code`, once HTTPS is live.
+    pub fn phone_url(&self, code: &PairingCode) -> Option<String> {
         self.reachable()
-            .then(|| phone_url(&self.magic_name, &pairing.token))
+            .then(|| phone_url(&self.magic_name, &code.code))
             .filter(|url| !url.is_empty())
+    }
+    /// How other devices reach this hub, and whether that path is encrypted.
+    pub fn encryption(&self) -> &'static str {
+        if self.reachable() {
+            "Encrypted: phones reach this hub over HTTPS through Tailscale Serve; the hub itself listens only on this computer."
+        } else {
+            "Not shared: the hub listens only on this computer."
+        }
     }
 }
 
-/// `https://<node>/m?token=…`, or empty when the name is not a valid host.
-pub fn phone_url(magic_name: &str, token: &str) -> String {
+/// `https://<node>/m#pair=…`, or empty when the name is not a valid host.
+/// The code rides in the fragment, which a browser never sends to a server,
+/// proxy or log; the page redeems it once and wipes it from the address bar.
+pub fn phone_url(magic_name: &str, code: &str) -> String {
     let mut url = url::Url::parse("https://localhost/m").expect("static URL");
     if url.set_host(Some(magic_name)).is_err() {
         return String::new();
     }
-    url.query_pairs_mut().append_pair("token", token);
+    let fragment = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("pair", code)
+        .finish();
+    url.set_fragment(Some(&fragment));
     url.into()
 }
 
@@ -172,16 +229,16 @@ pub async fn apply(backend: &Backend, action: &Action) -> Result<Value> {
                 SCOPES.iter().any(|(id, ..)| id == scope),
                 "Unknown pairing scope"
             );
-            backend
-                .call(
-                    methods::REMOTE_TOKEN_GET_OR_CREATE,
-                    json!({"scope":scope,"label":pairing_label(scope)}),
-                )
-                .await?
+            let code = backend
+                .call(methods::REMOTE_PAIRING_CODE, json!({"scope":scope}))
+                .await?;
+            let mut state = state(backend).await?;
+            state["code"] = code;
+            return Ok(state);
         }
-        Action::Revoke(token) => {
+        Action::Revoke(id) => {
             backend
-                .call(methods::REMOTE_TOKEN_REVOKE, json!({"token":token}))
+                .call(methods::REMOTE_TOKEN_REVOKE, json!({"id":id}))
                 .await?
         }
     };
@@ -208,36 +265,86 @@ mod tests {
             "tailscale":{"available":true,"magicName":"node.tailnet.ts.net","serveActive":serving,"canServe":true},
             "pairing":{"scope":"operator","canManageTokens":true},
             "tokens":[
-                {"token":"t-view","scope":"view","label":"Remote Control: view","created":"2026-10-02T10:00:00Z"},
-                {"token":"t-mislabelled","scope":"triage","label":"Remote Control: operator"},
-                {"token":"t-node","scope":"provider","label":"Node: fly"}
-            ]
+                {"id":"id-view","token":"t-view","scope":"view","label":"Remote Control: view","created":"2026-10-02T10:00:00Z"},
+                {"id":"id-phone","token":"","scope":"triage","label":"Remote Control: triage device","created":"2026-11-02T10:00:00Z","expires":"2026-12-02T10:00:00Z"},
+                {"id":"id-mislabelled","token":"t-mislabelled","scope":"triage","label":"Remote Control: operator"},
+                {"id":"id-node","token":"t-node","scope":"provider","label":"Node: fly"}
+            ],
+            "code":{"code":"ABCDEFGHIJKLMNOPQRSTUVWX","scope":"triage","expires":"2026-12-05T10:10:00Z"}
         })
     }
 
     #[test]
-    fn only_hub_labelled_pairings_are_listed() {
+    fn only_hub_labelled_pairings_and_devices_are_listed() {
         let remote = Remote::parse(&fixture(true));
-        assert_eq!(remote.pairings.len(), 1);
-        assert_eq!(remote.pairing("view").unwrap().token, "t-view");
-        assert!(remote.pairing("triage").is_none());
+        assert_eq!(remote.pairings.len(), 2);
+        let link = &remote.pairings[0];
+        assert_eq!((link.id.as_str(), link.device), ("id-view", false));
+        let phone = &remote.pairings[1];
+        assert_eq!((phone.id.as_str(), phone.device), ("id-phone", true));
+        assert_eq!(phone.expires, "2026-12-02T10:00:00Z");
         assert!(remote.can_manage_tokens);
+        assert_eq!(remote.code.as_ref().unwrap().scope, "triage");
+        assert_eq!(DEFAULT_SCOPE, "triage");
     }
 
     #[test]
-    fn phone_links_need_live_https_and_encode_the_token() {
+    fn phone_links_need_live_https_and_carry_the_code_in_the_fragment() {
         let serving = Remote::parse(&fixture(true));
+        let code = serving.code.clone().unwrap();
         assert_eq!(
-            serving.phone_url("view").as_deref(),
-            Some("https://node.tailnet.ts.net/m?token=t-view")
+            serving.phone_url(&code).as_deref(),
+            Some("https://node.tailnet.ts.net/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX")
         );
-        assert_eq!(serving.phone_url("operator"), None);
-        assert_eq!(Remote::parse(&fixture(false)).phone_url("view"), None);
+        let url = url::Url::parse(&serving.phone_url(&code).unwrap()).unwrap();
+        assert_eq!(url.query(), None, "never in the query a server would log");
+        assert_eq!(Remote::parse(&fixture(false)).phone_url(&code), None);
         assert_eq!(
             phone_url("node.ts.net", "a+b/c"),
-            "https://node.ts.net/m?token=a%2Bb%2Fc"
+            "https://node.ts.net/m#pair=a%2Bb%2Fc"
         );
         assert_eq!(phone_url("bad host/", "x"), "");
+    }
+
+    #[test]
+    fn codes_count_down_and_expire() {
+        let code = PairingCode {
+            code: "c".into(),
+            scope: "triage".into(),
+            expires: "2026-12-05T10:10:00Z".into(),
+        };
+        let at = |raw: &str| {
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        assert_eq!(code.minutes_left(at("2026-12-05T10:00:00Z")), Some(10));
+        assert_eq!(code.minutes_left(at("2026-12-05T10:09:30Z")), Some(1));
+        assert_eq!(code.minutes_left(at("2026-12-05T10:10:00Z")), None);
+        assert!(PairingCode::parse(&json!({"code":"","scope":"view"})).is_none());
+    }
+
+    #[test]
+    fn the_share_path_says_whether_it_is_encrypted() {
+        assert!(
+            Remote::parse(&fixture(true))
+                .encryption()
+                .starts_with("Encrypted: ")
+        );
+        assert!(
+            Remote::parse(&fixture(false))
+                .encryption()
+                .starts_with("Not shared: ")
+        );
+    }
+
+    #[test]
+    fn triage_does_not_claim_to_answer_questions() {
+        let triage = SCOPES.iter().find(|(id, ..)| *id == "triage").unwrap().2;
+        assert!(
+            triage.contains("Cannot answer"),
+            "sessions.answer is operator-only"
+        );
     }
 
     #[test]
@@ -263,7 +370,8 @@ mod tests {
 
     #[test]
     fn qr_codes_are_square() {
-        let modules = qr_modules("https://node.tailnet.ts.net/m?token=abc").unwrap();
+        let modules =
+            qr_modules("https://node.tailnet.ts.net/m#pair=ABCDEFGHIJKLMNOPQRSTUVWX").unwrap();
         assert!(modules.len() >= 21);
         assert!(modules.iter().all(|row| row.len() == modules.len()));
         assert!(modules.iter().flatten().any(|dark| *dark));

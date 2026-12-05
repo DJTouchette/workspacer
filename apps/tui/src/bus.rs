@@ -131,17 +131,21 @@ impl BusClient {
     }
 }
 
-fn dial_url(url: &str, token: &Option<String>) -> String {
-    match token {
-        Some(t) if !t.is_empty() => {
-            if url.contains('?') {
-                format!("{url}&token={t}")
-            } else {
-                format!("{url}?token={t}")
-            }
-        }
-        _ => url.to_string(),
+/// The bus handshake. The token goes in an `Authorization: Bearer` header,
+/// never the URL: a query string ends up in proxy and access logs, and the
+/// hub only accepts a URL token for old links (with a logged warning).
+fn dial_request(
+    url: &str,
+    token: &Option<String>,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = url.into_client_request()?;
+    if let Some(t) = token.as_deref().filter(|t| !t.is_empty()) {
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {t}").parse()?);
     }
+    Ok(request)
 }
 
 async fn run(
@@ -151,13 +155,15 @@ async fn run(
     event_tx: mpsc::UnboundedSender<BusEvent>,
     incompatible: Arc<Mutex<Option<String>>>,
 ) {
-    let dial = dial_url(&url, &token);
     let mut topics: Vec<String> = Vec::new();
     let mut counter: u64 = 1;
     let mut backoff = Duration::from_secs(1);
 
     loop {
-        let conn = connect_async(dial.as_str()).await;
+        let conn = match dial_request(&url, &token) {
+            Ok(request) => connect_async(request).await.map_err(anyhow::Error::from),
+            Err(error) => Err(error),
+        };
         let ws = match conn {
             Ok((ws, _)) => ws,
             Err(_) => {
@@ -682,6 +688,17 @@ fn check_ok(v: Value) -> Result<Value> {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn the_bus_token_is_a_bearer_header_never_a_url_parameter() {
+        let request = dial_request("ws://127.0.0.1:7895/bus", &Some("secret".into())).unwrap();
+        assert_eq!(request.uri().to_string(), "ws://127.0.0.1:7895/bus");
+        assert_eq!(request.headers()["authorization"], "Bearer secret");
+        let anonymous = dial_request("ws://127.0.0.1:7895/bus", &None).unwrap();
+        assert!(anonymous.headers().get("authorization").is_none());
+        // A token that is not a valid header value is an error, not a URL.
+        assert!(dial_request("ws://127.0.0.1:7895/bus", &Some("a\nb".into())).is_err());
+    }
 
     // A minimal fake hub: answers a `call` with a result, and replies to a
     // `subscribe` by pushing one event on the subscribed topic.
