@@ -1585,6 +1585,7 @@ mod tests {
             state_dir: r"C:\Users\o’neil\AppData\Local\Workspacer Native Rust Preview\updates".into(),
             powershell: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into(),
             timeouts: Timeouts::default(),
+            rollback: false,
         };
         let plan = handoff.plan("n1").unwrap();
         // Path splitting follows the build host; values are what was given.
