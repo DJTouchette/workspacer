@@ -34,6 +34,7 @@ impl Running {
             scoped_tokens: Some(tokens.clone()),
             legacy,
             tls,
+            behind_proxy: false,
         };
         let handle = hub.handle();
         let server = tokio::spawn(async move {
@@ -768,24 +769,110 @@ fn same_origin_binds_scheme_host_and_port_to_the_request() {
 fn pairing_attempts_are_counted_per_peer() {
     let lan: std::net::IpAddr = "192.168.1.9".parse().unwrap();
     let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
-    // Off this machine: the socket address, whatever a header claims.
+    let key = |peer, pairs: &[(&str, &str)], proxied| {
+        session::peer_key(Some(peer), &headers(pairs), proxied)
+    };
+    // Off this machine, with no proxy declared: the socket address,
+    // whatever a header claims.
     assert_eq!(
-        session::peer_key(Some(lan), &headers(&[("x-forwarded-for", "1.2.3.4")])),
+        key(
+            lan,
+            &[("x-forwarded-for", "1.2.3.4"), ("fly-client-ip", "5.6.7.8")],
+            false
+        ),
         "192.168.1.9"
     );
     // Through a local proxy: the address it appended last.
     assert_eq!(
-        session::peer_key(
-            Some(local),
-            &headers(&[("x-forwarded-for", "9.9.9.9, 100.101.1.1")])
-        ),
+        key(local, &[("x-forwarded-for", "9.9.9.9, 100.101.1.1")], false),
         "via-proxy:100.101.1.1"
     );
-    assert_eq!(session::peer_key(Some(local), &headers(&[])), "local");
+    assert_eq!(key(local, &[], false), "local");
+    assert_eq!(key(local, &[("x-forwarded-for", "junk")], false), "local");
+    // Behind a remote TLS proxy (Fly's edge is not loopback): its
+    // Fly-Client-IP, else the last X-Forwarded-For hop, else the proxy.
+    let edge: std::net::IpAddr = "172.16.5.1".parse().unwrap();
     assert_eq!(
-        session::peer_key(Some(local), &headers(&[("x-forwarded-for", "junk")])),
-        "local"
+        key(
+            edge,
+            &[
+                ("fly-client-ip", "203.0.113.7"),
+                ("x-forwarded-for", "1.1.1.1, 203.0.113.8")
+            ],
+            true
+        ),
+        "via-proxy:203.0.113.7"
     );
+    assert_eq!(
+        key(edge, &[("x-forwarded-for", "1.1.1.1, 203.0.113.8")], true),
+        "via-proxy:203.0.113.8"
+    );
+    assert_eq!(key(edge, &[("fly-client-ip", "junk")], true), "172.16.5.1");
+    // So two internet clients behind the same edge do not share a bucket.
+    assert_ne!(
+        key(edge, &[("fly-client-ip", "203.0.113.7")], true),
+        key(edge, &[("fly-client-ip", "203.0.113.9")], true)
+    );
+}
+
+#[test]
+fn ipv6_peers_are_counted_by_their_64() {
+    let key = |peer: &str, pairs: &[(&str, &str)], proxied| {
+        session::peer_key(Some(peer.parse().unwrap()), &headers(pairs), proxied)
+    };
+    // Cycling addresses inside one /64 stays in one bucket…
+    assert_eq!(key("2001:db8:1:2::1", &[], false), "2001:db8:1:2::/64");
+    assert_eq!(
+        key("2001:db8:1:2:ffff:ffff:ffff:ffff", &[], false),
+        "2001:db8:1:2::/64"
+    );
+    // …another /64 is another client…
+    assert_ne!(
+        key("2001:db8:1:3::1", &[], false),
+        key("2001:db8:1:2::1", &[], false)
+    );
+    // …and the rule holds for forwarded addresses too.
+    assert_eq!(
+        key("::1", &[("x-forwarded-for", "2001:db8:1:2::abcd")], false),
+        "via-proxy:2001:db8:1:2::/64"
+    );
+    assert_eq!(
+        key(
+            "2001:db8::9",
+            &[("fly-client-ip", "2001:db8:aa:bb:1:2:3:4")],
+            true
+        ),
+        "via-proxy:2001:db8:aa:bb::/64"
+    );
+    // An IPv4-mapped address is IPv4.
+    assert_eq!(key("::ffff:192.0.2.1", &[], false), "192.0.2.1");
+    // So a whole /64 shares one per-peer limit.
+    let limiter = crate::pairing::Limiter::default();
+    for n in 0..20u16 {
+        let peer = key(&format!("2001:db8:1:2::{n:x}"), &[], false);
+        limiter.fail(&peer);
+    }
+    assert!(
+        limiter
+            .check(&key("2001:db8:1:2::ffff", &[], false))
+            .is_err()
+    );
+    assert!(limiter.check(&key("2001:db8:1:3::1", &[], false)).is_ok());
+}
+
+#[test]
+fn the_last_forwarded_proto_names_the_request_scheme() {
+    let https =
+        |value: &str| session::request_https(&headers(&[("x-forwarded-proto", value)]), false);
+    assert!(https("https"));
+    // A proxy that appends leaves the client's claim first: the nearest
+    // proxy, last, decides.
+    assert!(https("http, https"));
+    assert!(!https("https, http"));
+    assert!(https(" HTTPS "));
+    assert!(!https("http"));
+    assert!(!session::request_https(&headers(&[]), false));
+    assert!(session::request_https(&headers(&[]), true));
 }
 
 #[test]

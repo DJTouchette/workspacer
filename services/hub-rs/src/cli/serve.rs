@@ -360,6 +360,9 @@ pub(super) async fn run(
     options.nodes_keep_failed_wakes_running = serve.nodes_keep_failed_wakes_running;
     options.listen = Some(plan.listen);
     options.tls = tls.clone();
+    // The operator said a TLS proxy fronts this plain-HTTP port: count
+    // pairing attempts by the client address that proxy forwards.
+    options.behind_proxy = tls.is_none() && serve.allow_insecure_remote;
     options.mcp_listen = plan.mcp;
     options.token = token.clone();
     options.config_dir = Some(plan.config.clone());

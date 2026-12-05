@@ -130,14 +130,21 @@ used to put the token in the URL. It now uses a cookie instead:
 `/auth/pair` refuses a browser request from another origin, never echoes a
 secret, and answers `Cache-Control: no-store`. It refuses a client after ten
 failed attempts in a minute (`429` with `Retry-After`). Clients are counted
-by address; behind a proxy on the same machine, such as Tailscale Serve, by
-the address the proxy appends to `X-Forwarded-For`. A ceiling of 200 failures
-a minute applies to all clients together. `GET /auth/pair` tells a page
+by address: behind a proxy on the same machine, such as Tailscale Serve, by
+the address the proxy appends last to `X-Forwarded-For`; behind a remote TLS
+proxy (a listener started with `--allow-insecure-remote`, such as the Fly
+deployments) by `Fly-Client-IP`, else the last `X-Forwarded-For` hop;
+otherwise by the connection's own address. An IPv6 client counts as its /64.
+A ceiling of 200 failures a minute applies to all clients together. A client
+that can reach the port without going through the proxy can forge those
+headers, but only to spread its own attempts under that ceiling. `GET /auth/pair` tells a page
 whether its own cookie is a live session; if the token store cannot be read
 at that moment it answers `503` and leaves the cookie alone.
 
 A TLS-terminating proxy of your own in front of `serve --allow-insecure-remote`
-must send `X-Forwarded-Proto: https`, or browsers' cookies are refused.
+must send `X-Forwarded-Proto: https`, or browsers' cookies are refused. The
+last value of that header counts, so a proxy that appends to it rather than
+overwriting it still decides.
 
 Every device session is listed (with a non-secret id and its expiry) and
 revocable in Settings → Remote → Paired devices, `remote.tokensList` /

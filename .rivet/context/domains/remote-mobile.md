@@ -63,8 +63,11 @@ Browsers never hold a long-lived token any more (`server/session.rs`,
   `X-Forwarded-Proto: https`), never from the Origin itself. Stricter than
   `policy.rs`, because another localhost port is the same site.
 - `/auth/pair` failures are limited per client (`session::peer_key`: the
-  socket address, or the last `X-Forwarded-For` hop behind a loopback proxy
-  such as Tailscale Serve) under a global ceiling. `GET /auth/pair` answers
+  socket address; the last `X-Forwarded-For` hop behind a loopback proxy
+  such as Tailscale Serve; `Fly-Client-IP`, else the last XFF hop, when
+  `Options::behind_proxy` is set by `--allow-insecure-remote`; IPv6 by /64)
+  under a global ceiling. `request_https` reads the last
+  `X-Forwarded-Proto` value. `GET /auth/pair` answers
   503 without clearing the cookie when the store cannot be read.
 - `serve` prints single-use operator `#pair=` links, never the host token in
   a URL. iOS Home Screen apps have their own cookie jar, so the gates accept

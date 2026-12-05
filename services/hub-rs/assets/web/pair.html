@@ -125,7 +125,7 @@
     if (status === 200 || status === 401) sessionStorage.removeItem('hubToken');
   });
   else fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })
-    .then((r) => r.json()).then((state) => { if (state.paired) arrived(state); }).catch(() => {});
+    .then((r) => (r.ok ? r.json() : null)).then((state) => { if (state && state.paired) arrived(state); }).catch(() => {});
 })();
 </script>
 </body>
