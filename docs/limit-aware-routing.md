@@ -153,10 +153,10 @@ opus under the shipped `frontier` ceiling) gives way to the decision's effort,
 with `effortClampedFrom`. When the route lands on Claude the configured
 `claude.contextWindow` is kept, as "Provider default" gets it.
 
-The ceiling test matches only efforts that some matrix row names for that
-model. An effort no row names for it (Claude opus at `xhigh`; the matrix lists
-opus only at `high` and `max`) ranks 0 and passes the ceiling, for routed and
-explicit spawns alike. This is a known gap in the ceiling, not in routing.
+An effort no matrix row names for its model is ranked by the provider's effort
+ladder (see [Ceilings](#ceilings)). So Claude opus at `xhigh` ranks like opus at
+`max` and is held to `high` under a `frontier` ceiling, for routed and explicit
+spawns alike.
 
 **The record.** Each routed spawn writes exactly one `kind:"decision"` row with
 `auto:true` and a fresh `decisionId`, and that id is ALWAYS written onto the
@@ -947,6 +947,37 @@ strongest (`opus` with no effort could be `frontier`, `deep_reviewer` or
 `effort: high` narrows the reading and admits it); and the model the clamp leaves
 behind. A model the matrix never mentions is not judged at all.
 
+A named effort that no row lists for that model, and that is on the provider's
+effort ladder, is ranked by that ladder (`named_rank` in `routing.rs`):
+
+- below every effort named for the model, it ranks as the model's row with no
+  effort, if there is one;
+- otherwise it takes the rank of the weakest row for the same model whose effort
+  is at or above it, or the model's strongest row if none is. A row with no
+  effort also counts as matching such an effort.
+
+Examples under the shipped matrix:
+
+- opus `xhigh` ranks like opus `max` (`frontier_max`), so under a `frontier`
+  ceiling it is scrubbed to opus `high`;
+- opus `medium` ranks like opus `high` (`frontier`);
+- sonnet `max` takes sonnet's strongest row (`balanced`/`reviewer`, rank 2) and
+  passes;
+- sonnet `low` and `medium` are the no-effort `cheap` sonnet (rank 1), so a
+  `cheap` ceiling keeps them rather than replacing the effort with the
+  provider default;
+- fable is listed only without an effort, at `frontier_plus`, so fable with any
+  named effort ranks 5.
+
+An effort the provider's ladder does not know, and providers with no ladder,
+keep the exact match or rank 0. This changed behaviour: an **explicit** spawn in
+a capped directory that names an unlisted effort used to pass and is now
+scrubbed, with `escalationScrubbed` naming what was taken. Under the default
+`frontier` ceiling, opus `xhigh` becomes opus `high`, and fable with a named
+effort becomes the `frontier` entry, opus `high`. The ceiling scrub
+(`sanitize`), routing's own check (`within_ceiling`) and `routing.select` all
+rank through `named_rank`, so they agree.
+
 A **context-window suffix is not another model**. `opus[1m]` is `opus` with a 1M
 window instead of the standard 200K, so it is judged as `opus`, and either
 spelling in `profiles:` matches the other. That mattered more than it looks:
@@ -955,10 +986,13 @@ got by leaving `model` out entirely, and while the two strings had to match
 exactly it was the one Claude model no ceiling could read. The suffix is
 normalized for the **comparison only**. A spawn the ceiling admits reaches the
 provider spelled exactly as it was sent, window request included. A spawn the
-ceiling clamps is answered with the permitted capability's profile entry
-verbatim, so the replacement runs the window **its own** entry asks for rather
-than inheriting the refused model's; if that drops a `[1m]`, the refusal says
-so.
+ceiling clamps to a **different model** is answered with the permitted
+capability's profile entry verbatim, so the replacement runs the window **its
+own** entry asks for rather than inheriting the refused model's; if that drops a
+`[1m]`, the refusal says so. A clamp that keeps the same model (`opus[1m]` at
+`xhigh` held to opus `high`) changes only the effort and capability. The spawn
+keeps its own spelling and window, and `escalationScrubbed` does not name
+`model`, `modelIdentity` or `contextWindow`.
 
 A `max_capability` value the file cannot rank **denies** the spawn rather than
 being skipped. A typo in active model policy must not silently delete it.

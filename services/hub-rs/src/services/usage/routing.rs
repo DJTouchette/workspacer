@@ -252,6 +252,16 @@ fn freshness(matrix: &Value, params: &Value) -> Option<String> {
     caps.into_iter()
         .find(|c| !c.is_empty() && matrix["profiles"][profile][c]["fresh"] == true)
 }
+/// The capability rank a named provider/model/effort selection carries, for
+/// the directory ceiling ([`sanitize`], [`within_ceiling`]). No effort
+/// matches every row for the model. A named effort matches rows at that
+/// effort. When no row names the model at it and the effort is on the
+/// provider's ladder, the ladder decides. Below every effort named for the
+/// model, it ranks as the model's no-effort row if there is one. Otherwise
+/// it ranks like the weakest row for the model at or above it, else the
+/// model's strongest row; a no-effort row counts as matching it too. An
+/// unknown model, or an effort off the provider's ladder (or a provider with
+/// none), matches exactly or ranks 0.
 fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
     if p.is_empty() || m.is_empty() {
         return 0;
@@ -261,21 +271,54 @@ fn named_rank(matrix: &Value, p: &str, m: &str, e: &str) -> i64 {
     } else {
         0
     };
-    for rows in matrix["profiles"]
+    // Every row naming this provider and model: its rank and its effort.
+    let mut rows: Vec<(i64, String)> = vec![];
+    for profile in matrix["profiles"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.values())
     {
-        for (cap, row) in rows.as_object().into_iter().flat_map(|m| m.iter()) {
+        for (cap, row) in profile.as_object().into_iter().flat_map(|m| m.iter()) {
             for a in candidates(row) {
-                if provider(word(&a["provider"])) == p
-                    && model(word(&a["model"])) == model(m)
-                    && (e.is_empty() || word(&a["effort"]).eq_ignore_ascii_case(e))
-                {
-                    strongest = strongest.max(rank(matrix, cap));
+                if provider(word(&a["provider"])) == p && model(word(&a["model"])) == model(m) {
+                    rows.push((rank(matrix, cap), word(&a["effort"]).to_ascii_lowercase()));
                 }
             }
         }
+    }
+    let effort = e.trim().to_ascii_lowercase();
+    fn strongest_of<'a>(rows: impl Iterator<Item = &'a (i64, String)>) -> Option<i64> {
+        rows.map(|r| r.0).max()
+    }
+    let matched = if effort.is_empty() {
+        strongest_of(rows.iter())
+    } else if let Some(exact) = strongest_of(rows.iter().filter(|r| r.1 == effort)) {
+        Some(exact)
+    } else if let Some(at) = effort_rung(p, &effort) {
+        let wildcard = strongest_of(rows.iter().filter(|r| r.1.is_empty()));
+        let rungs: Vec<usize> = rows.iter().filter_map(|r| effort_rung(p, &r.1)).collect();
+        if wildcard.is_some() && rungs.iter().all(|rung| at < *rung) {
+            // Below every effort named for the model: it is the model's
+            // no-effort row (sonnet `low` is the cheap sonnet, not the
+            // balanced sonnet at `high`).
+            wildcard
+        } else {
+            // The nearest named effort at or above this one, on the ladder.
+            let nearest = rungs.iter().filter(|rung| **rung >= at).min().copied();
+            let ladder = match nearest {
+                Some(nearest) => strongest_of(
+                    rows.iter()
+                        .filter(|r| effort_rung(p, &r.1) == Some(nearest)),
+                ),
+                None => strongest_of(rows.iter()),
+            };
+            ladder.max(wildcard)
+        }
+    } else {
+        None
+    };
+    if let Some(matched) = matched {
+        strongest = strongest.max(matched);
     }
     strongest
 }
@@ -393,7 +436,13 @@ pub fn sanitize(matrix: &Value, params: &mut Value) -> Result<Vec<String>> {
         ("model", safe["model"].clone()),
         ("effort", safe["effort"].clone()),
     ] {
-        if params[field] != value {
+        // The same model in another spelling (`opus[1m]` for `opus`) is not
+        // a model change: the spawn keeps its spelling and window, and only
+        // what really changed (often just the effort) is scrubbed.
+        let same_model = field == "model"
+            && !requested_model.is_empty()
+            && model(&requested_model) == model(word(&value));
+        if params[field] != value && !same_model {
             changed.push(field.into());
             if value.is_null() {
                 params
@@ -1186,11 +1235,20 @@ mod tests {
     #[test]
     fn concrete_ceiling_and_exact_model() {
         let matrix = defaults();
+        // opus with no effort reads at its strongest (frontier_max): the
+        // clamp keeps opus, in its own spelling and window, at high.
         let mut request = json!({"provider":"claude","model":"opus[1m]","capability":"cheap"});
         let changed = sanitize(&matrix, &mut request).unwrap();
-        assert!(changed.contains(&"model".to_string()));
+        assert!(!changed.contains(&"model".to_string()), "{changed:?}");
+        assert_eq!(request["model"], "opus[1m]");
         assert_eq!(request["effort"], "high");
         assert_eq!(request["capability"], "frontier");
+        // A clamp to a different model reports and replaces it.
+        let mut request = json!({"provider":"claude","model":"fable","effort":"high"});
+        let changed = sanitize(&matrix, &mut request).unwrap();
+        assert!(changed.contains(&"model".to_string()), "{changed:?}");
+        assert_eq!(request["model"], "opus");
+        assert_eq!(request["effort"], "high");
         assert!(
             sanitize(
                 &matrix,
@@ -1198,6 +1256,71 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn an_effort_no_row_names_ranks_by_the_providers_ladder() {
+        let matrix = defaults();
+        // opus is listed at high (frontier, 3) and max (frontier_max, 4).
+        assert_eq!(named_rank(&matrix, "claude", "opus", "high"), 3);
+        assert_eq!(named_rank(&matrix, "claude", "opus", "max"), 4);
+        // xhigh ranks like max, the weakest listed effort at or above it.
+        assert_eq!(named_rank(&matrix, "claude", "opus", "xhigh"), 4);
+        assert_eq!(named_rank(&matrix, "claude", "opus", "medium"), 3);
+        // No effort still matches every row for the model.
+        assert_eq!(named_rank(&matrix, "claude", "opus", ""), 4);
+        // sonnet is listed with no effort (cheap) and at high (balanced,
+        // reviewer): max is above every listed effort and takes the strongest.
+        assert_eq!(named_rank(&matrix, "claude", "sonnet", "max"), 2);
+        // Below every effort named for sonnet, `low` is the no-effort
+        // (cheap) sonnet, so a cheap ceiling keeps it rather than replacing
+        // it with the provider's default effort.
+        assert_eq!(named_rank(&matrix, "claude", "sonnet", "low"), 1);
+        assert_eq!(named_rank(&matrix, "claude", "sonnet", "medium"), 1);
+        let mut cheap = matrix.clone();
+        cheap["ceilings"]["default"]["max_capability"] = json!("cheap");
+        let mut low = json!({"provider":"claude","model":"sonnet","effort":"low"});
+        assert!(sanitize(&cheap, &mut low).unwrap().is_empty(), "{low}");
+        assert!(within_ceiling(&cheap, "", "claude", "sonnet", "low"));
+        assert!(!within_ceiling(&cheap, "", "claude", "sonnet", "high"));
+        // Unknown models and efforts off the ladder keep exact-or-nothing.
+        assert_eq!(named_rank(&matrix, "claude", "mystery", "xhigh"), 0);
+        assert_eq!(named_rank(&matrix, "claude", "opus", "turbo"), 0);
+        // The ceiling scrub and the routing check agree: opus xhigh is over a
+        // frontier ceiling, sonnet max is not.
+        let mut explicit = json!({"provider":"claude","model":"opus","effort":"xhigh"});
+        let changed = sanitize(&matrix, &mut explicit).unwrap();
+        assert!(changed.contains(&"effort".to_string()), "{changed:?}");
+        assert_eq!(explicit["effort"], "high");
+        assert!(!within_ceiling(&matrix, "", "claude", "opus", "xhigh"));
+        let mut reviewer = json!({"provider":"claude","model":"sonnet","effort":"max"});
+        assert!(sanitize(&matrix, &mut reviewer).unwrap().is_empty());
+        assert!(within_ceiling(&matrix, "", "claude", "sonnet", "max"));
+    }
+    #[test]
+    fn an_effort_above_every_row_takes_the_strongest_and_ladderless_stays_exact() {
+        let matrix = json!({
+            "capability_ranks": {"cheap": 1, "frontier": 3},
+            "profiles": {"p": {
+                // The strongest row is NOT the one with the highest effort.
+                "frontier": {"provider": "claude", "model": "m", "effort": "low"},
+                "cheap": {"provider": "claude", "model": "m", "effort": "medium",
+                    "alternatives": [{"provider": "opencode", "model": "x", "effort": "high"}]},
+            }},
+        });
+        assert_eq!(named_rank(&matrix, "claude", "m", "high"), 3);
+        assert_eq!(named_rank(&matrix, "claude", "m", "medium"), 1);
+        // A provider with no effort ladder matches exactly or not at all.
+        assert_eq!(named_rank(&matrix, "opencode", "x", "high"), 1);
+        assert_eq!(named_rank(&matrix, "opencode", "x", "max"), 0);
+        // A row with no effort matches any effort named for its model.
+        let wildcard = json!({
+            "capability_ranks": {"cheap": 1, "frontier": 3},
+            "profiles": {"p": {
+                "cheap": {"provider": "claude", "model": "w", "effort": "max"},
+                "frontier": {"provider": "claude", "model": "w"},
+            }},
+        });
+        assert_eq!(named_rank(&wildcard, "claude", "w", "high"), 3);
     }
     #[test]
     fn freshness_and_unranked_ceilings_fail_closed() {
