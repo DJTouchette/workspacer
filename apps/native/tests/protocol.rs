@@ -135,6 +135,19 @@ async fn connected(events: &async_channel::Receiver<Event>) {
     .unwrap();
 }
 
+/// The next queued frame sent on a connection that is still open. A call the
+/// client sent just before the hub closed it (a connect-time read the drain
+/// did not catch yet) arrives late on the closed connection; it did not wake
+/// a paused host, so it is skipped, as `Hub::frame` skips it.
+fn live_frame(hub: &mut Hub) -> Option<Frame> {
+    while let Ok(frame) = hub.frames.try_recv() {
+        if !frame.send.is_closed() {
+            return Some(frame);
+        }
+    }
+    None
+}
+
 async fn view(controller: &Controller, predicate: impl Fn(&View) -> bool) -> Arc<View> {
     let mut views = controller.views.clone();
     timeout(DEADLINE, async {
@@ -2448,7 +2461,7 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
     .await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert!(
-        hub.frames.try_recv().is_err(),
+        live_frame(&mut hub).is_none(),
         "maintenance or read request woke paused host"
     );
     controller.command(Command::Refresh).unwrap();
@@ -2477,7 +2490,7 @@ async fn controller_pauses_all_host_reads_until_user_refresh() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(350)).await;
     assert!(
-        hub.frames.try_recv().is_err(),
+        live_frame(&mut hub).is_none(),
         "a queued old GUI gesture woke a later stop episode"
     );
 }
