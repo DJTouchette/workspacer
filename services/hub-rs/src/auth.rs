@@ -63,10 +63,56 @@ pub struct Record {
     pub provides: Option<Vec<String>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub facade_authority: bool,
+    /// A paired device's session credential is stored only as this SHA-256
+    /// (hex) of its secret, with `token` left empty. Readers that predate it
+    /// see an empty bearer, which matches nothing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token_hash: String,
+    /// RFC 3339 instant after which the record no longer authenticates
+    /// (sliding for paired-device sessions). Empty: never expires.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub expires: String,
+    /// The [`Record::id`] of the pairing a device session was exchanged
+    /// from: revoking that pairing revokes this session too.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub parent: String,
     #[serde(flatten)]
     pub metadata: BTreeMap<String, Value>,
 }
+/// How long a paired device's session credential lives without use. Use (at
+/// most once a day) moves the expiry this far ahead again.
+pub const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+/// Expiry is rewritten only once this much of it has been used up, so a busy
+/// phone does not rewrite the credential store on every connection.
+const SESSION_SLIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 impl Record {
+    /// A stable, non-secret identifier: the stored hash of a hashed record,
+    /// else the SHA-256 of its bearer (the same `tokenId` the bus reports).
+    pub fn id(&self) -> String {
+        if self.token_hash.is_empty() {
+            fingerprint(&self.token)
+        } else {
+            self.token_hash.clone()
+        }
+    }
+    /// Whether `token` (whose [`fingerprint`] is `digest`) is this record's
+    /// credential. Both comparisons are constant time.
+    fn presents(&self, token: &str, digest: &str) -> bool {
+        if self.token_hash.is_empty() {
+            !self.token.is_empty() && credential_eq(&self.token, token)
+        } else {
+            credential_eq(&self.token_hash, digest)
+        }
+    }
+    /// Past its expiry. An unreadable expiry counts as expired: fail closed.
+    pub fn expired(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        !self.expires.is_empty()
+            && !matches!(chrono::DateTime::parse_from_rfc3339(&self.expires), Ok(at) if at > now)
+    }
+    /// A paired-device session: hashed at rest and expiring.
+    pub fn is_session(&self) -> bool {
+        !self.token_hash.is_empty()
+    }
     pub fn scope(&self) -> Option<Scope> {
         // Stored scopes are exact, unlike the user-facing parse helper.
         match self.scope.as_str() {
@@ -208,6 +254,115 @@ pub(crate) fn new_record(scope: Scope, label: &str) -> Result<Record> {
     Ok(record)
 }
 
+pub(crate) fn random_secret(bytes: usize) -> Result<String> {
+    let mut buffer = vec![0u8; bytes];
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut buffer)
+        .map_err(|_| anyhow!("credential random source unavailable"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buffer))
+}
+pub(crate) fn rfc3339(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+fn session_expiry(now: chrono::DateTime<chrono::Utc>) -> String {
+    rfc3339(now + chrono::Duration::from_std(SESSION_TTL).expect("bounded TTL"))
+}
+/// The label every paired-device session carries. It starts with the pairing
+/// prefix, so the owner's list and revoke cover it, but never equals the
+/// per-scope legacy pairing label `remote.tokenGetOrCreate` reuses.
+pub fn session_label(scope: Scope) -> String {
+    format!("Remote Control: {} device", scope.name())
+}
+/// A paired device's session credential: the secret goes to the device once
+/// (in its cookie); the store keeps only its hash, the scope and an expiry.
+pub(crate) fn new_session(scope: Scope, parent: &str) -> Result<(String, Record)> {
+    anyhow::ensure!(
+        matches!(scope, Scope::View | Scope::Triage | Scope::Operator),
+        "a device session is view, triage or operator"
+    );
+    let secret = random_secret(32)?;
+    let record = Record {
+        token_hash: fingerprint(&secret),
+        scope: scope.name().into(),
+        label: session_label(scope),
+        created: crate::protocol::now(),
+        expires: session_expiry(chrono::Utc::now()),
+        parent: parent.into(),
+        ..Record::default()
+    };
+    Ok((secret, record))
+}
+/// Store a new device session (see [`new_session`]) and return its secret.
+pub fn mint_session(path: &Path, scope: Scope, parent: &str) -> Result<(String, Record)> {
+    let (secret, record) = new_session(scope, parent)?;
+    update_records(path, |records| {
+        prune_dead_sessions(records, chrono::Utc::now());
+        records.push(record.clone());
+        Ok(())
+    })?;
+    Ok((secret, record))
+}
+/// Drop device sessions that can never authenticate again: expired, or
+/// exchanged from a link that is gone or expired. Other records are never
+/// touched here, so the store cannot grow by one record per device forever.
+pub(crate) fn prune_dead_sessions(records: &mut Vec<Record>, now: chrono::DateTime<chrono::Utc>) {
+    let live_parents: std::collections::HashSet<String> = records
+        .iter()
+        .filter(|p| p.parent.is_empty() && !p.expired(now))
+        .map(Record::id)
+        .collect();
+    records.retain(|r| {
+        !r.is_session()
+            || (!r.expired(now) && (r.parent.is_empty() || live_parents.contains(&r.parent)))
+    });
+}
+/// Slide a live device session's expiry forward. Writes at most once a day
+/// per session; answers the record as it now stands, or `None` when the
+/// secret is not a live device session.
+pub fn refresh_session(path: &Path, secret: &str) -> Result<Option<Record>> {
+    let now = chrono::Utc::now();
+    let current = find(&load(path)?, secret).cloned();
+    let Some(record) = current.filter(Record::is_session) else {
+        return Ok(None);
+    };
+    let fresh = chrono::DateTime::parse_from_rfc3339(&record.expires).is_ok_and(|at| {
+        at.with_timezone(&chrono::Utc) - now
+            > chrono::Duration::from_std(SESSION_TTL - SESSION_SLIDE_AFTER).expect("bounded")
+    });
+    if fresh {
+        return Ok(Some(record));
+    }
+    let id = record.id();
+    update_records(path, |records| {
+        let Some(found) = records
+            .iter_mut()
+            .find(|r| r.is_session() && credential_eq(&r.token_hash, &id))
+        else {
+            return Ok(None);
+        };
+        if found.expired(now) {
+            return Ok(None);
+        }
+        found.expires = session_expiry(now);
+        Ok(Some(found.clone()))
+    })
+}
+/// Remove the records `select` picks and every device session exchanged from
+/// one of them. Answers the records the selector picked.
+pub(crate) fn remove_with_sessions(
+    records: &mut Vec<Record>,
+    select: impl Fn(&Record) -> bool,
+) -> Vec<Record> {
+    let (removed, kept): (Vec<_>, Vec<_>) =
+        std::mem::take(records).into_iter().partition(|r| select(r));
+    let ids: Vec<String> = removed.iter().map(Record::id).collect();
+    *records = kept
+        .into_iter()
+        .filter(|r| r.parent.is_empty() || !ids.contains(&r.parent))
+        .collect();
+    removed
+}
+
 pub fn mint(path: &Path, scope: Scope, label: &str) -> Result<Record> {
     let record = new_record(scope, label)?;
     update_records(path, |records| {
@@ -216,24 +371,25 @@ pub fn mint(path: &Path, scope: Scope, label: &str) -> Result<Record> {
     })
 }
 
+/// Revoke one record by its bearer or by its id (`workspacer token list`
+/// prints both prefixes), with every device session exchanged from it.
 pub fn revoke(path: &Path, reference: &str) -> Result<Record> {
     let reference = reference.trim();
     if reference.len() < 8 {
-        bail!("token reference too short (give the full token or at least 8 leading characters)");
+        bail!(
+            "token reference too short (give the full token or id, or at least 8 leading characters)"
+        );
     }
     update_records(path, |records| {
-        let indices: Vec<_> = records
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.token.starts_with(reference))
-            .map(|(i, _)| i)
-            .collect();
-        let index = match indices.as_slice() {
-            [one] => *one,
-            [] => bail!("no matching token"),
-            _ => bail!("prefix matches more than one token"),
+        let matching = |r: &Record| {
+            (!r.token.is_empty() && r.token.starts_with(reference)) || r.id().starts_with(reference)
         };
-        Ok(records.remove(index))
+        match records.iter().filter(|r| matching(r)).count() {
+            1 => {}
+            0 => bail!("no matching token"),
+            _ => bail!("prefix matches more than one token"),
+        }
+        Ok(remove_with_sessions(records, matching).remove(0))
     })
 }
 
@@ -264,14 +420,25 @@ impl Store {
     }
 }
 /// The record `Store::lookup` would return, from records already loaded.
+/// The newest record `token` presents, if it is live: not expired and, for a
+/// device session exchanged from a pairing, that pairing still stored and live.
 pub(crate) fn find<'a>(records: &'a [Record], token: &str) -> Option<&'a Record> {
     if token.is_empty() {
         return None;
     }
+    let digest = fingerprint(token);
+    let now = chrono::Utc::now();
     records
         .iter()
         .rev()
-        .find(|r| credential_eq(&r.token, token))
+        .find(|r| r.presents(token, &digest))
+        .filter(|r| {
+            !r.expired(now)
+                && (r.parent.is_empty()
+                    || records.iter().any(|p| {
+                        p.parent.is_empty() && !p.expired(now) && credential_eq(&p.id(), &r.parent)
+                    }))
+        })
 }
 
 /// Operator-facing refusal context only; never serialize a credential Record
@@ -672,5 +839,98 @@ mod desktop_contract_tests {
         for method in contract["ownerMethods"].as_array().unwrap() {
             assert!(!remote_owner.may_call(method.as_str().unwrap()));
         }
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    fn at(offset_days: i64) -> String {
+        rfc3339(chrono::Utc::now() + chrono::Duration::days(offset_days))
+    }
+    fn set_expiry(path: &Path, index: usize, expires: &str) {
+        update_records(path, |records| {
+            records[index].expires = expires.to_owned();
+            Ok(())
+        })
+        .unwrap();
+    }
+    #[test]
+    fn device_sessions_are_hashed_expire_slide_and_die_with_their_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tokens.json");
+        let link = mint(&path, Scope::Triage, "Remote Control: triage").unwrap();
+        let (secret, session) = mint_session(&path, Scope::Triage, &link.id()).unwrap();
+        // Hashed at rest: the secret is nowhere in the store.
+        assert!(session.is_session() && session.token.is_empty());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(&secret));
+        assert_eq!(session.label, "Remote Control: triage device");
+        let records = load(&path).unwrap();
+        assert_eq!(find(&records, &secret).unwrap().id(), session.id());
+        // The hash itself is not a credential, and neither is a near miss.
+        assert!(find(&records, &session.token_hash).is_none());
+        assert!(find(&records, &secret[..secret.len() - 1]).is_none());
+
+        // Fresh: refreshing writes nothing. Old enough: it slides 30 days.
+        assert_eq!(
+            refresh_session(&path, &secret).unwrap().unwrap().expires,
+            session.expires
+        );
+        set_expiry(&path, 1, &at(10));
+        let slid = refresh_session(&path, &secret).unwrap().unwrap();
+        let left = chrono::DateTime::parse_from_rfc3339(&slid.expires)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+            - chrono::Utc::now();
+        assert!(left.num_days() >= 29, "{left}");
+
+        // Expired, or an expiry nobody can read: refused, and never revived.
+        for expires in [at(-1), "not a date".to_owned()] {
+            set_expiry(&path, 1, &expires);
+            assert!(find(&load(&path).unwrap(), &secret).is_none(), "{expires}");
+            assert!(refresh_session(&path, &secret).unwrap().is_none());
+        }
+        set_expiry(&path, 1, &at(30));
+        assert!(find(&load(&path).unwrap(), &secret).is_some());
+        // A child whose parent has expired authenticates nothing, even before
+        // a revocation got round to removing it.
+        set_expiry(&path, 0, &at(-1));
+        assert!(find(&load(&path).unwrap(), &secret).is_none());
+        set_expiry(&path, 0, "");
+        assert!(find(&load(&path).unwrap(), &secret).is_some());
+        // Revoking the parent by an id prefix removes the child with it.
+        revoke(&path, &link.id()[..12]).unwrap();
+        assert!(load(&path).unwrap().is_empty());
+        // Sessions are for remote users only.
+        assert!(mint_session(&path, Scope::Provider, "").is_err());
+    }
+    #[test]
+    fn minting_a_session_prunes_sessions_that_can_never_work_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tokens.json");
+        let link = mint(&path, Scope::Triage, "Remote Control: triage").unwrap();
+        let ordinary = mint(&path, Scope::View, "Remote Control: view").unwrap();
+        let (_, expired) = mint_session(&path, Scope::Operator, "").unwrap();
+        let (_, orphan) = mint_session(&path, Scope::Triage, &link.id()).unwrap();
+        let (_, live) = mint_session(&path, Scope::Triage, "").unwrap();
+        update_records(&path, |records| {
+            for r in records.iter_mut() {
+                if r.id() == expired.id() {
+                    r.expires = at(-1);
+                }
+            }
+            // The link the orphan came from is gone.
+            records.retain(|r| r.id() != link.id());
+            Ok(())
+        })
+        .unwrap();
+        // An expired ordinary record is not a session: never pruned here.
+        set_expiry(&path, 0, &at(-1));
+        let (_, fresh) = mint_session(&path, Scope::View, "").unwrap();
+        let ids: Vec<String> = load(&path).unwrap().iter().map(Record::id).collect();
+        assert!(ids.contains(&ordinary.id()));
+        assert!(ids.contains(&live.id()) && ids.contains(&fresh.id()));
+        assert!(!ids.contains(&expired.id()), "expired session pruned");
+        assert!(!ids.contains(&orphan.id()), "orphaned session pruned");
     }
 }

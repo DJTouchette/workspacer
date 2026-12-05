@@ -11,6 +11,7 @@ pub mod federation;
 pub mod mcp;
 pub mod model_selection;
 pub mod net_address;
+pub mod pairing;
 pub mod plugins;
 pub mod protocol;
 pub mod retired;

@@ -56,10 +56,19 @@ Serve, set up from Settings → Remote, which proxies to the loopback port.
   trusted (a Tailscale Serve name, stored in `config/hub-trusted-hosts`). A
   browser Origin must be loopback, or match the Host and be a trusted name.
   This is the defence against a visited web page and DNS rebinding.
-- The connection must present a credential, as `Authorization: Bearer <token>`
-  or the `token` query parameter: the host token, or a scoped token from
-  `config/tokens.json` (`view`, `triage`, `operator`). An empty credential is
-  refused.
+- The connection must present a credential: an `Authorization: Bearer`
+  header with the host token or a scoped token from `config/tokens.json`
+  (`view`, `triage`, `operator`), or, from a browser, a device session cookie
+  (`server/session.rs`). A cookie is accepted only with an `Origin` naming
+  exactly the origin the request went to (the `Host`, and the request's own
+  scheme), and only for a hashed, unexpired
+  device session, never the host token. A `token` query parameter is still
+  accepted for old links with a logged warning, unless
+  `remote.legacyTokenLinks: reject`. An empty credential is refused.
+- Phones and browsers pair with a single-use code that expires after ten
+  minutes (`services/hub-rs/src/pairing.rs`), redeemed at `/auth/pair`, which
+  locks out after ten failures a minute. Device sessions last 30 days from
+  last use and are revoked from Settings → Remote → Paired devices.
 - The host token is `config/remote-token` in the data folder, created on first
   start with mode `0600` on Unix (`backend.rs`). On Windows no ACL is set
   beyond what the profile folder gives.
@@ -361,7 +370,8 @@ plane, and its guards do not carry over by default. Specifically not reviewed:
 - Scope enforcement for `view` / `triage` tokens across every bus method.
 - The Windows installer and update helper under a hostile local user, and
   install-folder permissions.
-- Tailscale sharing set up from Settings → Remote.
+- Tailscale sharing set up from Settings → Remote, beyond the pairing and
+  cookie tests in `services/hub-rs/src/server/session_tests.rs`.
 - Keep-warm and worktree artifact cleanup in the Rust hub
   (`services/hub-rs/src/services/usage/keep_warm.rs`,
   `services/hub-rs/src/services/workspace/worktrees/artifact_cleanup.rs`), which are new
@@ -378,8 +388,12 @@ Collected from the sections above:
 3. No update rollback on Windows; on macOS and Linux a rollback does not undo
    data or config upgrades.
 4. macOS builds are not notarized.
-5. `ws://` to a non-loopback hub sends the token unencrypted.
+5. `ws://` to a non-loopback hub sends the token unencrypted. (A standalone
+   `workspacer serve` refuses to listen off loopback without TLS unless
+   `--allow-insecure-remote`; the native client does not refuse to dial one.)
 6. `instance.json` and, on Windows, `remote-token` rely on the profile
    folder's permissions.
 7. A terminal offer shows only the first line of a multi-line command.
 8. An Electron import carries the Electron hub's tokens into the native store.
+9. Old `?token=` pairing links keep working by default (with a warning) until
+   `remote.legacyTokenLinks: reject` is set.

@@ -212,9 +212,21 @@
 <script src="addon-fit.js"></script>
 <script>
 (() => {
-  const qs = new URLSearchParams(location.search);
-  let token = qs.get('token') || sessionStorage.getItem('hubToken') || '';
-  if (token) sessionStorage.setItem('hubToken', token);
+  // The hub served this page only to an operator: this browser holds an
+  // HttpOnly device-session cookie (or the request carried a bearer header).
+  // The bus handshake sends that cookie; no credential lives in JS or a URL.
+  // `token` is now only the "signed in" marker the code below checks.
+  let token = 'session';
+  sessionStorage.removeItem('hubToken');
+  let authFailures = 0;
+  // Signed out (expired or revoked session): the hub answers /remote with
+  // its pairing page, so reloading is the way back in.
+  function signedOut() {
+    fetch('/auth/pair', { credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => r.json())
+      .then((state) => { if (!state.paired && !state.open) location.reload(); })
+      .catch(() => {});
+  }
 
   const $ = (id) => document.getElementById(id);
   const main = $('main'), dot = $('dot'), statusEl = $('status'), toastEl = $('toast');
@@ -252,24 +264,19 @@
 
   function gate() {
     main.innerHTML = `<div class="gate">
-      <h2>Token required</h2>
-      <p>Paste the remote-control token from workspacer to connect.</p>
+      <h2>Signed out</h2>
+      <p>This browser's session ended. Reload to pair it again.</p>
       <div class="send">
-        <input type="text" id="tok" placeholder="token" autocomplete="off">
-        <button class="always" id="tokGo">Connect</button>
+        <input type="hidden" id="tok">
+        <button class="always" id="tokGo">Reload</button>
       </div></div>`;
-    $('tokGo').onclick = () => {
-      const v = $('tok').value.trim();
-      if (!v) return;
-      token = v; sessionStorage.setItem('hubToken', v);
-      connect();
-    };
+    $('tokGo').onclick = () => location.reload();
     $('tok').addEventListener('keydown', e => { if (e.key === 'Enter') $('tokGo').click(); });
   }
 
   function wsURL() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${location.host}/bus?token=${encodeURIComponent(token)}`;
+    return `${proto}//${location.host}/bus`;
   }
 
   function call(method, params) {
@@ -994,7 +1001,7 @@
     try { ws = new WebSocket(wsURL()); } catch { return scheduleReconnect(); }
 
     ws.onopen = () => {
-      backoff = 500;
+      backoff = 500; authFailures = 0;
       lastActivity = Date.now();
       setConnected(true);
       ws.send(JSON.stringify({ op: 'subscribe', topics: ['sessions.snapshot', 'workflow.*', 'sessionArchive.changed', 'sessionOpen.changed'] }));
@@ -1054,7 +1061,10 @@
     };
     ws.onclose = (ev) => {
       setConnected(false);
-      if (ev.code === 1008 || ev.code === 4401) { token = ''; sessionStorage.removeItem('hubToken'); return gate(); }
+      if (ev.code === 1008 || ev.code === 4401) { token = ''; signedOut(); return gate(); }
+      // A refused handshake (expired session) closes like a network drop;
+      // after a few in a row, ask the hub whether we are still paired.
+      if (++authFailures % 3 === 0) signedOut();
       scheduleReconnect();
     };
     ws.onerror = () => { try { ws.close(); } catch {} };
