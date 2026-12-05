@@ -319,7 +319,15 @@ impl Workspace {
         } else {
             body = body.child(self.render_message(row, "live", false, window, cx));
         }
-        if row.role != "You" && (ix + 1 == rows.len() || rows[ix + 1].role == "You") {
+        // A turn the engine recorded shows its exact changes instead of the
+        // tools' estimate.
+        let recorded = self.render_turn_changes(ix, cx);
+        let estimate_shown = recorded.is_none();
+        body = body.children(recorded);
+        if estimate_shown
+            && row.role != "You"
+            && (ix + 1 == rows.len() || rows[ix + 1].role == "You")
+        {
             let start = (0..=ix)
                 .rev()
                 .find(|i| rows[*i].role == "You")

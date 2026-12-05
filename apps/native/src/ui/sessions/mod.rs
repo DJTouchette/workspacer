@@ -1,5 +1,6 @@
 //! Session views: the sidebar, the pending-request cards, the message
-//! queue, terminals, background tasks, history and session housekeeping.
+//! queue, terminals, background tasks, history, turn checkpoints and
+//! session housekeeping.
 use super::*;
 
 pub(super) mod archive;
@@ -19,3 +20,4 @@ pub(super) mod sidebar;
 pub(super) mod slash;
 pub(super) mod terminal;
 pub(super) mod titles;
+pub(super) mod turn_changes;

@@ -49,6 +49,7 @@ mod tables;
 mod task_list;
 mod tickets;
 mod title;
+mod turn_changes;
 mod viewer;
 mod window;
 
