@@ -584,6 +584,10 @@ impl Workspace {
             cx.notify();
             return;
         };
+        // A linked machine's shell would be there; it is not forwarded.
+        if self.refuse_remote(cx) {
+            return;
+        }
         if self.terminal_popped_out(session.id.as_str())
             && let Some((handle, _)) = &self.terminal.popout
         {

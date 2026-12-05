@@ -202,6 +202,9 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TICKETS_SEARCH,
     methods::TICKETS_GET,
     methods::TICKETS_ATTACHMENT,
+    methods::FEDERATION_PEER_CONFIG,
+    methods::FEDERATION_ADD_PEER,
+    methods::FEDERATION_REMOVE_PEER,
 ];
 
 /// Every event topic pattern, verbatim and in vocabulary order. A
@@ -639,6 +642,12 @@ pub mod methods {
     pub const TICKETS_GET: &str = "tickets.get";
     /// `tickets.attachment`
     pub const TICKETS_ATTACHMENT: &str = "tickets.attachment";
+    /// `federation.peerConfig`
+    pub const FEDERATION_PEER_CONFIG: &str = "federation.peerConfig";
+    /// `federation.addPeer`
+    pub const FEDERATION_ADD_PEER: &str = "federation.addPeer";
+    /// `federation.removePeer`
+    pub const FEDERATION_REMOVE_PEER: &str = "federation.removePeer";
 }
 
 /// Event topic names. A wildcard topic `a.b.*` becomes `A_B_PREFIX`

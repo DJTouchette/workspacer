@@ -26,22 +26,38 @@ pub const FORWARD_TOPICS: [&str; 5] = [
     "queue.*",
 ];
 
+pub mod config;
+
+/// The peers in `path` (`peers.json`). A row may name its credential by
+/// `tokenFile` (a file in the same directory) instead of an inline `token`;
+/// a row whose token file cannot be used is left out, with a warning that
+/// never names the token, so one missing file does not stop the hub.
 pub fn load_peers(path: &std::path::Path) -> Result<Vec<Peer>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut peers: Vec<Peer> =
-        serde_json::from_slice::<Option<Vec<Peer>>>(&bytes)?.unwrap_or_default();
+    let rows = config::read_rows(path)?;
+    let directory = config::directory(path);
+    let mut peers = Vec::new();
     let mut names = HashSet::new();
-    for peer in &mut peers {
+    for row in rows {
+        let mut peer: Peer = serde_json::from_value(row.clone())?;
         peer.name = peer.name.trim().to_owned();
         peer.url = peer.url.trim().to_owned();
         peer.validate()?;
         if !names.insert(peer.name.clone()) {
             bail!("duplicate peer name");
         }
+        if let Some(file) = config::token_file(&row) {
+            match config::read_token_file(&directory, &file) {
+                Ok(token) => peer.token = token,
+                Err(error) => {
+                    eprintln!(
+                        "federation: peer {} left unlinked: its token file is unusable ({error:#})",
+                        peer.name
+                    );
+                    continue;
+                }
+            }
+        }
+        peers.push(peer);
     }
     Ok(peers)
 }
@@ -55,8 +71,15 @@ pub struct Peer {
     pub token: String,
     pub dispatch: bool,
 }
+/// The longest peer name: it keys the peer's sessions (`hub:<name>/…`) in
+/// every client, which accept no longer one.
+pub const MAX_PEER_NAME: usize = 128;
+
 impl Peer {
     pub fn validate(&self) -> Result<()> {
+        if self.name.len() > MAX_PEER_NAME {
+            bail!("peer name must be at most {MAX_PEER_NAME} characters");
+        }
         if self.name.is_empty()
             || !self
                 .name
@@ -118,14 +141,45 @@ struct Link {
     resume: tokio::sync::watch::Sender<u64>,
 }
 pub struct Manager {
+    routes: Routes,
+    shared: Arc<Shared>,
+}
+/// What replacing the peer set needs: the owner's peer editor holds one
+/// (see [`Manager::reloader`]) so a saved `peers.json` applies without a
+/// restart.
+struct Shared {
     hub: Handle,
     routes: Routes,
-    workers: HashMap<String, tokio::task::AbortHandle>,
+    workers: Mutex<Workers>,
+}
+#[derive(Default)]
+struct Workers {
+    by_name: HashMap<String, tokio::task::AbortHandle>,
     tasks: JoinSet<()>,
+    /// Shut down: a late reload must not start links again.
+    closed: bool,
+}
+/// Replaces the running peer set; see [`Manager::replace`].
+#[derive(Clone)]
+pub struct Reloader {
+    shared: Arc<Shared>,
+}
+impl Reloader {
+    pub fn replace(&self, peers: Vec<Peer>) -> Result<()> {
+        self.shared.replace(peers)
+    }
+    /// The running links, as `federation.peers` answers.
+    pub fn peers(&self) -> Vec<PeerInfo> {
+        self.shared.routes.peers()
+    }
 }
 impl Drop for Manager {
     fn drop(&mut self) {
-        self.tasks.abort_all();
+        {
+            let mut workers = self.shared.workers.lock().unwrap();
+            workers.closed = true;
+            workers.tasks.abort_all();
+        }
         for link in self.routes.links.lock().unwrap().iter() {
             close_link(link);
         }
@@ -217,18 +271,54 @@ impl Manager {
         self.routes.clone()
     }
     pub fn start(hub: Handle, peers: Vec<Peer>) -> Result<Self> {
+        let routes = Routes::default();
         let mut manager = Self {
-            hub,
-            routes: Routes::default(),
-            workers: HashMap::new(),
-            tasks: JoinSet::new(),
+            routes: routes.clone(),
+            shared: Arc::new(Shared {
+                hub,
+                routes,
+                workers: Mutex::default(),
+            }),
         };
         manager.replace(peers)?;
         Ok(manager)
     }
+    /// A handle that replaces the peer set while this manager runs.
+    pub fn reloader(&self) -> Reloader {
+        Reloader {
+            shared: self.shared.clone(),
+        }
+    }
     /// Replace only changed links. Existing in-flight calls retain their old
     /// connection; closing it fails those calls instead of routing them elsewhere.
     pub fn replace(&mut self, peers: Vec<Peer>) -> Result<()> {
+        self.shared.replace(peers)
+    }
+    pub fn peers(&self) -> Vec<PeerInfo> {
+        self.routes.peers()
+    }
+    pub fn dispatch_enabled(&self, peer: &str) -> bool {
+        self.routes.dispatch_enabled(peer)
+    }
+    pub async fn forward(&self, peer: &str, method: &str, params: Value) -> Result<Value> {
+        self.routes().forward(peer, method, params).await
+    }
+    pub async fn shutdown(&mut self) {
+        let mut tasks = {
+            let mut workers = self.shared.workers.lock().unwrap();
+            workers.closed = true;
+            workers.by_name.clear();
+            std::mem::take(&mut workers.tasks)
+        };
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+        for link in self.routes.links.lock().unwrap().iter() {
+            close_link(link);
+        }
+    }
+}
+impl Shared {
+    fn replace(&self, peers: Vec<Peer>) -> Result<()> {
         let mut names = HashSet::new();
         for peer in &peers {
             peer.validate()?;
@@ -236,7 +326,11 @@ impl Manager {
                 bail!("duplicate peer name");
             }
         }
-        while self.tasks.try_join_next().is_some() {}
+        let mut workers = self.workers.lock().unwrap();
+        if workers.closed {
+            bail!("federation is shut down");
+        }
+        while workers.tasks.try_join_next().is_some() {}
         // Editing a name, dispatch flag or credential is not a wake request.
         // Carry the pause across replacement links for the same endpoint.
         let paused_endpoints: HashSet<String> = self
@@ -263,7 +357,7 @@ impl Manager {
                     next.push(old);
                     continue;
                 }
-                self.stop_link(&old);
+                self.stop_link(&mut workers, &old);
             }
             let link = Arc::new(Link {
                 state: Mutex::new(State {
@@ -281,20 +375,20 @@ impl Manager {
                 resume: tokio::sync::watch::channel(0).0,
                 peer,
             });
-            self.workers.insert(
-                link.peer.name.clone(),
-                self.tasks.spawn(run_link(self.hub.clone(), link.clone())),
-            );
+            let worker = workers
+                .tasks
+                .spawn(run_link(self.hub.clone(), link.clone()));
+            workers.by_name.insert(link.peer.name.clone(), worker);
             next.push(link);
         }
         for old in previous.values() {
-            self.stop_link(old);
+            self.stop_link(&mut workers, old);
         }
         *self.routes.links.lock().unwrap() = next;
         Ok(())
     }
-    fn stop_link(&mut self, link: &Link) {
-        if let Some(worker) = self.workers.remove(&link.peer.name) {
+    fn stop_link(&self, workers: &mut Workers, link: &Link) {
+        if let Some(worker) = workers.by_name.remove(&link.peer.name) {
             worker.abort();
         }
         close_link(link);
@@ -311,28 +405,6 @@ impl Manager {
             "federation",
             json!({"peer":link.peer.name,"lastSeen":last}),
         ));
-    }
-    pub fn peers(&self) -> Vec<PeerInfo> {
-        self.routes.peers()
-    }
-    pub fn dispatch_enabled(&self, peer: &str) -> bool {
-        self.routes
-            .links
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|link| link.peer.name == peer && link.peer.dispatch)
-    }
-    pub async fn forward(&self, peer: &str, method: &str, params: Value) -> Result<Value> {
-        self.routes().forward(peer, method, params).await
-    }
-    pub async fn shutdown(&mut self) {
-        self.tasks.abort_all();
-        while self.tasks.join_next().await.is_some() {}
-        for link in self.routes.links.lock().unwrap().iter() {
-            close_link(link);
-        }
-        self.workers.clear();
     }
 }
 
@@ -557,6 +629,17 @@ pub(crate) fn install_resume(registrar: &mut crate::Registrar, routes: Routes) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_names_are_short_keys() {
+        let peer = |name: String| Peer {
+            name,
+            url: "ws://box/bus".into(),
+            ..Default::default()
+        };
+        assert!(peer("a".repeat(MAX_PEER_NAME)).validate().is_ok());
+        assert!(peer("a".repeat(MAX_PEER_NAME + 1)).validate().is_err());
+        assert!(peer("a b".into()).validate().is_err());
+    }
     #[test]
     fn forwarding_is_one_hop_and_excludes_remote_control_topics() {
         let event = Event::new("sessions.updated", "brain", json!({"cwd":"/remote/path"}));

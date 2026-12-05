@@ -1,6 +1,7 @@
 //! The Topology slice of the published view: Hosts, the work queue's
 //! placement and remote access.
 use crate::requests::{Slot, TopologyRequest};
+use crate::topology::federation::{Links, PeerConfig};
 use crate::topology::hosts::{Item, Live, Snapshot, Targets};
 use crate::topology::push::{Devices, Tested};
 use crate::topology::remote::Remote;
@@ -22,6 +23,14 @@ pub struct TopologyState {
     pub remote: Slot<Remote, TopologyRequest>,
     /// A remote-access change, answered with the new state.
     pub remote_action: Slot<Remote, TopologyRequest>,
+    /// The connected hub's links to other machines (`federation.peers`),
+    /// kept current by `hub.peer.*` events. Their sessions are in the
+    /// roster, keyed by machine (see [`crate::topology::federation`]).
+    pub peers: Links,
+    /// The owner's view of `peers.json` (`federation.peerConfig`).
+    pub peer_config: Slot<PeerConfig, TopologyRequest>,
+    /// A peer added or removed, answered with the new `peers.json`.
+    pub peer_action: Slot<PeerConfig, TopologyRequest>,
     /// Devices subscribed to phone notifications (`Request::PushDevices`).
     pub push_devices: Slot<Devices, TopologyRequest>,
     /// A test notification to one device, with the devices after it.
@@ -35,6 +44,8 @@ crate::typed_slots!(TopologyState {
     "queue-submit" => submit,
     "remote" => remote,
     "remote-action" => remote_action,
+    "peer-config" => peer_config,
+    "peer-action" => peer_action,
     "push-devices" => push_devices,
     "push-test" => push_test,
 });
@@ -43,6 +54,11 @@ impl TopologyState {
     /// The newest snapshot the hub returned, from a read or a write.
     pub fn host_snapshot(&self) -> Option<&Snapshot> {
         newest([&self.hosts, &self.host_action])
+    }
+
+    /// The newest `peers.json` the hub described, from a read or a change.
+    pub fn peer_config_state(&self) -> Option<&PeerConfig> {
+        newest([&self.peer_config, &self.peer_action])
     }
 
     /// The newest remote-access state, from a read or a change.
