@@ -994,8 +994,41 @@ own** entry asks for rather than inheriting the refused model's; if that drops a
 keeps its own spelling and window, and `escalationScrubbed` does not name
 `model`, `modelIdentity` or `contextWindow`.
 
+A policy may list a window spelling as its own entry, for example `opus[1m]` at
+`frontier_max` above plain `opus` at `frontier`. A request in that exact
+spelling (`-1m` and `[1m]` count alike) is then ranked by its own entries, and
+plain `opus` at an effort its entries name is ranked by them alone, so plain
+`opus` is never pulled up to the window entry. Two rules keep the window
+spelling from ranking low:
+
+- A window spelling never ranks below every spelling of its model at the same
+  effort. If `opus` at `high` is listed above `opus[1m]` at `high`, the
+  window spelling ranks with `opus`.
+- An effort that a spelling's own entries do not name is ranked on the ladder
+  over every spelling of the model. With `opus[1m]` listed only at `high`,
+  `opus[1m]` at `xhigh` or `max` still meets `opus` at `max`.
+
+The spelling is kept through a clamp only if it is itself within the ceiling at
+the clamped effort. Otherwise the safe entry replaces it verbatim and the
+window is dropped. The scrub compares spellings, so `{model: opus,
+contextWindow: 1M}` replaced by plain `opus` counts as a model change. Any
+model or provider change also drops `modelIdentity` and `contextWindow` from
+the audited request. This applies to a remote dispatch, whose origin audits
+the raw request before forwarding it, as well as to a local spawn. A matrix
+that lists no window spelling, like the shipped one, ranks every spelling of a
+model together, as before.
+
 A `max_capability` value the file cannot rank **denies** the spawn rather than
-being skipped. A typo in active model policy must not silently delete it.
+being skipped. A typo in active model policy must not silently delete it. So
+does a ceiling whose replacement entry itself ranks above it. For example, a
+policy that lists `opus[1m]` at `high` as `balanced` and plain `opus` at `high`
+as `frontier_max` makes the window entry rank as `frontier_max`. Under a
+`balanced` ceiling, a Claude spawn is then refused with "the routing policy has
+no row within it" rather than launched above the ceiling. The routing decision
+refuses the same row. An entry the policy lists exactly at the ceiling and
+again higher (Codex `gpt-5.6-sol` at `xhigh`) is not refused, and an entry with
+no effort is ranked among entries with no effort. Every shipped entry stays
+within its own ceiling.
 
 Two honest limits. The local desktop spawn dialog is deliberately not model-
 clamped because that is a person at the machine clicking Spawn. And a model

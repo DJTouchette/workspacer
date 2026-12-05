@@ -205,7 +205,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - A ceiling clamp that keeps the same model, such as an effort-only Claude
   spawn held from `xhigh` or `max` to `high`, keeps the model's spelling and
   its 1M context window. Before, the window was dropped as though the model
-  had changed.
+  had changed. A routing policy that lists a window spelling (`opus[1m]`)
+  as its own entry ranks requests in that spelling by that entry. A window
+  spelling never ranks below its model at the same effort, and an effort
+  its own entries do not name is ranked over every spelling of the model.
+  So `opus[1m]` at `max` still counts as opus at `max`. A clamp keeps the
+  spelling only while it is within the ceiling, and otherwise replaces it
+  and drops the window. That includes plain `opus` with a 1M
+  `contextWindow`, including in a remote dispatch's origin audit. A ceiling
+  whose replacement entry itself ranks above it now refuses the spawn, with
+  a message naming the ceiling, instead of launching that entry.
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
   validly signed by the same publisher (same subject, issued by the same
