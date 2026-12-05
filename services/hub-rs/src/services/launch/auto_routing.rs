@@ -88,6 +88,15 @@ fn skipped(params: &Value, config: &Value, profile: Option<&Profile>) -> Option<
     None
 }
 
+/// The effort the decision itself launches at: its row's effort, else the
+/// row's `min_effort` floor. Empty only when the row names neither.
+fn decision_effort(decision: &Value) -> &str {
+    match text(decision, "effort") {
+        "" => text(decision, "minEffort"),
+        routed => routed,
+    }
+}
+
 /// The effort a routed spawn runs at, and the caller's effort when it was
 /// changed. A caller's explicit effort survives, raised to the row's floor;
 /// one the routed provider's ladder does not have (Claude's `max` on Codex)
@@ -95,10 +104,7 @@ fn skipped(params: &Value, config: &Value, profile: Option<&Profile>) -> Option<
 /// caller pinned no effort.
 fn routed_effort(provider: &str, caller: &str, decision: &Value) -> (String, Option<String>) {
     let floor = text(decision, "minEffort");
-    let routed = match text(decision, "effort") {
-        "" => floor,
-        routed => routed,
-    };
+    let routed = decision_effort(decision);
     if caller.is_empty() {
         return (routed.to_owned(), None);
     }
@@ -230,11 +236,12 @@ pub(super) async fn route(
     let (mut effort, mut clamped) = routed_effort(&provider, &caller_effort, &decision);
     // A caller's effort above the directory ceiling (Claude `max` on opus
     // under a `frontier` ceiling) would be scrubbed at launch together with
-    // the routed model; the decision's own effort is kept inside the ceiling.
+    // the routed model; the decision's own effort (else its min_effort floor,
+    // as for a caller who sent none) is kept inside the ceiling.
     if !effort.is_empty()
         && !routing::within_ceiling(&routing.matrix(), project, &provider, &model, &effort)
     {
-        let routed = text(&decision, "effort");
+        let routed = decision_effort(&decision);
         if !caller_effort.is_empty() && routed != caller_effort {
             clamped = Some(caller_effort.clone());
         }
@@ -243,9 +250,10 @@ pub(super) async fn route(
     params["provider"] = json!(provider);
     params["model"] = json!(model);
     params["capability"] = decision["capability"].clone();
-    // Empty when the row names none and the caller sent none (absent stays
-    // absent) or sent one above the ceiling (dropped, so the provider default
-    // runs rather than an effort the ceiling scrub would replace).
+    // Empty only when the row names neither an effort nor a min_effort, and
+    // the caller sent none (absent stays absent) or sent one above the
+    // ceiling (dropped, so the provider default runs rather than an effort
+    // the ceiling scrub would replace).
     if !effort.is_empty() {
         params["effort"] = json!(effort);
     } else if !caller_effort.is_empty() {
