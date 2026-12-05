@@ -1,7 +1,7 @@
 name: release
 
 # Build Workspacer Native (Windows x64 installer, macOS .dmg for Apple Silicon
-# and Intel, Linux archive for x64 and arm64) and
+# and Intel, Linux archive and AppImage for x64 and arm64) and
 # the shared Rust backend/claudemon executables on all three desktop OSes. On a
 # version tag (v*) everything is attached to a draft GitHub Release, along with
 # a standalone headless-server bundle (workspacer-server-<os>-<arch>) and a
@@ -11,9 +11,15 @@ name: release
 # client have since been deleted from the repository.
 #
 # The release version is the root VERSION file (scripts/check-version.mjs).
+#
+# Publishing a stable release (the human step after a tag build's draft)
+# fires the `release` event, which runs only the `aur` job: it updates the
+# AUR package from the now-public Linux archives. Nothing else runs then.
 on:
   push:
     tags: ['v*']
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -50,6 +56,9 @@ jobs:
   # NOT deleted here — publish-nightly rolls it after every leg has built, so
   # a failed build leaves yesterday's nightly in place instead of nothing.
   gate:
+    # A published release only updates the AUR (the `aur` job); skipping the
+    # gate skips every build job that needs it.
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -59,6 +68,7 @@ jobs:
       build: ${{ steps.decide.outputs.build }}
       stamp: ${{ steps.decide.outputs.stamp }}
       migration_preview: ${{ steps.decide.outputs.migration_preview }}
+      macos_signing: ${{ steps.macos.outputs.signing }}
     steps:
       - uses: actions/checkout@v5
       - name: VERSION is a single release version
@@ -102,6 +112,29 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
           echo "migration_preview=$migration_preview" >> "$GITHUB_OUTPUT"
+      # macOS Developer ID signing and notarization: stable v* tags only (as
+      # Windows signing), and only with the certificate secrets plus one set
+      # of notary credentials. Everything else, and every PR and nightly,
+      # stays ad hoc exactly as before. Only presence is tested; no secret
+      # value reaches this job's log. Setup: docs/macos-notarization.md.
+      - id: macos
+        env:
+          NIGHTLY: ${{ steps.decide.outputs.nightly }}
+          HAS_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          HAS_API_KEY: ${{ secrets.APPLE_API_KEY_P8_BASE64 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          signing=adhoc
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "$NIGHTLY" != "true" ] && [ "$HAS_CERTIFICATE" = "true" ]; then
+            if [ "$HAS_API_KEY" = "true" ] || [ "$HAS_APPLE_ID" = "true" ]; then
+              signing=developer-id
+            else
+              echo "::warning::The Developer ID certificate secrets are set but no notary credentials (APPLE_API_KEY_* or APPLE_ID + APPLE_APP_PASSWORD); the macOS build stays ad hoc."
+            fi
+          fi
+          echo "macOS signing: $signing"
+          echo "signing=$signing" >> "$GITHUB_OUTPUT"
 
   # Shared Rust backend per OS: the headless-server and claudemon-only bundles,
   # and (Windows) the backend the native installer embeds. The native client
@@ -582,10 +615,13 @@ jobs:
             apps/native/target/package/Workspacer-Setup-*-x64.exe.sha256
           if-no-files-found: error
 
-  # Native macOS: Workspacer.app (ad-hoc signed, not notarized) in a .dmg, built
-  # natively per architecture. The binary embeds the Rust hub and claudemon, so
-  # there is no separate backend input to carry over. The Apple Silicon leg
-  # keeps the job's original check name.
+  # Native macOS: Workspacer.app in a .dmg, built natively per architecture.
+  # Ad-hoc signed and not notarized, unless the gate chose Developer ID
+  # (stable tag + Apple secrets): then the shim, app and .dmg are signed with
+  # the hardened runtime, notarized and stapled by package-macos.sh. The
+  # binary embeds the Rust hub and claudemon, so there is no separate backend
+  # input to carry over. The Apple Silicon leg keeps the job's original check
+  # name.
   native-macos:
     needs: gate
     if: needs.gate.outputs.build == 'true'
@@ -615,6 +651,66 @@ jobs:
           cache-on-failure: true
           cache-bin: false
           shared-key: release-native-macos-${{ matrix.arch }}
+      # A throwaway keychain holds the certificate and the notarytool
+      # profile; package-macos.sh reads them through WKS_MACOS_* (no secret
+      # is passed on, only the identity's hash and the keychain path).
+      - name: Import the Developer ID certificate and notary credentials
+        if: needs.gate.outputs.macos_signing == 'developer-id'
+        shell: bash
+        env:
+          CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain="$RUNNER_TEMP/workspacer-signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          echo "::add-mask::$keychain_password"
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$CERTIFICATE_P12_BASE64" | base64 --decode > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -f pkcs12 \
+            -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          rm -f "$certificate"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          # Searched first; the runner's own keychains stay on the list.
+          existing=()
+          while IFS= read -r line; do
+            line=${line#"${line%%[![:space:]]*}"}; line=${line#\"}; line=${line%\"}
+            [ -n "$line" ] && existing+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" ${existing[@]+"${existing[@]}"}
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk -v team="($TEAM_ID)" '/"Developer ID Application: / && index($0, team) { print $2; exit }')
+          if [ -z "$identity" ]; then
+            echo "::error::APPLE_CERTIFICATE_P12_BASE64 holds no Developer ID Application identity for APPLE_TEAM_ID"
+            exit 1
+          fi
+          # An App Store Connect API key when configured, else an Apple ID
+          # app-specific password. store-credentials checks them with Apple.
+          if [ -n "$API_KEY_P8_BASE64" ] && [ -n "$API_KEY_ID" ] && [ -n "$API_ISSUER_ID" ]; then
+            key="$RUNNER_TEMP/notary-api-key.p8"
+            printf '%s' "$API_KEY_P8_BASE64" | base64 --decode > "$key"
+            xcrun notarytool store-credentials workspacer-notary --key "$key" --key-id "$API_KEY_ID" \
+              --issuer "$API_ISSUER_ID" --keychain "$keychain" >/dev/null
+            rm -f "$key"
+          else
+            xcrun notarytool store-credentials workspacer-notary --apple-id "$APPLE_ID" --team-id "$TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --keychain "$keychain" >/dev/null
+          fi
+          {
+            echo "WKS_MACOS_SIGN_IDENTITY=$identity"
+            echo "WKS_MACOS_KEYCHAIN=$keychain"
+            echo "WKS_MACOS_NOTARY_PROFILE=workspacer-notary"
+          } >> "$GITHUB_ENV"
       - name: Package Workspacer.app and .dmg
         shell: bash
         run: |
@@ -634,8 +730,27 @@ jobs:
           app="$mnt/Workspacer.app"
           test -L "$mnt/Applications"
           codesign --verify --strict --verbose=2 "$app"
+          if [ "${{ needs.gate.outputs.macos_signing }}" = "developer-id" ]; then
+            # Notarized and stapled, hardened runtime on both executables.
+            xcrun stapler validate "$dmg"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+            spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg"
+            for code in "$app" "$app/Contents/MacOS/wks-shim"; do
+              info=$(codesign --display --verbose=4 "$code" 2>&1)
+              grep -q '^Authority=Developer ID Application: ' <<<"$info"
+              grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(.*runtime' <<<"$info"
+            done
+          fi
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['platform']=='darwin-${{ matrix.arch }}', d; print(d)" "$app/Contents/Resources/build-stamp.json"
           "$app/Contents/MacOS/wks-native" --help >/dev/null
+      - name: Remove the signing keychain
+        if: always() && needs.gate.outputs.macos_signing == 'developer-id'
+        shell: bash
+        run: |
+          keychain="$RUNNER_TEMP/workspacer-signing.keychain-db"
+          if [ -f "$keychain" ]; then security delete-keychain "$keychain" || true; fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-api-key.p8"
       - name: Upload native macOS .dmg
         uses: actions/upload-artifact@v4
         with:
@@ -646,7 +761,9 @@ jobs:
             apps/native/target/package/Workspacer-*-macos-${{ matrix.arch }}.dmg.sha256
           if-no-files-found: error
 
-  # Native Linux: relocatable tar.gz with a per-user install.sh. x64 is built on
+  # Native Linux: relocatable tar.gz with a per-user install.sh, and an
+  # AppImage made from that same archive (package-appimage.sh: pinned,
+  # checksum-verified appimagetool and static runtime). x64 is built on
   # the oldest supported Ubuntu, so the binary links an old, widely compatible
   # glibc; arm64 on GitHub's hosted arm runner. The x64 leg keeps the job's
   # original check name.
@@ -690,6 +807,13 @@ jobs:
           version=$(tr -d '[:space:]' < VERSION)
           if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
           apps/native/scripts/package-linux.sh --version "$version"
+      - name: Package the AppImage from the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '[:space:]' < VERSION)
+          if [ "${{ needs.gate.outputs.nightly }}" = "true" ]; then version="$version-nightly.${{ needs.gate.outputs.stamp }}"; fi
+          apps/native/scripts/package-appimage.sh --version "$version"
       - name: Smoke install, launch and uninstall from a clean prefix
         shell: bash
         run: |
@@ -704,7 +828,33 @@ jobs:
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['platform']=='linux-${{ matrix.arch }}', d; print(d)" "$work/prefix/lib/workspacer-native/build-stamp.json"
           "$work/prefix/bin/wks-native-uninstall"
           test ! -e "$work/prefix/lib/workspacer-native"
-      - name: Upload native Linux archive
+      # Without FUSE on the runner: --appimage-extract to compare the payload,
+      # APPIMAGE_EXTRACT_AND_RUN for the launch.
+      - name: Smoke the AppImage (checksum, same payload as the archive, launch)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apps/native/target/package
+          appimage=$(ls Workspacer-*-linux-${{ matrix.arch }}.AppImage)
+          archive=$(ls workspacer-*-linux-${{ matrix.arch }}.tar.gz)
+          sha256sum -c "$appimage.sha256"
+          test -x "$appimage"
+          package=$PWD
+          work=$(mktemp -d)
+          tar -xzf "$archive" -C "$work"
+          (cd "$work" && "$package/$appimage" --appimage-extract >/dev/null)
+          unpacked=$(echo "$work"/workspacer-*-linux-${{ matrix.arch }})
+          for file in wks-native wks-shim build-stamp.json; do
+            cmp "$unpacked/lib/workspacer-native/$file" "$work/squashfs-root/usr/lib/workspacer-native/$file"
+          done
+          test -x "$work/squashfs-root/AppRun"
+          test -f "$work/squashfs-root/workspacer-native.desktop"
+          # The in-app update check owns updates: no AppImageUpdate feed.
+          if "./$appimage" --appimage-updateinformation | grep -q .; then
+            echo "unexpected update information embedded"; exit 1
+          fi
+          APPIMAGE_EXTRACT_AND_RUN=1 "./$appimage" --help >/dev/null
+      - name: Upload native Linux archive and AppImage
         uses: actions/upload-artifact@v4
         with:
           name: workspacer-native-linux-${{ matrix.arch }}
@@ -712,6 +862,8 @@ jobs:
           path: |
             apps/native/target/package/workspacer-*-linux-${{ matrix.arch }}.tar.gz
             apps/native/target/package/workspacer-*-linux-${{ matrix.arch }}.tar.gz.sha256
+            apps/native/target/package/Workspacer-*-linux-${{ matrix.arch }}.AppImage
+            apps/native/target/package/Workspacer-*-linux-${{ matrix.arch }}.AppImage.sha256
           if-no-files-found: error
 
   # One job attaches every native download to the stable-tag draft, after the
@@ -743,6 +895,10 @@ jobs:
             native/workspacer-*-linux-x64.tar.gz.sha256
             native/workspacer-*-linux-arm64.tar.gz
             native/workspacer-*-linux-arm64.tar.gz.sha256
+            native/Workspacer-*-linux-x64.AppImage
+            native/Workspacer-*-linux-x64.AppImage.sha256
+            native/Workspacer-*-linux-arm64.AppImage
+            native/Workspacer-*-linux-arm64.AppImage.sha256
           draft: true
           fail_on_unmatched_files: true
 
@@ -864,6 +1020,8 @@ jobs:
                      'Workspacer-*-macos-x64.dmg' 'Workspacer-*-macos-x64.dmg.sha256' \
                      'workspacer-[0-9]*-linux-x64.tar.gz' 'workspacer-[0-9]*-linux-x64.tar.gz.sha256' \
                      'workspacer-[0-9]*-linux-arm64.tar.gz' 'workspacer-[0-9]*-linux-arm64.tar.gz.sha256' \
+                     'Workspacer-*-linux-x64.AppImage' 'Workspacer-*-linux-x64.AppImage.sha256' \
+                     'Workspacer-*-linux-arm64.AppImage' 'Workspacer-*-linux-arm64.AppImage.sha256' \
                      'workspacer-server-windows-x64.zip' \
                      'workspacer-server-linux-x64.tar.gz' \
                      'workspacer-server-darwin-arm64.tar.gz' \
@@ -898,6 +1056,8 @@ jobs:
           native_dmgs_x64=( Workspacer-*-macos-x64.dmg )
           native_linux=( workspacer-[0-9]*-linux-x64.tar.gz )
           native_linux_arm64=( workspacer-[0-9]*-linux-arm64.tar.gz )
+          native_appimage=( Workspacer-*-linux-x64.AppImage )
+          native_appimage_arm64=( Workspacer-*-linux-arm64.AppImage )
           {
             printf 'Rolling nightly build of main (%s). Unsigned.\n\n' "${{ github.sha }}"
             if [ "$RUST_MIGRATION_PREVIEW" = "true" ]; then
@@ -908,7 +1068,9 @@ jobs:
             printf -- '- [macOS Apple Silicon .dmg](https://github.com/%s/releases/download/nightly/%s) (run `xattr -cr /Applications/Workspacer.app` once after copying)\n' "$REPO" "${native_dmgs[0]}"
             printf -- '- [macOS Intel .dmg](https://github.com/%s/releases/download/nightly/%s) (same `xattr` step)\n' "$REPO" "${native_dmgs_x64[0]}"
             printf -- '- [Linux x64 archive](https://github.com/%s/releases/download/nightly/%s) (unpack, then `./install.sh`)\n' "$REPO" "${native_linux[0]}"
-            printf -- '- [Linux arm64 archive](https://github.com/%s/releases/download/nightly/%s) (unpack, then `./install.sh`)\n\n' "$REPO" "${native_linux_arm64[0]}"
+            printf -- '- [Linux arm64 archive](https://github.com/%s/releases/download/nightly/%s) (unpack, then `./install.sh`)\n' "$REPO" "${native_linux_arm64[0]}"
+            printf -- '- [Linux x64 AppImage](https://github.com/%s/releases/download/nightly/%s) (`chmod +x`, then run it)\n' "$REPO" "${native_appimage[0]}"
+            printf -- '- [Linux arm64 AppImage](https://github.com/%s/releases/download/nightly/%s) (`chmod +x`, then run it)\n\n' "$REPO" "${native_appimage_arm64[0]}"
             printf 'Each download has a `.sha256` beside it.\n\n'
             printf -- '---\n\n'
             printf '## Unreleased — what has landed since the last stable release\n\n'
@@ -917,7 +1079,7 @@ jobs:
           } > "$notes_file"
           shopt -s nullglob
           # latest*.yml: the Electron nightly feed bridge, when the step above wrote it.
-          assets=( *.exe *.dmg *.sha256 workspacer-server-* workspacer-claudemon-* workspacer-[0-9]*-linux-*.tar.gz latest*.yml )
+          assets=( *.exe *.dmg *.AppImage *.sha256 workspacer-server-* workspacer-claudemon-* workspacer-[0-9]*-linux-*.tar.gz latest*.yml )
           shopt -u nullglob
           gh release create nightly \
             --repo "$REPO" \
@@ -962,3 +1124,117 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/finalize-nightly.py" \
             --repo "$REPO" --release-id "$draft_id" --sha "${{ github.sha }}" \
             "${assets[@]}"
+
+  # The AUR package workspacer-bin, from packaging/aur/workspacer-bin. Runs
+  # when a stable release is PUBLISHED, not when its tag builds: a tag build
+  # makes a draft, whose download URLs are not public until someone
+  # publishes it (CONTRIBUTING.md), and the PKGBUILD downloads from them.
+  # Skips cleanly, with a notice, for a prerelease or non-X.Y.Z tag and when
+  # the AUR_SSH_PRIVATE_KEY secret is not set. Re-running is harmless: an
+  # unchanged PKGBUILD pushes nothing.
+  aur:
+    if: github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Decide whether to publish
+        id: decide
+        env:
+          HAS_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          publish=false
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::$TAG is not a stable vX.Y.Z tag; the AUR package is left alone."
+          elif [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not set; skipping the AUR publish."
+          else
+            publish=true
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: steps.decide.outputs.publish == 'true'
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      # From the public URLs the PKGBUILD itself uses, so a release that is not
+      # really downloadable fails here instead of on users' machines.
+      - name: Download the published Linux archives
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aur-assets"
+          for arch in x64 arm64; do
+            for name in "workspacer-$VERSION-linux-$arch.tar.gz" "workspacer-$VERSION-linux-$arch.tar.gz.sha256"; do
+              curl -fsSL --retry 3 -o "$RUNNER_TEMP/aur-assets/$name" \
+                "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+            done
+          done
+      - name: Fill the PKGBUILD and .SRCINFO
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.decide.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s scripts -p 'test_aur_update.py'
+          python3 scripts/aur-update.py --version "$VERSION" --from-dir "$RUNNER_TEMP/aur-assets" --out aur-out
+      # makepkg itself, in Arch: fetch and checksum the x86_64 source, and
+      # write the .SRCINFO that is published (aur-update.py's own is only
+      # compared). namcap's findings are printed, never fatal.
+      - name: Check the package with makepkg (Arch container)
+        if: steps.decide.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/aur-out:/pkg" archlinux:base-devel bash -euo pipefail -c '
+            useradd -m builder
+            cp /pkg/PKGBUILD /home/builder/
+            chown builder /home/builder/PKGBUILD
+            su builder -c "cd ~ && makepkg --verifysource && makepkg --printsrcinfo > .SRCINFO"
+            cp /home/builder/.SRCINFO /pkg/.SRCINFO.makepkg
+            if pacman -Sy --noconfirm --needed namcap >/dev/null 2>&1; then namcap /pkg/PKGBUILD || true; fi
+          '
+          if ! diff -u aur-out/.SRCINFO aur-out/.SRCINFO.makepkg; then
+            echo "::warning::scripts/aur-update.py wrote a different .SRCINFO from makepkg's; publishing makepkg's."
+          fi
+          sudo mv aur-out/.SRCINFO.makepkg aur-out/.SRCINFO
+      - name: Push to the AUR
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VERSION: ${{ steps.decide.outputs.version }}
+          COMMIT_NAME: ${{ vars.AUR_COMMIT_NAME || 'Workspacer release' }}
+          COMMIT_EMAIL: ${{ vars.AUR_COMMIT_EMAIL || '41898282+github-actions[bot]@users.noreply.github.com' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir="$RUNNER_TEMP/aur-ssh"
+          mkdir -p "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          # Pinned: the Ed25519 host key fingerprint the AUR publishes on
+          # https://aur.archlinux.org (home page, "SSH fingerprints").
+          ssh-keyscan -t ed25519 aur.archlinux.org > "$ssh_dir/known_hosts" 2>/dev/null
+          fingerprint=$(ssh-keygen -lf "$ssh_dir/known_hosts" | awk '{ print $2 }')
+          if [ "$fingerprint" != "SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4" ]; then
+            echo "::error::aur.archlinux.org presented an unexpected host key ($fingerprint)"
+            exit 1
+          fi
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes"
+          repo="$RUNNER_TEMP/aur-repo"
+          git clone ssh://aur@aur.archlinux.org/workspacer-bin.git "$repo"
+          cp aur-out/PKGBUILD aur-out/.SRCINFO "$repo/"
+          cd "$repo"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "The AUR already has workspacer-bin $VERSION as built here."
+            exit 0
+          fi
+          git -c user.name="$COMMIT_NAME" -c user.email="$COMMIT_EMAIL" commit -q -m "Update to $VERSION"
+          git push origin HEAD:master
+      - name: Remove the AUR key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/aur-ssh"

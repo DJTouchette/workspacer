@@ -2,8 +2,20 @@
 # Package the native client for macOS as Workspacer.app inside a .dmg.
 # Usage: package-macos.sh [--no-build] [--version V]
 #
-# The app is ad-hoc signed, not notarized: a downloaded copy needs its
-# quarantine flag cleared once (xattr -cr /Applications/Workspacer.app).
+# By default the app is ad-hoc signed, not notarized: a downloaded copy needs
+# its quarantine flag cleared once (xattr -cr /Applications/Workspacer.app).
+#
+# Developer ID signing and notarization, from the environment (release.yml
+# sets these when the Apple secrets exist; docs/macos-notarization.md):
+#   WKS_MACOS_SIGN_IDENTITY   a "Developer ID Application" identity (name or
+#                             SHA-1). Signs wks-shim, the app and the .dmg
+#                             with the hardened runtime, a secure timestamp
+#                             and packaging/macos/entitlements.plist.
+#   WKS_MACOS_KEYCHAIN        optional keychain holding that identity and
+#                             the notary profile.
+#   WKS_MACOS_NOTARY_PROFILE  a `notarytool store-credentials` profile. With
+#                             it, the app and then the .dmg are notarized and
+#                             stapled, and Gatekeeper must accept both.
 # Launched from Finder it owns its local engine (see macos_bundle_launch in
 # src/main.rs); the version is read back from build-stamp.json beside the
 # binary (in Contents/Resources: codesign treats Contents/MacOS as code).
@@ -34,6 +46,41 @@ esac
 # -nightly stamp) stays in CFBundleVersion's companion, the build stamp.
 short_version=${version%%-*}
 
+identity=${WKS_MACOS_SIGN_IDENTITY:-}
+keychain=${WKS_MACOS_KEYCHAIN:-}
+notary_profile=${WKS_MACOS_NOTARY_PROFILE:-}
+if [ -n "$notary_profile" ] && [ -z "$identity" ]; then
+    echo "WKS_MACOS_NOTARY_PROFILE needs WKS_MACOS_SIGN_IDENTITY: only Developer ID code is notarized" >&2
+    exit 1
+fi
+keychain_args=()
+notary_args=()
+if [ -n "$keychain" ]; then
+    keychain_args=(--keychain "$keychain")
+fi
+if [ -n "$notary_profile" ]; then
+    notary_args=(--keychain-profile "$notary_profile" ${keychain_args[@]+"${keychain_args[@]}"})
+fi
+# developer_id_sign <path>: hardened runtime, secure timestamp, entitlements.
+developer_id_sign() {
+    codesign --force --sign "$identity" ${keychain_args[@]+"${keychain_args[@]}"} --options runtime --timestamp \
+        --entitlements "$native/packaging/macos/entitlements.plist" "$1"
+}
+# notarize <file>: submit, wait, and fail with Apple's log unless accepted.
+notarize() {
+    local result id status
+    result=$(xcrun notarytool submit "$1" ${notary_args[@]+"${notary_args[@]}"} --wait --timeout 45m --output-format json) || true
+    id=$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)
+    status=$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)
+    echo "notarization of $(basename -- "$1"): ${status:-no result}${id:+ ($id)}"
+    if [ "$status" != Accepted ]; then
+        if [ -n "$id" ]; then
+            xcrun notarytool log "$id" ${notary_args[@]+"${notary_args[@]}"} >&2 || true
+        fi
+        return 1
+    fi
+}
+
 if [ "$build" = 1 ]; then
     (cd "$native" && cargo build --locked --release --bin wks-native)
     # The agent shim (on by default; WORKSPACER_AGENT_SHIM=0 turns it off), found beside wks-native.
@@ -58,7 +105,11 @@ install -m 755 "$binary" "$app/Contents/MacOS/wks-native"
 if [ -x "$shim" ]; then
     # Signed on its own too: the engine runs a copy from the data folder.
     install -m 755 "$shim" "$app/Contents/MacOS/wks-shim"
-    codesign --force --sign - --timestamp=none "$app/Contents/MacOS/wks-shim"
+    if [ -n "$identity" ]; then
+        developer_id_sign "$app/Contents/MacOS/wks-shim"
+    else
+        codesign --force --sign - --timestamp=none "$app/Contents/MacOS/wks-shim"
+    fi
 fi
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
 if [ -n "$commit" ]; then commit="\"$commit\""; else commit=null; fi
@@ -83,6 +134,15 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Workspacer.icns"
 rm -rf "$iconset"
 
+# The hardened runtime (Developer ID builds) prompts for these on behalf of
+# programs the app runs; see packaging/macos/entitlements.plist.
+usage=
+if [ -n "$identity" ]; then
+    usage='
+  <key>NSAppleEventsUsageDescription</key><string>Programs you run in Workspacer, such as coding agents, ask to control other apps.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Programs you run in Workspacer ask to use the microphone.</string>
+  <key>NSCameraUsageDescription</key><string>Programs you run in Workspacer ask to use the camera.</string>'
+fi
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -100,7 +160,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>$usage
 </dict>
 </plist>
 PLIST
@@ -110,13 +170,39 @@ mkdir -p "$app/Contents/Resources/licenses"
 install -m 644 "$root/LICENSE" "$native/assets/fonts/Inter-LICENSE.txt" \
     "$native/assets/fonts/JetBrainsMono-LICENSE.txt" "$app/Contents/Resources/licenses/"
 
-# Ad-hoc signature: Apple Silicon refuses to run unsigned code at all.
-codesign --force --sign - --timestamp=none "$app"
+if [ -n "$identity" ]; then
+    developer_id_sign "$app"
+else
+    # Ad-hoc signature: Apple Silicon refuses to run unsigned code at all.
+    codesign --force --sign - --timestamp=none "$app"
+fi
 codesign --verify --strict --verbose=2 "$app"
+
+if [ -n "$notary_profile" ]; then
+    # The app first, so the copy inside the .dmg carries its own ticket and
+    # opens offline once it is copied out; then the .dmg itself.
+    ditto -c -k --keepParent "$app" "$out/Workspacer-notarize.zip"
+    notarize "$out/Workspacer-notarize.zip"
+    rm -f "$out/Workspacer-notarize.zip"
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    spctl --assess --type execute --verbose=4 "$app"
+fi
 
 ln -s /Applications "$work/Applications"
 install -m 644 "$native/packaging/macos/README.txt" "$work/README.txt"
 hdiutil create -volname Workspacer -srcfolder "$work" -fs HFS+ -format UDZO -ov "$out/$name.dmg" >/dev/null
+if [ -n "$identity" ]; then
+    codesign --force --sign "$identity" ${keychain_args[@]+"${keychain_args[@]}"} --timestamp "$out/$name.dmg"
+    codesign --verify --strict --verbose=2 "$out/$name.dmg"
+fi
+if [ -n "$notary_profile" ]; then
+    notarize "$out/$name.dmg"
+    xcrun stapler staple "$out/$name.dmg"
+    xcrun stapler validate "$out/$name.dmg"
+    spctl --assess --type open --context context:primary-signature --verbose=4 "$out/$name.dmg"
+fi
+# After stapling: the checksum is of the file people download.
 (cd "$out" && shasum -a 256 "$name.dmg" >"$name.dmg.sha256")
 rm -rf "$work"
 echo "$out/$name.dmg"

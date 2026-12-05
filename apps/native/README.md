@@ -101,9 +101,85 @@ The `native-client` workflow builds, installs, runs and uninstalls the archive
 on pushes to `main` and manual runs, and uploads it as the
 `workspacer-native-linux` artifact; the release workflow builds it for x64
 and arm64 and attaches both to tagged releases and the nightly. There is no
-AppImage or `.deb`. Updating is manual: the app says when a newer release
+`.deb`. Updating is manual: the app says when a newer release
 exists and its Download button fetches the archive for this CPU; unpack it and
 run `./install.sh` again.
+
+### AppImage
+
+```sh
+make package-native-appimage  # also apps/native/target/package/Workspacer-<version>-linux-<arch>.AppImage
+```
+
+`scripts/package-appimage.sh` turns the archive above into an AppImage, so it
+carries the same `wks-native`, `wks-shim`, `build-stamp.json`, launcher, icon
+and licences; run `package-linux.sh` first (the make target does). It
+downloads appimagetool 1.9.1 and the static type 2 runtime once into
+`target/appimage-tools/`, pinned by SHA-256, and refuses any other bytes.
+The static runtime means the AppImage needs no `libfuse2`: on a desktop with
+FUSE 3 (Arch and its derivatives, current Fedora and Ubuntu) it just runs.
+The release workflow builds it for x64 and arm64, checks that its payload is
+byte-identical to the archive's, and attaches
+`Workspacer-<version>-linux-<arch>.AppImage` with a `.sha256` to tagged
+releases and the nightly.
+
+```sh
+chmod +x Workspacer-*-linux-x64.AppImage
+./Workspacer-*-linux-x64.AppImage           # no arguments: starts with --local
+```
+
+Its `AppRun` adds `--local` when started with no arguments (a double-click,
+or a launcher made by an AppImage integration tool such as Gear Lever or
+AppImageLauncher) and passes any arguments through. It installs nothing; to
+get a menu entry, use one of those tools or the archive's `./install.sh`.
+No update information is embedded: the app's own update check says when a
+newer release exists, and you replace the file. The AppImage's files are
+mounted only while it runs; agent shims run from their own copy in the data
+folder, so agents that outlive the app (an update restart,
+`WORKSPACER_AGENT_SHIM=detach`) do not depend on the mount. Requirements are
+the archive's: a Vulkan driver, and X11 or Wayland with libxkbcommon.
+
+### Arch Linux (AUR)
+
+```sh
+yay -S workspacer-bin        # or paru, or: git clone https://aur.archlinux.org/workspacer-bin.git && cd workspacer-bin && makepkg -si
+```
+
+`packaging/aur/workspacer-bin/PKGBUILD` installs the release archive's
+binary unchanged, the same one `./install.sh` installs: `wks-native`,
+`wks-shim` and `build-stamp.json` in `/usr/lib/workspacer-native`, linked as
+`/usr/bin/wks-native`, plus the launcher, icon and licences, for x86_64 and
+aarch64. Its `depends` are what the binary links (libxkbcommon,
+libxkbcommon-x11, libxcb, freetype2) and loads at run time (fontconfig,
+wayland, vulkan-icd-loader and a `vulkan-driver`). Update it with your AUR
+helper like any package. The app's update check may report a release a
+little before the AUR has it: the AUR is updated when the release is
+published (below).
+
+The AUR package follows stable releases only. When a stable release is
+**published** on GitHub (not when its tag builds: that makes a draft whose
+downloads are not public yet), `release.yml`'s `aur` job fills the PKGBUILD's
+version and checksums from the published archives with
+`scripts/aur-update.py`, checks it with `makepkg --verifysource` in an Arch
+container, writes `.SRCINFO` with makepkg and pushes both to
+`ssh://aur@aur.archlinux.org/workspacer-bin.git`. It needs the
+`AUR_SSH_PRIVATE_KEY` repository secret: the private half of an SSH key
+whose public half is on the AUR account that owns the package (aur.archlinux.org
+→ My Account → SSH Public Key). Without it the job skips with a notice. The
+first push creates the package on the AUR. Optional repository variables
+`AUR_COMMIT_NAME` and `AUR_COMMIT_EMAIL` set the AUR commit's author.
+
+By hand, from the published archives:
+
+```sh
+scripts/aur-update.py --version 0.171.0 --from-dir ~/Downloads --out /tmp/workspacer-bin
+# or: --sha256-x86_64 <hex> --sha256-aarch64 <hex>
+```
+
+The committed PKGBUILD keeps placeholder `pkgver` and `SKIP` checksums; after
+editing anything else in it, run `scripts/aur-update.py --srcinfo` to rewrite
+its `.SRCINFO` (`--check` verifies, and runs in CI with
+`scripts/test_aur_update.py`).
 
 Started from the desktop launcher (`--local`, no terminal on stdin), the app
 takes its `PATH` from your login shell (`$SHELL -ilc`), because a desktop
@@ -121,7 +197,12 @@ apps/native/scripts/package-macos.sh   # apps/native/target/package/Workspacer-<
 Builds `Workspacer.app` (binary, `build-stamp.json`, icon, licences), signs it
 ad hoc and wraps it in a `.dmg` with an Applications link and a checksum. It
 is not notarized: a downloaded copy needs `xattr -cr
-/Applications/Workspacer.app` once. Opened from Finder or the Dock (no
+/Applications/Workspacer.app` once. With `WKS_MACOS_SIGN_IDENTITY` (and
+`WKS_MACOS_NOTARY_PROFILE`) it signs with a Developer ID certificate and the
+hardened runtime instead, then notarizes and staples the app and the `.dmg`;
+the release workflow does this for stable tags once the Apple secrets are set
+([docs/macos-notarization.md](../../docs/macos-notarization.md)), and those
+downloads open without the `xattr` step. Nightlies stay ad hoc. Opened from Finder or the Dock (no
 arguments), the binary adds `--local` and imports the login shell's PATH
 (`macos_bundle_launch` in `src/main.rs`). The release workflow builds it for
 Apple Silicon (`-macos-arm64.dmg`) and Intel (`-macos-x64.dmg`) and attaches

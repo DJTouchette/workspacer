@@ -23,6 +23,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - Downloads for Intel Macs (`Workspacer-<version>-macos-x64.dmg`) and Linux
   arm64 (`workspacer-<version>-linux-arm64.tar.gz`), and a `.sha256` beside
   the Windows installer as the other downloads already had.
+- A Linux AppImage for x64 and arm64
+  (`Workspacer-<version>-linux-x64.AppImage`,
+  `Workspacer-<version>-linux-arm64.AppImage`, each with a `.sha256`), made
+  from the same archive as the `.tar.gz`. It needs no `libfuse2`, so it runs
+  as is on Arch-based and other FUSE 3 desktops, and started without
+  arguments it owns its local engine like the installed launcher.
+- An AUR package, `workspacer-bin`, for Arch Linux. Publishing a stable
+  release updates it automatically once the `AUR_SSH_PRIVATE_KEY` repository
+  secret is set; `scripts/aur-update.py` fills the PKGBUILD by hand.
+- macOS releases can be signed with a Developer ID certificate, notarized and
+  stapled, so they open without the `xattr` step. This runs on stable tags
+  once the Apple signing and notary secrets are added
+  (`docs/macos-notarization.md`); until then, and for nightlies, the `.dmg`
+  is signed ad hoc as before.
 - Starting Workspacer while it is already running brings the open window
   forward instead of failing on the session database.
 - An agent's `notify` call, and a job that is proposed or fails, now shows as

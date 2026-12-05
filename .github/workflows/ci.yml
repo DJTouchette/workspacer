@@ -33,6 +33,8 @@ jobs:
         run: python3 -B -m unittest discover -s scripts -p 'test_finalize_nightly.py' -v
       - name: Electron nightly feed bridge regressions
         run: python3 -B -m unittest discover -s scripts -p 'test_electron_feed_bridge.py' -v
+      - name: AUR PKGBUILD, .SRCINFO and aur-update.py regressions (no network)
+        run: python3 -B -m unittest discover -s scripts -p 'test_aur_update.py' -v
       - name: VERSION is a single release version
         run: node scripts/check-version.mjs
       - name: Native Windows payload and installer identity regressions

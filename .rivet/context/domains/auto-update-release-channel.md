@@ -16,6 +16,12 @@ related_paths:
   - "apps/native/scripts/test-windows-installer.ps1"
   - "apps/native/scripts/package-macos.sh"
   - "apps/native/scripts/package-linux.sh"
+  - "apps/native/scripts/package-appimage.sh"
+  - "apps/native/packaging/linux/AppRun"
+  - "apps/native/packaging/macos/entitlements.plist"
+  - "packaging/aur/workspacer-bin/PKGBUILD"
+  - "scripts/aur-update.py"
+  - "docs/macos-notarization.md"
   - ".github/workflows/release.yml"
   - ".github/workflows/rust-native-preview.yml"
   - "scripts/electron-feed-bridge.py"
@@ -49,7 +55,9 @@ the rolling `nightly` tag, anything else checks `/releases/latest` (which
 excludes prereleases). There is no channel selector.
 
 `check_result` resolves the latest version from this platform's package name
-(`Workspacer-<v>-macos-<arch>.dmg`, `workspacer-<v>-linux-<arch>.tar.gz`), on
+(`Workspacer-<v>-macos-<arch>.dmg`, `workspacer-<v>-linux-<arch>.tar.gz`; the
+Linux AppImage `Workspacer-<v>-linux-<arch>.AppImage` is a separate asset the
+updater does not select), on
 Windows from the installer name, then from any other platform's package, then
 from the release tag. An update is offered only when that version compares
 newer. A development build (unparseable version) reports no comparison.
@@ -101,11 +109,14 @@ Jobs and what they publish:
   `Workspacer-Setup-<v>-x64.exe` and its `.sha256`, written to
   `apps/native/target/package/`.
 - `native-macos` (arm64 and x64 legs): `Workspacer-<v>-macos-arm64.dmg` and
-  `Workspacer-<v>-macos-x64.dmg`, ad-hoc signed, not notarized, each with a
-  `.sha256`.
+  `Workspacer-<v>-macos-x64.dmg`, each with a `.sha256`. Ad-hoc signed and not
+  notarized, except on a stable tag when the gate's `macos_signing` output is
+  `developer-id` (see "macOS signing" below).
 - `native-linux` (x64 and arm64 legs): `workspacer-<v>-linux-x64.tar.gz` and
-  `workspacer-<v>-linux-arm64.tar.gz`, each with a `.sha256`. No AppImage or
-  `.deb`.
+  `workspacer-<v>-linux-arm64.tar.gz`, and AppImages made from those same
+  archives, `Workspacer-<v>-linux-x64.AppImage` and
+  `Workspacer-<v>-linux-arm64.AppImage`, each with a `.sha256`. No `.deb`.
+- `aur` (only on the `release: published` event, see "AUR" below).
 
 Version-tag attachment uses a **draft** GitHub release with notes cut from
 `CHANGELOG.md`; a missing tagged section fails the notes step. Building a tag
@@ -119,6 +130,57 @@ ref is a `v*` tag, the run is not a nightly, and the `AZURE_CODESIGN_PROFILE`
 repository variable is non-empty (`apps/native/scripts/sign-windows.ps1`).
 Otherwise the installer is unsigned, as before. Do not assert that a given
 Windows artifact is signed without checking it.
+
+### macOS signing
+
+The gate decides `macos_signing` once: `developer-id` when the ref is a `v*`
+tag, the run is not a nightly, `APPLE_CERTIFICATE_P12_BASE64`,
+`APPLE_CERTIFICATE_PASSWORD` and `APPLE_TEAM_ID` are set, and either
+`APPLE_API_KEY_P8_BASE64` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER_ID` or
+`APPLE_ID` + `APPLE_APP_PASSWORD` are set; otherwise `adhoc` (certificate
+without notary credentials warns). In `developer-id` mode each macOS leg
+imports the certificate into a temporary keychain, stores a notarytool
+profile there, and `package-macos.sh` (via `WKS_MACOS_SIGN_IDENTITY`,
+`WKS_MACOS_KEYCHAIN`, `WKS_MACOS_NOTARY_PROFILE`) signs `wks-shim` and the app
+with the hardened runtime and `packaging/macos/entitlements.plist`, notarizes
+and staples the app, then signs, notarizes and staples the `.dmg`, and
+requires `spctl` acceptance; the smoke step re-checks tickets and flags, and
+an `always()` step deletes the keychain. `adhoc` mode is byte-for-byte the
+previous behaviour (same codesign calls, same Info.plist). None of these
+secrets were configured as of this review, so no notarized build has been
+produced yet. Setup: `docs/macos-notarization.md`.
+
+### Linux AppImage
+
+`apps/native/scripts/package-appimage.sh` runs after `package-linux.sh` in
+each Linux leg and builds from the archive, not a rebuild. It pins
+appimagetool 1.9.1 and type2-runtime 20251108 by SHA-256 per arch (static
+runtime: no libfuse2 needed to run). `AppRun` adds `--local` when started
+without arguments. No update information is embedded (`-u`/`-g` are not
+passed, and the smoke step asserts `--appimage-updateinformation` is empty).
+The smoke compares `wks-native`, `wks-shim` and `build-stamp.json` with the
+archive's byte for byte and launches `--help` with
+`APPIMAGE_EXTRACT_AND_RUN=1`. At run time the AppImage runtime sets
+`$APPIMAGE` (the `.AppImage` file's path) and `$APPDIR` (its temporary mount);
+`current_exe()` points inside the mount, so anything that replaces or
+relaunches an AppImage install must use `$APPIMAGE`.
+
+### AUR
+
+`packaging/aur/workspacer-bin/PKGBUILD` (committed with placeholder
+`pkgver` and `SKIP` sums; `.SRCINFO` beside it) installs the release archive
+into `/usr/lib/workspacer-native` with a `/usr/bin/wks-native` symlink. The
+`aur` job runs only on `release: published` (the `gate` job is skipped for
+that event, so nothing builds), only for a non-prerelease `vX.Y.Z` tag, and
+only when `AUR_SSH_PRIVATE_KEY` is set (otherwise a notice and success). It
+downloads both Linux archives from their public URLs, runs
+`scripts/aur-update.py` (fills version/sums, cross-checks `.sha256`), runs
+`makepkg --verifysource` and `--printsrcinfo` in `archlinux:base-devel`
+(makepkg's `.SRCINFO` is published; a difference from the script's own is a
+warning), checks the AUR host key against its published Ed25519 fingerprint,
+and pushes to `aur@aur.archlinux.org/workspacer-bin.git` (no commit when
+unchanged). Tag builds cannot do this: their release is a draft and the
+PKGBUILD's URLs would 404 until it is published by hand.
 
 ### Electron feed files on native releases
 
@@ -224,6 +286,14 @@ read the carried-forward `latest*.yml`; nightly installs are bridged to 0.170.0
 as above.
 
 ## Validation scope
+
+Packaging additions (AppImage, AUR, macOS notarization) reviewed 2026-12-05:
+the AppImage script was run locally on x86_64 against a stand-in binary
+(reproducible output, extract/launch/update-info checks); `package-macos.sh`
+was dry-run with stub macOS tools in both modes (ad-hoc calls and
+`Info.plist` identical to before); the PKGBUILD's `package()` and
+`.SRCINFO` are covered by `scripts/test_aur_update.py`. No real macOS signing,
+notarization, makepkg run, AUR push or workflow run has been exercised.
 
 Reviewed 2026-11-14 by reading `updates.rs`, `update_helper.ps1`,
 `installer.nsi`, the packaging scripts and `release.yml` in the working tree.

@@ -1,0 +1,8 @@
+#!/bin/sh
+# AppImage entry point. Started with no arguments (a double-click, a file
+# manager, or a launcher made by an AppImage integration tool) the app owns
+# its local engine, as the installed launcher's `--local` does. Any
+# arguments pass through unchanged.
+here=$(dirname -- "$(readlink -f -- "$0")")
+[ $# -gt 0 ] || set -- --local
+exec "$here/usr/lib/workspacer-native/wks-native" "$@"
