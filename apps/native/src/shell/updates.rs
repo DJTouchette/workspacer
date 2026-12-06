@@ -1231,6 +1231,7 @@ pub fn outcome_notice(outcome: &Value) -> String {
 /// Sentences for About from launch-time update work (a recovered swap).
 static LAUNCH_NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+#[cfg(unix)]
 fn launch_notice(notice: String) {
     tracing::warn!("{notice}");
     LAUNCH_NOTICES
@@ -1720,6 +1721,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     fn linux_release() -> Value {
         let base = "https://github.com/DJTouchette/workspacer/releases/download/v0.171.0";
         let arch = match std::env::consts::ARCH {

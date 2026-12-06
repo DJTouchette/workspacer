@@ -12,7 +12,7 @@ export WKS_HUB_REFERENCE_ROOT=/absolute/path/to/pinned-reference-checkout
 python3 scripts/hub-reference.py verify
 make test-hub-reference
 make test-hub-parity
-make test-routing-harness
+python3 scripts/hub-reference.py routing-harness
 make hub-vocabulary
 # Optional export to stdout for review; no fixture is overwritten by the tool:
 python3 scripts/hub-reference.py vocabulary-export > /tmp/historical-vocabulary.json

@@ -159,7 +159,7 @@ class ReferenceCommands(unittest.TestCase):
 
     def test_make_optional_commands_delegate_only_to_wrapper(self):
         make = (ref.ROOT / "Makefile").read_text()
-        for target, command in [("test-hub-reference", "test"), ("test-hub-parity", "parity"), ("test-routing-harness", "routing-harness"), ("hub-vocabulary", "vocabulary-check")]:
+        for target, command in [("test-hub-reference", "test"), ("test-hub-parity", "parity"), ("hub-vocabulary", "vocabulary-check")]:
             self.assertIn(f"{target}:\n\tpython3 scripts/hub-reference.py {command}\n", make)
 
 
