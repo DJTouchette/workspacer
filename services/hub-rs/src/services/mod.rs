@@ -101,9 +101,6 @@ pub struct Services {
     /// spawn coordinator's); Scheduling and Topology both read it.
     pub(crate) remote_execution: Option<Arc<dyn topology::remote_dispatch::Execution>>,
 
-    // Usage & Routing
-    pub(crate) routing: Option<Arc<usage::routing::RoutingService>>,
-
     // Workspace
     pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
 
@@ -170,15 +167,6 @@ impl Services {
         // Launch: the lifecycle journal and its MCP launch preparation.
         let (lifecycle, launch_preparation) =
             launch::open_lifecycle(&host, &handle, endpoints.mcp_address)?;
-
-        // Usage & Routing: the routing policy (or the one a fixture supplied).
-        let routing = match host.routing.take() {
-            Some(routing) => Some(routing),
-            None => match host.config_dir.clone() {
-                Some(directory) => Some(Arc::new(usage::routing::RoutingService::open(directory)?)),
-                None => None,
-            },
-        };
 
         // Snapshot enrichment, applied in this order: Launch's lifecycle,
         // then Fleet's replacement facts.
@@ -265,7 +253,6 @@ impl Services {
             &host.home_dir,
             &lifecycle,
             &worktrees,
-            &routing,
             &workflow_runtime,
         ) {
             (
@@ -274,7 +261,6 @@ impl Services {
                 Some(home),
                 Some(lifecycle),
                 Some(worktrees),
-                Some(routing),
                 Some(workflow),
             ) => {
                 let coordinator = launch::agent_spawn::SpawnCoordinator::new(
@@ -284,7 +270,6 @@ impl Services {
                     lifecycle.clone(),
                     workflow.clone(),
                     worktrees.clone(),
-                    routing.clone(),
                 );
                 coordinator.set_replacements(Arc::new(fleet::hooks::SpawnLineage(
                     lineage
@@ -365,7 +350,6 @@ impl Services {
             lifecycle,
             spawn_coordinator,
             remote_execution,
-            routing,
             pull_requests,
             confirmed_controls,
             view_sets,

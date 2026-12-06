@@ -125,12 +125,6 @@ pub fn hub_settings(config: &Value) -> Value {
         "managerProvider": manager,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
-        // Role spawns are routed unless `autoSelect` is false; routing may
-        // move them to another provider only when `crossProvider` is true.
-        "routing": {
-            "autoSelect": config["routing"]["autoSelect"] != false,
-            "crossProvider": config["routing"]["crossProvider"] == true,
-        },
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -158,10 +152,6 @@ pub struct HubSettings {
     pub manager_provider: Provider,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
-    /// `routing.autoSelect`: route new role spawns that name no model.
-    pub route_automatically: bool,
-    /// `routing.crossProvider`: routing may choose another provider.
-    pub route_across_providers: bool,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -256,7 +246,6 @@ mod tests {
                 "managerProvider": "claude",
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
-                "routing": {"autoSelect": true, "crossProvider": false},
                 "diagnose": {"provider": "", "claudeModel": ""},
                 "jira": {
                     "site": "",
@@ -322,10 +311,6 @@ mod tests {
         assert_eq!(
             hub_settings(&json!({"agents": {"managerProvider": "pi"}}))["managerProvider"],
             "claude"
-        );
-        assert_eq!(
-            hub_settings(&json!({"routing": {"autoSelect": false, "crossProvider": true}}))["routing"],
-            json!({"autoSelect": false, "crossProvider": true})
         );
     }
     #[test]

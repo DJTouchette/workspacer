@@ -1,7 +1,7 @@
 //! Launch: everything from "start a session" until it is ready.
 //!
 //! Owns the **Spawn plan** (`spawn_plan`), the spawn coordinator
-//! (`agent_spawn`: admission, routing, worktree, journal), the launch
+//! (`agent_spawn`: admission, worktree, journal), the launch
 //! **lifecycle** until ready (`agent_lifecycle`), the session MCP facade,
 //! **launch instructions** and skills, **Provider CLIs** (`harness_binaries`),
 //! dispatch templates, the result and escalation contracts a launch carries
@@ -18,7 +18,6 @@
 pub mod acp_agents;
 pub mod agent_lifecycle;
 pub mod agent_spawn;
-mod auto_routing;
 pub mod dispatch_templates;
 pub mod fleet_hooks;
 pub mod harness_binaries;

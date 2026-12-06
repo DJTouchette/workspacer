@@ -9,7 +9,6 @@ use crate::services::{
     launch::spawn_plan::{self, Plan},
     platform::paths,
     shell::config::Config,
-    usage::routing::RoutingService,
     workspace::library::Library,
     workspace::worktrees::{Reservation, Worktrees},
 };
@@ -58,7 +57,6 @@ pub struct SpawnCoordinator {
     /// Fleet's dispatch records and workflow runtime, behind Launch's port.
     workflow: Arc<dyn DispatchAdmission>,
     worktrees: Arc<Worktrees>,
-    routing: Arc<RoutingService>,
     /// Fleet's manager replacement journal, behind Launch's port.
     replacements: Mutex<Option<Arc<dyn LaunchLineage>>>,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
@@ -75,7 +73,6 @@ impl SpawnCoordinator {
         lifecycle: Arc<Lifecycle>,
         workflow: Arc<dyn DispatchAdmission>,
         worktrees: Arc<Worktrees>,
-        routing: Arc<RoutingService>,
     ) -> Arc<Self> {
         Arc::new(Self {
             config,
@@ -85,7 +82,6 @@ impl SpawnCoordinator {
             lifecycle,
             workflow,
             worktrees,
-            routing,
             replacements: Mutex::new(None),
             launch_integrations: Mutex::new(None),
             accepting: Mutex::new(true),
@@ -191,8 +187,8 @@ impl SpawnCoordinator {
         if let Some(label) = label.filter(|l| !l.trim().is_empty()) {
             spawn["label"] = json!(label);
         }
-        // Routing ceilings and the project identity are the source's PROJECT,
-        // not the worktree it executed in (as for a resume).
+        // The project identity is the source's PROJECT, not the worktree it
+        // executed in (as for a resume).
         let project = source.metadata["projectCwd"]
             .as_str()
             .filter(|p| !p.is_empty())
@@ -240,11 +236,7 @@ impl SpawnCoordinator {
             "permissionMode",
             "skipPermissions",
             "fullAccess",
-            "role",
-            "capability",
-            "decisionId",
             "resultSchema",
-            "escalationScrubbed",
         ] {
             if let Some(value) = input.get(key) {
                 params[key] = value.clone();
@@ -419,16 +411,7 @@ impl SpawnCoordinator {
         }
         false
     }
-    fn routed(
-        &self,
-        params: &Value,
-        config: &Value,
-        id: &str,
-        project: &str,
-        audit: &mut crate::services::usage::routing::SpawnAudit<'_>,
-        fork: bool,
-    ) -> Result<Plan> {
-        audit.begin_resolution();
+    fn resolve(&self, params: &Value, config: &Value, id: &str, fork: bool) -> Result<Plan> {
         let profile = self.profiles.get(text(params, "profileId"));
         let parent = text(params, "parentSessionId");
         // A fork is never more permissive than its source: the lineage-based
@@ -441,57 +424,7 @@ impl SpawnCoordinator {
                 local_child: self.is_local_session(parent),
             }
         };
-        let plan = spawn_plan::resolve(params, config, profile.as_ref(), &self.home, id, fleet)?;
-        let mut resolved_params = effective(params, &plan, project);
-        let mut scrubbed = audit.check(&mut resolved_params)?;
-        if scrubbed
-            .iter()
-            .any(|key| matches!(key.as_str(), "model" | "provider"))
-        {
-            for key in ["modelIdentity", "contextWindow"] {
-                if resolved_params
-                    .as_object_mut()
-                    .unwrap()
-                    .remove(key)
-                    .is_some()
-                {
-                    scrubbed.push(key.into());
-                }
-            }
-        }
-        let mut resolved = if scrubbed.is_empty() {
-            plan
-        } else {
-            spawn_plan::resolve(
-                &resolved_params,
-                config,
-                profile.as_ref(),
-                &self.home,
-                id,
-                fleet,
-            )?
-        };
-        // A profile CLI pin may win again at resolution. Never silently launch
-        // that model after a ceiling changed it at the named-field boundary.
-        let mut final_effective = effective(&resolved_params, &resolved, project);
-        if !audit.check(&mut final_effective)?.is_empty() {
-            audit.refuse_profile_override();
-            bail!(
-                "profile/provider arguments override the configured routing ceiling; no substitute was launched"
-            );
-        }
-        if let Some(upstream) = params["escalationScrubbed"].as_array() {
-            for field in upstream.iter().filter_map(Value::as_str) {
-                if !scrubbed.iter().any(|key| key == field) {
-                    scrubbed.push(field.into());
-                }
-            }
-        }
-        audit.extend_scrubbed(&scrubbed);
-        if !scrubbed.is_empty() {
-            resolved.metadata["escalationScrubbed"] = json!(scrubbed);
-        }
-        Ok(resolved)
+        spawn_plan::resolve(params, config, profile.as_ref(), &self.home, id, fleet)
     }
     /// Replay only bookkeeping for positively acknowledged launches. Never
     /// repeat provider execution or infer first-message delivery from liveness.
@@ -602,13 +535,6 @@ impl SpawnCoordinator {
                     params[key] = value;
                 }
             }
-            for key in ["role", "capability", "decisionId"] {
-                if params.get(key).is_none_or(Value::is_null)
-                    && let Some(value) = previous.metadata["routing"].get(key)
-                {
-                    params[key] = value.clone();
-                }
-            }
             resume_selection(&mut params, &previous.metadata);
         }
         let replacements = self.replacements.lock().unwrap().clone();
@@ -674,23 +600,6 @@ impl SpawnCoordinator {
         }
         let project = project.to_string_lossy().into_owned();
         params["cwd"] = json!(project);
-        let routing_project = remote
-            .as_ref()
-            .map(|r| r.repo_cwd().to_owned())
-            .unwrap_or_else(|| {
-                previous
-                    .as_ref()
-                    .filter(|prior| prior.cwd == project)
-                    .and_then(|prior| prior.metadata["projectCwd"].as_str())
-                    .or_else(|| {
-                        // A fork routes against its source's project, as a resume does.
-                        fork.as_ref()
-                            .filter(|f| f.cwd == project)
-                            .and_then(|f| f.project.as_ref().map(ProjectPath::as_str))
-                    })
-                    .unwrap_or(&project)
-                    .to_owned()
-            });
         if let Some(remote) = &remote
             && (project != remote.cwd()
                 || paths::canonicalize(std::path::Path::new(remote.repo_cwd()))?.to_string_lossy()
@@ -709,36 +618,12 @@ impl SpawnCoordinator {
         };
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
-        // Automatic routing reads only what the caller sent, so it runs before
-        // the plan fills any default (`auto_routing`). Remote and forked
-        // launches keep their leased or source selection.
-        let auto_route = if remote.is_none() && fork.is_none() {
-            let profile = self.profiles.get(text(&params, "profileId"));
-            super::auto_routing::route(
-                &self.routing,
-                &mut params,
-                &config,
-                profile.as_ref(),
-                &routing_project,
-            )
-            .await
-        } else {
-            None
-        };
         // Validate provider/profile/model before any checkout or reservation.
-        let mut routing_audit = self.routing.begin_spawn_audit(caller.as_ref());
-        let preliminary = self.routed(
-            &params,
-            &config,
-            &id,
-            &routing_project,
-            &mut routing_audit,
-            fork.is_some(),
-        )?;
+        let preliminary = self.resolve(&params, &config, &id, fork.is_some())?;
         if let Some(remote) = &remote
             && preliminary.provider != remote.provider()
         {
-            bail!("routing cannot replace the leased remote provider");
+            bail!("the launch resolved to another provider than the leased remote one");
         }
         let integrations = self.launch_integrations.lock().unwrap().clone();
         let _integration_lease = if !integration.is_empty() {
@@ -810,9 +695,9 @@ impl SpawnCoordinator {
                 worktree=Some(metadata);
             }
             if let Some(template)=&template{params["message"]=json!(dispatch_templates::render(text(template,"body"),&params["templateParams"],&execution,&project)?);}
-            // Recheck effective selection after slow setup; ceilings apply to the
-            // original project, not the allocated path outside that project's tree.
-            let mut plan=self.routed(&params,&config,&id,&routing_project,&mut routing_audit,fork.is_some())?;plan.request["cwd"]=json!(execution);
+            // Resolve again after slow setup: a template or workflow claim may
+            // have changed the params.
+            let mut plan=self.resolve(&params,&config,&id,fork.is_some())?;plan.request["cwd"]=json!(execution);
             // A fork resumes the SOURCE into this new session (claudemon's
             // spawn-managed `{resume, fork, fork_before}`); only a managed
             // stream launch of the source's own provider can do that.
@@ -860,8 +745,6 @@ impl SpawnCoordinator {
             }
             let receipt=if let Some(reservation)=reservation{self.lifecycle.launch_reserved(plan.clone(),reservation).await}else{self.lifecycle.launch(plan.clone()).await};
             let mut receipt=receipt?;
-            // What launched, after the ceiling scrub, not what routing proposed.
-            if let Some(auto)=&auto_route{receipt["routing"]["auto"]=super::auto_routing::launched(auto,&effective(&params,&plan,&routing_project),plan.metadata.get("escalationScrubbed"));}
             if params["manager"]==true
                 && let Some(state)=&replacements {
                     let mut options=json!({"manager":true,"toolScope":"operator","provider":plan.provider,"transport":plan.metadata["transport"],"cwd":execution,"permissionMode":plan.metadata["settings"]["permissionMode"],"skipPermissions":plan.full_access});
@@ -933,37 +816,6 @@ impl SpawnCoordinator {
         }
         result
     }
-}
-fn effective(params: &Value, plan: &Plan, project: &str) -> Value {
-    let mut output = params.clone();
-    output["provider"] = json!(plan.provider);
-    output["cwd"] = json!(project);
-    for (target, source) in [
-        ("model", "model"),
-        ("modelIdentity", "model_identity"),
-        ("contextWindow", "context_window"),
-        ("effort", "effort"),
-    ] {
-        if let Some(value) = plan.request.get(source) {
-            output[target] = value.clone();
-        } else {
-            output.as_object_mut().unwrap().remove(target);
-        }
-    }
-    if plan.endpoint == "/sessions/spawn"
-        && let Some(argv) = plan.request["argv"].as_array()
-    {
-        for (index, arg) in argv.iter().enumerate() {
-            if arg == "--effort" {
-                if let Some(value) = argv.get(index + 1).filter(|v| v.is_string()) {
-                    output["effort"] = value.clone();
-                }
-            } else if let Some(value) = arg.as_str().and_then(|s| s.strip_prefix("--effort=")) {
-                output["effort"] = json!(value);
-            }
-        }
-    }
-    output
 }
 fn truncate(value: &str, max: usize) -> (String, bool) {
     // The retiring Go receipt limits []rune (Unicode scalar values), not UTF-16

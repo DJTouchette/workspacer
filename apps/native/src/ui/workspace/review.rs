@@ -8,8 +8,7 @@
 //! reports, never outside it.
 mod create_pr;
 #[cfg(test)]
-pub(in crate::ui) use create_pr::LOOKUP_EVERY;
-pub(in crate::ui) use create_pr::PrOffer;
+pub(in crate::ui) use create_pr::{LOOKUP_EVERY, PrOffer};
 
 use super::*;
 use gpui::{AnyElement, KeyDownEvent, ListHorizontalSizingBehavior, StyledText};

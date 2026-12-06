@@ -725,8 +725,6 @@ async fn child_access_setting_round_trips_through_the_hub() {
         HubChange::new("/agents/managerProvider", "codex"),
         HubChange::new("/agents/checkProviderOnStartup", false),
         HubChange::new("/usage/pollOnBoot", false),
-        HubChange::new("/routing/autoSelect", false),
-        HubChange::new("/routing/crossProvider", true),
     ] {
         let pointer = change.pointer;
         let saved =
@@ -746,8 +744,6 @@ async fn child_access_setting_round_trips_through_the_hub() {
     assert_eq!(v.manager_provider, "codex");
     assert!(!v.check_provider_on_startup);
     assert!(!v.poll_usage_on_boot);
-    assert!(!v.route_automatically);
-    assert!(v.route_across_providers);
     let text = std::fs::read_to_string(&config_file).unwrap();
     assert!(
         text.contains("dailyAt: 06:30") || text.contains("dailyAt: '06:30'"),

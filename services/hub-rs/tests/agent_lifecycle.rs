@@ -383,43 +383,31 @@ async fn confirmed_live_controls_are_generation_fenced_and_cannot_change_authori
 }
 
 #[tokio::test]
-async fn routing_wire_reaches_launch_receipt_durable_metadata_and_public_projection() {
+async fn launch_metadata_reaches_durable_metadata_and_public_projection() {
     let root = tempfile::tempdir().unwrap();
     let fake = Arc::new(Fake::default());
     let journal = root.path().join("launch.json");
     let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
-    for (id, fields) in [
-        (
-            "routed",
-            json!({"role":"implementer","capability":"frontier","decisionId":"rd_deadbeef"}),
-        ),
-        ("partial", json!({"role":"scout"})),
-        ("plain", json!({})),
-    ] {
+    for (id, role) in [("worker", json!("implementer")), ("plain", Value::Null)] {
         let mut params =
             json!({"cwd":root.path(),"label":"Worker","parentSessionId":"boss","manager":true});
-        params
-            .as_object_mut()
-            .unwrap()
-            .extend(fields.as_object().unwrap().clone());
+        if !role.is_null() {
+            params["role"] = role;
+        }
         let plan = spawn_plan::resolve(&params, &json!({}), None, root.path(), id, false).unwrap();
-        let receipt = service.launch(plan).await.unwrap();
+        service.launch(plan).await.unwrap();
         let raw = json!({"session_id":id,"mode":"input"});
         let row = service.enrich(raw.clone());
         let restored = Lifecycle::open(journal.clone(), fake.clone(), fake.clone())
             .unwrap()
             .enrich(raw);
-        for value in [&receipt, &row, &restored] {
-            if fields.as_object().unwrap().is_empty() {
-                assert!(value.get("routing").is_none());
-            } else {
-                assert_eq!(value["routing"], fields);
-            }
+        for row in [&row, &restored] {
+            assert!(row.get("routing").is_none());
+            assert_eq!(row["mode"], "input");
+            assert_eq!(row["label"], "Worker");
+            assert_eq!(row["parentSessionId"], "boss");
+            assert_eq!(row["isWakeTarget"], true);
         }
-        assert_eq!(row["mode"], "input");
-        assert_eq!(row["label"], "Worker");
-        assert_eq!(row["parentSessionId"], "boss");
-        assert_eq!(row["isWakeTarget"], true);
     }
     let unknown = json!({"session_id":"unwatched","cwd":"/elsewhere","mode":"input"});
     assert_eq!(service.enrich(unknown.clone()), unknown);
@@ -469,10 +457,6 @@ async fn launch_permission_truth_agrees_across_result_projection_and_reopen_with
                 "{provider}/{transport}/{skip}/{mode}"
             );
             assert_eq!(row["settings"]["bypassAvailable"], skip);
-            assert_eq!(
-                row.get("escalationScrubbed"),
-                receipt.get("escalationScrubbed")
-            );
             assert_eq!(row["label"], "Worker");
             assert_eq!(row["parentSessionId"], "boss");
             assert_eq!(row["mode"], "input");

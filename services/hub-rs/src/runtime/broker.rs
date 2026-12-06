@@ -754,24 +754,6 @@ impl Core {
             && self.options.control_plane_only
             && self.providers.contains_key(bare)
             && !self.registrar.contains(bare);
-        let upstream_scrubbed = if self.peers[&caller].delegated.is_some() && bare == "launch.spawn"
-        {
-            frame
-                .params
-                .as_ref()
-                .and_then(|params| params.get("escalationScrubbed"))
-                .filter(|value| {
-                    value.as_array().is_some_and(|fields| {
-                        fields.len() <= 64
-                            && fields
-                                .iter()
-                                .all(|field| field.as_str().is_some_and(|field| field.len() <= 256))
-                    })
-                })
-                .cloned()
-        } else {
-            None
-        };
         let had_params = frame.params.is_some();
         let mut admission_identity = self.peers[&caller].identity.clone();
         if self.peers[&caller].local_facade
@@ -784,60 +766,12 @@ impl Core {
             bare,
             frame.params.take().unwrap_or(Value::Null),
         ) {
-            Ok(mut params) => {
-                if let Some(scrubbed) = upstream_scrubbed
-                    && params.is_object()
-                {
-                    params["escalationScrubbed"] = scrubbed;
-                }
+            Ok(params) => {
                 frame.params = (had_params || !params.is_null()).then_some(params);
             }
             Err(error) => {
                 self.send(caller, Frame::error(frame.id, error.to_string()));
                 return;
-            }
-        }
-        if external_provider
-            && bare == "launch.spawn"
-            && let Some(routing) = self.services.routing.clone()
-        {
-            let params = frame.params.get_or_insert(Value::Null);
-            let identity = &self.peers[&caller].identity;
-            let audit_caller = Caller {
-                call_id: 0,
-                activity_seq: self.peers[&caller].activity_seq,
-                connection_id: caller,
-                authenticated_host: identity.authenticated_host(),
-                trusted: identity.trusted(),
-                scope: identity.scope().into(),
-                plugin_id: identity.plugin_id().into(),
-                token_id: identity.token_id.clone(),
-                federated: identity.federated,
-                relay_scope: self.peers[&caller].delegated,
-            };
-            let mut audit = routing.begin_spawn_audit(Some(&audit_caller));
-            match audit.check(params) {
-                Ok(mut scrubbed) => {
-                    if scrubbed
-                        .iter()
-                        .any(|key| matches!(key.as_str(), "model" | "provider"))
-                        && let Some(params) = params.as_object_mut()
-                    {
-                        for key in ["modelIdentity", "contextWindow"] {
-                            if params.remove(key).is_some() {
-                                scrubbed.push(key.into());
-                            }
-                        }
-                    }
-                    audit.extend_scrubbed(&scrubbed);
-                    if !scrubbed.is_empty() {
-                        params["escalationScrubbed"] = json!(scrubbed);
-                    }
-                }
-                Err(error) => {
-                    self.send(caller, Frame::error(frame.id, error.to_string()));
-                    return;
-                }
             }
         }
         // These operations require the remaining admission and routing stages. Do

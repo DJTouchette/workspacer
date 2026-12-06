@@ -236,12 +236,6 @@ async fn legacy_sse_uses_rmcp_tools_and_binds_session_to_exact_credential() {
         .status(),
         403
     );
-    let response=client.post(&host_endpoint).bearer_auth("host-key").header("content-type","application/json").body(r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"routing_preferences_save","arguments":{"patch":{"activeProfile":"safe","activeProfile":"unsafe"}}}}"#).send().await.unwrap();
-    assert_eq!(response.status(), 202);
-    let (_, raw) = host_events.event().await;
-    let response: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(response["id"], 9);
-    assert_eq!(response["result"]["isError"], true);
     drop(events);
     drop(host_events);
     hub.shutdown().unwrap();
@@ -335,6 +329,3 @@ async fn url_only_credentials_survive_endpoint_discovery() {
     drop(events);
     hub.shutdown().unwrap();
 }
-
-#[path = "mcp/sse_preferences.rs"]
-mod parity_preferences;

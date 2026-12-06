@@ -941,9 +941,14 @@ pub(crate) fn install(
                 .as_ref()
                 .and_then(|path| crate::auth::load(path).ok())
                 .is_some_and(|records| {
+                    // `id()` is the stored hash of a paired device's session
+                    // (whose `token` is empty) and the fingerprint of a
+                    // legacy bearer: the same `tokenId` the bus reports.
+                    let now = chrono::Utc::now();
                     records.iter().any(|record| {
                         record.scope().is_some()
-                            && crate::auth::fingerprint(&record.token) == fingerprint
+                            && !record.expired(now)
+                            && record.id() == fingerprint
                     })
                 })
     });

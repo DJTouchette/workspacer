@@ -141,12 +141,6 @@ impl Paired {
             let service = targets.clone();
             async move { service.targets().await }
         });
-        // The selection is parsed by `select` itself.
-        let select = service.clone();
-        registrar.handler("fleet.selectDispatchModel", move |_, params| {
-            let service = select.clone();
-            async move { service.select(params).await }
-        });
         Ok(Some(service))
     }
     async fn capabilities(&self) -> Result<Capabilities> {
@@ -175,62 +169,6 @@ impl Paired {
                 json!({"targets":[{"name":"paired","host":self.target.host,"connected":false,"hasToken":true,"ready":false,"readiness":error.to_string(),"providers":[],"cwds":[]}],"linkedButNotEnabled":[]})
             }
         })
-    }
-    pub async fn select(&self, params: Value) -> Result<Value> {
-        let caps = self.capabilities().await?;
-        anyhow::ensure!(
-            caps.cwds
-                .iter()
-                .any(|cwd| params["cwd"] == cwd.path.as_str()),
-            "select an advertised remote cwd"
-        );
-        anyhow::ensure!(
-            caps.providers
-                .iter()
-                .any(|provider| (text(&params, "provider").is_empty()
-                    || provider.provider == params["provider"])
-                    && provider.found
-                    && provider.authenticated == Some(true)),
-            "no authenticated remote provider is available for this selection"
-        );
-        let mut wire = json!({});
-        for key in [
-            "role",
-            "provider",
-            "cwd",
-            "difficulty",
-            "risk",
-            "decisionDensity",
-            "previousProvider",
-            "requireIndependentFamily",
-            "profile",
-            "forecastDemandBeforeResetPct",
-            "expectedWork",
-        ] {
-            if let Some(value) = params.get(key) {
-                wire[key] = value.clone();
-            }
-        }
-        let mut decision = self
-            .routes
-            .forward(&self.target.peer.name, methods::ROUTING_SELECT, wire)
-            .await?;
-        if decision["eligible"] == true
-            && !caps.providers.iter().any(|provider| {
-                provider.provider == decision["provider"]
-                    && provider.found
-                    && provider.authenticated == Some(true)
-            })
-        {
-            decision["eligible"] = false.into();
-            let reason = "The routing policy selected a provider without confirmed login on the execution host; no worker was started.";
-            if let Some(reasons) = decision["reason"].as_array_mut() {
-                reasons.push(reason.into());
-            } else {
-                decision["reason"] = json!([reason]);
-            }
-        }
-        Ok(decision)
     }
     pub async fn spawn(self: &Arc<Self>, caller: Caller, params: Value) -> Result<Value> {
         anyhow::ensure!(
@@ -388,8 +326,6 @@ impl Paired {
             "contextWindow",
             "effort",
             "role",
-            "capability",
-            "decisionId",
             "exactModel",
             "toolScope",
             "message",
@@ -456,9 +392,6 @@ struct Source {
 impl Booking for Source {
     fn local_session_id(&self) -> &str {
         &self.session
-    }
-    fn source_root(&self) -> &str {
-        text(&self.params, "cwd")
     }
     fn prepare<'a>(
         &'a self,

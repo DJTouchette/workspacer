@@ -687,57 +687,6 @@
             "kind": "string",
             "omit": "zero"
           },
-          "routing": {
-            "kind": "object",
-            "omit": "nil",
-            "pointer": true,
-            "fields": {
-              "decisionDensity": {
-                "kind": "string",
-                "omit": "zero"
-              },
-              "difficulty": {
-                "kind": "string",
-                "omit": "zero"
-              },
-              "expectedWork": {
-                "kind": "array",
-                "omit": "empty",
-                "item": {
-                  "kind": "object",
-                  "fields": {
-                    "count": {
-                      "kind": "number"
-                    },
-                    "phase": {
-                      "kind": "string"
-                    }
-                  }
-                }
-              },
-              "forecastDemandBeforeResetPct": {
-                "kind": "number",
-                "omit": "nil",
-                "pointer": true
-              },
-              "profile": {
-                "kind": "string",
-                "omit": "zero"
-              },
-              "provider": {
-                "kind": "string",
-                "omit": "zero"
-              },
-              "requireIndependentFamily": {
-                "kind": "boolean",
-                "omit": "zero"
-              },
-              "risk": {
-                "kind": "string",
-                "omit": "zero"
-              }
-            }
-          },
           "run": {
             "kind": "boolean",
             "omit": "nil",
@@ -1704,10 +1653,6 @@
           "amendment": {
             "kind": "string"
           },
-          "capability": {
-            "kind": "string",
-            "omit": "zero"
-          },
           "contextWindow": {
             "kind": "number",
             "pointer": true
@@ -1736,10 +1681,6 @@
             "kind": "string",
             "omit": "zero"
           },
-          "role": {
-            "kind": "string",
-            "omit": "zero"
-          },
           "sessionId": {
             "kind": "string"
           },
@@ -1754,106 +1695,6 @@
           },
           "worktree": {
             "kind": "boolean",
-            "omit": "zero"
-          }
-        }
-      }
-    },
-    "routing_preferences_get": {
-      "type": "listAgentsIn",
-      "rule": {
-        "kind": "object"
-      }
-    },
-    "routing_preferences_reset": {
-      "type": "routingPreferencesResetIn",
-      "rule": {
-        "kind": "object",
-        "fields": {
-          "baseRevision": {
-            "kind": "string"
-          }
-        }
-      }
-    },
-    "routing_preferences_save": {
-      "type": "routing.PreferencesRequest",
-      "passthrough": "strict raw preference validation retains its own null/unknown-field policy"
-    },
-    "routing_preferences_validate": {
-      "type": "routing.PreferencesRequest",
-      "passthrough": "strict raw preference validation retains its own null/unknown-field policy"
-    },
-    "routing_preview": {
-      "type": "routingSelectIn",
-      "rule": {
-        "kind": "object",
-        "fields": {
-          "account": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "cwd": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "decisionDensity": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "difficulty": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "expectedWork": {
-            "kind": "array",
-            "omit": "empty",
-            "item": {
-              "kind": "object",
-              "fields": {
-                "count": {
-                  "kind": "number"
-                },
-                "phase": {
-                  "kind": "string"
-                }
-              }
-            }
-          },
-          "forecastDemandBeforeResetPct": {
-            "kind": "number",
-            "omit": "nil",
-            "pointer": true
-          },
-          "previousProvider": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "profile": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "profileId": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "provider": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "requireIndependentFamily": {
-            "kind": "boolean",
-            "omit": "zero"
-          },
-          "risk": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "role": {
-            "kind": "string"
-          },
-          "ticketId": {
-            "kind": "string",
             "omit": "zero"
           }
         }
@@ -1982,156 +1823,6 @@
             "kind": "string",
             "omit": "nil",
             "pointer": true
-          }
-        }
-      }
-    },
-    "select_dispatch_model": {
-      "type": "routingSelectIn",
-      "rule": {
-        "kind": "object",
-        "fields": {
-          "account": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "cwd": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "decisionDensity": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "difficulty": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "expectedWork": {
-            "kind": "array",
-            "omit": "empty",
-            "item": {
-              "kind": "object",
-              "fields": {
-                "count": {
-                  "kind": "number"
-                },
-                "phase": {
-                  "kind": "string"
-                }
-              }
-            }
-          },
-          "forecastDemandBeforeResetPct": {
-            "kind": "number",
-            "omit": "nil",
-            "pointer": true
-          },
-          "previousProvider": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "profile": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "profileId": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "provider": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "requireIndependentFamily": {
-            "kind": "boolean",
-            "omit": "zero"
-          },
-          "risk": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "role": {
-            "kind": "string"
-          },
-          "ticketId": {
-            "kind": "string",
-            "omit": "zero"
-          }
-        }
-      }
-    },
-    "select_model": {
-      "type": "routingSelectIn",
-      "rule": {
-        "kind": "object",
-        "fields": {
-          "account": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "cwd": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "decisionDensity": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "difficulty": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "expectedWork": {
-            "kind": "array",
-            "omit": "empty",
-            "item": {
-              "kind": "object",
-              "fields": {
-                "count": {
-                  "kind": "number"
-                },
-                "phase": {
-                  "kind": "string"
-                }
-              }
-            }
-          },
-          "forecastDemandBeforeResetPct": {
-            "kind": "number",
-            "omit": "nil",
-            "pointer": true
-          },
-          "previousProvider": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "profile": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "profileId": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "provider": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "requireIndependentFamily": {
-            "kind": "boolean",
-            "omit": "zero"
-          },
-          "risk": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "role": {
-            "kind": "string"
-          },
-          "ticketId": {
-            "kind": "string",
-            "omit": "zero"
           }
         }
       }
@@ -2297,19 +1988,11 @@
             "kind": "string",
             "omit": "zero"
           },
-          "capability": {
-            "kind": "string",
-            "omit": "zero"
-          },
           "contextWindow": {
             "kind": "number",
             "pointer": true
           },
           "cwd": {
-            "kind": "string",
-            "omit": "zero"
-          },
-          "decisionId": {
             "kind": "string",
             "omit": "zero"
           },
@@ -2380,10 +2063,6 @@
           "resultSchema": {
             "kind": "map",
             "omit": "empty"
-          },
-          "role": {
-            "kind": "string",
-            "omit": "zero"
           },
           "skipPermissions": {
             "kind": "boolean",

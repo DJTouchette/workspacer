@@ -5,9 +5,7 @@ use serde_json::Value;
 
 use super::decode::{exactly_true, lenient, object};
 use crate::kernel::SessionId;
-use crate::launch::state::{
-    CliReport, CliRow, CliUpdated, Forked, RoutePreview, RoutingMode, Setup, UpdatePlan,
-};
+use crate::launch::state::{CliReport, CliRow, CliUpdated, Forked, Setup, UpdatePlan};
 use crate::requests::Reply;
 
 /// `sessions.spawn`'s receipt: the new session and whether its first
@@ -202,46 +200,6 @@ impl Reply for Forked {
     fn parse(reply: &Value) -> Option<Self> {
         Some(Forked {
             session: super::session::named_session(reply)?,
-        })
-    }
-}
-
-/// A `routing.preferences` view: `effective.modes.global` (a mode the hub
-/// does not name reads as `auto`) and `configurable`; no answer unless an
-/// object.
-impl Reply for RoutingMode {
-    fn parse(reply: &Value) -> Option<Self> {
-        reply.as_object()?;
-        let mode = reply["effective"]["modes"]["global"]
-            .as_str()
-            .filter(|mode| crate::launch::ROUTING_MODES.contains(mode))
-            .unwrap_or("auto");
-        Some(RoutingMode {
-            mode: mode.to_owned(),
-            configurable: reply["configurable"] == true,
-        })
-    }
-}
-
-/// `routing.preview`'s public projection; no answer unless an object.
-impl Reply for RoutePreview {
-    fn parse(reply: &Value) -> Option<Self> {
-        reply.as_object()?;
-        let word = |key: &str| text(&reply[key]).unwrap_or_default();
-        Some(RoutePreview {
-            provider: word("provider"),
-            model: word("model"),
-            effort: word("effort"),
-            capability: word("capability"),
-            mode: word("mode"),
-            eligible: reply["eligible"] == true,
-            reasons: reply["reason"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
         })
     }
 }

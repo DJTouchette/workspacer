@@ -3,7 +3,6 @@ title: Agent spawning and ordinary-agent collaboration
 tags: [spawn, agents, providers, ipc, hub-bus, federation, skills, facade]
 related_paths:
   - "services/hub-rs/src/services/launch/launch_instructions.rs"
-  - "services/hub-rs/src/services/launch/auto_routing.rs"
   - "services/hub/cmd/brain/handlers.go"
   - "services/hub/cmd/brain/agent_collaboration_skills.go"
 owner: Damien Touchette
@@ -118,13 +117,11 @@ tools still serve stored ones.)
 - `targetHub` uses the peer's exact remote cwd and skips local worktree creation.
 - Plugin launch callbacks stay bound to the exact pending owner-authorized spawn
   so one plugin cannot attach output to another launch.
-- Automatic routing (`launch/auto_routing.rs`, `routing.autoSelect`) runs in
-  `agent_spawn.rs` after admission and before `spawn_plan::resolve`, for local
-  non-fork spawns only. It rewrites provider/model/effort/capability and always
-  sets `decisionId`; the spawn result reports it under `routing.auto`. A role
-  spawn through `spawn_agent` reaches it with no model because the facade leaves
-  model defaults to the host for routable calls. See
-  [limit-aware routing](../modules/limit-aware-routing.md#automatic-selection-on-spawn-rust-hub).
+- A spawn launches exactly the provider and model it names, or the provider's
+  configured default; nothing picks a model for it. Limit-aware routing (the
+  routing matrix, `routing.select`, automatic role routing and per-directory
+  model ceilings) was removed on 2026-12-06, and its bus methods answer as
+  retired (`contracts/backend-capabilities.json` `droppedMethods`).
 
 ## Verification
 

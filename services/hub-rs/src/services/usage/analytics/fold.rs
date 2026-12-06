@@ -17,7 +17,7 @@ fn path_allowed(path: &Path, roots: &[PathBuf]) -> Result<PathBuf> {
     let canonical = crate::services::platform::paths::canonicalize(path)?;
     if !roots.iter().any(|root| {
         crate::services::platform::paths::canonicalize(root)
-            .is_ok_and(|root| crate::services::usage::routing::path::path_within(&canonical, &root))
+            .is_ok_and(|root| super::path::path_within(&canonical, &root))
     }) {
         bail!("analytics transcript outside configured Claude roots");
     }

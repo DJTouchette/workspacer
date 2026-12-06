@@ -34,7 +34,7 @@ fn compose(input: &Value, snapshot: &Value, conversation: &Value, session: &str)
         bail!("respawn_with: session {source} returned a snapshot this tool could not read");
     }
     let task=original(conversation).ok_or_else(||anyhow::anyhow!("respawn_with: {source} has no first user message to clone — it was never given a task. Use spawn_agent to dispatch fresh."))?;
-    let mut params = json!({"retrySourceSessionId":source,"provider":snapshot["provider"],"transport":snapshot["transport"],"cwd":first(&[text(input,"cwd"),text(snapshot,"cwd")]),"effort":first(&[text(input,"effort"),text(&snapshot["settings"],"effort")]),"parentSessionId":snapshot["parentSessionId"],"role":first(&[text(input,"role"),text(&snapshot["routing"],"role")]),"capability":first(&[text(input,"capability"),text(&snapshot["routing"],"capability")]),"message":format!("{task}{HEADING}{amendment}")});
+    let mut params = json!({"retrySourceSessionId":source,"provider":snapshot["provider"],"transport":snapshot["transport"],"cwd":first(&[text(input,"cwd"),text(snapshot,"cwd")]),"effort":first(&[text(input,"effort"),text(&snapshot["settings"],"effort")]),"parentSessionId":snapshot["parentSessionId"],"message":format!("{task}{HEADING}{amendment}")});
     let label = if text(snapshot, "label").trim().is_empty() {
         String::new()
     } else {
@@ -77,9 +77,6 @@ fn compose(input: &Value, snapshot: &Value, conversation: &Value, session: &str)
     }
     if !text(input, "model").is_empty() || !text(input, "modelIdentity").is_empty() {
         params["exactModel"] = true.into();
-        if text(input, "capability").is_empty() {
-            params.as_object_mut().unwrap().remove("capability");
-        }
     }
     if input["trackTask"] == false {
         params
@@ -96,7 +93,7 @@ fn compose(input: &Value, snapshot: &Value, conversation: &Value, session: &str)
     )
     .into();
     // These values are settings on an immutable launch selection, not a copy of
-    // caller-supplied host authority or the predecessor's routing decision ID.
+    // caller-supplied host authority.
     super::spawn::prepare(&mut params, session)?;
     Ok(params)
 }
@@ -133,7 +130,7 @@ pub(super) async fn call(client: &Client, input: Value, session: &str) -> Result
         );
     }
     receipt["clonedFrom"] = source.into();
-    for key in ["cwd", "label", "role", "capability"] {
+    for key in ["cwd", "label"] {
         receipt[key] = params[key].clone();
     }
     receipt["note"]="The successor was sent the original task plus your correction. Its live provider permission mode was preserved explicitly.".into();
@@ -149,7 +146,7 @@ mod tests {
         json!({"items":[{"kind":"user_message","text":" "},{"kind":"assistant_text","text":"not the task"},{"kind":"user_message","text":"original task\nexactly"},{"kind":"user_message","text":"later followup"}]})
     }
     fn snapshot() -> Value {
-        json!({"cwd":"/repo/worktree","provider":"claude","transport":"stream","label":"fix","parentSessionId":"original-parent","livePermissionMode":"default","settings":{"permissionMode":"yolo","model":"stale","effort":"high"},"requestedSelection":{"model":"sonnet","contextWindow":1000000},"routing":{"role":"reviewer","capability":"reviewer","decisionId":"do-not-clone"},"resultSchema":{"type":"object"}})
+        json!({"cwd":"/repo/worktree","provider":"claude","transport":"stream","label":"fix","parentSessionId":"original-parent","livePermissionMode":"default","settings":{"permissionMode":"yolo","model":"stale","effort":"high"},"requestedSelection":{"model":"sonnet","contextWindow":1000000},"resultSchema":{"type":"object"}})
     }
     #[test]
     fn clone_preserves_received_task_contract_selection_and_live_permissions() {
@@ -173,7 +170,6 @@ mod tests {
         assert_eq!(result["parentSessionId"], "verified-parent");
         assert_eq!(result["dispatchOwnerSessionId"], "verified-parent");
         assert_eq!(result["retrySourceSessionId"], "old");
-        assert_eq!(result["role"], "reviewer");
         assert_eq!(result["resultSchema"]["type"], "object");
         assert_eq!(result["label"], "fix (redispatch)");
     }
@@ -183,7 +179,6 @@ mod tests {
         assert_eq!(result["exactModel"], true);
         assert_eq!(result["modelIdentity"], "opus");
         assert_eq!(result["contextWindow"], 200000);
-        assert!(result.get("capability").is_none());
         assert!(result.get("retrySourceSessionId").is_none());
         for mode in ["bypassPermissions", "yolo"] {
             let mut snapshot = snapshot();

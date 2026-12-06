@@ -30,7 +30,7 @@ Structured context is available via MCP resources or `rivet context show <name>`
 
 **Domains:** agent-spawn, auto-update-release-channel, claudemon-http-api, config, cross-provider-handoff, remote-mobile, session-lifecycle, tui-client, usage-accounting
 
-**Modules:** claude-asset-roots, claudemon-providers, claudemon-pty-wrapper, claudemon-sqlite-store, claudemon-watch-tui, fleet-manager, fly-node-deploy, git-review, headless-desktop-services, hub-bus-control-plane, hub-federation, hub-jobs, hub-plugin-system, hub-process-supervision, hub-shared-cap-event-vocabulary, hub-web-push, limit-aware-routing, mcp-tool-facade, workspacer-serve-cli, worktree-artifact-cleanup
+**Modules:** claude-asset-roots, claudemon-providers, claudemon-pty-wrapper, claudemon-sqlite-store, claudemon-watch-tui, fleet-manager, fly-node-deploy, git-review, headless-desktop-services, hub-bus-control-plane, hub-federation, hub-jobs, hub-plugin-system, hub-process-supervision, hub-shared-cap-event-vocabulary, hub-web-push, mcp-tool-facade, workspacer-serve-cli, worktree-artifact-cleanup
 
 **Paradigms:** architecture-overview, hotspots, registration-checklists
 

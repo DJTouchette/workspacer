@@ -5,7 +5,6 @@ use crate::{
     services::{
         Services,
         topology::remote_dispatch::{Execution, Receiver},
-        usage::routing::RoutingService,
     },
 };
 use anyhow::Result;
@@ -20,17 +19,6 @@ pub fn after_services(
 pub fn with_execution(mut options: Options, execution: Arc<dyn Execution>) -> Options {
     options.remote_dispatch_execution = Some(execution);
     options
-}
-/// Supply the routing service before start, in place of the one the hub
-/// would open from its config directory.
-pub fn with_routing(mut options: Options, routing: Arc<RoutingService>) -> Options {
-    options.routing = Some(routing);
-    options
-}
-/// Swap the routing service the runtime admits spawns with (inside
-/// [`after_services`]).
-pub fn set_routing(services: &mut Services, routing: Arc<RoutingService>) {
-    services.routing = Some(routing);
 }
 pub async fn receiver(handle: &Handle) -> Result<Arc<Receiver>> {
     handle

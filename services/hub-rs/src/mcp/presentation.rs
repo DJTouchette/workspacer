@@ -153,21 +153,18 @@ mod tests {
                 .unwrap()
                 .contains("antigravity")
         );
-        for name in ["select_model", "select_dispatch_model", "routing_preview"] {
-            let tool = effective["operator"]
-                .as_array()
+        let tool = effective["operator"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "spawn_agent")
+            .unwrap();
+        assert!(
+            tool["inputSchema"]["properties"]["provider"]["description"]
+                .as_str()
                 .unwrap()
-                .iter()
-                .find(|t| t["name"] == name)
-                .unwrap();
-            assert!(
-                tool["inputSchema"]["properties"]["provider"]["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("antigravity"),
-                "{name}"
-            );
-        }
+                .contains("antigravity")
+        );
         let raw: Value = serde_json::from_str(include_str!("../../assets/mcp-help.json")).unwrap();
         let mut texts: BTreeMap<String, String> =
             serde_json::from_value(raw["guidance"].clone()).unwrap();

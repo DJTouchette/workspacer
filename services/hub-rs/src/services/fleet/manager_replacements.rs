@@ -59,7 +59,6 @@ pub fn metadata_only(value: &Value) -> Value {
         "transport",
         "settings",
         "resultSchema",
-        "routing",
     ] {
         if let Some(value) = value.get(key) {
             out[key] = value.clone();
@@ -354,7 +353,6 @@ impl ReplacementState {
                 "isWakeTarget",
                 "settings",
                 "resultSchema",
-                "routing",
             ] {
                 if let Some(value) = metadata.get(key) {
                     snapshot[key] = value.clone();

@@ -77,7 +77,6 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("queue", Scheduling),
     ("workQueue", Scheduling),
     ("usage", Usage),
-    ("routing", Usage),
     ("pricing", Usage),
     ("analytics", Usage),
     ("profiles", Accounts),
@@ -110,9 +109,6 @@ pub const OWNERS: &[(&str, Context)] = &[
 
 /// Methods registered by a context that does not own their namespace, as
 /// (method, registering context). Only shrinks; see the module doc.
-///
-/// Only the standalone composition is checked: `fleet.selectDispatchModel`,
-/// which Topology registers with a workers-only pairing, is not listed.
 pub const EXCEPTIONS: &[(&str, Context)] = &[
     // Hub-to-hub remote dispatch (domain model, section 5: an older peer
     // calls or answers these names; renaming them needs a hub protocol

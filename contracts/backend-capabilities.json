@@ -49,12 +49,6 @@
     "remote.tokenGetOrCreate",
     "remote.tokenRevoke",
     "remote.tokensList",
-    "routing.preferences.get",
-    "routing.preferences.reset",
-    "routing.preferences.save",
-    "routing.preferences.validate",
-    "routing.preview",
-    "routing.select",
     "sessionArchive.get",
     "sessionArchive.set",
     "sessionArchive.setMany",
@@ -352,6 +346,9 @@
     "fleet.dispatches": {
       "reason": "Only the Electron main process answered it; no Rust handler serves it, and its MCP tool list_dispatches always failed, so both are removed (domain model, section 5)."
     },
+    "fleet.selectDispatchModel": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
     "git.commitNumstat": {
       "reason": "Electron-only sharing info, usage pacing schedule and commit numstat views, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     },
@@ -391,6 +388,24 @@
     "replay.seek": {
       "reason": "Electron-only transcript worktree replay (never had a Rust handler), dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     },
+    "routing.preferences.get": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
+    "routing.preferences.reset": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
+    "routing.preferences.save": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
+    "routing.preferences.validate": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
+    "routing.preview": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
+    "routing.select": {
+      "reason": "Limit-aware routing was removed: spawns launch exactly the provider and model the caller names, or the provider default. With it went the routing matrix, its preferences and preview, the automatic role routing of spawns and the per-directory model ceilings."
+    },
     "sessionOpen.set": {
       "reason": "Electron-only Electron host plumbing, dropped with the desktop app and not ported (docs/architecture/domain-model.md, section 5b)."
     },
@@ -405,6 +420,9 @@
     }
   },
   "droppedEvents": {
+    "routing.decision": {
+      "reason": "Published each routing.select decision; removed with limit-aware routing, which made no more decisions to publish."
+    },
     "sessions.stateChanged": {
       "reason": "Only the hub's external-claudemon link published it, bridged from the daemon's event feed for the Electron app; that link was removed with the app, and native, workspacer serve and Fly Nodes never published it. Its {sessionId, hookEvent, mode, cwd} payload was a strict subset of the sessions.snapshot row (sessionId, last_event, mode, cwd), which every hub publishes on each change, so consumers moved there (domain model, section 5b).",
       "mergedInto": "sessions.snapshot"

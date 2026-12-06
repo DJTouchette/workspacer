@@ -402,13 +402,18 @@ impl Workspace {
         let field = |input: &Entity<InputState>, selector: &'static str| {
             div()
                 .debug_selector(move || selector.into())
+                // A flex row gives the borderless input its width: in a
+                // plain block it collapses, hiding the placeholder and
+                // leaving nothing to click.
+                .flex()
+                .items_center()
                 .px_2()
                 .py_1()
                 .rounded(px(p.control_radius))
                 .border_1()
                 .border_color(rgb(p.border))
                 .bg(rgb(p.base))
-                .child(Input::new(input).appearance(false))
+                .child(Input::new(input).appearance(false).flex_1())
         };
         div()
             .flex()

@@ -23,8 +23,7 @@ Honor an explicit provider or model choice. Supported providers are `claude`
 (default), `codex`, `antigravity`, `copilot`, `opencode` and `acp` — check
 `list_providers` before spawning on a non-default harness. Pass an explicitly
 named model with its provider and `exactModel:true`; otherwise let the
-configured default apply or use `select_model` when role-based routing
-materially helps. Never broaden the child's task or external authority beyond
+configured default apply. Never broaden the child's task or external authority beyond
 the user's request.
 
 For Antigravity (`provider:"antigravity"`, backed by the `agy` CLI over stream

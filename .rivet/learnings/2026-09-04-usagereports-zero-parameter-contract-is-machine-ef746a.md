@@ -2,7 +2,7 @@
 title: usage.report's zero-parameter contract is machine-pinned, not just documented
 date: 2026-09-04
 confidence: high
-suggested_doc: limit-aware-routing
+suggested_doc: usage-accounting
 related_paths:
   - services/hub/cmd/hub/usagereport.go
   - services/hub/internal/capspec/composition.go

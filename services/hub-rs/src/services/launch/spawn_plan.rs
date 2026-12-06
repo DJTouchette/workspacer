@@ -39,16 +39,6 @@ impl Plan {
             receipt["messageQueued"] =
                 json!(response["first_message_queued"].as_bool().unwrap_or(false));
         }
-        if let Some(routing) = self.metadata.get("routing") {
-            receipt["routing"] = routing.clone();
-        }
-        if let Some(scrubbed) = self
-            .metadata
-            .get("escalationScrubbed")
-            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-        {
-            receipt["escalationScrubbed"] = scrubbed.clone();
-        }
         Ok(receipt)
     }
 }
@@ -60,8 +50,7 @@ fn pinned(args: &[String], flag: &str) -> bool {
         .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
 }
 /// The provider a spawn that names none launches on (the manager aside, which
-/// reads `agents.managerProvider`). Automatic routing keeps such a spawn on it
-/// unless `routing.crossProvider` is on.
+/// reads `agents.managerProvider`).
 pub const DEFAULT_PROVIDER: &str = "claude";
 /// The model a profile's own CLI arguments pin (`--model`), if any.
 pub fn profile_model(args: &[String]) -> Option<String> {
@@ -127,8 +116,6 @@ pub fn resolve(
         "parentSessionId",
         "jobId",
         "role",
-        "capability",
-        "decisionId",
         "message",
         "acpAgent",
     ] {
@@ -160,25 +147,6 @@ pub fn resolve(
         {
             bail!("{key} must be a nonnegative integer");
         }
-    }
-    if params["exactModel"] == true
-        && params["escalationScrubbed"]
-            .as_array()
-            .is_some_and(|fields| {
-                fields.iter().any(|f| {
-                    [
-                        "model",
-                        "modelIdentity",
-                        "contextWindow",
-                        "effort",
-                        "capability",
-                    ]
-                    .iter()
-                    .any(|s| f == s)
-                })
-            })
-    {
-        bail!("the hub changed the explicitly requested model; no substitute was launched");
     }
     let manager = params["manager"] == true;
     let resume = text(params, "resumeSessionId");
@@ -517,22 +485,6 @@ pub fn resolve(
             }
         }
         Some(_) => bail!("autoTitle must be a boolean"),
-    }
-    let mut routing = json!({});
-    for key in ["role", "capability", "decisionId"] {
-        let value = text(params, key).trim();
-        if !value.is_empty() {
-            routing[key] = json!(value);
-        }
-    }
-    if !routing.as_object().unwrap().is_empty() {
-        metadata["routing"] = routing;
-    }
-    if let Some(scrubbed) = params
-        .get("escalationScrubbed")
-        .filter(|value| value.is_array())
-    {
-        metadata["escalationScrubbed"] = scrubbed.clone();
     }
     let mut contracts = Vec::new();
     if !manager && !text(params, "parentSessionId").trim().is_empty() {

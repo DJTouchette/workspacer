@@ -155,8 +155,6 @@ pub struct Options {
     pub(crate) remote_proxy_snapshots: crate::services::sessions::row::Rows,
     /// Live controls the engine acknowledged, shared the same way.
     pub(crate) confirmed_controls: Arc<crate::services::sessions::live_controls::ConfirmedControls>,
-    /// Injected in place of the service the hub would build (fixtures).
-    pub(crate) routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     pub(crate) remote_dispatch_delivery:
         Option<Arc<dyn crate::services::topology::remote_dispatch::Delivery>>,
     pub(crate) remote_dispatch_execution:
@@ -214,7 +212,6 @@ impl Default for Options {
             session_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
             remote_proxy_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
             confirmed_controls: Default::default(),
-            routing: None,
             remote_dispatch_delivery: None,
             remote_dispatch_execution: None,
             upstream_layout: None,
@@ -743,11 +740,3 @@ mod conversation_overflow_tests;
 #[cfg(test)]
 #[path = "runtime/bus_audit_tests.rs"]
 mod bus_audit_tests;
-
-#[cfg(test)]
-#[path = "runtime/routing_admission_tests.rs"]
-mod routing_admission_tests;
-
-#[cfg(test)]
-#[path = "runtime/federation_routing_tests.rs"]
-mod federation_routing_tests;

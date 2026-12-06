@@ -2,7 +2,7 @@
 title: Overview pacing needs a hub read projection and coherent window readings
 date: 2026-09-04
 confidence: high
-suggested_doc: limit-aware-routing
+suggested_doc: usage-accounting
 related_paths:
   - apps/desktop/src/renderer/src/panes/OverviewPane.tsx
   - apps/desktop/src/main/shared/usageReport.ts

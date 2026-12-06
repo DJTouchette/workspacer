@@ -38,7 +38,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FLEET_NOTIFY_WHEN,
     methods::FLEET_QUIESCENCE,
     methods::FLEET_REPORT_PROGRESS,
-    methods::FLEET_SELECT_DISPATCH_MODEL,
     methods::WORKFLOWS_REQUEST,
     methods::FS_LIST_DIR,
     methods::FS_LIST_ENTRIES,
@@ -110,12 +109,6 @@ pub const ALL_METHODS: &[&str] = &[
     methods::REMOTE_TOKEN_GET_OR_CREATE,
     methods::REMOTE_TOKEN_REVOKE,
     methods::REMOTE_TOKENS_LIST,
-    methods::ROUTING_PREFERENCES_GET,
-    methods::ROUTING_PREFERENCES_RESET,
-    methods::ROUTING_PREFERENCES_SAVE,
-    methods::ROUTING_PREFERENCES_VALIDATE,
-    methods::ROUTING_PREVIEW,
-    methods::ROUTING_SELECT,
     methods::SEARCH_PROJECT,
     methods::SESSION_ARCHIVE_GET,
     methods::SESSION_ARCHIVE_SET,
@@ -243,7 +236,6 @@ pub const ALL_TOPICS: &[&str] = &[
     "pty.desync",
     "pty.exit",
     "queue.changed",
-    "routing.decision",
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
@@ -317,8 +309,6 @@ pub mod methods {
     pub const FLEET_QUIESCENCE: &str = "fleet.quiescence";
     /// `fleet.reportProgress`
     pub const FLEET_REPORT_PROGRESS: &str = "fleet.reportProgress";
-    /// `fleet.selectDispatchModel`
-    pub const FLEET_SELECT_DISPATCH_MODEL: &str = "fleet.selectDispatchModel";
     /// `workflows.request`
     pub const WORKFLOWS_REQUEST: &str = "workflows.request";
     /// `fs.listDir`
@@ -461,18 +451,6 @@ pub mod methods {
     pub const REMOTE_TOKEN_REVOKE: &str = "remote.tokenRevoke";
     /// `remote.tokensList`
     pub const REMOTE_TOKENS_LIST: &str = "remote.tokensList";
-    /// `routing.preferences.get`
-    pub const ROUTING_PREFERENCES_GET: &str = "routing.preferences.get";
-    /// `routing.preferences.reset`
-    pub const ROUTING_PREFERENCES_RESET: &str = "routing.preferences.reset";
-    /// `routing.preferences.save`
-    pub const ROUTING_PREFERENCES_SAVE: &str = "routing.preferences.save";
-    /// `routing.preferences.validate`
-    pub const ROUTING_PREFERENCES_VALIDATE: &str = "routing.preferences.validate";
-    /// `routing.preview`
-    pub const ROUTING_PREVIEW: &str = "routing.preview";
-    /// `routing.select`
-    pub const ROUTING_SELECT: &str = "routing.select";
     /// `search.project`
     pub const SEARCH_PROJECT: &str = "search.project";
     /// `sessionArchive.get`
@@ -722,8 +700,6 @@ pub mod events {
     pub const PTY_EXIT: &str = "pty.exit";
     /// `queue.changed`
     pub const QUEUE_CHANGED: &str = "queue.changed";
-    /// `routing.decision`
-    pub const ROUTING_DECISION: &str = "routing.decision";
     /// `sessionArchive.changed`
     pub const SESSION_ARCHIVE_CHANGED: &str = "sessionArchive.changed";
     /// `sessionOpen.changed`

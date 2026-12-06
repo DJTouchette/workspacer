@@ -26,11 +26,6 @@
     "remote.tokenRevoke": "remotePairingTrusted requires authenticated host authority; an exact token or the id remote.tokensList returned selects only a Remote Control pairing or paired-device session in the configured store, and revoking a pairing also removes the device sessions exchanged from it. Host, provider and agent-session credentials cannot be revoked here.",
     "machine.stop": "Operator-only self stop through a configured power provider. No caller coordinates, paths, tokens or commands; external HTTP wake must be configured by the host.",
     "agents.dispatchPrepare": "Operator-only remote admission: cwd must exactly match this host discovery and canonical filesystem, provider must be authenticated here. Allocates a fresh isolated worktree under this host config root with no repository clone or setup hook. The authenticated origin credential and nonce bind its expiring, single-use lease.",
-    "fleet.selectDispatchModel": "Operator-only explicit paired routing. The host forwards a routing request over its stored pairing connection and the remote host applies its own provider readiness and routing policy. No local credential is forwarded.",
-    "routing.preferences.validate": "Typed allowlisted model policy only, fixed hub-owned sidecar, combined host/sidecar revision CAS. routingPreferencesTrusted requires an authenticated host-token operator connection, excluding scoped operator tokens, untokened and peer links. No caller paths, raw YAML, capability ranks, ceilings or tool scope. Host classifications and freshness floors cannot be weakened; canonical spawn enforcement remains authoritative.",
-    "routing.preferences.save": "Typed allowlisted model policy only, fixed hub-owned sidecar, combined host/sidecar revision CAS. routingPreferencesTrusted requires an authenticated host-token operator connection, excluding scoped operator tokens, untokened and peer links. No caller paths, raw YAML, capability ranks, ceilings or tool scope. Host classifications and freshness floors cannot be weakened; canonical spawn enforcement remains authoritative.",
-    "routing.preferences.reset": "Typed allowlisted model policy only, fixed hub-owned sidecar, combined host/sidecar revision CAS. routingPreferencesTrusted requires an authenticated host-token operator connection, excluding scoped operator tokens, untokened and peer links. No caller paths, raw YAML, capability ranks, ceilings or tool scope. Host classifications and freshness floors cannot be weakened; canonical spawn enforcement remains authoritative.",
-    "routing.preview": "Pure routing.Select projection with bounded usage and cached availability; cwd is canonicalized only for the existing ceiling lookup. No spawn, audit id, log, event, provider launch or policy write. Security mapping and paths are redacted.",
     "agents.spawn": "starting an agent is a separate authorization decision — the cwd picks where a process runs, and confining it would need the spawn paths to learn root containment first (see cmd/brain's TestSpawnStaysDeliberatelyUnscoped)",
     "fleetWorkflows.request": "Local desktop-only declarative policy and pinned task management. The bus refuses scoped/plugin/federated connections before provider dispatch. The facade stamps callerSessionId from its authenticated session; task access additionally verifies live manager and exact project ownership. Definitions accept text/templates and typed steps only, never privileges. Revisioned locked writes do not launch agents. Headless returns unavailable.",
     "terminals.create": "cwd is a process working directory and holding the capability at all is the gate (as agents.spawn); the OTHER caller string, `shell`, is argv[0] and is confined by an ALLOWLIST of the host's login shells rather than by fsRoots — resolveTerminalShell in both providers",
@@ -45,7 +40,6 @@
     "jobs.remove": "an id naming a stored job; trusted-only at the handler",
     "jobs.run": "an id naming a stored job to fire now; the authority is the stored spec, the gate is the trusted-only handler",
     "jobs.history": "an id naming a stored job; returns run records (output tails included), trusted-only at the handler",
-    "routing.select": "the caller supplies a WORK DESCRIPTION — a role, a ticket id, a difficulty/risk/decision-density classification, an optional provider and account, and a cwd — and gets back a (provider, model, effort, capability, mode) with the reasons. Nothing it carries reaches a sink: `cwd` is not opened, joined or statted (it selects which per-directory entry of the hub's OWN routing.yaml applies, exactly as nodes.wake's `id` selects a row of the hub's own nodes.json), `provider`/`account`/`profileId` SELECT rows of the usage document claudemon already serves, and `role` selects a key of the matrix file. The call starts nothing and writes nothing — it is a table lookup over a hub-owned file plus one read of claudemon's /usage/report, and every action anybody takes on the answer happens through a SEPARATE, refusable capability (agents.spawn), which is why an advisory answer is not an authorization. What it DISCLOSES is model names, capability names, a routing mode and a per-window utilization percentage for the caller's own subscription: no credential, no path, no argv. Deliberately NOT in any scoped tier (authtoken viewMethods/triageMethods) — §18 and §40 of the design are explicit that only the supervisor/control plane invokes a routing decision, and the tier lists are how this repo says that; ScopeOperator.Methods() returns [\"*\"], so the Fleet Manager gets it and a phone token does not",
     "claude.sessionsForDir": "cwd is encoded into a ~/.claude/projects slug by the provider (claudeProjectDirName, which refuses '', '.' and '..' so the slug is always ONE plain component); the caller's string is never opened as a path",
     "replay.open": "canonicalizes the caller-selected repository before cutting a disposable worktree; authenticated path access is ambient rather than workspace-root confined",
     "replay.read": "the path is a repo-relative coordinate inside a worktree the replay service itself created and keyed by sessionId; containment is structural (resolveInside), while guardReplaySession re-canonicalizes the recorded origin",
@@ -201,7 +195,6 @@
     "projects.linkMatrix": "no caller values; lists this host's directory choices (configured projects, live local session cwds and linked local paths, each with its folder name and the origin read by a bounded `git config --get remote.origin.url`) against every configured federation peer's advertised choices, read through the existing federation links within a 10 s budget per peer, and the pure link resolution for each pair. Writes nothing and executes nothing beyond those read-only probes",
     "queue.config": "no caller values; returns the effective queue.* limits read from the shared config. Writes nothing and executes nothing",
     "fleet.dispatches": "Read-only local durable dispatch records. No caller-selected recipient, process, path or credential is accepted; records describe already admitted work.",
-    "routing.preferences.get": "No arguments; returns only typed safe policy, defaults, inherited values, source badges, cached catalog and opaque revision. No security fields, paths or writes.",
     "usage.report": "no parameters; reads only the hub-owned usage watcher, installed pace configuration and the hub's own pacing-schedule preference, returning account identity, provenance, quota windows and sampled pace. No credentials, tokens, spend, config, decisions, probing or writes",
     "usage.pacingSchedule": "no parameters; returns the hub's own Overview pacing-schedule preference (five_day, seven_day, or empty for \"nobody has chosen\") and whether this hub can store one. It reads a single enum out of the hub's own 0600 preference file and discloses no path, no credential, no usage figure and no account. The WRITE half, usage.setPacingSchedule, is a separate method behind a separate trusted-only gate",
     "agents.list": "no caller params at all; it returns the session rows the provider already holds",
@@ -260,12 +253,6 @@
     "sessions.turnDiff": "sessionId plus a non-negative integer turn selecting one of that session's own recorded turns; the engine diffs that turn's two snapshots with fixed read-only git commands (no external diff or textconv) in the session's own work tree. No caller path, argv or provider value"
   },
   "parameterDecisions": {
-    "fleet.selectDispatchModel": {
-      "cwd": {
-        "kind": "path",
-        "reason": "remote routing input sent only to the explicitly paired host; no desktop filesystem operation or credential propagation"
-      }
-    },
     "agents.dispatchPrepare": {
       "cwd": {
         "kind": "path",
@@ -354,22 +341,6 @@
       "data": {
         "kind": "permission",
         "reason": "A saved workspace document that can later restore agents. Non-trusted writes scrub boot-agent escalation fields and executable pane metadata before persistence; its embedded directory strings are descriptions rather than a direct filesystem operation."
-      }
-    },
-    "routing.preview": {
-      "cwd": {
-        "kind": "path",
-        "reason": "Canonicalized only to select the existing trusted directory ceiling; no caller path is written or returned."
-      }
-    },
-    "routing.select": {
-      "cwd": {
-        "kind": "path",
-        "reason": "Canonicalized existing path used to select a directory row from the trusted routing ceiling matrix. The answer is only provider/model/effort information; spawn performs its own current cwd and admission validation."
-      },
-      "effort": {
-        "kind": "shell",
-        "reason": "not a caller value at all on this method — it is REPORTED, not accepted: the level comes out of routing.yaml's profile table and is validated at matrix-load time against the provider's own ladder (ValidateAgainstCatalog). It appears here because the response carries the name and the vocabulary scans on names"
       }
     },
     "files.upload": {

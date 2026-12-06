@@ -12,23 +12,6 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn failure(phase: &str, error: impl ToString, uncertain: bool) -> Value {
     json!({"ok":false,"phase":phase,"error":error.to_string(),"admissionUncertain":uncertain,"instructions":if uncertain{"Spawn admission or delivery may be uncertain. Do not repeat this call; inspect manager_context and list_agents to reconcile the existing worker first."}else{"No worker was dispatched; an explicit conditional decision may already be recorded. Refresh task state before retrying."}})
 }
-fn route_receipt(decision: &Value) -> Value {
-    let mut value = json!({});
-    for key in [
-        "decisionId",
-        "eligible",
-        "provider",
-        "model",
-        "effort",
-        "capability",
-        "mode",
-        "independentFamily",
-        "reason",
-    ] {
-        value[key] = decision[key].clone();
-    }
-    value
-}
 pub(super) async fn call(client: &Client, params: Value, session: &str) -> Result<Value> {
     let bus = client.clone();
     let launch_client = client.clone();
@@ -84,11 +67,6 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
     }
     let choice = input.get("modelSelection").filter(|value| !value.is_null());
     if let Some(choice) = choice {
-        if input.get("routing").is_some_and(|value| !value.is_null()) {
-            bail!(
-                "Use modelSelection for an explicit model or routing for automatic selection, not both"
-            );
-        }
         if text(choice, "provider").trim().is_empty() || text(choice, "model").trim().is_empty() {
             bail!("Explicit model selection requires provider and model");
         }
@@ -113,7 +91,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
         };
         let wanted_provider = choice
             .map(|value| text(value, "provider"))
-            .unwrap_or_else(|| text(&input["routing"], "provider"));
+            .unwrap_or_default();
         let available = targets["targets"].as_array().is_some_and(|targets| {
             targets.iter().any(|target| {
                 target["name"] == "paired"
@@ -176,61 +154,6 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
             false,
         ));
     }
-    let decision = if let Some(choice) = choice {
-        choice.clone()
-    } else {
-        let mut route = json!({"role":plan["role"],"cwd":plan["cwd"],"previousProvider":plan["previousProvider"],"profileId":input["profileId"],"ticketId":format!("{task}:{step}")});
-        for key in [
-            "provider",
-            "profile",
-            "difficulty",
-            "risk",
-            "decisionDensity",
-            "requireIndependentFamily",
-            "forecastDemandBeforeResetPct",
-            "expectedWork",
-        ] {
-            if let Some(value) = input["routing"].get(key) {
-                route[key] = value.clone();
-            }
-        }
-        let method = if execution == "paired" {
-            route["cwd"] = input["remoteCwd"].clone();
-            "fleet.selectDispatchModel"
-        } else {
-            "routing.select"
-        };
-        let independent = route["requireIndependentFamily"] == true;
-        let decision = match call(method.into(), route).await {
-            Ok(value) => value,
-            Err(error) => return Ok(failure("routing", error, false)),
-        };
-        if !decision["eligible"].is_boolean() {
-            return Ok(failure(
-                "routing",
-                format!("Router returned no eligibility decision: {decision}"),
-                false,
-            ));
-        }
-        if decision["eligible"] != true {
-            return Ok(
-                json!({"ok":false,"phase":"routing","admitted":false,"routing":route_receipt(&decision)}),
-            );
-        }
-        if ["provider", "model", "capability", "decisionId"]
-            .iter()
-            .any(|key| text(&decision, key).is_empty())
-            || decision["role"] != plan["role"]
-            || (independent && decision["independentFamily"] != true)
-        {
-            return Ok(failure(
-                "routing",
-                "Router returned an incomplete or mismatched eligible decision",
-                false,
-            ));
-        }
-        decision
-    };
     let mut spawn = json!({"cwd":plan["cwd"],"taskId":plan["taskId"],"workflowStepId":plan["stepId"],"expectedTaskRevision":plan["expectedTaskRevision"],"parentSessionId":session,"stage":plan["stage"],"role":plan["role"],"template":plan["template"]});
     for (source, key) in [
         (plan, "afterDispatchId"),
@@ -241,9 +164,13 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
             spawn[key] = value.clone();
         }
     }
-    for key in ["provider", "model", "effort", "capability", "decisionId"] {
-        if let Some(value) = decision.get(key) {
-            spawn[key] = value.clone();
+    // Without an explicit modelSelection the worker launches on the
+    // provider's defaults, as a plain spawn_agent does.
+    if let Some(choice) = choice {
+        for key in ["provider", "model", "effort"] {
+            if let Some(value) = choice.get(key) {
+                spawn[key] = value.clone();
+            }
         }
     }
     for key in [
@@ -293,7 +220,7 @@ async fn dispatch(input: Value, session: &str, call: Call, launch: Launch) -> Re
     receipt["selection"] = if let Some(choice) = choice {
         json!({"source":"explicit","provider":choice["provider"],"model":choice["model"],"effort":text(choice,"effort"),"contextWindow":choice["contextWindow"]})
     } else {
-        route_receipt(&decision)
+        json!({"source":"default"})
     };
     if let Some(watch) = watch {
         let id = text(&receipt, "sessionId");
@@ -343,13 +270,6 @@ mod tests {
                         assert_eq!(params["callerSessionId"], "manager");
                         Ok(plan())
                     }
-                    "routing.select" => {
-                        assert_eq!(params["cwd"], "/canonical");
-                        assert_eq!(params["role"], "reviewer");
-                        Ok(
-                            json!({"eligible":true,"role":"reviewer","provider":"codex","model":"gpt-fixture","decisionId":"decision","capability":"worker.review"}),
-                        )
-                    }
                     "fleet.notifyWhen" => bail!("telemetry unavailable"),
                     _ => panic!("unexpected method"),
                 }
@@ -375,6 +295,8 @@ mod tests {
         assert_eq!(spawn["cwd"], "/canonical");
         assert_eq!(spawn["dispatchOwnerSessionId"], "manager");
         assert_eq!(spawn["template"], "pinned");
+        assert!(spawn.get("provider").is_none() && spawn.get("model").is_none());
+        assert_eq!(result["selection"]["source"], "default");
         assert!(spawn.get("afterDispatchId").is_none());
         assert!(spawn.get("templateParams").is_none());
         assert_eq!(result["warnings"], json!(["kept"]));
@@ -385,10 +307,10 @@ mod tests {
                 .unwrap()
                 .contains("Retry only notify_when")
         );
-        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert_eq!(calls.lock().unwrap().len(), 2);
     }
     #[tokio::test]
-    async fn skip_and_mismatched_plan_never_route_or_spawn() {
+    async fn skip_and_mismatched_plan_never_spawn() {
         for response in [
             json!({"ok":true,"skipped":true}),
             json!({"ok":false,"error":"foreign task"}),
@@ -415,7 +337,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn exact_choice_bypasses_router_and_unknown_admission_never_retries() {
+    async fn exact_choice_and_unknown_admission_never_retries() {
         let mut params = input();
         params["modelSelection"] =
             json!({"provider":"claude","model":"sonnet","contextWindow":200000});
@@ -446,7 +368,6 @@ mod tests {
             json!({"remoteCwd":"/remote"}),
             json!({"run":false}),
             json!({"watchContextUsedPct":0}),
-            json!({"modelSelection":{"provider":"claude","model":"sonnet"},"routing":{}}),
             json!({"modelSelection":{"provider":"","model":"sonnet"}}),
             json!({"modelSelection":{"provider":"claude","model":""}}),
             json!({"modelSelection":{"provider":"opencode","model":"fixture","contextWindow":1000000}}),
@@ -506,39 +427,5 @@ mod tests {
             .unwrap()["skipped"],
             true
         );
-    }
-    #[tokio::test]
-    async fn missing_or_ineligible_route_cannot_reach_launch() {
-        for response in [
-            json!({"eligible":false,"reason":["capacity exhausted"]}),
-            json!({"error":"unavailable"}),
-            json!({"eligible":true,"provider":"codex","model":"gpt-fixture","role":"reviewer","capability":"reviewer"}),
-        ] {
-            let count = Arc::new(Mutex::new(0));
-            let seen = count.clone();
-            let call: Call = Arc::new(move |method, _| {
-                let seen = seen.clone();
-                let response = response.clone();
-                Box::pin(async move {
-                    *seen.lock().unwrap() += 1;
-                    match method.as_str() {
-                        "workflows.request" => Ok(plan()),
-                        "routing.select" => Ok(response),
-                        _ => panic!("unexpected post-refusal call"),
-                    }
-                })
-            });
-            let result = dispatch(
-                input(),
-                "manager",
-                call,
-                Arc::new(|_| panic!("ineligible or malformed router reply launched a worker")),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result["ok"], false);
-            assert_eq!(result["phase"], "routing");
-            assert_eq!(*count.lock().unwrap(), 2);
-        }
     }
 }

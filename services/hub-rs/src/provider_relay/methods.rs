@@ -88,7 +88,6 @@ const FULL: &[&str] = &[
     "agents.dispatchPrepare",
     "fleet.dispatchCapabilities",
     "fleet.dispatchTargets",
-    "fleet.selectDispatchModel",
     "briefs.append",
     "briefs.check",
     "briefs.archive",

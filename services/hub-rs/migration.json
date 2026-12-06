@@ -5006,7 +5006,7 @@
     "services/hub/cmd/hub/routing.go": {
       "replacement": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
@@ -5026,8 +5026,8 @@
       "sha256": "662b2dbb3e6cac9db714ed14d32fa2b1a4dbe14b22dc044776d7f915e08a2438",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
-        "services/hub-rs/src/services/usage/routing/sampler/flight_tests.rs",
+        "services/hub-rs/src/services/usage/report.rs",
+        "services/hub-rs/src/services/usage/report/flight_tests.rs",
         "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
         "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
         "services/hub-rs/src/services/usage/routing/events.rs"
@@ -5036,7 +5036,7 @@
     "services/hub/cmd/hub/routing_test.go": {
       "replacement": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
@@ -5074,8 +5074,8 @@
       "sha256": "8774add6b26b322c905c871c664fe8582cfa494b2f548c3a4bc657d1055c1f93",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
-        "services/hub-rs/src/services/usage/routing/sampler/flight_tests.rs",
+        "services/hub-rs/src/services/usage/report.rs",
+        "services/hub-rs/src/services/usage/report/flight_tests.rs",
         "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
         "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
         "services/hub-rs/src/services/usage/routing/events.rs"
@@ -5110,7 +5110,7 @@
     "services/hub/cmd/hub/routingpreferences.go": {
       "replacement": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
@@ -5126,18 +5126,19 @@
         "validation": "Frozen-source full Rust library checkpoint passed391 tests with0 failed/ignored (/tmp/workspacer-watcher-barrier-full-lib.log). Includes preview3 (actual operator freshness/redaction, owner save/select/preview/reopen, raw duplicate/null boundary), catalog2 (actual HTTP producer/TTL and positive model/effort refutation), flight2 (cancelled final waiter and3s caller vs10s producer), report concurrency/uncertainty, existing routing event/corpus/preferences tests. Earlier387/389 and388/390 checkpoints are not reported as whole-suite successes: wrong view-scope fixture and optional-effort representation were corrected without changing authority or selection semantics; unrelated watcher timing was separately fixed with a committed-revision barrier. No live daemon or production backend was contacted."
       },
       "sha256": "17572a666a9bb56733bbeba80ba2e0712bdc449bd9c9a871a369c8ce07221e71",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/sampler/preview_tests.rs",
         "services/hub-rs/src/services/usage/routing/events.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/raw.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/cmd/hub/routingpreferences_test.go": {
       "replacement": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
@@ -5155,18 +5156,19 @@
         "validation": "Frozen-source full Rust library checkpoint passed391 tests with0 failed/ignored (/tmp/workspacer-watcher-barrier-full-lib.log). Includes preview3 (actual operator freshness/redaction, owner save/select/preview/reopen, raw duplicate/null boundary), catalog2 (actual HTTP producer/TTL and positive model/effort refutation), flight2 (cancelled final waiter and3s caller vs10s producer), report concurrency/uncertainty, existing routing event/corpus/preferences tests. Earlier387/389 and388/390 checkpoints are not reported as whole-suite successes: wrong view-scope fixture and optional-effort representation were corrected without changing authority or selection semantics; unrelated watcher timing was separately fixed with a committed-revision barrier. No live daemon or production backend was contacted."
       },
       "sha256": "eff436e9da25b45d2c180997ed5009b19b1e9c2c25f0cba61a4a52daa38be5f8",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/sampler/preview_tests.rs",
         "services/hub-rs/src/services/usage/routing/events.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/raw.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/cmd/hub/routingselect.go": {
       "replacement": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/preview.rs",
         "services/hub-rs/src/protocol.rs"
@@ -5186,8 +5188,8 @@
       "sha256": "656fec0661a97aa58561714634276d61c0451f0f08a706a70b26b86fdc02a993",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
-        "services/hub-rs/src/services/usage/routing/sampler/flight_tests.rs",
+        "services/hub-rs/src/services/usage/report.rs",
+        "services/hub-rs/src/services/usage/report/flight_tests.rs",
         "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
         "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
         "services/hub-rs/src/services/usage/routing/events.rs"
@@ -5275,7 +5277,7 @@
         "contracts/backend-capabilities.json",
         "docs/architecture/domain-model.md",
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs"
+        "services/hub-rs/src/services/usage/report.rs"
       ],
       "review": "Retains trusted-only write, any authorized read tier, explicit empty/unset schedule and configurable flag, no-parameter read, invalid/no-storage refusal with unchanged disk/value, stored normalized response and restart persistence. New actual preference-to-RoutingService projection test fixes UTC deterministically rather than skipping hosts without local timezone: Saturday five-day expectation exceeds calendar, observations and short window remain identical, Wednesday-reset weekend stays flat and resumes Monday. Matrix and routing.yaml bytes remain unchanged and exact directory inventory permits only preference sidecar creation. Real public RPC test rejects schedule/curve/URL params on usage.report even after saving preference. Portable source registration and composition witness tests preserve classified/no-parameter caller authority responsibilities. Old Go filesystem-call textual grep is replaced by real filesystem and unchanged-policy assertions plus the reviewed typed sidecar path; no claim that it scans arbitrary future writer code. Core pacing output fields also remain pinned by shared limits corpus tests.",
       "sha256": "8609d40e9895a0fe3d1657dabc00394fe35a2a2309ed4c52b5e32647bec6a59b",
@@ -5294,7 +5296,7 @@
         "contracts/backend-capabilities.json",
         "docs/architecture/domain-model.md",
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs"
+        "services/hub-rs/src/services/usage/report.rs"
       ],
       "review": "Retains trusted-only write, any authorized read tier, explicit empty/unset schedule and configurable flag, no-parameter read, invalid/no-storage refusal with unchanged disk/value, stored normalized response and restart persistence. New actual preference-to-RoutingService projection test fixes UTC deterministically rather than skipping hosts without local timezone: Saturday five-day expectation exceeds calendar, observations and short window remain identical, Wednesday-reset weekend stays flat and resumes Monday. Matrix and routing.yaml bytes remain unchanged and exact directory inventory permits only preference sidecar creation. Real public RPC test rejects schedule/curve/URL params on usage.report even after saving preference. Portable source registration and composition witness tests preserve classified/no-parameter caller authority responsibilities. Old Go filesystem-call textual grep is replaced by real filesystem and unchanged-policy assertions plus the reviewed typed sidecar path; no claim that it scans arbitrary future writer code. Core pacing output fields also remain pinned by shared limits corpus tests.",
       "sha256": "b30353c9dc7cc85d911c04f683c52332f63f9f030404330419ef586e5adc8c35",
@@ -5309,7 +5311,7 @@
     },
     "services/hub/cmd/hub/usagereport.go": {
       "replacement": [
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/limits.rs"
       ],
@@ -5329,14 +5331,14 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/limits.rs",
         "services/hub-rs/tests/services.rs"
       ]
     },
     "services/hub/cmd/hub/usagereport_test.go": {
       "replacement": [
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/services/usage/limits.rs"
       ],
@@ -5360,7 +5362,7 @@
       "status": "ported",
       "tests": [
         "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs",
+        "services/hub-rs/src/services/usage/report.rs",
         "services/hub-rs/src/services/usage/limits.rs",
         "services/hub-rs/tests/services.rs"
       ]
@@ -7582,7 +7584,7 @@
       "note": "Active component-wise canonicalization and selected-object containment are retained: resolve links before parent components, refuse relative/empty paths, retain prospective tails, refuse traversal through regular files, distinguish sibling prefixes, normalize existing Windows ancestors without weakening confinement, and enforce exactly40 link hops. Real filesystem regression reads the shared fixture budget and proves40accept/41refuse on supported platforms without Windows skips. Go CanonicalizeRoot callers are routing preference/selection and plugin UI selected-root derivation. Legacy anonymous fsRoots/secret-path filtering and paramString harness responsibility is retired by the current trust model: every real connection bypasses it; PathIsSecret only feeds unused plugin resolveRoots/expandScope compatibility helpers. Retired path-parameter-shapes corpus remains explicitly accounted for by ownership guards. This does not retire active selected-object path checks.",
       "replacement": [
         "services/hub-rs/src/services/platform/paths.rs",
-        "services/hub-rs/src/services/usage/routing/path.rs",
+        "services/hub-rs/src/services/usage/analytics/path.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/plugins/http.rs"
       ],
@@ -7591,7 +7593,7 @@
       "tests": [
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/path.rs",
+        "services/hub-rs/src/services/usage/analytics/path.rs",
         "services/hub-rs/tests/corpus_ownership.rs"
       ]
     },
@@ -7599,7 +7601,7 @@
       "note": "Active component-wise canonicalization and selected-object containment are retained: resolve links before parent components, refuse relative/empty paths, retain prospective tails, refuse traversal through regular files, distinguish sibling prefixes, normalize existing Windows ancestors without weakening confinement, and enforce exactly40 link hops. Real filesystem regression reads the shared fixture budget and proves40accept/41refuse on supported platforms without Windows skips. Go CanonicalizeRoot callers are routing preference/selection and plugin UI selected-root derivation. Legacy anonymous fsRoots/secret-path filtering and paramString harness responsibility is retired by the current trust model: every real connection bypasses it; PathIsSecret only feeds unused plugin resolveRoots/expandScope compatibility helpers. Retired path-parameter-shapes corpus remains explicitly accounted for by ownership guards. This does not retire active selected-object path checks.",
       "replacement": [
         "services/hub-rs/src/services/platform/paths.rs",
-        "services/hub-rs/src/services/usage/routing/path.rs",
+        "services/hub-rs/src/services/usage/analytics/path.rs",
         "services/hub-rs/src/services/usage/routing.rs",
         "services/hub-rs/src/plugins/http.rs"
       ],
@@ -7608,7 +7610,7 @@
       "tests": [
         "services/hub-rs/tests/files.rs",
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/path.rs",
+        "services/hub-rs/src/services/usage/analytics/path.rs",
         "services/hub-rs/tests/corpus_ownership.rs"
       ]
     },
@@ -9363,11 +9365,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "6bb8eb94a3911e3210db4a8c3189577b38f12f05bcb397225c4c4e4bc9fed330",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/limits/forecast_test.go": {
       "note": "Weighted work remains unknown quota share unless supplied explicitly.",
@@ -9376,11 +9379,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "bc9ea9770e1376dcbe35143460df40739a91d734e674055b0df6b22ed4483d7d",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/limits/health.go": {
       "note": "Reading currency, measured-state/health, per-account windows, pacing and projection are implemented by Reading/capacity/pace/projection; shared portable corpus runs inside Rust inline tests.",
@@ -10313,11 +10317,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "4b4880ed59229521728a17745de436acadbadc15ac3bd4b283bf5bb536ce5ac4",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/availability.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10326,11 +10331,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "2f51fdf7030457d87def183ba83346cf5fc58cc6a56eb88c44b769d0d896f995",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/availability_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10339,11 +10345,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "39513c1d64e5c1c935a7a6474ee0964230de6eecc985a6e7432c0576946745e6",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/ceiling.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10352,11 +10359,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "a885251b0e88ade0012aab169f95d8479b968dd6afd79e7f7b23a16e1a50e3e4",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/ceiling_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10365,11 +10373,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "50aa9527f8f52d4630a8a9bc809d1ff06e4f340b06aa021ba790909265e6a28e",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10378,11 +10387,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "924f21c3c774451e6166e7d87ee12a7232f59278fd0d3faa7b6146ed6302d19d",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog_private_unix.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10391,11 +10401,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "ff5c3ebb6d512f996b307fbd657416593c5a9fe302b8be1bff828a61c4e0d301",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog_private_windows.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10404,11 +10415,12 @@
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "84d0ced5390c7816a1040f13e5c972fc40ae756552e94befd1d8e6ba9a3c5dd0",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog_test.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10417,11 +10429,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "446ea34272b2b83883e77eae3d6468d83ae3ea3438a98c8b34454de3fc106eeb",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog_unix_test.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10430,11 +10443,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "10e8c32a2638b06d4efaa81638e7f584d976737ca0baa9bcc68fdee5a8a738a2",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog_windows_contract_test.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10443,11 +10457,12 @@
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "78d4aa603f6d35bdd2ce1ff127458b191179b12068ec9c97b91983a8b241980d",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/decisionlog_windows_test.go": {
       "note": "Append-only sanitized decision records, private creation and owner-only repair; Windows exact source also checked by windows-contract-check.",
@@ -10456,11 +10471,12 @@
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "0f8cb8ddc797c5d0f2ea554922191a82ba6cafa07a51765b8d5d27900a32b5c2",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/audit.rs",
         "services/hub-rs/src/services/usage/routing/windows_audit.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/effort.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10469,11 +10485,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "d2f4e4cb7c347e4415ae58c1798b28bfbde0fc62e2240ebf8bd60a8d167f2f5d",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/effort_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10482,11 +10499,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "2057249b280748194f2d4be87bc935ec0bd072cb5e454de8bfb42df1ec623b7e",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/fresh.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10495,11 +10513,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "96804a2e9e1dbf0e31be5398d8f811466517484d741a11d598d4adaebb6621c0",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/fresh_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10508,11 +10527,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "32e3a5ddec38d05f0ae6f31861eee4b83f1ae57d44b1a944f81149e548b68400",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/load.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10521,11 +10541,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "dd48c43e6dbed004ae0339888092e506a669150ff86518cc5f7875daf669cf1a",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/matrix.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10534,11 +10555,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "2f201b86e89d21033ec9ee0936097f3c7ed1b2a0c480f8f503fc100750c22080",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/matrix_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10547,22 +10569,23 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "13ab1e0aed293490145ba5129c021c0c33b58257ac78cf84f64379a386f7b0bd",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/matrix_windows_test.go": {
       "note": "Platform path normalization/comparison, Windows drives/UNC/case and component-boundary semantics.",
       "replacement": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "a9e5e7280f034d79ba3a792f36e6c3096bd6c69a3a2ab7cd1883151300b2d14c",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ]
     },
     "services/hub/internal/routing/modelid.go": {
@@ -10572,11 +10595,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "d8430494a47a16f98818764d3a0b3bf5002a89281e385ed501d638857d61781b",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/modelid_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10585,11 +10609,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "1f2e970a1b3c102ef45c39889bf79e362ab0e070eb83aa226b1fea3a8280f29d",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/pacing.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10598,11 +10623,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "93518eb0c3605a6064a532747102a49159f51a5bacee4853eb7a1c8ed4582077",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/pacing_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10611,46 +10637,47 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "573a285399f0dc8670324e884062b8b4906531c3581ace503d61a616f6aeadc2",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/pathmatch_unix.go": {
       "note": "Platform path normalization/comparison, Windows drives/UNC/case and component-boundary semantics.",
       "replacement": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ],
       "review": "ported-source reviewed",
       "sha256": "84531abb59cbb1e192257db88eeca17507ca27d19090d9ff6816b544c4f28398",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ]
     },
     "services/hub/internal/routing/pathmatch_windows.go": {
       "note": "Platform path normalization/comparison, Windows drives/UNC/case and component-boundary semantics.",
       "replacement": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "be255626c652a3ab9d85e8d8a7dcf8d015f239f84e5abb298d449eeded41393e",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ]
     },
     "services/hub/internal/routing/pathmatch_windows_semantics_test.go": {
       "note": "Platform path normalization/comparison, Windows drives/UNC/case and component-boundary semantics.",
       "replacement": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "9635defae074ddefb421cdf1849a541cf82b5b93bac23a5e57c6cc11706c1ed2",
       "status": "ported",
       "tests": [
-        "services/hub-rs/src/services/usage/routing/path.rs"
+        "services/hub-rs/src/services/usage/analytics/path.rs"
       ]
     },
     "services/hub/internal/routing/policy.go": {
@@ -10660,11 +10687,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "61fe10f7ab4638e87d482cfb509a39b0860f505d3a7c38a46344df9017ec6e3b",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/policy_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10673,11 +10701,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "0d6c929cde32bd16483e9799f8511e24b889f4ed8b2bd1396e495a094755100a",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/preferences.go": {
       "note": "Durable preference CAS and strict raw duplicate validation; private atomic replacement uses shared audit protection.",
@@ -10686,11 +10715,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "905f3e18ed7cd32356d3d805b103b803dfeff5bc07c99a29d43d127fcae00133",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/raw.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/preferences_private_unix.go": {
       "note": "Durable preference CAS and strict raw duplicate validation; private atomic replacement uses shared audit protection.",
@@ -10699,11 +10729,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "2b7c766a70bd948b4f29b1089a052398e0c992827811f343cace5e6f8d09bf80",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/raw.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/preferences_private_windows.go": {
       "note": "Durable preference CAS and strict raw duplicate validation; private atomic replacement uses shared audit protection.",
@@ -10712,11 +10743,12 @@
       ],
       "review": "ported-source; platform execution pending",
       "sha256": "084581eaa4a6525e5b6013b8aef9818a049a94f26e11f9dc1744f71082ca5778",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/raw.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/preferences_test.go": {
       "note": "Durable preference CAS and strict raw duplicate validation; private atomic replacement uses shared audit protection.",
@@ -10725,11 +10757,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "4ec3963e2be98894a52646c096812c87123c0ef0de95fa465835224bc673470d",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing/preferences.rs",
         "services/hub-rs/src/services/usage/routing/raw.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/routing.default.yaml": {
       "note": "Default routing matrix retained as data.",
@@ -10738,10 +10771,11 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "3bd8cf6e67b7655907a0f48e4082309733f1bb69b809383137c9bf71eb5f3e5c",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/rust_contract_test.go": {
       "note": "Matrix load/normalization, selection/alternatives, effort transitions, forecast modes, canonical project ceilings, availability and freshness are consolidated in select/sanitize and portable fixture tests.",
@@ -10750,11 +10784,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "1e83c92a2bd95fe576f1b5816d6919d04a9b6c7ed7c94281aca990f09e27e732",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
         "contracts/routing-policy-cases.json"
-      ]
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/service.go": {
       "note": "Host-owned fresh usage/catalog sampling, serialized refresh, dynamic model aliases and evidence freshness feed decisions. Empty/failed catalog distinguish unavailable/unknown.",
@@ -10763,11 +10798,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "66eb4976028c6f72d09af16d48b5581a20b55b16d621664c7154169232a8e7b9",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs"
-      ]
+        "services/hub-rs/src/services/usage/report.rs"
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/service_catalog_test.go": {
       "note": "Host-owned fresh usage/catalog sampling, serialized refresh, dynamic model aliases and evidence freshness feed decisions. Empty/failed catalog distinguish unavailable/unknown.",
@@ -10776,11 +10812,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "c08d1a9675581f9e21e64b7f2288bf0436095e2a68a0333f09f6c556f280fadc",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs"
-      ]
+        "services/hub-rs/src/services/usage/report.rs"
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/routing/service_test.go": {
       "note": "Host-owned fresh usage/catalog sampling, serialized refresh, dynamic model aliases and evidence freshness feed decisions. Empty/failed catalog distinguish unavailable/unknown.",
@@ -10789,11 +10826,12 @@
       ],
       "review": "ported-source reviewed",
       "sha256": "34698eafef288d320b96bffa31ba4068943f29509bc8555cef5e22131dbbde52",
-      "status": "ported",
+      "status": "retired",
       "tests": [
         "services/hub-rs/src/services/usage/routing.rs",
-        "services/hub-rs/src/services/usage/routing/sampler.rs"
-      ]
+        "services/hub-rs/src/services/usage/report.rs"
+      ],
+      "reason": "Limit-aware routing was removed from Workspacer: spawns launch exactly the provider and model the caller names, or the provider default. Its routing matrix, preferences, preview, automatic role routing and per-directory model ceilings were deleted, so this record's Rust replacement went with them."
     },
     "services/hub/internal/statelost/statelost.go": {
       "note": "Exact10-case Suspected corpus plus explicit Rust own-lock exclusion; missing/unreadable root false, unreadable/nonempty child counts evidence, empty directories do not. Config first missing-file diagnostic warns without blocking seeding; token refuses new identity amid prior state, push drops unusable subscriptions only when key lost.",

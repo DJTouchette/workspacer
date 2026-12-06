@@ -14,7 +14,6 @@
 - [Keys and navigation](docs.html#keys), [attention and notifications](docs.html#attention), [appearance and settings](docs.html#settings).
 - [Remote and other clients](docs.html#remote): Settings → Remote over Tailscale, pairing a phone, attaching to another hub, `workspacer serve`.
 - [Jobs](docs.html#jobs): scheduled and one-off work the hub runs, the job spec, and worked examples.
-- [Limit-aware routing](docs.html#routing): choosing a provider and model by role and by what each account has left.
 - [MCP, plugins, and the TUI](docs.html#extending): driving the hub over MCP, where plugins apply, the terminal client.
 - [Configuration](docs.html#configuration): which hub owns which directory, and the shared config file.
 - [Enterprise pilots](enterprise.html): what a professional user gets from the native app, and a scoped, paid setup and onboarding offer. Individual installations; no shared team administration.

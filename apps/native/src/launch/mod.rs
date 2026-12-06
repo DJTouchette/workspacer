@@ -18,15 +18,6 @@ use crate::kernel::Provider;
 pub const LAUNCH_PROVIDERS: [Provider; 3] =
     [Provider::Claude, Provider::Codex, Provider::Antigravity];
 
-/// The hub's global routing modes, as the Usage modal offers them.
-pub const ROUTING_MODES: [&str; 4] = ["auto", "normal", "conserve", "spend_down"];
-/// The work role New Agent's "Auto (routing)" launches with: the hub routes
-/// it (`routing.autoSelect`) because it names a role and no model.
-pub const AUTO_ROLE: &str = "implementer";
-/// The providers the hub's routing matrix can place work on; Auto is
-/// offered only for these (others are never routed).
-pub const ROUTED_PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
-
 /// Launch-side questions about a [`Provider`]; the kernel enum itself stays
 /// free of any one client's choices.
 pub trait LaunchProvider {

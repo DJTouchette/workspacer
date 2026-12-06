@@ -749,17 +749,6 @@ async fn paired_workflow_books_local_proxy_before_remote_execution_and_unknown_i
     })
     .await
     .unwrap();
-    let selection = owner
-        .call(
-            "fleet.selectDispatchModel",
-            json!({"cwd":"Q:\\remote-only\\repo","role":"implementer"}),
-        )
-        .await
-        .unwrap();
-    assert!(selection["eligible"].is_boolean());
-    if selection["eligible"] == true {
-        assert_eq!(selection["provider"], "claude");
-    }
     let started=owner.call("workflows.request",json!({"op":"start","callerSessionId":"local-owner","cwd":project,"title":"Paired feature"})).await.unwrap();
     let task = started["task"].clone();
     assert!(task["taskId"].is_string(), "{started}");

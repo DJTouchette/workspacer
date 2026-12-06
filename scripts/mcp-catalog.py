@@ -91,7 +91,7 @@ def validate_contracts(tools, help_doc, wire):
                 require(name in names and name not in grouped, 'unknown or repeated help tool: ' + name)
                 grouped.add(name)
         require(grouped == names - {'help'}, 'help omits or invents tier tools: ' + scope)
-    require(len(all_tools) >= 100, 'builtin catalog population collapsed')
+    require(len(all_tools) >= 90, 'builtin catalog population collapsed')
     require(tiers['view'] <= tiers['triage'] <= tiers['operator'], 'public tier inheritance drift')
     require(isinstance(help_doc.get('guidance'), dict), 'missing help guidance')
     require(set(wire.get('inputs', {})) == set(all_tools), 'wire policy must cover each builtin exactly')

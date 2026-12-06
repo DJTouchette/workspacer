@@ -320,7 +320,7 @@ label is the better pill. It also stays "GitHub" if the API is rate-limited.
 `docs.html` documents the native app first (overview, getting started, running
 agents, agents that spawn agents, the conversation, views, keys, attention,
 remote, settings), then the hub-level topics that apply to any client (jobs,
-limit-aware routing, MCP and plugins, configuration). It is written from
+MCP and plugins, configuration). It is written from
 `apps/native/README.md` and the shipped skills; when the README changes, this
 page is what goes stale.
 

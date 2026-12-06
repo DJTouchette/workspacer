@@ -18,7 +18,6 @@ SOURCES = {
     'hub-bus-cases.json': ['services/hub/internal/bus'],
     'hub-job-cases.json': ['services/hub/internal/jobs'],
     'hub-snapshot-cases.json': ['services/hub/cmd/brain/enrich.go', 'services/hub/cmd/brain/migration_snapshots_test.go'],
-    'routing-policy-cases.json': ['services/hub/internal/routing', 'services/hub/internal/limits'],
     'usage-pacing-cases.json': ['services/hub/internal/limits'],
     'fleet-quiescence-cases.json': ['services/hub/internal/quiescence'],
 }

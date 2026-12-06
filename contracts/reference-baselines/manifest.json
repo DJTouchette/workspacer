@@ -58,46 +58,6 @@
         "services/hub-rs/tests/snapshots.rs::shared_snapshot_projection_matches_go_reference"
       ]
     },
-    "routing-policy-cases.json": {
-      "referenceCommit": "d771012c29228e0af7eae64371585928ebf9880d",
-      "captureKind": "retained Go/Rust fixture contract at migration checkpoint; not a new reference execution",
-      "referenceSources": {
-        "services/hub/internal/routing/alternatives.go": "4b4880ed59229521728a17745de436acadbadc15ac3bd4b283bf5bb536ce5ac4",
-        "services/hub/internal/routing/availability.go": "2f51fdf7030457d87def183ba83346cf5fc58cc6a56eb88c44b769d0d896f995",
-        "services/hub/internal/routing/ceiling.go": "a885251b0e88ade0012aab169f95d8479b968dd6afd79e7f7b23a16e1a50e3e4",
-        "services/hub/internal/routing/decisionlog.go": "924f21c3c774451e6166e7d87ee12a7232f59278fd0d3faa7b6146ed6302d19d",
-        "services/hub/internal/routing/decisionlog_private_unix.go": "ff5c3ebb6d512f996b307fbd657416593c5a9fe302b8be1bff828a61c4e0d301",
-        "services/hub/internal/routing/decisionlog_private_windows.go": "84d0ced5390c7816a1040f13e5c972fc40ae756552e94befd1d8e6ba9a3c5dd0",
-        "services/hub/internal/routing/effort.go": "d2f4e4cb7c347e4415ae58c1798b28bfbde0fc62e2240ebf8bd60a8d167f2f5d",
-        "services/hub/internal/routing/fresh.go": "96804a2e9e1dbf0e31be5398d8f811466517484d741a11d598d4adaebb6621c0",
-        "services/hub/internal/routing/load.go": "dd48c43e6dbed004ae0339888092e506a669150ff86518cc5f7875daf669cf1a",
-        "services/hub/internal/routing/matrix.go": "2f201b86e89d21033ec9ee0936097f3c7ed1b2a0c480f8f503fc100750c22080",
-        "services/hub/internal/routing/modelid.go": "d8430494a47a16f98818764d3a0b3bf5002a89281e385ed501d638857d61781b",
-        "services/hub/internal/routing/pacing.go": "93518eb0c3605a6064a532747102a49159f51a5bacee4853eb7a1c8ed4582077",
-        "services/hub/internal/routing/pathmatch_unix.go": "84531abb59cbb1e192257db88eeca17507ca27d19090d9ff6816b544c4f28398",
-        "services/hub/internal/routing/pathmatch_windows.go": "be255626c652a3ab9d85e8d8a7dcf8d015f239f84e5abb298d449eeded41393e",
-        "services/hub/internal/routing/policy.go": "61fe10f7ab4638e87d482cfb509a39b0860f505d3a7c38a46344df9017ec6e3b",
-        "services/hub/internal/routing/preferences.go": "905f3e18ed7cd32356d3d805b103b803dfeff5bc07c99a29d43d127fcae00133",
-        "services/hub/internal/routing/preferences_private_unix.go": "2b7c766a70bd948b4f29b1089a052398e0c992827811f343cace5e6f8d09bf80",
-        "services/hub/internal/routing/preferences_private_windows.go": "084581eaa4a6525e5b6013b8aef9818a049a94f26e11f9dc1744f71082ca5778",
-        "services/hub/internal/routing/rust_contract_test.go": "1e83c92a2bd95fe576f1b5816d6919d04a9b6c7ed7c94281aca990f09e27e732",
-        "services/hub/internal/routing/service.go": "66eb4976028c6f72d09af16d48b5581a20b55b16d621664c7154169232a8e7b9",
-        "services/hub/internal/limits/bucket.go": "42771ee3d4bc22be347817450cd325484dc3f0350b36bb22863d2ba4c9a32c50",
-        "services/hub/internal/limits/forecast.go": "6bb8eb94a3911e3210db4a8c3189577b38f12f05bcb397225c4c4e4bc9fed330",
-        "services/hub/internal/limits/health.go": "2ebb4a5d77cfdf633dc7e417db532ab84b2bee91f75c1aaf42bb3d3fa9fec8c0",
-        "services/hub/internal/limits/pace.go": "7c7afcebe2706132dbdbb81cb0e867e4308525d011acc06f96fbbd4f1908b498",
-        "services/hub/internal/limits/report.go": "b54a9abd321d145e608ba3334f92ad8ea545a1f5ecc56a7adfe14d82d0846fc7",
-        "services/hub/internal/limits/rust_contract_test.go": "c1de99ef34e0231ebf9186b05fe7217ce7ff86e284cc2a93a7933eacaf584b26",
-        "services/hub/internal/limits/window.go": "cea8791656213cfdf086a74fdb8bcd7ba158e84ead80fae715b95d7a5fb72aba"
-      },
-      "fixtureSha256": "04e852c115c8c2077ff12cbe16ede0c54c942ffb54f12140be0f7abd2dabdd83",
-      "caseFloors": {
-        "cases": 31
-      },
-      "rustLoaders": [
-        "services/hub-rs/src/services/usage/routing.rs::portable_routing_contract"
-      ]
-    },
     "usage-pacing-cases.json": {
       "referenceCommit": "d771012c29228e0af7eae64371585928ebf9880d",
       "captureKind": "retained Go/Rust fixture contract at migration checkpoint; not a new reference execution",

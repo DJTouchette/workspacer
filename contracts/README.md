@@ -18,7 +18,6 @@ Six Go-to-Rust migration corpora use explicit [captured-reference baselines](ref
 | `analytics-history-cases.json` | `services/hub-rs/tests/analytics.rs` (Rust) | Persistent session usage, model splits, deduplication and filtering across restarts. |
 | `fleet-quiescence-cases.json` | `services/hub-rs/tests/quiescence.rs` (Rust) · `services/hub/internal/quiescence/rust_contract_test.go` (Go reference) | Quiet-state blockers and monitored power-down delays from actual session/workflow evidence. |
 | `hub-job-cases.json` | `services/hub/internal/jobs` (Go) · `services/hub-rs` (Rust) | Next-run scheduling in hub-local time and context-output prompt substitution. |
-| `routing-policy-cases.json` | `services/hub/internal/routing` (Go) · `services/hub-rs` (Rust) | Provider selection, capability ceilings, freshness, quota health and effort transitions. |
 | `usage-pacing-cases.json` | `services/hub/internal/limits` (Go) · `services/hub-rs` (Rust) | Quota windows, reset boundaries, unknown capacity and calendar pacing. |
 | `worker-result-cases.json` | `services/hub-rs` (Rust) | Worker result schema subset, fence precedence and strict terminal escalation validation. |
 | `fleet-message-cases.json` | `services/hub-rs` (Rust) | Exact fleet wake text, manager/ordinary-parent audiences, structured extras and excerpt limits. |

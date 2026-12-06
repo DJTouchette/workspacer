@@ -116,11 +116,10 @@ async fn full_backend(root: &tempfile::TempDir) -> Backend {
 static ENGINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Vocabulary methods no Rust owner registers in the standalone composition.
-/// `fleet.selectDispatchModel` exists only with a workers-only pairing
-/// (`Paired::install`). (agents.summarizeStatus and fleet.dispatches, which
-/// only the Electron main process answered, left the vocabulary with their
-/// MCP tools.) Shrink this list, never grow it.
-const UNOWNED: &[&str] = &["fleet.selectDispatchModel"];
+/// (agents.summarizeStatus and fleet.dispatches, which only the Electron main
+/// process answered, left the vocabulary with their MCP tools, as
+/// fleet.selectDispatchModel left with routing.) Shrink this list, never grow it.
+const UNOWNED: &[&str] = &[];
 
 /// The production registration is the Published Language: building it
 /// proves no method has two owners (`Options::handler` panics on a duplicate,

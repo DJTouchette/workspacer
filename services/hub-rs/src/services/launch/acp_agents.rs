@@ -137,10 +137,16 @@ mod tests {
 
     #[test]
     fn configured_agents_come_from_config_and_refuse_bad_rows() {
+        // `/opt/agent` is rooted but not absolute on Windows.
+        let absolute = if cfg!(windows) {
+            "C:/opt/agent"
+        } else {
+            "/opt/agent"
+        };
         let config = config(json!([
             {"id":"gem","name":"Gemini","command":"gemini","args":["--acp"],"env":{"A":"1"}},
             {"id":"home","command":"~/bin/agent"},
-            {"id":"abs","command":"/opt/agent"},
+            {"id":"abs","command":absolute},
             {"id":"rel","command":"./agent"},
             {"id":"sub","command":"bin/agent"},
             {"id":"none","command":""},

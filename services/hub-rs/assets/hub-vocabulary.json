@@ -29,7 +29,6 @@
     "fleet.notifyWhen",
     "fleet.quiescence",
     "fleet.reportProgress",
-    "fleet.selectDispatchModel",
     "workflows.request",
     "fs.listDir",
     "fs.listEntries",
@@ -101,12 +100,6 @@
     "remote.tokenGetOrCreate",
     "remote.tokenRevoke",
     "remote.tokensList",
-    "routing.preferences.get",
-    "routing.preferences.reset",
-    "routing.preferences.save",
-    "routing.preferences.validate",
-    "routing.preview",
-    "routing.select",
     "search.project",
     "sessionArchive.get",
     "sessionArchive.set",
@@ -1344,13 +1337,6 @@
       "Disposition": "guarded-by-capability",
       "Method": "queue.list",
       "Reason": "one work-queue item exactly as queue.list returns it (label, kind, state, the spawn prompt or shell command, timestamps, exit code and an output tail), published on every state change. It discloses what queue.list discloses, so only a caller that may already list the queue receives it. Only the hub publishes it (queue.submit, queue.cancel and the queue's own scheduler; the topic has no provider publisher), so a forged event cannot fake a finished or cancelled item",
-      "Publisher": ""
-    },
-    {
-      "Pattern": "routing.decision",
-      "Disposition": "open-by-decision",
-      "Method": "",
-      "Reason": "the PUBLISHED projection of a routing answer, and it is deliberately narrower than the answer the caller gets: decision id, ticket id, role, capability, provider, model, effort, mode and the reason list. Every one of those is a fact about which MODEL was chosen for which kind of work, which is what the fleet view renders (\"promoted from Sol High, reason: spend-down, reset in 38m\") and what a view-tier phone needs to render it. It names no credential, no path and no argv — in particular the request's `cwd` and `account` do NOT ride this topic even though they are on the decision, because \"which project directory is being worked in\" is a fact about the user's disk and belongs in the 0600 decision log, not on a plane every tier receives. Publishing it is the hub's own (the publish-ownership half of this registry refuses it to every non-trusted publisher), which matters because a forged routing.decision would put a model name and a spend-down justification into a fleet view for work nobody decided",
       "Publisher": ""
     },
     {

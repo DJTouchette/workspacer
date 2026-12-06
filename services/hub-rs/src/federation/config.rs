@@ -29,6 +29,9 @@ const MAX_PATH_BYTES: usize = 1024;
 /// contents) to the peer.
 const OWN_FILES: &[&str] = &[
     "remote-token",
+    // The legacy owner credential: migration copies it to `remote-token`
+    // but leaves it in place, and its name ends in `.token`.
+    "hub.token",
     "hub-trusted-hosts",
     "hub-port",
     "peers.json",
@@ -454,6 +457,7 @@ mod tests {
         for own in [
             "remote-token",
             "Remote-Token",
+            "hub.token",
             "Peers.JSON",
             "peers.json",
             "tokens.json",
@@ -464,11 +468,11 @@ mod tests {
         ] {
             std::fs::write(config.join(own), "secret-token").unwrap();
         }
+        // A link to one of them is refused too. Windows needs a privilege to
+        // make one, so the link case runs on Unix only.
         #[cfg(unix)]
         std::os::unix::fs::symlink(config.join("remote-token"), config.join("linked.token"))
             .unwrap();
-        #[cfg(not(unix))]
-        std::fs::write(config.join("linked.token"), "secret-token").unwrap();
         assert_eq!(
             read_token_file(&config, "box.token").unwrap(),
             "secret-token"
@@ -478,7 +482,8 @@ mod tests {
             read_token_file(&config, absolute.to_str().unwrap()).unwrap(),
             "secret-token"
         );
-        for refused in [
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut refused = vec![
             "../outside.token".to_owned(),
             root.path().join("outside.token").display().to_string(),
             "missing.token".into(),
@@ -487,6 +492,7 @@ mod tests {
             "empty.token".into(),
             "remote-token".into(),
             "Remote-Token".into(),
+            "hub.token".into(),
             "Peers.JSON".into(),
             "peers.json".into(),
             "tokens.json".into(),
@@ -494,8 +500,10 @@ mod tests {
             "hub-trusted-hosts".into(),
             ".remote-token.lock".into(),
             "state.db".into(),
-            "linked.token".into(),
-        ] {
+        ];
+        #[cfg(unix)]
+        refused.push("linked.token".into());
+        for refused in refused {
             let error = read_token_file(&config, &refused).unwrap_err().to_string();
             assert!(!error.contains("secret-token"), "{error}");
         }

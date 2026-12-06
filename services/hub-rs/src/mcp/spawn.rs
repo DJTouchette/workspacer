@@ -44,39 +44,9 @@ fn needs_config(params: &Value) -> bool {
             .all(|key| params[*key].as_str().unwrap_or("").is_empty())
             && params["contextWindow"].is_null())
 }
-/// A local spawn the host may route automatically (`routing.autoSelect`): it
-/// declares a role or capability and the caller pinned no model. Its model
-/// fields stay empty here, because the host treats only caller-sent model
-/// fields as pins; the launch plan fills the same configured defaults when
-/// routing does not apply.
-///
-/// Mirrors what the host never routes (`launch::auto_routing`): a peer hub, a
-/// paired or remote execution (`executionTarget`, `remoteCwd`), a resume, a
-/// workflow step and a Fleet Manager launch keep the facade defaults. Forks
-/// are their own method (`launch.fork`) and never reach this.
-fn routable(method: &str, params: &Value) -> bool {
-    let named = |key: &str| params[key].as_str().is_some_and(|v| !v.trim().is_empty());
-    let set = |key: &str| params.get(key).is_some_and(|v| !v.is_null());
-    !method.starts_with("hub:")
-        && (named("role") || named("capability"))
-        && !named("model")
-        && !named("modelIdentity")
-        && params.get("contextWindow").is_none()
-        && params["exactModel"] != true
-        && !set("executionTarget")
-        && !set("remoteCwd")
-        && !set("targetHub")
-        && !named("resumeSessionId")
-        && !named("workflowStepId")
-        && params["manager"] != true
-}
-// Resolve the facade defaults BEFORE forwarding so central routing sees the
+// Resolve the facade defaults BEFORE forwarding so the host sees the
 // effective selection, even when the execution provider lives on another node.
-fn resolve_defaults(params: &mut Value, config: &Value, routable: bool) -> Result<()> {
-    if routable {
-        fill_permission_default(params, config);
-        return Ok(());
-    }
+fn resolve_defaults(params: &mut Value, config: &Value) -> Result<()> {
     use crate::model_selection::{context_for_new_spawn, normalize_model_input};
     let provider = params["provider"]
         .as_str()
@@ -169,8 +139,7 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
     } else {
         Value::Null
     };
-    let routable = routable(method, &params);
-    resolve_defaults(&mut params, &config, routable)?;
+    resolve_defaults(&mut params, &config)?;
     if params["exactModel"] == true && method.starts_with("hub:") {
         let peer = method.split_once('/').unwrap().0;
         let capabilities = client
@@ -252,16 +221,16 @@ pub(super) async fn call(client: &Client, method: &str, mut params: Value) -> Re
 mod tests {
     use super::*;
     #[test]
-    fn defaults_are_explicit_before_remote_routing_and_provider_specific() {
+    fn defaults_are_explicit_before_forwarding_and_provider_specific() {
         let config = json!({"claude":{"defaultModel":"opus[1m]","skipPermissionsDefault":true}});
         let mut params = json!({});
-        resolve_defaults(&mut params, &config, false).unwrap();
+        resolve_defaults(&mut params, &config).unwrap();
         assert_eq!(params["model"], "opus[1m]");
         assert_eq!(params["modelIdentity"], "opus");
         assert_eq!(params["contextWindow"], 1_000_000);
         assert_eq!(params["skipPermissions"], true);
         let mut params = json!({"provider":"codex","skipPermissions":false});
-        resolve_defaults(&mut params, &config, false).unwrap();
+        resolve_defaults(&mut params, &config).unwrap();
         assert_eq!(params["skipPermissions"], false);
         assert_ne!(params["model"], "opus[1m]");
         assert_eq!(
@@ -270,7 +239,7 @@ mod tests {
         );
         for provider in ["antigravity", "opencode", "pi", "copilot"] {
             let mut params = json!({"provider":provider});
-            resolve_defaults(&mut params, &config, false).unwrap();
+            resolve_defaults(&mut params, &config).unwrap();
             assert!(params["model"].is_null());
             assert!(params["contextWindow"].is_null());
         }
@@ -278,76 +247,18 @@ mod tests {
             resolve_defaults(
                 &mut json!({"provider":"antigravity","model":"gemini-4-neon","contextWindow":1_000_000}),
                 &config,
-                false,
             )
             .is_err()
         );
         let mut params = json!({"provider":"claude","model":"sonnet","skipPermissions":false});
-        resolve_defaults(&mut params, &config, false).unwrap();
+        resolve_defaults(&mut params, &config).unwrap();
         assert_eq!(params["model"], "sonnet");
         assert_eq!(params["skipPermissions"], false);
         let mut params = json!({});
-        resolve_defaults(&mut params, &Value::Null, false).unwrap();
+        resolve_defaults(&mut params, &Value::Null).unwrap();
         assert_eq!(params["skipPermissions"], false);
         assert!(params["model"].is_null());
-        assert!(resolve_defaults(&mut json!({"contextWindow":-1}), &config, false).is_err());
-    }
-    #[test]
-    fn role_spawns_leave_model_defaults_to_the_host_so_routing_sees_no_pin() {
-        let config = json!({"claude":{"defaultModel":"opus[1m]","contextWindow":1_000_000}});
-        let role = json!({"role":"implementer"});
-        assert!(routable("launch.spawn", &role));
-        let mut params = role.clone();
-        resolve_defaults(&mut params, &config, true).unwrap();
-        for key in ["model", "modelIdentity", "contextWindow"] {
-            assert!(params.get(key).is_none(), "{key} would read as a pin");
-        }
-        assert_eq!(params["skipPermissions"], false);
-        // Caller pins, peer launches and role-less spawns keep facade defaults.
-        for (method, params) in [
-            (
-                "launch.spawn",
-                json!({"role":"implementer","model":"sonnet"}),
-            ),
-            (
-                "launch.spawn",
-                json!({"capability":"cheap","contextWindow":null}),
-            ),
-            ("launch.spawn", json!({"role":"scout","exactModel":true})),
-            ("hub:peer/launch.spawn", json!({"role":"implementer"})),
-            ("launch.spawn", json!({"provider":"codex"})),
-            // What the host never routes keeps the origin's defaults too.
-            (
-                "launch.spawn",
-                json!({"role":"implementer","executionTarget":"paired","remoteCwd":"/srv/api"}),
-            ),
-            (
-                "launch.spawn",
-                json!({"role":"implementer","remoteCwd":"/srv/api"}),
-            ),
-            (
-                "launch.spawn",
-                json!({"role":"implementer","targetHub":"peer"}),
-            ),
-            (
-                "launch.spawn",
-                json!({"role":"implementer","resumeSessionId":"earlier"}),
-            ),
-            (
-                "launch.spawn",
-                json!({"role":"reviewer","workflowStepId":"review"}),
-            ),
-            ("launch.spawn", json!({"role":"implementer","manager":true})),
-        ] {
-            assert!(!routable(method, &params), "{method} {params}");
-        }
-        // A paired spawn_agent still gets the configured default model.
-        let mut paired =
-            json!({"role":"implementer","executionTarget":"paired","remoteCwd":"/srv/api"});
-        let routed = routable("launch.spawn", &paired);
-        assert!(!routed);
-        resolve_defaults(&mut paired, &config, routed).unwrap();
-        assert!(paired["model"].is_string(), "{paired}");
+        assert!(resolve_defaults(&mut json!({"contextWindow":-1}), &config).is_err());
     }
     #[test]
     fn session_parent_is_authoritative_and_untracked_requests_cannot_smuggle_links() {

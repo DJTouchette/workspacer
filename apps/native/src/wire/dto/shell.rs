@@ -80,8 +80,6 @@ impl Reply for HubSettings {
                 .unwrap_or(Provider::Claude),
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
-            route_automatically: reply["routing"]["autoSelect"] == true,
-            route_across_providers: reply["routing"]["crossProvider"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

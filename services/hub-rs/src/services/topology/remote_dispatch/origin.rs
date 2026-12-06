@@ -37,8 +37,6 @@ pub trait Delivery: Send + Sync + 'static {
 }
 pub(crate) trait Booking: Send + Sync {
     fn local_session_id(&self) -> &str;
-    /// Host-derived local task project; never taken from the remote wire payload.
-    fn source_root(&self) -> &str;
     /// Runs after remote cwd preparation, before the one and only engine call.
     /// Returns trusted local receipt fields and the rendered message.
     fn prepare<'a>(&'a self, record: &'a OriginRecord, prepared: &'a Value)
@@ -49,7 +47,6 @@ pub struct Origin {
     link: Arc<dyn Link>,
     delivery: Arc<dyn Delivery>,
     hub: Handle,
-    routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     deliveries: tokio::sync::Mutex<()>,
     observing: tokio::sync::watch::Sender<bool>,
 }
@@ -59,15 +56,6 @@ impl Origin {
         hub: Handle,
         link: Arc<dyn Link>,
         delivery: Arc<dyn Delivery>,
-    ) -> Result<Arc<Self>> {
-        Self::open_with_routing(root, hub, link, delivery, None)
-    }
-    pub(crate) fn open_with_routing(
-        root: PathBuf,
-        hub: Handle,
-        link: Arc<dyn Link>,
-        delivery: Arc<dyn Delivery>,
-        routing: Option<Arc<crate::services::usage::routing::RoutingService>>,
     ) -> Result<Arc<Self>> {
         let journal = Journal::open_legacy(
             root.join("remote-dispatch-origin.json"),
@@ -127,7 +115,6 @@ impl Origin {
             link,
             delivery,
             hub,
-            routing,
             deliveries: tokio::sync::Mutex::new(()),
             observing: tokio::sync::watch::channel(true).0,
         }))
@@ -164,8 +151,7 @@ impl Origin {
         rows
     }
     /// Called only at the broker's qualified-call boundary AFTER provenance
-    /// sanitization. Source routing is checked before the first peer call;
-    /// the peer still applies its own independent execution policy.
+    /// sanitization; the peer applies its own execution policy.
     pub(crate) async fn forward_sanitized(
         &self,
         caller: &Caller,
@@ -192,40 +178,6 @@ impl Origin {
             bail!("peer is not enabled for worker dispatch")
         }
         anyhow::ensure!(params.is_object(), "spawn parameters must be an object");
-        if let Some(routing) = &self.routing {
-            // The origin's policy is independent of the destination's. Apply
-            // it before *any* peer call, including the ownerless forwarding
-            // path and paired/booked dispatch which bypasses qualified RPC.
-            let mut audit = routing.begin_origin_spawn_audit(caller);
-            let remote_cwd = params.get("cwd").cloned();
-            if let Some(booking) = &booking {
-                params["cwd"] = json!(booking.source_root());
-            }
-            let checked = audit.check(&mut params);
-            // Source policy/audit sees the local project for paired work, while
-            // the peer must still receive the independently selected remote cwd.
-            if let Some(cwd) = remote_cwd {
-                params["cwd"] = cwd;
-            } else {
-                params.as_object_mut().unwrap().remove("cwd");
-            }
-            let mut scrubbed = checked?;
-            if scrubbed
-                .iter()
-                .any(|field| matches!(field.as_str(), "model" | "provider"))
-                && let Some(map) = params.as_object_mut()
-            {
-                for key in ["modelIdentity", "contextWindow"] {
-                    if map.remove(key).is_some() {
-                        scrubbed.push(key.into());
-                    }
-                }
-            }
-            audit.extend_scrubbed(&scrubbed);
-            if !scrubbed.is_empty() {
-                params["escalationScrubbed"] = json!(scrubbed);
-            }
-        }
         let map = params
             .as_object_mut()
             .ok_or_else(|| anyhow!("spawn parameters must be an object"))?;
@@ -353,7 +305,7 @@ impl Origin {
             let actual=prepared["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||anyhow!("remote preparation returned no cwd"))?;
             if prepared["repo"]!=cwd||prepared["worktree"]!=requested_worktree||(!requested_worktree&&actual!=cwd){bail!("remote preparation changed the selected repository or isolation request")}
             let mut wire=json!({"remoteOrigin":stamp,"cwd":actual,"provider":provider,"transport":"stream","skipPermissions":false});
-            for key in ["message","label","model","modelIdentity","contextWindow","effort","role","capability","decisionId","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
+            for key in ["message","label","model","modelIdentity","contextWindow","effort","role","exactModel","toolScope"]{if let Some(value)=params.get(key){wire[key]=value.clone();}}
             let booked=if let Some(booking)=&booking { let booked=booking.prepare(&record,&prepared).await?;wire["message"]=booked["renderedMessage"].clone();Some(booked) }else{None};
             if let Some(schema)=&record.result_schema {let contract=crate::services::fleet::worker_results::result_contract(schema).map_err(|error|anyhow!(error))?;wire["message"]=format!("{}\n\n{contract}",wire["message"].as_str().unwrap_or("")).into();}
             let response=self.link.call(peer,methods::LAUNCH_SPAWN,wire.clone()).await?;
@@ -563,7 +515,3 @@ impl Origin {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "origin_routing_tests.rs"]
-mod routing_tests;

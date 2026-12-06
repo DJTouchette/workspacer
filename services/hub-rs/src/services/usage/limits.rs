@@ -197,96 +197,23 @@ pub fn pace(window: &Value, name: &str, account: &Value, cfg: &Value, now: i64) 
     .into();
     out
 }
-fn severity(s: &str) -> usize {
-    [
-        "unmetered",
-        "green",
-        "unknown",
-        "yellow",
-        "red",
-        "exhausted",
-    ]
-    .iter()
-    .position(|x| *x == s)
-    .unwrap_or(2)
-}
-pub fn capacity(
-    matrix: &Value,
-    report: &Value,
-    provider: &str,
-    requested: &str,
-    now: i64,
-) -> Value {
-    let provider_row = report["providers"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["provider"] == provider));
-    let accounts = provider_row.and_then(|p| p["accounts"].as_array());
-    let account = accounts.and_then(|rows| {
-        if !requested.is_empty() {
-            rows.iter()
-                .find(|r| r["account"].as_str() == Some(requested))
-        } else {
-            rows.iter()
-                .find(|r| r["is_default"] == true && r["account"].is_string())
-                .or_else(|| rows.iter().find(|r| r["account"].is_string()))
+/// How a window's pace is judged: the expected share of the window used by
+/// now (with a weekend-aware curve for the seven-day window) against what
+/// was actually used.
+pub fn pacing() -> Value {
+    json!({
+        "enabled": true,
+        "conserve_at_ratio": 1.25,
+        "block_spend_down_at_ratio": 1.0,
+        "bootstrap": {"min_elapsed_pct": 5, "expected_offset_pct": 2},
+        "seven_day": {
+            "curve": "calendar",
+            "timezone": "local",
+            "weekend_weight": 0.5,
+            "weekend": "spend_tail",
+            "weekend_reserve_pct": 0
         }
-    });
-    let mut buckets = Vec::new();
-    let mut paces = Vec::new();
-    let mut health = "unmetered";
-    if let Some(account) = account {
-        for name in ["five_hour", "seven_day", "monthly"] {
-            let w = &account["windows"][name];
-            let r = Reading::read(w, now);
-            let h = r.health(w, &matrix["thresholds"]["health"]);
-            if severity(h) > severity(health) {
-                health = h;
-            }
-            let mut b = json!({"id":format!("{provider}/{}/{name}",account["account"].as_str().unwrap_or("")),"window":name,"health":h,"metered":h!="unmetered","state":r.state,"reason":r.reason,"explain":format!("{provider} {name}: {h}; {}",r.reason),"source":account["source"]});
-            if let Some(u) = r.used {
-                b["usedPercent"] = u.into();
-                b["remainingPercent"] = (100. - u).into();
-            }
-            if let Some(s) = r.seconds() {
-                b["resetsInSeconds"] = s.into();
-            }
-            buckets.push(b);
-            paces.push(pace(w, name, account, &matrix["thresholds"]["pacing"], now));
-        }
-    } else {
-        health = "unknown";
-    }
-    let assumption = matrix["providers"][provider]["when_unknown"]
-        .as_str()
-        .unwrap_or("unknown");
-    let assumption = if ["green", "yellow", "red", "exhausted", "unmetered"].contains(&assumption) {
-        assumption
-    } else {
-        "unknown"
-    };
-    let effective = if health == "unknown" {
-        assumption
-    } else {
-        health
-    };
-    let mut out = json!({"provider":provider,"account":account.and_then(|a| a["account"].as_str()).unwrap_or(requested),"accountKnown":account.is_some(),"health":health,"effectiveHealth":effective,"metered":buckets.iter().any(|b| b["metered"]==true),"buckets":buckets,"because":format!("observed {health}"),"inReport":provider_row.is_some()});
-    if health == "unknown" {
-        out["assumedHealth"] = assumption.into();
-    }
-    if matrix["thresholds"]["pacing"]["enabled"] == true {
-        if let Some(worst) = paces
-            .iter()
-            .filter(|p| p["known"] == true)
-            .max_by(|a, b| num(a, "ratio").total_cmp(&num(b, "ratio")))
-        {
-            out["pace"] = worst.clone();
-        }
-        out["paceWindows"] = paces.into();
-    }
-    if let Some(a) = account {
-        out["observedAt"] = a["observed_at"].clone();
-    }
-    out
+    })
 }
 pub fn projection(report: &Value, cfg: &Value, now: i64) -> Value {
     let mut providers = Vec::new();
@@ -408,20 +335,14 @@ mod tests {
         }
     }
     #[test]
-    fn account_null_cannot_become_default_and_stale_cannot_pace() {
-        let matrix: Value = serde_yaml::from_str(include_str!("routing.default.yaml")).unwrap();
-        let report = json!({"providers":[{"provider":"claude","accounts":[{"account":null,"is_default":true,"windows":{}}]}]});
-        assert_eq!(
-            capacity(&matrix, &report, "claude", "", 100)["accountKnown"],
-            false
-        );
+    fn stale_cannot_pace() {
         let window = json!({"used_percent":{"state":"ok","value":50},"resets_at":10000,"window_minutes":300});
         assert_eq!(
             pace(
                 &window,
                 "five_hour",
                 &json!({"fresh":false}),
-                &matrix["thresholds"]["pacing"],
+                &pacing(),
                 100
             )["known"],
             false

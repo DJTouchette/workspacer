@@ -35,7 +35,6 @@ struct Session {
     scope: crate::auth::Scope,
     guest: bool,
     incoming: mpsc::Sender<ClientJsonRpcMessage>,
-    outgoing: mpsc::WeakSender<ServerJsonRpcMessage>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -226,7 +225,6 @@ async fn open(State(registry): State<Registry>, request: Request) -> Response {
     let (incoming, receiver) = mpsc::channel(QUEUE);
     let (sender, messages) = mpsc::channel(QUEUE);
     let (stop, cancel) = watch::channel(false);
-    let outgoing = sender.downgrade();
     let task = tokio::spawn(drive(
         registry.adapter.clone(),
         registry.gate.clone(),
@@ -250,7 +248,6 @@ async fn open(State(registry): State<Registry>, request: Request) -> Response {
                 .as_ref()
                 .is_some_and(|lease| lease.is_guest()),
             incoming,
-            outgoing,
             stop,
             task,
         },
@@ -280,7 +277,7 @@ async fn message(State(registry): State<Registry>, request: Request) -> Response
     let Some(id) = id else {
         return (StatusCode::BAD_REQUEST, "sessionid required").into_response();
     };
-    let (sender, outgoing) = {
+    let sender = {
         let sessions = registry.sessions.lock().unwrap();
         let Some(session) = sessions.get(&id) else {
             return StatusCode::NOT_FOUND.into_response();
@@ -299,31 +296,13 @@ async fn message(State(registry): State<Registry>, request: Request) -> Response
         {
             return StatusCode::FORBIDDEN.into_response();
         }
-        (session.incoming.clone(), session.outgoing.clone())
+        session.incoming.clone()
     };
     let (parts, body) = request.into_parts();
     let bytes = match axum::body::to_bytes(body, 64 << 20).await {
         Ok(b) => b,
         Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     };
-    if let Some((id, error)) = super::raw_preferences::validate(&bytes) {
-        let Ok(id) = serde_json::from_value::<rmcp::model::RequestId>(id) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        let result =
-            rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error)]);
-        let response = ServerJsonRpcMessage::response(result.into(), id);
-        let Some(sender) = outgoing.upgrade() else {
-            return StatusCode::GONE.into_response();
-        };
-        return match sender.try_send(response) {
-            Ok(()) => StatusCode::ACCEPTED.into_response(),
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                StatusCode::TOO_MANY_REQUESTS.into_response()
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => StatusCode::GONE.into_response(),
-        };
-    }
     let mut message: ClientJsonRpcMessage = match serde_json::from_slice(&bytes) {
         Ok(m) => m,
         Err(_) => return (StatusCode::BAD_REQUEST, "invalid MCP message").into_response(),

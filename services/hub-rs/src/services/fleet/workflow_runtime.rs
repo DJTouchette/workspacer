@@ -163,7 +163,7 @@ pub fn instructions(task: &Value, tasks: &[Value]) -> String {
         return format!("{header}\n{missing}. Do not dispatch or invent artifacts.");
     }
     format!(
-        "{header}\nNext: {}. Call dispatch_workflow_step with taskId={id}, cwd={cwd}, stepId={}, expectedTaskRevision={} and templateParams {}. Honor explicit modelSelection; otherwise use automatic routing. Preserve isolation and delivery policy. {}\nStep instructions: {}\nAfter dispatch end your turn; the host wakes you. No polling or automatic launches.",
+        "{header}\nNext: {}. Call dispatch_workflow_step with taskId={id}, cwd={cwd}, stepId={}, expectedTaskRevision={} and templateParams {}. Honor explicit modelSelection; otherwise the provider default launches. Preserve isolation and delivery policy. {}\nStep instructions: {}\nAfter dispatch end your turn; the host wakes you. No polling or automatic launches.",
         text(step, "label"),
         text(step, "id"),
         task_store::revision(task),
@@ -538,12 +538,10 @@ impl WorkflowRuntime {
                 && params["role"] == plan["role"]
                 && params["template"] == plan["template"]
                 && params.get("afterDispatchId") == plan.get("afterDispatchId");
-            let selected = !text(params, "provider").is_empty()
-                && ["decisionId", "model", "modelIdentity"].iter().any(|key| !text(params,key).is_empty());
             let no_overrides = text(params, "message").is_empty()
                 && params.get("resultSchema").is_none_or(Value::is_null);
-            if !fresh || !lineage_matches || !selected || !no_overrides {
-                bail!("Workflow dispatch requires exact next-step metadata, a routed or explicit model, and a fresh session; message/schema overrides are not accepted");
+            if !fresh || !lineage_matches || !no_overrides {
+                bail!("Workflow dispatch requires exact next-step metadata and a fresh session; message/schema overrides are not accepted");
             }
             let index = pending(task).unwrap();
             let step = &task["workflow"]["definition"]["steps"][index];

@@ -329,7 +329,7 @@ async fn project_status_keeps_sorted_partial_rows_and_proves_concurrent_fanout()
 #[tokio::test]
 async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_delivery() {
     let snapshot = Arc::new(Mutex::new(
-        json!({"cwd":"/repo/worktree","label":"parser","provider":"claude","parentSessionId":"prior-manager","livePermissionMode":"default","settings":{"model":"stale-model","permissionMode":"bypassPermissions","effort":"high"},"requestedSelection":{"model":"opus","contextWindow":1000000},"routing":{"role":"reviewer","capability":"reviewer","decisionId":"stale-decision"},"resultSchema":{"type":"object","required":["commit"]}}),
+        json!({"cwd":"/repo/worktree","label":"parser","provider":"claude","parentSessionId":"prior-manager","livePermissionMode":"default","settings":{"model":"stale-model","permissionMode":"bypassPermissions","effort":"high"},"requestedSelection":{"model":"opus","contextWindow":1000000},"resultSchema":{"type":"object","required":["commit"]}}),
     ));
     let conversation = Arc::new(Mutex::new(
         json!({"items":[{"kind":"assistant_text","text":"booting"},{"kind":"user_message","text":" original task\nexactly "},{"kind":"user_message","text":"later task"}]}),
@@ -373,8 +373,6 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         ("parentSessionId", json!("prior-manager")),
         ("effort", json!("high")),
         ("label", json!("parser (redispatch)")),
-        ("role", json!("reviewer")),
-        ("capability", json!("reviewer")),
         ("retrySourceSessionId", json!("predecessor")),
         ("model", json!("opus[1m]")),
         ("modelIdentity", json!("opus")),
@@ -440,7 +438,7 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
     }
     *behavior.lock().unwrap() = "no-history".into();
     seen.lock().unwrap().clear();
-    let overridden=success(&facade.call("parity-owner","respawn_with",json!({"sessionId":"predecessor","amendment":"start clean","model":"sonnet","label":"fresh","cwd":"/repo","worktree":true,"toolScope":"view","role":"diagnostician","trackTask":false})).await);
+    let overridden=success(&facade.call("parity-owner","respawn_with",json!({"sessionId":"predecessor","amendment":"start clean","model":"sonnet","label":"fresh","cwd":"/repo","worktree":true,"toolScope":"view","trackTask":false})).await);
     assert_eq!(overridden["taskTracking"], false);
     let spawn = seen
         .lock()
@@ -452,12 +450,11 @@ async fn respawn_clones_exact_task_and_canonical_selection_without_duplicate_del
         .clone();
     assert_eq!(spawn["modelIdentity"], "sonnet");
     assert!(spawn.get("contextWindow").is_none());
-    assert_eq!(spawn["role"], "diagnostician");
     assert_eq!(spawn["label"], "fresh");
     assert_eq!(spawn["worktree"], true);
     assert_eq!(spawn["cwd"], "/repo");
     assert!(spawn.get("retrySourceSessionId").is_none());
-    assert!(spawn.get("capability").is_none());
+    assert!(spawn.get("role").is_none() && spawn.get("capability").is_none());
     for bad in [
         json!({"sessionId":"predecessor","amendment":" "}),
         json!({"sessionId":" ","amendment":"redo"}),
@@ -632,57 +629,28 @@ async fn spawn_defaults_and_legacy_grant_metadata_preserve_the_provider_wire() {
     worker.await.unwrap();
 }
 #[tokio::test]
-async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_tiers() {
-    use workspacer_hub::services::usage::routing::RoutingService;
+async fn workflows_help_tracks_live_tiers_and_routing_left_the_catalog() {
     let root = tempfile::tempdir().unwrap();
-    let service = Arc::new(RoutingService::open(root.path().into()).unwrap());
-    let routing = service.clone();
     let tokens = root.path().join("tokens.json");
-    let view = auth::mint(&tokens, Scope::View, "viewer").unwrap();
-    let mut options = Options::default().handler("routing.select", move |_, p| {
-        let routing = routing.clone();
-        async move { routing.select(p, &json!({}), 0) }
-    });
+    let mut options = Options::default();
     options.scoped_tokens = Some(tokens);
     let facade = Facade::start(options).await;
     let worker = provider(&facade, &["launch.spawn", "workflows.request"], |_, _| {
         Ok(json!({}))
     })
     .await;
-    let input = json!({"role":"implementer","expectedWork":[{"phase":"implementation","count":2},{"phase":"review","count":4},{"phase":"haruspicy","count":3}]});
-    let choice = success(&facade.call("parity-owner", "select_model", input).await);
-    assert_eq!(choice["demand"]["units"], 16.0);
-    assert_eq!(choice["demand"]["known"], false);
-    assert_eq!(choice["demand"]["unweightedPhases"], json!(["haruspicy"]));
     let listed = facade.list("parity-owner").await;
-    let schema = listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "select_model")
-        .unwrap()["inputSchema"]
-        .to_string();
-    for field in ["expectedWork", "phase", "count"] {
-        assert!(schema.contains(field));
-    }
-    let help = facade
-        .call("parity-owner", "help", json!({"topic":"  ROUTING "}))
-        .await;
-    let text = help["result"]["content"][0]["text"].as_str().unwrap();
-    for phrase in [
+    for gone in [
         "select_model",
-        "decisionId",
-        "eligible:false",
-        "escalationScrubbed",
-        "resumeSessionId",
-        "effortStep",
-        "no launchable model",
-        "unknown rather than unavailable",
-        "docs/limit-aware-routing.md",
-        "Plain spawn_agent accepts an explicit provider/model",
-        "dispatch_workflow_step already performs",
+        "select_dispatch_model",
+        "routing_preview",
+        "routing_preferences_get",
+        "routing_preferences_save",
     ] {
-        assert!(text.contains(phrase), "missing {phrase}");
+        assert!(
+            !listed.as_array().unwrap().iter().any(|t| t["name"] == gone),
+            "{gone} is still listed"
+        );
     }
     let help = facade
         .call("parity-owner", "help", json!({"topic":"workflows"}))
@@ -701,7 +669,7 @@ async fn routing_forecast_fields_reach_weighted_selection_and_help_tracks_live_t
         assert!(text.contains(phrase), "missing {phrase}");
     }
     let help = facade
-        .call(&view.token, "help", json!({"topic":"routing"}))
+        .call("parity-owner", "help", json!({"topic":"routing"}))
         .await;
     assert!(
         help["result"]["content"][0]["text"]
@@ -922,7 +890,6 @@ async fn typed_legacy_wire_omits_value_zeros_but_keeps_pointer_values_and_opaque
             "sessions.terminalResize",
             "sessions.terminalInput",
             "sessions.answer",
-            "routing.select",
             "config.save",
             "library.save",
         ],
@@ -954,11 +921,6 @@ async fn typed_legacy_wire_omits_value_zeros_but_keeps_pointer_values_and_opaque
             "answer",
             json!({"sessionId":"s","option":0,"text":"","answers":[]}),
             json!({"sessionId":"s","option":0,"text":""}),
-        ),
-        (
-            "select_model",
-            json!({"role":"scout","forecastDemandBeforeResetPct":0,"requireIndependentFamily":false,"expectedWork":[{"phase":"implementation","count":0}]}),
-            json!({"role":"scout","forecastDemandBeforeResetPct":0,"expectedWork":[{"phase":"implementation","count":0}]}),
         ),
         (
             "save_config",

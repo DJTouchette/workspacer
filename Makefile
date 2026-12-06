@@ -21,7 +21,7 @@ KERNEL    := crates/workspacer-kernel
 
 .PHONY: dev dev-tui run-tui install install-native \
         build build-hub build-claudemon build-tui \
-        build-cli test test-hub test-tui test-claudemon test-kernel test-routing-harness \
+        build-cli test test-hub test-tui test-claudemon test-kernel \
         claudemon-routes docs-drift package package-native clean \
         dev-native run-native build-native test-native \
         dev-native-local run-native-local build-native-local bench-native-switch \
@@ -254,15 +254,6 @@ test-tui:
 ## test-kernel: the shared kernel crate, including the bus-vocabulary drift check.
 test-kernel:
 	cargo test --locked --manifest-path $(KERNEL)/Cargo.toml
-
-## test-routing-harness: real hub + fake claudemon runtime harness for
-##                       limit-aware routing. Every assertion runs against the
-##                       registered routing.select; set
-##                       ROUTING_HARNESS_REQUIRE_ROUTING=1 to make a PARKED
-##                       assertion (i.e. routing.select gone) fatal rather than
-##                       a note.
-test-routing-harness:
-	python3 scripts/hub-reference.py routing-harness
 
 ## claudemon-routes: regenerate contracts/claudemon-routes.json from the two
 ##                    axum routers in services/claudemon/src/daemon/{api,hook}.rs.

@@ -1174,7 +1174,7 @@ async fn forwarding_tools_keep_identity_click_targets_and_operator_boundaries() 
         .unwrap();
     let inventory = workspacer_hub::mcp::migration_inventory();
     assert_eq!(inventory["unmapped"], json!([]));
-    assert!(inventory["total"].as_u64().unwrap() >= 100);
+    assert!(inventory["total"].as_u64().unwrap() >= 90);
     let listing =
         result(rpc(&client, &address, &operator.token, "tools/list", json!({})).await).await;
     let listed = listing["result"]["tools"].as_array().unwrap();

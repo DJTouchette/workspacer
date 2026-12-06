@@ -348,7 +348,7 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
             // Newer CLIs (they also send `unifiedWindows`) report utilization
             // as a 0–1 fraction beside a fractional `surpassedThreshold`;
             // older ones sent a 0–100 percent. Read both as a percent, or a
-            // 99%-spent window reads as 1% here and to limit-aware routing.
+            // 99%-spent window reads as 1% here and in usage reports.
             let fraction = info.get("unifiedWindows").is_some_and(Value::is_object)
                 || info
                     .get("surpassedThreshold")

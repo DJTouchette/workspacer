@@ -1154,10 +1154,9 @@ mod tests {
         }
         // The old Go syntax sweep retires; this service has one constructor,
         // exercised above, and every operation delegates to its owned runner.
-        let own = include_str!("git.rs")
-            .split("#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap();
+        // A Windows checkout may carry CRLF line endings.
+        let source = include_str!("git.rs").replace("\r\n", "\n");
+        let own = source.split("#[cfg(test)]\nmod tests").next().unwrap();
         assert_eq!(own.matches("Command::new(\"git\")").count(), 1);
         assert!(own.contains("let mut command = command(cwd, args);"));
     }

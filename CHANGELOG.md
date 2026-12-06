@@ -53,31 +53,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   folder, leaving the project folder as it is. The choice is remembered per
   project, and the notice after launch names the branch, or says why the
   agent runs in the project folder instead.
-- New agents that declare a work role or capability and name no model are
-  now routed by the hub's limit-aware routing (`routing.autoSelect`, on by
-  default). The hub picks the model and effort, keeps the provider you named
-  (or the default provider unless `routing.crossProvider` is on), logs one
-  decision joined to the spawn, and reports it as `routing.auto` on the spawn
-  result. An explicit model, a resume, a workflow step, the Fleet Manager,
-  jobs and the work queue are not routed. A selected profile counts only
-  where the launch would apply it, so a Codex profile with no provider named
-  never moves a spawn. An effort the routed provider does not offer, or one
-  above the directory ceiling, gives way to the routed effort, and routing
-  never proposes an effort step the ceiling would remove. `routing.auto`
-  reports what actually launched. A spawn waits at most 2 seconds for
-  usage, then routes on the last reading if it is under 5 minutes old, or
-  with capacity unknown otherwise.
-  New Agent's model menu has an "Auto (routing)" choice for direct local
-  launches with a live preview of the route; the Usage window has a "Routing
-  mode" row; Settings → Providers has "Route new agents automatically" and
-  "Routing may change provider".
-- Routing now acts on `difficulty`, `risk` and `decisionDensity` through a
-  `signal_floors:` table that only raises the capability (ceilings still cap
-  it), accepts an explicit `capability` in the `routing.select` and
-  `routing.preview` bus methods (the MCP `select_model` and `routing_preview`
-  tools still take a role), and passes over providers whose CLI the host
-  cannot find. At spawn time the signals reach routing only through a bus
-  `launch.spawn`; `spawn_agent` does not carry them.
 - Phones and browsers pair with a single-use pairing link that works for ten
   minutes (Settings → Remote, or `workspacer token pair --scope triage --url
   https://<node>`). The code travels in the link's `#` fragment, so it never
@@ -192,32 +167,6 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   own owner can change peers.
 
 ### Changed
-- Directory ceilings now rank an effort the routing matrix does not list for
-  a model by the provider's effort ladder. Such an effort counts as the
-  nearest listed effort at or above it, or the model's strongest entry. One
-  below every listed effort counts as the model's entry with no effort, so
-  sonnet at `low` stays the cheap sonnet. Explicit spawns in a capped
-  directory that name such an effort may now be scrubbed, and
-  `escalationScrubbed` says what was taken. Under the default `frontier`
-  ceiling:
-  - Claude opus at `xhigh` counts as opus at `max` and is held to `high`;
-  - fable with any named effort is replaced by opus at `high`.
-- A ceiling clamp that keeps the same model, such as an effort-only Claude
-  spawn held from `xhigh` or `max` to `high`, keeps the model's spelling and
-  its 1M context window. Before, the window was dropped as though the model
-  had changed. A routing policy that lists a window spelling (`opus[1m]`)
-  as its own entry ranks requests in that spelling by that entry. A window
-  spelling never ranks below its model at the same effort, and an effort
-  its own entries do not name is ranked over every spelling of the model.
-  So `opus[1m]` at `max` still counts as opus at `max`. A clamp keeps the
-  spelling only while it is within the ceiling, and otherwise replaces it
-  and drops the window. That includes plain `opus` with a 1M
-  `contextWindow`, including in a remote dispatch's origin audit. A ceiling
-  whose replacement entry itself ranks above it now refuses the spawn, with
-  a message naming the ceiling, instead of launching that entry. An
-  auto-routed spawn whose routing decision is refused this way goes on
-  without routing, and its receipt now says routing was refused by the
-  ceiling rather than that the routing policy was unavailable.
 - On Windows the update helper now checks the downloaded installer's
   signature before running it: a signed build installs only an installer
   validly signed by the same publisher (same subject, issued by the same
@@ -294,6 +243,19 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   `run_ui_action` and `notify` now describe what the native app does.
 
 ### Removed
+- Limit-aware routing and per-directory model ceilings are gone. A spawn
+  launches exactly the provider and model it names, or the provider's
+  configured default, whoever starts it: New Agent, `spawn_agent`, a Fleet
+  workflow step, a job or a paired worker. The hub no longer reads
+  `routing.yaml`, writes `routing-decisions.jsonl` or reads a `routing:` block
+  in `config.yaml`. The `routing.select`, `routing.preview`,
+  `routing.preferences.*` and `fleet.selectDispatchModel` bus methods answer
+  that they are retired, and the MCP `select_model`, `routing_preview`,
+  `routing_preferences_*` and `select_dispatch_model` tools are gone.
+  A workflow step without an explicit model launches the provider default.
+  New Agent loses its "Auto (routing)" model choice, the Usage window its
+  "Routing mode" row, and Settings its routing toggles. Usage reports and
+  pacing are unchanged.
 - The Electron app and its full web client (`/app`) are deleted from the
   repository. Browsers use `/remote` and phones `/m`, both built into the hub.
   `workspacer serve` no longer serves `/app` or accepts `--webapp-dir` (nor

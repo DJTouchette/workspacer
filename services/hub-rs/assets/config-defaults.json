@@ -271,10 +271,6 @@
     "minAvailableMemoryMb": 1024,
     "minFreeDiskMb": 2048
   },
-  "routing": {
-    "autoSelect": true,
-    "crossProvider": false
-  },
   "remote": {
     "legacyTokenLinks": "accept",
     "tlsCert": "",

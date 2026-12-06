@@ -230,26 +230,11 @@ pub fn check_all(config: &Value) -> Value {
         json!({"provider":provider,"found":resolved.is_some(),"resolvedPath":resolved,"customBin":custom,"source":chosen.tier.as_str()})
     }).collect())
 }
-/// Which providers can launch here, as routing reads it: the `launch.providers`
-/// rule above (a launcher was found), and never Pi, which has no MCP bridge
-/// and cannot be spawned as an agent.
-pub fn readiness(config: &Value) -> Value {
-    let mut ready = serde_json::Map::new();
-    for row in check_all(config).as_array().into_iter().flatten() {
-        let provider = row["provider"].as_str().unwrap_or_default();
-        ready.insert(
-            provider.to_owned(),
-            json!(row["found"] == true && provider != "pi"),
-        );
-    }
-    Value::Object(ready)
-}
 type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
-type Routing = Option<Arc<crate::services::usage::routing::RoutingService>>;
 
 /// `launch.models` for Claude: the alias catalog from config, plus the
 /// concrete models live sessions run and the aliases that resolved to them.
-async fn claude_models(engine: Engine, config: Value, routing: Routing) -> anyhow::Result<Value> {
+async fn claude_models(engine: Engine, config: Value) -> anyhow::Result<Value> {
     let mut live = Vec::new();
     let mut alias_runs = Vec::new();
     if let Some(engine) = engine
@@ -270,23 +255,6 @@ async fn claude_models(engine: Engine, config: Value, routing: Routing) -> anyho
         }
     }
     let result = catalog(&config["claude"], &live, &alias_runs);
-    if let Some(routing) = routing {
-        let mut models: Vec<_> = result["aliases"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|a| json!({"id":a["value"],"label":a["label"]}))
-            .collect();
-        models.extend(
-            result["seen"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|id| json!({"id":id})),
-        );
-        routing.update_catalog("claude", Some(models));
-    }
     Ok(result)
 }
 
@@ -295,30 +263,15 @@ async fn claude_models(engine: Engine, config: Value, routing: Routing) -> anyho
 async fn provider_models(
     engine: Engine,
     config: Value,
-    routing: Routing,
     home: Option<std::path::PathBuf>,
     params: Value,
 ) -> anyhow::Result<Value> {
     let (provider, request) = provider_request(&params, &config, home.as_deref())?;
     let Some(engine) = engine else {
-        if let Some(routing) = routing.filter(|_| provider != "acp") {
-            routing.update_catalog(&provider, None);
-        }
         anyhow::bail!("Provider model discovery is unavailable: no execution engine is connected");
     };
     let response = engine.request(request).await;
     let rows = response.as_ref().ok().cloned().and_then(provider_rows);
-    // Routing keeps one catalog per provider; ACP agents share the provider
-    // id, so their per-agent catalogs stay out of it.
-    if let Some(routing) = routing.filter(|_| provider != "acp") {
-        // Keep upstream metadata used by routing, but never cache a
-        // response that failed the public typed-model contract.
-        routing.update_catalog(
-            &provider,
-            rows.as_ref()
-                .and_then(|_| response.as_ref().ok()?.get("models")?.as_array().cloned()),
-        );
-    }
     response.map_err(|error| anyhow::anyhow!("Could not load {provider} models: {error}"))?;
     let rows =
         rows.ok_or_else(|| anyhow::anyhow!("{provider} returned an invalid model catalog"))?;
@@ -332,7 +285,6 @@ pub(crate) fn install(
 ) {
     let engine = services.host.engine.clone();
     let cfg = config.clone();
-    let routing = services.routing.clone();
     let home = services
         .host
         .home_dir
@@ -342,12 +294,12 @@ pub(crate) fn install(
     // `claude`) it answers Claude's alias catalog object; for another
     // provider, that Provider CLI's typed rows.
     registrar.handler(methods::LAUNCH_MODELS, move |_, params| {
-        let (engine, config, routing) = (engine.clone(), cfg.get(), routing.clone());
+        let (engine, config) = (engine.clone(), cfg.get());
         let home = home.clone();
         async move {
             match params["provider"].as_str().unwrap_or("") {
-                "" | "claude" => claude_models(engine, config, routing).await,
-                _ => provider_models(engine, config, routing, home, params).await,
+                "" | "claude" => claude_models(engine, config).await,
+                _ => provider_models(engine, config, home, params).await,
             }
         }
     });
@@ -509,7 +461,13 @@ mod tests {
     #[test]
     fn acp_models_name_a_configured_agent_and_never_carry_its_command() {
         let home = tempfile::tempdir().unwrap();
-        let config = json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":"/opt/gemini","args":["--acp"]}]}});
+        // `/opt/gemini` is rooted but not absolute on Windows.
+        let gemini = if cfg!(windows) {
+            "C:/opt/gemini"
+        } else {
+            "/opt/gemini"
+        };
+        let config = json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":gemini,"args":["--acp"]}]}});
         let (provider, command) = provider_request(
             &json!({"provider":"acp","acpAgent":"gem","cwd":"","useHomeDirectory":true}),
             &config,

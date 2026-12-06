@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::controller::*;
 use crate::kernel::{events, methods};
-use crate::topology::federation::{self, Link};
+use crate::topology::federation;
 
 impl ControllerLoop {
     /// Read the connected hub's links. A hub without federation (or one
@@ -119,7 +119,7 @@ impl ControllerLoop {
             .peers
             .links
             .entry(host.clone())
-            .or_insert_with(Link::default);
+            .or_default();
         link.connected = connected;
         if connected {
             link.power_paused = false;

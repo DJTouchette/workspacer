@@ -16,11 +16,8 @@ use workspacer_hub::services::{
     launch::agent_spawn::SpawnCoordinator,
     launch::spawn_plan::Plan,
     shell::config::Config,
-    usage::routing::RoutingService,
     workspace::worktrees::Worktrees,
 };
-#[path = "agent_spawn/auto_routing.rs"]
-mod auto_routing;
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
@@ -118,13 +115,7 @@ fn git(cwd: &Path, args: &[&str]) {
     );
 }
 impl Fixture {
-    fn new(ceiling: Option<&str>) -> Self {
-        Self::with_routing_policy(
-            ceiling.map(|ceiling| format!("ceilings:\n  default: {{max_capability: {ceiling}}}\n")),
-        )
-    }
-    /// A fixture whose host `routing.yaml` is exactly `policy`.
-    fn with_routing_policy(policy: Option<String>) -> Self {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir(&project).unwrap();
@@ -136,9 +127,6 @@ impl Fixture {
         git(&project, &["commit", "-qm", "initial"]);
         let config_dir = dir.path().join("config");
         std::fs::create_dir(&config_dir).unwrap();
-        if let Some(policy) = policy {
-            std::fs::write(config_dir.join("routing.yaml"), policy).unwrap();
-        }
         let cfg = Arc::new(Config::open(config_dir.join("config.yaml")));
         cfg.save(
             json!({"agents":{"worktreeRoot":dir.path().join("trees")}}),
@@ -169,7 +157,6 @@ impl Fixture {
             lookup,
         ));
         let trees = Worktrees::new(dir.path().join("home"), cfg.clone());
-        let routing = Arc::new(RoutingService::open(config_dir.clone()).unwrap());
         let coordinator = SpawnCoordinator::new(
             config_dir,
             dir.path().join("home"),
@@ -177,7 +164,6 @@ impl Fixture {
             lifecycle,
             workflow.clone(),
             trees,
-            routing,
         );
         Self {
             project: project.to_string_lossy().into_owned(),
@@ -202,7 +188,7 @@ impl Fixture {
 }
 #[tokio::test]
 async fn actual_worktree_template_and_workflow_are_bound_before_engine_admission() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let params = fixture.workflow_params();
     let receipt = fixture
         .coordinator
@@ -252,7 +238,7 @@ async fn actual_worktree_template_and_workflow_are_bound_before_engine_admission
 }
 #[tokio::test]
 async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does_not() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let params = fixture.workflow_params();
     fixture.fake.fail_prepare.store(true, Ordering::SeqCst);
     assert!(
@@ -302,7 +288,7 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
 }
 #[tokio::test]
 async fn committed_engine_acceptance_remains_a_receipt_when_tracking_becomes_unavailable() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let params = fixture.workflow_params();
     *fixture.fake.end_owner.lock().unwrap() = Some(fixture.owner.clone());
     let receipt = fixture
@@ -325,25 +311,8 @@ async fn committed_engine_acceptance_remains_a_receipt_when_tracking_becomes_una
     );
 }
 #[tokio::test]
-async fn effective_profile_model_cannot_override_ceiling_and_unsupported_adapters_have_no_launch_side_effect()
- {
-    let fixture = Fixture::new(Some("cheap"));
-    std::fs::write(
-        fixture.dir.path().join("config/claude-profiles.json"),
-        serde_json::to_vec(
-            &json!({"profiles":[{"id":"pinned","name":"Pinned","extraArgs":["--model","opus"]}]}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(json!({"cwd":fixture.project,"profileId":"pinned"}))
-            .await
-            .is_err()
-    );
-    assert!(fixture.fake.plans.lock().unwrap().is_empty());
+async fn unsupported_adapters_have_no_launch_side_effect() {
+    let fixture = Fixture::new();
     for params in [
         json!({"cwd":fixture.project,"targetHub":"remote"}),
         json!({"cwd":fixture.project,"launchIntegrationId":"plugin"}),
@@ -356,7 +325,7 @@ async fn effective_profile_model_cannot_override_ceiling_and_unsupported_adapter
 
 #[tokio::test]
 async fn acknowledged_tracking_can_recover_without_launching_another_process() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let params = fixture.workflow_params();
     *fixture.fake.end_owner.lock().unwrap() = Some(fixture.owner.clone());
     let receipt = fixture
@@ -379,7 +348,7 @@ async fn acknowledged_tracking_can_recover_without_launching_another_process() {
 }
 #[tokio::test]
 async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_omitted() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let first=fixture.coordinator.spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","label":"Keep me","parentSessionId":"manager","jobId":"job-7","resultSchema":{"type":"object"}})).await.unwrap();
     let id = first["sessionId"].as_str().unwrap();
     // Clients see which job launched a session on its row.
@@ -419,7 +388,7 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
 #[cfg(unix)]
 #[tokio::test]
 async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_claim() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     Config::open(fixture.dir.path().join("config/config.yaml")).save(json!({"projects":{fixture.project.clone():{"worktreeSetup":["echo $$ > started; exec sleep 120"]}}}),true).unwrap();
     let params = fixture.workflow_params();
     let id = params["taskId"].as_str().unwrap().to_owned();
@@ -483,7 +452,7 @@ async fn shutdown_interrupts_worktree_setup_and_releases_unexecuted_workflow_cla
 
 #[tokio::test]
 async fn explicit_daemon_rejection_releases_claim_without_claiming_unknown_execution() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let params = fixture.workflow_params();
     fixture
         .fake
@@ -571,7 +540,7 @@ impl workspacer_hub::services::topology::remote_dispatch::Execution for RemoteEx
 #[tokio::test]
 async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_authority() {
     use workspacer_hub::{Caller, Hub, Options, services::topology::remote_dispatch::Receiver};
-    let mut fixture = Fixture::new(None);
+    let mut fixture = Fixture::new();
     // Execution readiness advertises canonical choices, and prepare must echo
     // that exact choice. A raw Windows tempdir path violates the fake's contract.
     fixture.project =
@@ -648,7 +617,7 @@ async fn consumed_remote_lease_pins_identity_and_never_creates_local_parent_auth
 #[tokio::test]
 async fn a_peer_cannot_launch_an_acp_agent_even_with_a_consumed_lease() {
     use workspacer_hub::{Caller, Hub, Options, services::topology::remote_dispatch::Receiver};
-    let mut fixture = Fixture::new(None);
+    let mut fixture = Fixture::new();
     fixture.project =
         workspacer_hub::services::platform::paths::canonicalize(Path::new(&fixture.project))
             .unwrap()
@@ -717,13 +686,23 @@ async fn a_peer_cannot_launch_an_acp_agent_even_with_a_consumed_lease() {
     hub.shutdown().unwrap();
 }
 
+/// An absolute command path on this OS: `/opt/x` is rooted but not absolute
+/// on Windows, where the ACP command check refuses it as relative.
+pub(crate) fn absolute_command(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
 #[tokio::test]
 async fn resume_relaunches_the_same_acp_agent_from_current_config() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     fixture
         .config
         .save(
-            json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":"/opt/gemini","args":["--acp"]}]}}),
+            json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":absolute_command("/opt/gemini"),"args":["--acp"]}]}}),
             true,
         )
         .unwrap();
@@ -752,7 +731,7 @@ async fn resume_relaunches_the_same_acp_agent_from_current_config() {
     fixture
         .config
         .save(
-            json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":"/srv/gemini","args":["--acp"]}]}}),
+            json!({"acp":{"agents":[{"id":"gem","name":"Gemini","command":absolute_command("/srv/gemini"),"args":["--acp"]}]}}),
             true,
         )
         .unwrap();
@@ -778,7 +757,7 @@ async fn resume_relaunches_the_same_acp_agent_from_current_config() {
 #[tokio::test]
 async fn fleet_full_access_follows_recorded_ancestry_and_current_config_for_each_provider() {
     for provider in ["claude", "codex", "copilot"] {
-        let fixture = Fixture::new(None);
+        let fixture = Fixture::new();
         fixture.config.save(json!({"agents":{"fleetFullAccess":true},"claude":{"skipPermissionsDefault":false,"defaultPermissionMode":"default"}}),true).unwrap();
         fixture.parents.write().unwrap().extend([
             (
@@ -853,7 +832,7 @@ async fn fleet_full_access_follows_recorded_ancestry_and_current_config_for_each
 #[tokio::test]
 async fn child_full_access_applies_only_to_new_children_of_local_sessions() {
     for provider in ["claude", "codex"] {
-        let fixture = Fixture::new(None);
+        let fixture = Fixture::new();
         fixture.parents.write().unwrap().insert(
             "foreign".into(),
             json!({"sessionId":"foreign","hub":"peer"}),
@@ -923,7 +902,7 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
     use std::os::unix::fs::symlink;
     for manager_alias in [false, true] {
         for legacy_task_alias in [false, true] {
-            let mut fixture = Fixture::new(None);
+            let mut fixture = Fixture::new();
             let canonical = workspacer_hub::services::platform::paths::canonicalize(Path::new(
                 &fixture.project,
             ))
@@ -1001,7 +980,7 @@ async fn symlink_project_workflow_spawns_with_canonical_or_legacy_manager_and_ta
 
 #[tokio::test]
 async fn rendered_receipt_truncates_unicode_codepoints_without_truncating_the_launch_prompt() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let directory = fixture.dir.path().join("config");
     let library = directory.join("library");
     std::fs::create_dir_all(&library).unwrap();
@@ -1048,7 +1027,7 @@ async fn rendered_receipt_truncates_unicode_codepoints_without_truncating_the_la
 
 #[tokio::test]
 async fn forged_task_owner_is_rejected_before_any_engine_or_worktree_admission() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let mut params = fixture.workflow_params();
     fixture.parents.write().unwrap().insert(
         "forged".into(),
@@ -1078,7 +1057,7 @@ async fn forged_task_owner_is_rejected_before_any_engine_or_worktree_admission()
 #[tokio::test]
 async fn acknowledged_launch_falls_back_once_and_preserves_receipt_on_message_uncertainty() {
     for failed_message in [false, true] {
-        let fixture = Fixture::new(None);
+        let fixture = Fixture::new();
         fixture
             .fake
             .leave_message_unqueued
@@ -1111,7 +1090,7 @@ async fn acknowledged_launch_falls_back_once_and_preserves_receipt_on_message_un
         fixture.coordinator.close().await;
         assert_eq!(fixture.fake.messages.lock().unwrap().len(), 1);
     }
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     fixture.fake.fail_spawn.store(true, Ordering::SeqCst);
     assert!(fixture.coordinator.spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","model":"gpt-5.4","message":"Never replay after unknown spawn","trackTask":false})).await.is_err());
     assert!(fixture.fake.messages.lock().unwrap().is_empty());
@@ -1119,69 +1098,8 @@ async fn acknowledged_launch_falls_back_once_and_preserves_receipt_on_message_un
 }
 
 #[tokio::test]
-async fn owned_routing_audit_is_once_across_both_resolutions_and_records_refusals() {
-    for (decision, extra, expected) in [
-        (
-            "owned-clamp",
-            json!({"provider":"codex","model":"gpt-5.6-sol","effort":"high","capability":"frontier"}),
-            "clamped",
-        ),
-        (
-            "owned-fresh",
-            json!({"provider":"codex","model":"gpt-5.6-terra","role":"reviewer","resumeSessionId":"existing-worker"}),
-            "refused",
-        ),
-    ] {
-        let fixture = Fixture::new(Some("cheap"));
-        let mut params = extra;
-        params["cwd"] = json!(fixture.project);
-        params["decisionId"] = json!(decision);
-        params["message"] = json!("SECRET_OWNED_PROMPT");
-        params["env"] = json!({"SECRET":"SECRET_OWNED_ENV"});
-        let caller = workspacer_hub::Caller {
-            call_id: 1,
-            activity_seq: 1,
-            connection_id: 1,
-            authenticated_host: true,
-            trusted: true,
-            scope: "operator".into(),
-            plugin_id: String::new(),
-            token_id: "fixture-fingerprint".into(),
-            federated: false,
-            relay_scope: None,
-        };
-        let result = fixture.coordinator.spawn_for(caller, params).await;
-        if expected == "refused" {
-            let error = result.unwrap_err().to_string();
-            assert!(error.contains("existing-worker"), "{error}");
-            assert!(fixture.fake.plans.lock().unwrap().is_empty());
-        } else {
-            result.unwrap();
-            assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
-        }
-        let raw =
-            std::fs::read_to_string(fixture.dir.path().join("config/routing-decisions.jsonl"))
-                .unwrap();
-        let rows: Vec<Value> = raw
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(
-            rows.len(),
-            1,
-            "preliminary/final routing checks must not duplicate audit rows"
-        );
-        assert_eq!(rows[0]["decisionId"], decision);
-        assert_eq!(rows[0]["spawn"]["outcome"], expected);
-        assert_eq!(rows[0]["spawn"]["callerTokenId"], "fixture-fingerprint");
-        assert!(!raw.contains("SECRET_OWNED"));
-        fixture.coordinator.close().await;
-    }
-}
-
-#[tokio::test]
 async fn reserved_spawn_spellings_do_not_grant_caller_workflow_or_project_authority() {
-    let fixture = Fixture::new(None);
+    let fixture = Fixture::new();
     let mut params = fixture.workflow_params();
     params["projectCwd"] = json!("/caller-forged-project");
     params["workflowReservationToken"] = json!("caller-forged-reservation");

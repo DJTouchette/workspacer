@@ -16,7 +16,6 @@ mod plugin_catalog;
 mod presentation;
 mod project_status;
 mod pull_request;
-mod raw_preferences;
 mod respawn;
 mod spawn;
 mod ui;
@@ -189,7 +188,6 @@ fn method(name: &str) -> Option<&'static str> {
         "list_resumable_sessions" => "sessions.forDirectory",
         "set_approval_gate" => "sessions.gate",
         "list_dispatch_targets" => "fleet.dispatchTargets",
-        "select_dispatch_model" => "fleet.selectDispatchModel",
         "get_snapshot" => "sessions.snapshot",
         "list_agents" => "sessions.snapshots",
         "get_conversation" => "sessions.conversation",
@@ -230,12 +228,6 @@ fn method(name: &str) -> Option<&'static str> {
         "set_model" => "sessions.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",
-        "select_model" => "routing.select",
-        "routing_preview" => "routing.preview",
-        "routing_preferences_get" => "routing.preferences.get",
-        "routing_preferences_validate" => "routing.preferences.validate",
-        "routing_preferences_save" => "routing.preferences.save",
-        "routing_preferences_reset" => "routing.preferences.reset",
         "list_jobs" => "jobs.list",
         "job_history" => "jobs.history",
         "propose_job" => "jobs.propose",
@@ -268,7 +260,6 @@ pub(crate) fn supports_owned_launch() -> bool {
         "get_conversation",
         "send_message",
         "report_progress",
-        "select_model",
         "list_workflows",
     ]
     .iter()
@@ -703,11 +694,6 @@ async fn authenticate(State(gate): State<Gate>, mut request: Request, next: Next
                     .into_response();
             }
         };
-        if parts.uri.path() != "/sse"
-            && let Some((id, error)) = raw_preferences::validate(&bytes)
-        {
-            return axum::Json(json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,"content":[{"type":"text","text":error}]}})).into_response();
-        }
         request = Request::from_parts(parts, axum::body::Body::from(bytes));
     }
     next.run(request).await

@@ -1,5 +1,5 @@
 {
-  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason.",
+  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used, and limit-aware routing (the routing service, its preferences, the spawn ceilings and their tests), which was removed. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason.",
   "pairs": {
     "services/hub/cmd/brain/agent_collaboration_skills.go": [
       "apps/desktop/src/main/services/agentSkillPlugins.test.ts"
@@ -183,24 +183,155 @@
       "apps/desktop/tests/e2e/appClient.test.ts",
       "apps/desktop/tests/e2e/mobileClient.test.ts"
     ],
+    "services/hub/cmd/hub/routing.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/preview.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+      "services/hub-rs/src/services/usage/routing/events.rs"
+    ],
+    "services/hub/cmd/hub/routing_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/preview.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+      "services/hub-rs/src/services/usage/routing/events.rs"
+    ],
+    "services/hub/cmd/hub/routingceiling.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/tests/bus_ceiling.rs",
+      "services/hub-rs/src/runtime/routing_admission_tests.rs",
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/cmd/hub/routingpreferences.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/preview.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/preview_tests.rs",
+      "services/hub-rs/src/services/usage/routing/events.rs",
+      "services/hub-rs/src/services/usage/routing/raw.rs"
+    ],
+    "services/hub/cmd/hub/routingpreferences_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/preview.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/preview_tests.rs",
+      "services/hub-rs/src/services/usage/routing/events.rs",
+      "services/hub-rs/src/services/usage/routing/raw.rs"
+    ],
+    "services/hub/cmd/hub/routingselect.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/preview.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/catalog_tests.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs",
+      "services/hub-rs/src/services/usage/routing/events.rs"
+    ],
     "services/hub/cmd/hub/usageprefs.go": [
       "apps/desktop/src/main/services/capabilityRegistration.test.ts",
-      "apps/desktop/src/main/services/compositionWitnesses.test.ts"
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "services/hub-rs/src/services/usage/routing.rs"
     ],
     "services/hub/cmd/hub/usageprefs_test.go": [
       "apps/desktop/src/main/services/capabilityRegistration.test.ts",
-      "apps/desktop/src/main/services/compositionWitnesses.test.ts"
+      "apps/desktop/src/main/services/compositionWitnesses.test.ts",
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
+    "services/hub/cmd/hub/usagereport.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs"
+    ],
+    "services/hub/cmd/hub/usagereport_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/sampler/report_tests.rs"
+    ],
+    "services/hub/cmd/mcp/configsave_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
     ],
     "services/hub/cmd/mcp/dispatch_chain_fixture_test.go": [
       "apps/desktop/tests/e2e/fixtures/rustHub.ts",
       "apps/desktop/tests/integration/dispatchChain.integration.ts",
       "services/hub-rs/examples/hub_contract_fixture.rs"
     ],
+    "services/hub/cmd/mcp/fleet_workflows.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/help.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/hostguard_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/main.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/main_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/manager_context.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/notifywhen_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/profilegrant_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/progress.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/progress_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/projectstatus.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/projectstatus_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/respawn.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/respawn_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/routingpreferences_test.go": [
+      "services/hub-rs/src/mcp/raw_preferences.rs",
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/routingselect_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/spawndefaults_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/task_references.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/taskrefs_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/ui.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/ui_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
     "services/hub/cmd/mcp/workflow_dispatch.go": [
-      "apps/desktop/tests/integration/dispatchChain.integration.ts"
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
     ],
     "services/hub/cmd/mcp/workflow_dispatch_test.go": [
-      "apps/desktop/tests/integration/dispatchChain.integration.ts"
+      "apps/desktop/tests/integration/dispatchChain.integration.ts",
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
+    ],
+    "services/hub/cmd/mcp/yologrant_test.go": [
+      "services/hub-rs/tests/mcp/sse_preferences.rs"
     ],
     "services/hub/cmd/workspacer/external_claudemon_test.go": [
       "services/hub-rs/src/cli/readiness.rs",
@@ -209,11 +340,44 @@
     "services/hub/cmd/workspacer/serve.go": [
       "services/hub-rs/src/cli/readiness.rs"
     ],
+    "services/hub/internal/bus/bus.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/tests/bus_ceiling.rs",
+      "services/hub-rs/src/runtime/routing_admission_tests.rs",
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
     "services/hub/internal/bus/origin_test.go": [
       "apps/desktop/src/main/services/httpRouteRegistry.test.ts"
     ],
+    "services/hub/internal/bus/policy.go": [
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
+    "services/hub/internal/bus/policy_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
     "services/hub/internal/bus/rebinding_test.go": [
       "apps/desktop/src/main/services/httpRouteRegistry.test.ts"
+    ],
+    "services/hub/internal/bus/rpc.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/tests/bus_ceiling.rs",
+      "services/hub-rs/src/runtime/routing_admission_tests.rs",
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/bus/spawnceiling_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/tests/bus_ceiling.rs",
+      "services/hub-rs/src/runtime/routing_admission_tests.rs",
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/bus/spawnfresh_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/src/runtime/routing_admission_tests.rs",
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
     ],
     "services/hub/internal/bus/trustedhost_test.go": [
       "apps/desktop/src/main/services/httpRouteRegistry.test.ts"
@@ -364,11 +528,170 @@
     "services/hub/internal/extinput/extinput_test.go": [
       "apps/desktop/src/main/services/contractsVocabulary.test.ts"
     ],
+    "services/hub/internal/federation/controller.go": [
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/federation/controller_test.go": [
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/federation/federation.go": [
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/federation/federation_test.go": [
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/federation/ownerselection_test.go": [
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
+    "services/hub/internal/federation/spawnsanitizer_test.go": [
+      "services/hub-rs/src/runtime/federation_routing_tests.rs"
+    ],
     "services/hub/internal/integration/spine_test.go": [
       "services/hub-rs/src/services/sessions/external_claudemon.rs"
     ],
+    "services/hub/internal/limits/forecast.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/limits/forecast_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
     "services/hub/internal/modelselection/modelselection.go": [
       "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts"
+    ],
+    "services/hub/internal/routing/alternatives.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/availability.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/availability_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/ceiling.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/ceiling_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/decisionlog.go": [
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs"
+    ],
+    "services/hub/internal/routing/decisionlog_private_unix.go": [
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs"
+    ],
+    "services/hub/internal/routing/decisionlog_private_windows.go": [
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs"
+    ],
+    "services/hub/internal/routing/decisionlog_test.go": [
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs"
+    ],
+    "services/hub/internal/routing/decisionlog_unix_test.go": [
+      "services/hub-rs/src/services/usage/routing/audit.rs",
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs"
+    ],
+    "services/hub/internal/routing/decisionlog_windows_contract_test.go": [
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs"
+    ],
+    "services/hub/internal/routing/decisionlog_windows_test.go": [
+      "services/hub-rs/src/services/usage/routing/windows_audit.rs",
+      "services/hub-rs/src/services/usage/routing/audit.rs"
+    ],
+    "services/hub/internal/routing/effort.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/effort_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/fresh.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/fresh_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/load.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/matrix.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/matrix_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/modelid.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/modelid_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/pacing.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/pacing_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/policy.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/policy_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/preferences.go": [
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/raw.rs"
+    ],
+    "services/hub/internal/routing/preferences_private_unix.go": [
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/raw.rs"
+    ],
+    "services/hub/internal/routing/preferences_private_windows.go": [
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/raw.rs"
+    ],
+    "services/hub/internal/routing/preferences_test.go": [
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing/raw.rs"
+    ],
+    "services/hub/internal/routing/routing.default.yaml": [
+      "services/hub-rs/src/services/usage/routing.default.yaml",
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
+    "services/hub/internal/routing/rust_contract_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs",
+      "contracts/routing-policy-cases.json"
+    ],
+    "services/hub/internal/routing/service.go": [
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
+    "services/hub/internal/routing/service_catalog_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
+    "services/hub/internal/routing/service_test.go": [
+      "services/hub-rs/src/services/usage/routing.rs"
     ],
     "services/hub/internal/sweepguard/gate_test.go": [
       "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
@@ -381,6 +704,14 @@
     "services/hub/internal/sweepguard/sweepguard_test.go": [
       "apps/desktop/src/main/services/sweepSourceGuard.test.ts",
       "apps/desktop/tests/support/sweepSourceGuard.ts"
+    ],
+    "services/hub/internal/usageprefs/usageprefs.go": [
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing.rs"
+    ],
+    "services/hub/internal/usageprefs/usageprefs_test.go": [
+      "services/hub-rs/src/services/usage/routing/preferences.rs",
+      "services/hub-rs/src/services/usage/routing.rs"
     ]
   }
 }

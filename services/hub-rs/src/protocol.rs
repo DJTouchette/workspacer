@@ -137,42 +137,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Validate authority-bearing preferences before JSON object decoding can
-    /// erase duplicate keys. In-memory Frames cannot represent duplicates.
     pub fn decode(bytes: &[u8]) -> anyhow::Result<Self> {
-        #[derive(Deserialize)]
-        struct Raw<'a> {
-            #[serde(default)]
-            op: String,
-            #[serde(default)]
-            method: String,
-            #[serde(default, borrow, deserialize_with = "raw_present")]
-            params: Option<&'a serde_json::value::RawValue>,
-        }
-        let raw: Raw<'_> = serde_json::from_slice(bytes)?;
-        let bare = if raw.method.starts_with("hub:") {
-            raw.method
-                .split_once('/')
-                .map(|(_, bare)| bare)
-                .unwrap_or(&raw.method)
-        } else {
-            &raw.method
-        };
-        if raw.op == "call"
-            && matches!(
-                bare,
-                "routing.preview"
-                    | "routing.preferences.validate"
-                    | "routing.preferences.save"
-                    | "routing.preferences.reset"
-            )
-        {
-            crate::services::usage::routing::validate_preferences_raw(
-                raw.params
-                    .map(|params| params.get().as_bytes())
-                    .unwrap_or(b"{}"),
-            )?;
-        }
         Ok(serde_json::from_slice(bytes)?)
     }
     pub fn op(op: &str) -> Self {
@@ -188,12 +153,6 @@ impl Frame {
             ..Self::op("error")
         }
     }
-}
-
-pub(crate) fn raw_present<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<&'de serde_json::value::RawValue>, D::Error> {
-    <&'de serde_json::value::RawValue>::deserialize(deserializer).map(Some)
 }
 
 pub fn matches(pattern: &str, topic: &str) -> bool {

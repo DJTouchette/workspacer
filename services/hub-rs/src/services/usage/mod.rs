@@ -1,16 +1,15 @@
-//! Usage & Routing: what sessions cost and where the next one should run.
+//! Usage: what sessions cost and how much of each subscription is left.
 //!
-//! Owns **Usage windows** and quota evidence (`limits`), **pricing**, usage
-//! **analytics**, the **routing policy** (`routing`, with its compiled
-//! `routing.default.yaml` matrix) and **keep-warm** pings that keep
+//! Owns **Usage windows** and quota evidence (`limits`, served by `report`),
+//! **pricing**, usage **analytics** and **keep-warm** pings that keep
 //! subscription windows running.
 //!
-//! Bus namespaces: `usage.*`, `routing.*`, `pricing.*`, `analytics.*`.
+//! Bus namespaces: `usage.*`, `pricing.*`, `analytics.*`.
 pub mod analytics;
 pub(crate) mod keep_warm;
 pub mod limits;
 pub mod pricing;
-pub mod routing;
+pub(crate) mod report;
 
 use crate::{
     Registrar,
@@ -18,29 +17,17 @@ use crate::{
 };
 use std::sync::Arc;
 
-/// Registers Usage & Routing: the routing service (with its usage sampler)
-/// and, when this hub owns an engine, the headless analytics store, whose
-/// watcher it returns for the runtime to run.
+/// Registers Usage: the usage report and, when this hub owns an engine, the
+/// headless analytics store, whose watcher it returns for the runtime to run.
 pub(crate) fn install(
     registrar: &mut Registrar,
     services: &Services,
 ) -> anyhow::Result<Option<Arc<analytics::Watcher>>> {
     registrar.enter(Context::Usage);
     let host = &services.host;
-    if let Some(service) = services.routing.clone() {
-        // Decisions skip providers that cannot launch here, by the same
-        // rule `launch.providers` reports.
-        if let Some(config) = services.config.clone() {
-            service.set_readiness(Arc::new(move || {
-                crate::services::launch::models::readiness(&config.get())
-            }));
-        }
-        routing::install(
-            registrar,
-            service,
-            host.engine.clone().map(routing::Daemon::Engine),
-            services.handle.clone(),
-        );
+    // A hub with a state directory serves the usage report.
+    if host.config_dir.is_some() {
+        report::install(registrar, host.engine.clone().map(report::Daemon::Engine));
     }
     // Catalog-only composition leaves analytics to the provider that owns the
     // engine (a hub-only control plane's upstream worker).

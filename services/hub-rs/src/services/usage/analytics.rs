@@ -1,6 +1,7 @@
 //! Persistent headless history, separate from claudemon's owned state database.
 //! Daemon reads use its embedded API; failed reads never become an empty fleet.
 mod fold;
+mod path;
 mod store;
 use crate::services::usage::pricing::Pricing;
 use anyhow::{Context, Result, bail};

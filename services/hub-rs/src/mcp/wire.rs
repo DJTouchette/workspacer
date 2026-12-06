@@ -84,16 +84,11 @@ mod tests {
             json!({"sessionId":"s","tokens":0,"usd":0.0,"idleSeconds":-0.0,"contextUsedPct":80});
         project("notify_when", &mut value);
         assert_eq!(value, json!({"sessionId":"s","contextUsedPct":80}));
-        let mut value = json!({"role":"scout","forecastDemandBeforeResetPct":0,"expectedWork":[{"phase":"implementation","count":0}]});
-        project("select_model", &mut value);
-        assert_eq!(value["forecastDemandBeforeResetPct"], 0);
-        assert_eq!(value["expectedWork"][0]["count"], 0);
     }
     #[test]
     fn pointer_object_presence_and_opaque_maps_are_not_erased() {
-        let mut value = json!({"routing":{},"modelSelection":{"provider":"codex","model":"chosen","effort":""},"run":false,"skipPermissions":false,"expectedTaskRevision":0,"templateParams":{}});
+        let mut value = json!({"modelSelection":{"provider":"codex","model":"chosen","effort":""},"run":false,"skipPermissions":false,"expectedTaskRevision":0,"templateParams":{}});
         project("dispatch_workflow_step", &mut value);
-        assert_eq!(value["routing"], json!({}));
         assert_eq!(value["run"], false);
         assert_eq!(value["skipPermissions"], false);
         assert_eq!(value["expectedTaskRevision"], 0);
@@ -144,7 +139,7 @@ mod tests {
             .flat_map(|tools| tools.as_array().unwrap())
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert!(names.len() >= 100);
+        assert!(names.len() >= 90);
         assert_eq!(
             names,
             contract().inputs.keys().map(String::as_str).collect()

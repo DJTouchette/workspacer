@@ -4,11 +4,10 @@ The desktop manager remains local. In Connect to Server, select **Workers only**
 (or convert an existing client connection with **Keep manager here**). The existing
 `remote-server.json` credential stays in main; `mode: workers` makes
 `getRemoteServer()` return null, so normal local daemon startup and backend
-selection remain in force. No peer-file editing, repository clone, automatic
-routing, deployment or credential copying is involved.
+selection remain in force. No peer-file editing, repository clone, deployment or credential copying is involved.
 
-Managers explicitly use `list_dispatch_targets`, then `select_dispatch_model`
-with a provider and repository from that target's own readiness answer. Dispatch
+Managers explicitly use `list_dispatch_targets` and pick a provider and
+repository from that target's own readiness answer. Dispatch
 with `spawn_agent(executionTarget: "paired", remoteCwd: <remote repository>, ...)`.
 `cwd`, `parentSessionId`, task/request IDs and workflow-step IDs still describe the
 local manager's task. Ordinary spawns without an execution target are unchanged.
@@ -29,7 +28,7 @@ local manager's task. Ordinary spawns without an execution target are unchanged.
   retried as a new spawn. Unclaimed leases expire; claimed/unknown work is retained.
 - Only supported execution metadata and the rendered task cross the boundary.
   Local workflow/request records and legacy local grant metadata do not. Remote
-  token grants and routing ceilings remain authoritative; paired workers request
+  token grants remain authoritative; paired workers request
   approvals on. Remote session facades mint their own scoped credentials.
 - Progress, blocks and final results return over the outbound authenticated
   connection. Operator peers cannot publish admission/result events or assert a

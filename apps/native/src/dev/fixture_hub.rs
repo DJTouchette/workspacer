@@ -685,8 +685,6 @@ impl Fixture {
             ("agents", "managerProvider"),
             ("agents", "checkProviderOnStartup"),
             ("usage", "pollOnBoot"),
-            ("routing", "autoSelect"),
-            ("routing", "crossProvider"),
         ] {
             if let Some(value) = params.pointer(&format!("/{section}/{key}")) {
                 self.config[section][key] = value.clone();

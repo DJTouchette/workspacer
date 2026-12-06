@@ -404,7 +404,6 @@ const CAPTURED: &[&str] = &[
     "hub-bus-cases.json",
     "hub-job-cases.json",
     "hub-snapshot-cases.json",
-    "routing-policy-cases.json",
     "usage-pacing-cases.json",
     "fleet-quiescence-cases.json",
 ];

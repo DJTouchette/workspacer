@@ -174,13 +174,7 @@ fn install_origin(
     } else {
         return Ok(nothing());
     };
-    let origin = Origin::open_with_routing(
-        directory,
-        hub.clone(),
-        Arc::new(routes.clone()),
-        delivery,
-        services.routing.clone(),
-    )?;
+    let origin = Origin::open(directory, hub.clone(), Arc::new(routes.clone()), delivery)?;
     origin.observer_ready(false);
     let paired = super::paired::Paired::install(
         registrar,
