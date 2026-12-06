@@ -1049,6 +1049,11 @@ fn start_helper(handoff: &InstallerHelper) -> Result<ReadyHelper> {
                     HELPER_SCRIPT,
                 ])
                 .env("WKS_UPDATE_PLAN", &plan_file)
+                // Started from PowerShell 7, this app inherits its module
+                // path, and Windows PowerShell 5.1 then fails to load 7's
+                // Microsoft.PowerShell.Security (Get-AuthenticodeSignature).
+                // Without the variable, 5.1 builds its own default path.
+                .env_remove("PSModulePath")
                 .current_dir(&handoff.state_dir)
                 .stdin(std::process::Stdio::null())
                 .stdout(output.try_clone()?)
