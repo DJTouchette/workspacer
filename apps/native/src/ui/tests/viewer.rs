@@ -626,8 +626,8 @@ fn viewer_ignores_stale_states_and_reports_interrupted_loads(cx: &mut TestAppCon
         assert_eq!(pane.state().number, 5);
         assert_eq!(pane.editor().unwrap().read(cx).value().as_ref(), "new");
     });
-    // A read in flight that the controller drops (session switch)
-    // stops loading and says so instead of spinning forever.
+    // A read in flight that the controller drops stops loading and says
+    // so instead of spinning forever.
     preview_state(
         &workspace,
         &mut visual,
@@ -642,7 +642,6 @@ fn viewer_ignores_stale_states_and_reports_interrupted_loads(cx: &mut TestAppCon
         workspace.update(cx, |this, cx| {
             let mut view = (*this.view).clone();
             view.workspace.file_preview = Default::default();
-            view.sessions.selected = Some("b".into());
             this.update_view(Arc::new(view), window, cx);
         })
     });
@@ -653,9 +652,19 @@ fn viewer_ignores_stale_states_and_reports_interrupted_loads(cx: &mut TestAppCon
         assert!(state.error.as_deref().unwrap().contains("Loading stopped"));
     });
     assert!(visual.debug_bounds("file-viewer-error").is_some());
-    // Closing dismisses it for good: the same state never reopens it.
-    visual.simulate_keystrokes("escape");
+    // Selecting another session closes a's viewer rather than leaving it
+    // beside b's chat, and dismisses it for good: the same state never
+    // reopens it.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.sessions.selected = Some("b".into());
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
     visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(this.file_viewer().is_none()));
+    assert!(visual.debug_bounds("file-viewer-error").is_none());
     preview_state(
         &workspace,
         &mut visual,
@@ -1414,6 +1423,25 @@ fn editor_saves_through_the_hub_and_never_drops_unsaved_edits(cx: &mut TestAppCo
         assert!(pane.read_with(&visual, |p, _| p.dirty()));
         click(&mut visual, "file-viewer-prompt-cancel");
     }
+    // Selecting another session asks too; Keep editing keeps the file.
+    let select = |visual: &mut VisualTestContext, id: &str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut view = (*this.view).clone();
+                view.sessions.selected = Some(id.into());
+                this.update_view(Arc::new(view), window, cx);
+            })
+        });
+        visual.run_until_parked();
+    };
+    select(&mut visual, "b");
+    assert!(workspace.read_with(&visual, |this, _| this.file_viewer().is_some()));
+    assert!(visual.debug_bounds("file-viewer-unsaved").is_some());
+    click(&mut visual, "file-viewer-prompt-cancel");
+    assert!(pane.read_with(&visual, |p, _| p.dirty()));
+    // Back on its own session nothing asks.
+    select(&mut visual, "a");
+    assert!(pane.read_with(&visual, |p, _| !p.asking()));
     // The backdrop asks as well; Discard then closes.
     visual.update(|window, cx| workspace.update(cx, |this, cx| this.close_file_viewer(window, cx)));
     visual.run_until_parked();
@@ -1975,6 +2003,22 @@ fn review_pulls_when_behind_and_discards_only_after_a_second_click(cx: &mut Test
     click(&mut visual, "review-discard");
     click(&mut visual, "review-change-scratch.txt");
     effects(&mut commands);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.review.confirm_discard.is_none())
+    });
+    // Nor to another session.
+    click(&mut visual, "review-discard");
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.review.confirm_discard.is_some())
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.sessions.selected = Some("b".into());
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
     workspace.read_with(&visual, |this, _| {
         assert!(this.review.confirm_discard.is_none())
     });

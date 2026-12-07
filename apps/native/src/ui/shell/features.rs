@@ -896,6 +896,9 @@ impl Workspace {
         self.sync_ticket_projects(next);
         if self.view.sessions.selected != next.sessions.selected {
             self.extras.confirm_end = None;
+            // An armed Discard never carries over to another session's
+            // Changes screen, where the same path could be a different file.
+            self.review.confirm_discard = None;
             if matches!(
                 self.screen,
                 Screen::Changes

@@ -2257,6 +2257,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The main window's viewer belongs to the session that opened it:
+        // selecting another one closes it (asking first about unsaved
+        // edits) instead of leaving that session's file beside the new
+        // chat. A popped-out window is the user's to close.
+        if next.sessions.selected != self.view.sessions.selected
+            && self.chat.viewer.popout.is_none()
+            && let Some(pane) = &self.chat.viewer.pane
+            && next
+                .sessions
+                .selected
+                .as_ref()
+                .is_none_or(|id| id.as_str() != pane.read(cx).session())
+        {
+            self.close_file_viewer(window, cx);
+        }
         let dismissed = self.chat.dismissed.get(KEY).copied().unwrap_or(0);
         let incoming = Some(&next.workspace.file_preview).filter(|s| {
             s.number > dismissed && matches!(s.request, Some(WorkspaceRequest::FilePreview { .. }))
