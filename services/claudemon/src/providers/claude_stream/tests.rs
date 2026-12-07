@@ -2419,3 +2419,34 @@ mod replay {
         assert_eq!(r.line.cur_mode, SessionMode::Responding);
     }
 }
+
+/// A session's `initialize` reply carries the models its login may run (the
+/// CLI's `/model` rows); they become that config root's launch catalog.
+#[test]
+fn the_initialize_reply_records_the_logins_models() {
+    let mut line = Line::new(false);
+    line.store.set_config_root("sid-e", "/profiles/work");
+    line.controls.insert(
+        "wks-1".into(),
+        PendingControl::Initialize(std::time::Instant::now()),
+    );
+    line.feed(json!({ "type": "control_response", "response": {
+        "subtype": "success", "request_id": "wks-1", "response": {
+            "commands": [],
+            "models": [
+                { "value": "opus", "displayName": "Opus 5.5" },
+                { "value": "claude-mythos-1", "displayName": "Mythos [CVE]" }
+            ]
+        }
+    }}));
+    let list = line
+        .store
+        .claude_models_for("/profiles/work")
+        .expect("recorded");
+    assert_eq!(list.models.len(), 2);
+    assert_eq!(list.models[1]["value"], "claude-mythos-1");
+    assert!(
+        line.store.claude_models_for("").is_none(),
+        "only its own login"
+    );
+}

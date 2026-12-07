@@ -1499,6 +1499,15 @@ pub(super) fn handle_line(
                             acc,
                         );
                     }
+                    // The models this login may run, as `/model` lists them:
+                    // the launch pickers' catalog for this config root.
+                    if let Some(models) = response
+                        .get("response")
+                        .and_then(crate::session::claude_models::from_initialize)
+                    {
+                        let root = store.config_root(session_id).unwrap_or_default();
+                        store.set_claude_models(&root, models);
+                    }
                 }
                 (PendingControl::Initialize(started), Some(err)) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",

@@ -385,7 +385,10 @@ family; every in-tree caller moved with it.
 Decisions taken on the way:
 
 - `launch.models` dispatches on `provider`. Absent or `claude`, it answers
-  Claude's alias catalog object (what `claude.listModels` returned); any
+  Claude's alias catalog object (what `claude.listModels` returned), its
+  `aliases` led by the login's own `/model` rows when the engine has them
+  (`GET /providers/claude/models`, read from Claude Code's `initialize`
+  reply); any
   other provider, that Provider CLI's model rows for `cwd` (what
   `providers.listModels` returned, which refused `claude`). The two shapes
   stay: native, the phone and the routing sampler read both today.

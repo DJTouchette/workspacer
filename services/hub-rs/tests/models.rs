@@ -280,3 +280,41 @@ fn model_selection_is_idempotent_and_fresh_context_defaults_never_rewrite_resume
         "no successful selection exercised idempotence"
     );
 }
+
+/// The login's own list (Claude Code's `initialize` models) leads the
+/// catalog with the CLI's names; the built-in aliases follow so `[1m]`
+/// variants survive; the CLI's `default` row and empty values are dropped.
+#[test]
+fn claude_cli_models_lead_the_catalog_with_their_own_names() {
+    use workspacer_hub::services::launch::models::with_cli_models;
+    let base = catalog(&json!({}), &[], &[]);
+    let builtin = base["aliases"].as_array().unwrap().len();
+    let cli = [
+        json!({"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"}),
+        json!({"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","description":"Best for everyday, complex tasks"}),
+        json!({"value":"claude-mythos-1","resolvedModel":"claude-mythos-1","displayName":"Mythos [CVE]","description":"Security research"}),
+        json!({"value":"claude-opus-4-8","displayName":"Opus 4.8","overflow":true}),
+        json!({"value":"  ","displayName":"blank"}),
+    ];
+    let merged = with_cli_models(base.clone(), &cli);
+    let rows = merged["aliases"].as_array().unwrap();
+    assert_eq!(rows.len(), 3 + builtin);
+    let models: Vec<_> = rows[..3]
+        .iter()
+        .map(|r| r["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["opus", "claude-mythos-1", "claude-opus-4-8"]);
+    assert_eq!(rows[1]["displayName"], "Mythos [CVE]");
+    assert_eq!(rows[1]["value"], "claude-mythos-1");
+    assert_eq!(rows[1]["description"], "Security research");
+    assert_eq!(rows[1]["source"], "cli");
+    // Mythos carries 1M inherently; its window comes from the shared table.
+    assert_eq!(rows[1]["contextWindow"], 1_000_000);
+    assert_eq!(rows[2]["overflow"], true);
+    assert_eq!(&rows[3..], base["aliases"].as_array().unwrap().as_slice());
+    // Everything but the rows is the catalog it was given.
+    assert_eq!(merged["defaultModel"], base["defaultModel"]);
+    // No usable CLI rows: the catalog is untouched.
+    assert_eq!(with_cli_models(base.clone(), &cli[..1]), base);
+    assert_eq!(with_cli_models(base.clone(), &[]), base);
+}

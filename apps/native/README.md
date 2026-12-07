@@ -376,10 +376,14 @@ The provider CLI must be installed and signed in on the hub. Failed launches ret
 before acknowledgement, refresh the session list before retrying to avoid a
 duplicate. An unconfirmed first message is retained as a composer draft.
 
-Claude choices come from the hub's family-alias catalog, grouped into one row per
-family with separate context-window choices. Labels do not infer version numbers
-from old transcripts, and historical model IDs are not presented as available
-models. Codex choices come from the hub's live provider catalog, initially using
+Claude choices start with the signed-in login's own model list, the rows Claude
+Code's `/model` shows (so a model only some accounts get, such as Mythos,
+appears), named as the CLI names them. The engine reads that list from each
+Claude session's `initialize` reply, or from a zero-token probe of the user's
+`claude` when none is fresh. The hub's family-alias catalog follows, grouped
+into one row per family with separate context-window choices. Labels do not
+infer version numbers from old transcripts, and historical model IDs are not
+presented as available models. Codex choices come from the hub's live provider catalog, initially using
 the hub's home directory and refreshing when a project is entered. The picker
 identifies the reported default and shows the exact launch ID when it differs
 from the display label. Catalog discovery errors remain visible instead of

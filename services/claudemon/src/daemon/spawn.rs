@@ -1319,11 +1319,28 @@ fn resolve_provider_bin_with(
 /// matches what the installed binary actually offers). Returns
 /// `{ "models": [{ "id", "label", "default" }] }`; an empty list is valid (e.g.
 /// Pi with no authed providers) and the UI falls back to free-text entry.
+///
+/// `claude` answers differently: Claude Code lists its models in its
+/// `initialize` reply, so this serves the default login's list as that CLI
+/// last gave it (`{ "models": [<CLI rows>], "fetchedAt": <unix ms> }`; see
+/// [`crate::session::claude_models`]), asking it again once the list is stale.
 pub async fn handle_provider_models(
+    State(store): State<SessionStore>,
     Path(provider): Path<String>,
     Query(q): Query<ProviderModelsQuery>,
 ) -> impl IntoResponse {
     let host = super::PROVIDER_BINARIES.read().unwrap().clone();
+    if provider == "claude" {
+        let bin = resolve_provider_bin_with("claude", host.as_ref());
+        return match crate::session::claude_models::current(&store, &bin, "").await {
+            Ok(list) => Json(json!({
+                "models": list.models,
+                "fetchedAt": list.fetched_at.unix_timestamp_nanos() / 1_000_000,
+            }))
+            .into_response(),
+            Err(err) => (StatusCode::BAD_GATEWAY, err).into_response(),
+        };
+    }
     provider_models(provider, q, host.as_ref()).await
 }
 
@@ -1995,6 +2012,7 @@ mod tests {
     #[tokio::test]
     async fn provider_models_rejects_an_unknown_provider() {
         let resp = handle_provider_models(
+            State(SessionStore::new()),
             Path("../../bin/sh".to_string()),
             Query(ProviderModelsQuery {
                 cwd: None,

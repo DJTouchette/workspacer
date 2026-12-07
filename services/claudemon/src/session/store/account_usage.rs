@@ -34,6 +34,13 @@ pub(super) struct AccountUsageCache {
     /// Why the last Antigravity `/usage` poll failed, if it did. Cleared on
     /// the next success.
     pub(super) antigravity_error: Arc<std::sync::RwLock<Option<AccountUsageFailure>>>,
+    /// The models each Claude login may run, as its CLI lists them (see
+    /// `session::claude_models`), keyed by config root like the readings.
+    pub(super) claude_models: Arc<
+        std::sync::RwLock<
+            std::collections::HashMap<String, crate::session::claude_models::ClaudeModels>,
+        >,
+    >,
 }
 
 /// A classified account-usage poll failure, with when it happened. `kind` is
@@ -48,6 +55,48 @@ pub struct AccountUsageFailure {
 }
 
 impl SessionStore {
+    /// The model list last read from `root`'s CLI, fresh or not.
+    pub fn claude_models_for(
+        &self,
+        root: &str,
+    ) -> Option<crate::session::claude_models::ClaudeModels> {
+        let root = crate::session::account_usage::normalize_root(root);
+        self.account_usage
+            .claude_models
+            .read()
+            .unwrap()
+            .get(&root)
+            .cloned()
+    }
+
+    /// Backdate `root`'s model list (tests of staleness).
+    #[cfg(test)]
+    pub(crate) fn age_claude_models(&self, root: &str, by: time::Duration) {
+        let root = crate::session::account_usage::normalize_root(root);
+        if let Some(entry) = self
+            .account_usage
+            .claude_models
+            .write()
+            .unwrap()
+            .get_mut(&root)
+        {
+            entry.fetched_at -= by;
+        }
+    }
+
+    /// Record what `root`'s CLI just listed: a probe's answer, or a stream
+    /// session's own `initialize` reply.
+    pub fn set_claude_models(&self, root: &str, models: Vec<serde_json::Value>) {
+        let root = crate::session::account_usage::normalize_root(root);
+        self.account_usage.claude_models.write().unwrap().insert(
+            root,
+            crate::session::claude_models::ClaudeModels {
+                models,
+                fetched_at: OffsetDateTime::now_utc(),
+            },
+        );
+    }
+
     /// Overlay the account-level rate-limit reading for one config root onto a
     /// status line. A fresh account reading wins field-wise over whatever the
     /// session's own wire delivered: usage windows are account-scoped so it

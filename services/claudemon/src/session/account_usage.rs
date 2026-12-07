@@ -516,14 +516,29 @@ fn probe_args(session_id: &str, strict_mcp: bool) -> Vec<String> {
 /// Run one `claude` process for `root`, send it a single `get_usage` control
 /// request and return the reply's payload (`SDKControlGetUsageResponse` in the
 /// Agent SDK's typings; the SDK's own usage call sends this same request).
-///
-/// No user message is ever written, so the CLI makes no model call. `root`
-/// selects the login the way every spawn does: `CLAUDE_CONFIG_DIR`, or the
-/// daemon's own environment for the default root (`""`).
 async fn probe_cli_usage(
     bin: &str,
     root: &str,
     session_id: &str,
+) -> std::result::Result<Value, UsageError> {
+    // `skip_behaviors`: only the plan windows are wanted, not the scan of
+    // local transcripts behind the `/usage` screen's breakdown.
+    let request = serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true });
+    control_reply(&probe_cli_control(bin, root, session_id, request).await?)
+}
+
+/// Run one `claude` process for `root`, send it a single control request
+/// (`request` is its `request` body, e.g. `{"subtype":"get_usage"}`) and
+/// return the `control_response` body it answers with, success or error.
+///
+/// No user message is ever written, so the CLI makes no model call. `root`
+/// selects the login the way every spawn does: `CLAUDE_CONFIG_DIR`, or the
+/// daemon's own environment for the default root (`""`).
+pub(crate) async fn probe_cli_control(
+    bin: &str,
+    root: &str,
+    session_id: &str,
+    request: Value,
 ) -> std::result::Result<Value, UsageError> {
     use crate::background_process::BackgroundCommand;
     use crate::child_env::SanitizeChildEnvironment;
@@ -553,13 +568,12 @@ async fn probe_cli_usage(
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
 
+    let subtype = request["subtype"].as_str().unwrap_or("control").to_owned();
     let exchange = async {
         let request = serde_json::json!({
             "type": "control_request",
             "request_id": PROBE_REQUEST_ID,
-            // `skip_behaviors`: only the plan windows are wanted, not the scan
-            // of local transcripts behind the `/usage` screen's breakdown.
-            "request": { "subtype": "get_usage", "skip_behaviors": true },
+            "request": request,
         });
         stdin
             .write_all(format!("{request}\n").as_bytes())
@@ -576,7 +590,7 @@ async fn probe_cli_usage(
                 .await
                 .map_err(|err| unreachable(format!("reading from `{bin}`: {err}")))?
                 .ok_or_else(|| {
-                    unreachable(format!("`{bin}` exited without answering get_usage"))
+                    unreachable(format!("`{bin}` exited without answering {subtype}"))
                 })?;
             let Ok(frame) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -584,14 +598,14 @@ async fn probe_cli_usage(
             if frame["type"] == "control_response"
                 && frame["response"]["request_id"] == PROBE_REQUEST_ID
             {
-                return control_reply(&frame["response"]);
+                return Ok(frame["response"].clone());
             }
         }
     };
     let outcome = match tokio::time::timeout(PROBE_TIMEOUT, exchange).await {
         Ok(outcome) => outcome,
         Err(_) => Err(unreachable(format!(
-            "`{bin}` did not answer get_usage within {}s",
+            "`{bin}` did not answer {subtype} within {}s",
             PROBE_TIMEOUT.as_secs()
         ))),
     };

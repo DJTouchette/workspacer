@@ -112,6 +112,75 @@ pub fn catalog(config: &Value, live: &[String], alias_runs: &[(String, String)])
     json!({"defaultModel":selection.as_ref().map(|s|s.model.as_str()).unwrap_or(""),"contextWindow":selection.as_ref().and_then(|s|s.context_window),
         "skipPermissionsDefault":config["skipPermissionsDefault"].as_bool().unwrap_or(false),"defaultPermissionMode":config["defaultPermissionMode"].as_str().unwrap_or(""),"aliases":aliases,"seen":seen})
 }
+/// Put the login's own model list (Claude Code's `initialize` `models`, the
+/// rows its `/model` picker shows) ahead of [`catalog`]'s built-in aliases,
+/// so a model the account has and the aliases do not name (Mythos, a
+/// preview) can be picked. Each row keeps the CLI's `displayName` and
+/// `description`. The built-in rows stay after them: the CLI lists no
+/// `[1m]` variants, and a client folds rows naming the same model into one.
+/// The CLI's `default` row is left out; pickers offer Provider default.
+pub fn with_cli_models(mut catalog: Value, cli: &[Value]) -> Value {
+    let mut rows = Vec::new();
+    for row in cli {
+        let Some(value) = row["value"].as_str().map(str::trim) else {
+            continue;
+        };
+        if value.is_empty() || value.eq_ignore_ascii_case("default") {
+            continue;
+        }
+        let Ok(selection) = normalize_model_selection(value, None) else {
+            continue;
+        };
+        let resolved = row["resolvedModel"].as_str().unwrap_or("");
+        let window = selection
+            .context_window
+            .or_else(|| window_for(resolved))
+            .or_else(|| window_for(&selection.model))
+            .or_else(|| window_for(&format!("claude-{}", selection.model)));
+        let Ok(argv) = claude_argv_model(&ModelSelection {
+            model: selection.model.clone(),
+            context_window: selection.context_window,
+        }) else {
+            continue;
+        };
+        let name = row["displayName"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(value);
+        let mut out = json!({
+            "model": selection.model,
+            "value": argv,
+            "label": name,
+            "displayName": name,
+            "source": "cli",
+        });
+        if let Some(window) = window {
+            out["contextWindow"] = json!(window);
+            out["context"] = json!(if window >= 1_000_000 {
+                format!("{}M", window / 1_000_000)
+            } else {
+                format!("{}K", window / 1000)
+            });
+        }
+        if let Some(description) = row["description"].as_str().filter(|d| !d.trim().is_empty()) {
+            out["description"] = json!(description);
+        }
+        if row["overflow"].as_bool() == Some(true) {
+            out["overflow"] = json!(true);
+        }
+        rows.push(out);
+    }
+    if rows.is_empty() {
+        return catalog;
+    }
+    if let Some(builtin) = catalog["aliases"].as_array() {
+        rows.extend(builtin.iter().cloned());
+    }
+    catalog["aliases"] = Value::Array(rows);
+    catalog
+}
+
 // Which binary a harness launch runs is ONE rule, shared with the engine's own
 // probes and the native Settings tab: `claudemon::harness_bin`.
 /// The launcher every harness launch, probe and `launch.providers` uses:
@@ -237,7 +306,7 @@ type Engine = Option<claudemon::daemon::embedded::EmbeddedClient>;
 async fn claude_models(engine: Engine, config: Value) -> anyhow::Result<Value> {
     let mut live = Vec::new();
     let mut alias_runs = Vec::new();
-    if let Some(engine) = engine
+    if let Some(engine) = &engine
         && let Ok(rows) = engine.request(Command::Sessions).await
         && let Some(rows) = rows.as_array()
     {
@@ -254,7 +323,27 @@ async fn claude_models(engine: Engine, config: Value) -> anyhow::Result<Value> {
             }
         }
     }
-    let result = catalog(&config["claude"], &live, &alias_runs);
+    let mut result = catalog(&config["claude"], &live, &alias_runs);
+    // What this login's CLI says it may run, when the engine can read it.
+    // Without it (no engine, an old CLI, signed out) the built-in aliases
+    // still answer.
+    if let Some(engine) = engine {
+        let request = Command::Request {
+            method: "GET".into(),
+            path: "/providers/claude/models".into(),
+            payload: None,
+        };
+        match engine.request(request).await {
+            Ok(reply) => {
+                if let Some(rows) = reply["models"].as_array() {
+                    result = with_cli_models(result, rows);
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "Claude's own model list is unavailable; built-in aliases only");
+            }
+        }
+    }
     Ok(result)
 }
 

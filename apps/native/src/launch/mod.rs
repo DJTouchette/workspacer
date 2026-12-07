@@ -372,10 +372,17 @@ pub fn parse_models(provider: &Provider, value: Value) -> Result<Vec<ModelChoice
             }
             continue;
         }
-        // Named the way every other label names the alias: the newer of the
-        // hub's guess and what a session showed it resolving to.
+        // Claude Code's own name for a row from its model list ("Opus 5.5",
+        // "Mythos …"); a built-in alias is named the way every other label
+        // names it: the newer of the hub's guess and what a session showed
+        // it resolving to.
         let label = if claude {
-            crate::launch::model_catalog::model_display_name(id)
+            row["displayName"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::launch::model_catalog::model_display_name(id))
         } else {
             row["label"]
                 .as_str()
@@ -425,6 +432,40 @@ mod tests {
         };
         assert_ne!(Catalog::default().key, first);
         assert!(!Catalog::default().key.provider.launchable());
+    }
+
+    /// Rows from Claude Code's own list keep its names; the built-in alias
+    /// rows after them fold into the same model (adding a `[1m]` window).
+    #[test]
+    fn claude_rows_from_the_cli_keep_their_names() {
+        let models = parse_models(
+            &Provider::Claude,
+            json!({"aliases":[
+                {"model":"opus","value":"opus","displayName":"Opus 5.5","contextWindow":1000000},
+                {"model":"claude-mythos-1","value":"claude-mythos-1","displayName":"Mythos [CVE]"},
+                {"model":"sonnet","value":"sonnet","label":"Sonnet","contextWindow":200000},
+                {"model":"sonnet","value":"sonnet[1m]","label":"Sonnet","contextWindow":1000000},
+                {"model":"opus","value":"opus","label":"Opus","contextWindow":200000}
+            ]}),
+        )
+        .unwrap();
+        let named: Vec<_> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.label.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("opus", "Opus 5.5"),
+                ("claude-mythos-1", "Mythos [CVE]"),
+                (
+                    "sonnet",
+                    crate::launch::model_catalog::model_display_name("sonnet").as_str()
+                ),
+            ]
+        );
+        assert_eq!(models[0].windows, [200_000, 1_000_000]);
+        assert_eq!(models[2].windows, [200_000, 1_000_000]);
     }
 
     #[test]
