@@ -32,6 +32,8 @@ pub struct ShellState {
     /// The hub's background and fleet settings; a write's request names the
     /// changed path.
     pub hub_settings: Slot<HubSettings, ShellRequest>,
+    /// The hub's Claude launch profiles; a write's request names the change.
+    pub claude_profiles: Slot<crate::shell::launch_profiles::Profiles, ShellRequest>,
     /// An explanation of an error on screen; its request names the error.
     pub diagnose: Slot<Result<Diagnosis, String>, ShellRequest>,
     /// Whether a newer release is out.
@@ -65,6 +67,7 @@ crate::typed_slots!(ShellState {
     "job-access" => job_access,
     "external-mcp" => external_mcp,
     "hub-settings" => hub_settings,
+    "claude-profiles" => claude_profiles,
     "diagnose" => diagnose,
     "updates" => updates,
     "update-download" => update_download,

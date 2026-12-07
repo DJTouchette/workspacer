@@ -17,7 +17,7 @@ fn category_icon(tool: &Tool) -> IconName {
     match tool.category() {
         "Edit" => IconName::Replace,
         "Read" => IconName::File,
-        "Command" => IconName::SquareTerminal,
+        "Command" | "Code" => IconName::SquareTerminal,
         "Search" => IconName::Search,
         _ if tool.name.to_ascii_lowercase().contains("web") => IconName::Globe,
         _ => IconName::Settings,

@@ -6,6 +6,7 @@ pub mod data_dir;
 pub mod diagnose;
 pub mod hub_settings;
 pub mod instance;
+pub mod launch_profiles;
 pub mod navigation;
 pub mod perf;
 pub mod requests;

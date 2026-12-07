@@ -514,6 +514,17 @@ pub fn summarize_tool_input(tool: &str, input: &Value) -> String {
         }
         "PowerShell" => pick("command").to_string(),
         "PushNotification" => first_nonempty(input, &["message", "title", "body"]).to_string(),
+        // Code Mode's script tool: its own 5-10 word description, else the
+        // script's first non-blank line.
+        "REPL" | "Eval" => match pick("description").trim() {
+            "" => pick("code")
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .to_string(),
+            description => description.to_string(),
+        },
         "ReadMcpResourceTool" => first_nonempty(input, &["uri", "server"]).to_string(),
         "RemoteTrigger" => first_nonempty(input, &["name", "action", "id"]).to_string(),
         "SendMessage" => first_nonempty(input, &["message", "recipient", "agent_id"]).to_string(),
@@ -992,6 +1003,23 @@ mod tests {
     }
 
     // --- Command / Bash tools ---
+
+    #[test]
+    fn summarize_code_mode_script_prefers_its_description() {
+        let code = "\n  const out = await $`ls`.text();\nout";
+        assert_eq!(
+            summarize_tool_input(
+                "REPL",
+                &json!({"code": code, "description": "List the tree"})
+            ),
+            "List the tree"
+        );
+        assert_eq!(
+            summarize_tool_input("REPL", &json!({"code": code})),
+            "const out = await $`ls`.text();"
+        );
+        assert_eq!(summarize_tool_input("Eval", &json!({"code": "1+1"})), "1+1");
+    }
 
     #[test]
     fn summarize_bash_returns_command() {

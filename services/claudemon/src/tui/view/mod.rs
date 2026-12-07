@@ -347,7 +347,7 @@ fn is_double_marker(chars: &[char], i: usize) -> bool {
 
 fn tool_color(name: &str) -> Color {
     match name {
-        "Bash" => Color::Cyan,
+        "Bash" | "REPL" | "Eval" => Color::Cyan,
         "Read" | "Glob" | "Grep" => Color::Blue,
         "Write" | "Edit" | "MultiEdit" => Color::Green,
         "WebFetch" | "WebSearch" => Color::Magenta,

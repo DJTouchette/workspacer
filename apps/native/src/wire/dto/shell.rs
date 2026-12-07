@@ -44,6 +44,13 @@ impl Reply for ExternalMcp {
     }
 }
 
+/// `profiles.list`: the Claude rows, default first.
+impl Reply for crate::shell::launch_profiles::Profiles {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// The hub settings snapshot (`crate::shell::hub_settings::hub_settings`);
 /// no answer unless it is an object.
 impl Reply for HubSettings {

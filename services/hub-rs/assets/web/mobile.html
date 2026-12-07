@@ -1899,6 +1899,11 @@
         return { verb: 'flow', arg: String(n ?? 'workflow') };
       }
       case 'TodoWrite': return { verb: 'plan', arg: 'checklist' };
+      // Claude Code's Code Mode script; its own calls follow as rows of their own.
+      case 'REPL': case 'Eval': {
+        const first = String(i.code ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+        return { verb: 'script', arg: oneLine(String(i.description || first), 60) };
+      }
       default: return { verb: String(name).toLowerCase().slice(0, 8), arg: oneLine(firstStringValue(i), 40) };
     }
   }

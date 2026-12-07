@@ -1086,6 +1086,23 @@ impl ConvFold {
                         .and_then(|e| e.as_bool())
                         .unwrap_or(false);
                     if content.is_empty() {
+                        // Still settles the call: a Code Mode script's own
+                        // calls finish without output on the wire, and a
+                        // card waiting for output would run forever.
+                        if let Some(&(ti, pi)) = self.tool_loc.get(tid) {
+                            if let Some(Part::Tool { result, .. }) =
+                                self.turns.get_mut(ti).and_then(|t| t.parts.get_mut(pi))
+                            {
+                                if result.is_none() {
+                                    *result = Some(if is_error {
+                                        "error: failed".into()
+                                    } else {
+                                        String::new()
+                                    });
+                                    self.commits += 1;
+                                }
+                            }
+                        }
                         continue;
                     }
                     if let Some(&(ti, pi)) = self.tool_loc.get(tid) {
@@ -1658,6 +1675,56 @@ mod tests {
         assert!(f.apply_delta(1, true, &[frag("fresh")]));
         assert_eq!(f.pending_text(), Some("fresh"));
         assert!(f.turns().is_empty());
+    }
+
+    /// A Code Mode script's own calls finish with an empty result: they still
+    /// settle (a sub-agent card keyed on one must not run forever), render no
+    /// output line, and an empty result never overwrites a real one.
+    #[test]
+    fn an_empty_tool_result_settles_the_call() {
+        let mut f = ConvFold::new(true);
+        f.apply_delta(
+            3,
+            false,
+            &[
+                serde_json::json!({ "kind": "tool_use", "id": "repl_1", "name": "Edit",
+                    "input": { "file_path": "/w/a.rs", "old_string": "x", "new_string": "y" } }),
+                serde_json::json!({ "kind": "tool_use", "id": "repl_2", "name": "Bash",
+                    "input": { "command": "false" } }),
+                serde_json::json!({ "kind": "tool_use", "id": "t3", "name": "Read",
+                    "input": { "file_path": "/w/b.rs" } }),
+            ],
+        );
+        assert!(!f.tool_settled("repl_1"));
+        f.apply_delta(
+            7,
+            false,
+            &[
+                serde_json::json!({ "kind": "tool_result", "tool_use_id": "repl_1", "content": "" }),
+                serde_json::json!({ "kind": "tool_result", "tool_use_id": "repl_2", "content": "",
+                    "is_error": true }),
+                serde_json::json!({ "kind": "tool_result", "tool_use_id": "t3", "content": "body" }),
+                serde_json::json!({ "kind": "tool_result", "tool_use_id": "t3", "content": "" }),
+            ],
+        );
+        let results: Vec<Option<String>> = f
+            .turns()
+            .iter()
+            .flat_map(|t| &t.parts)
+            .filter_map(|p| match p {
+                Part::Tool { result, .. } => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            results,
+            vec![
+                Some(String::new()),
+                Some("error: failed".into()),
+                Some("body".into())
+            ]
+        );
+        assert!(f.tool_settled("repl_1") && f.tool_settled("repl_2"));
     }
 
     /// A tool result can land in a later frame than its call, which is exactly

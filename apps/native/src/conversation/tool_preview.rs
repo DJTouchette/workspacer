@@ -307,6 +307,21 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
                 .join(" ↵ ");
             preview.block("Command", "bash", &command);
         }
+        // Claude Code's Code Mode: one JavaScript script that makes the real
+        // tool calls (each also arrives as a card of its own on the stream).
+        "repl" | "eval" => {
+            let code = field(&input, &["code"]);
+            preview.title = "Run script".into();
+            preview.target = one_line(
+                code.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or(""),
+            );
+            if !code.is_empty() {
+                preview.block("Script", "javascript", code);
+            }
+        }
         "grep" | "search" | "search_web" | "grep_search" | "recon_grep" | "recon_search" => {
             preview.title = "Search".into();
             let query = field(&input, &["pattern", "query", "Query"]);
@@ -396,6 +411,7 @@ pub fn summarize_work<'a>(
     let mut summary = WorkSummary::default();
     let mut files = std::collections::BTreeSet::new();
     let (mut commands, mut reads, mut searches, mut other) = (0, 0, 0, 0);
+    let mut scripts = 0;
     let (mut start, mut end, mut finished) = (None::<i64>, None::<i64>, true);
     for row in rows {
         let Some(tool) = &row.tool else { continue };
@@ -414,6 +430,7 @@ pub fn summarize_work<'a>(
             "Command" => commands += 1,
             "Read" => reads += 1,
             "Search" => searches += 1,
+            "Code" => scripts += 1,
             _ => other += 1,
         }
         start = match (start, row.timestamp_ms) {
@@ -430,6 +447,9 @@ pub fn summarize_work<'a>(
     let mut parts = Vec::new();
     if !files.is_empty() {
         parts.push(plural(files.len(), "file changed", "files changed"));
+    }
+    if scripts > 0 {
+        parts.push(plural(scripts, "script", "scripts"));
     }
     if commands > 0 {
         parts.push(plural(commands, "command", "commands"));
@@ -677,6 +697,61 @@ mod tests {
         let running = [row("Bash", json!({"command":"sleep 9"}), 0, None)];
         let summary = summarize_work(running.iter());
         assert_eq!((summary.running, summary.duration_ms), (1, None));
+    }
+
+    #[test]
+    fn code_mode_scripts_read_as_scripts_and_their_edits_as_changes() {
+        use crate::{conversation::presentation::Tool, conversation::transcript::Row};
+        let code = "\n  const [defs] = await Promise.all([$`rg -l retryPolicy src`.text()]);\n  await edit(defs.trim(), 'maxAttempts: 3', 'maxAttempts: 5');";
+        let described = parse(
+            "REPL",
+            &json!({"code": code, "description": "Bump the retry limit"}).to_string(),
+            Some("{\"edited\":\"src/retry.ts\"}"),
+        );
+        assert_eq!(described.title, "Bump the retry limit");
+        assert_eq!(
+            described.target,
+            "const [defs] = await Promise.all([$`rg -l retryPolicy src`.text()]);"
+        );
+        assert_eq!(described.blocks[0].label, "Script");
+        assert_eq!(described.blocks[0].language, "javascript");
+        assert_eq!(described.blocks[0].text, code);
+        assert_eq!(described.blocks[1].label, "Output");
+        let bare = parse("Eval", &json!({"code": "1 + 1"}).to_string(), None);
+        assert_eq!(bare.title, "Run script");
+        assert_eq!(bare.target, "1 + 1");
+
+        let tool = |id: &str, name: &str, input: Value| Row {
+            tool: Some(Tool {
+                id: id.into(),
+                name: name.into(),
+                input: input.to_string(),
+                complete: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let script = tool(
+            "toolu_1",
+            "REPL",
+            json!({"code": code, "description": "Bump"}),
+        );
+        assert_eq!(script.tool.as_ref().unwrap().category(), "Code");
+        assert_eq!(script.tool.as_ref().unwrap().target(), "Bump");
+        // The script's own Edit (stream cards) counts as a changed file.
+        let edit = tool(
+            "repl_2",
+            "Edit",
+            json!({"file_path": "src/retry.ts", "old_string": "maxAttempts: 3", "new_string": "maxAttempts: 5"}),
+        );
+        let rows = [script, edit];
+        assert_eq!(
+            summarize_work(rows.iter()).text,
+            "1 file changed · 1 script"
+        );
+        let changes = crate::conversation::presentation::turn_changes(rows.iter());
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "src/retry.ts");
     }
 
     #[test]

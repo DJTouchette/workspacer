@@ -28,6 +28,12 @@ pub enum Request {
     HubSettings {
         set: Option<crate::shell::hub_settings::HubChange>,
     },
+    /// The hub's Claude launch profiles (`profiles.*`): read (`None`) or make
+    /// one change, then read the list back (see
+    /// [`crate::shell::launch_profiles`]).
+    ClaudeProfiles {
+        change: Option<crate::shell::launch_profiles::ProfileChange>,
+    },
     /// Ask the hub's diagnose harness to explain an error on screen
     /// (`app.diagnose`, see `crate::shell::diagnose`).
     Diagnose(crate::shell::diagnose::Subject),
@@ -44,6 +50,7 @@ impl Policy for Request {
             Self::JobAccess { .. } => "job-access",
             Self::ExternalMcp { .. } => "external-mcp",
             Self::HubSettings { .. } => "hub-settings",
+            Self::ClaudeProfiles { .. } => "claude-profiles",
             Self::Diagnose(_) => "diagnose",
             Self::Updates => "updates",
             Self::DownloadUpdate { .. } => "update-download",
@@ -53,6 +60,10 @@ impl Policy for Request {
     fn method(&self) -> Option<&'static str> {
         match self {
             Self::Diagnose(_) => Some(methods::APP_DIAGNOSE),
+            Self::ClaudeProfiles { change: None } => Some(methods::PROFILES_LIST),
+            Self::ClaudeProfiles {
+                change: Some(change),
+            } => Some(change.call().0),
             _ => None,
         }
     }
@@ -140,6 +151,13 @@ impl Request {
                     None => backend.call(methods::CONFIG_GET, json!({})).await?,
                 };
                 Ok(crate::shell::hub_settings::hub_settings(&config))
+            }
+            Self::ClaudeProfiles { change } => {
+                if let Some(change) = change {
+                    let (method, params) = change.call();
+                    backend.call(method, params).await?;
+                }
+                backend.call(methods::PROFILES_LIST, json!({})).await
             }
             Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
             Self::Updates => {

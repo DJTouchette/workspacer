@@ -511,6 +511,13 @@ pub(super) fn approval_summary(request: &Value) -> Option<String> {
                 .and_then(|i| i.get("file_path"))
                 .and_then(Value::as_str)
         })
+        // Code Mode's script tool (`REPL {code, description}`).
+        .or_else(|| {
+            input
+                .and_then(|i| i.get("description"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
         .map(str::to_owned)
 }
 
@@ -609,6 +616,13 @@ mod tests {
         assert_eq!(raw["tool_input"]["command"], "rm -rf build");
         assert_eq!(raw["pending_id"], "cli-1");
         assert_eq!(approval_summary(&request).as_deref(), Some("rm -rf build"));
+        // A Code Mode script (`ask` on REPL) shows its own description.
+        let script = json!({ "subtype": "can_use_tool", "tool_name": "REPL",
+            "input": { "code": "await edit(f, a, b)", "description": "Bump the retry limit" } });
+        assert_eq!(
+            approval_summary(&script).as_deref(),
+            Some("Bump the retry limit")
+        );
     }
 
     #[test]

@@ -1351,9 +1351,22 @@ impl Workspace {
 
     /// Flat list of every Agents preference used only during Settings search
     /// so entries from every tab remain discoverable and counted in the rail.
+    fn launch_profiles_entry(&self, cx: &mut Context<Self>) -> Entry {
+        Entry::new(
+            SettingsSection::Providers,
+            "launch-profiles",
+            "Claude launch profiles",
+            "Options new Claude sessions start with: Code Mode and other experimental switches, a fallback model, extra directories, tool rules, environment variables, settings and any other CLI flag. New sessions use the default profile.",
+            "launch profile profiles claude code mode experimental repl agent teams flags arguments args cli env environment variables settings fallback model add-dir allowed disallowed tools system prompt chrome safe mode debug config dir",
+            Layout::Block,
+            self.render_launch_profiles(cx),
+        )
+    }
+
     fn agents_search_entries(&self, cx: &mut Context<Self>) -> Vec<Entry> {
         use SettingsSection as S;
         let mut entries = vec![self.default_agent_entry(cx)];
+        entries.push(self.launch_profiles_entry(cx));
         for (provider, title, description, id) in [
             (
                 Provider::Claude,
@@ -1729,6 +1742,11 @@ impl Workspace {
                         self.binary_entries(provider, cx),
                     ));
                 if tab == AgentsTab::Claude {
+                    body = body.child(self.settings_group(
+                        "LAUNCH PROFILES",
+                        Some("Hub settings"),
+                        vec![self.launch_profiles_entry(cx)],
+                    ));
                     body = body.child(self.settings_group(
                         "CLAUDE OPTIONS",
                         Some("Hub settings"),

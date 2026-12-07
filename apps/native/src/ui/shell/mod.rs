@@ -6,6 +6,7 @@ pub(super) mod bus_commands;
 pub(super) mod diagnose;
 pub(super) mod features;
 pub(super) mod hub_settings;
+pub(super) mod launch_profiles;
 pub(super) mod navigation;
 pub(super) mod palette;
 pub(super) mod portrait;

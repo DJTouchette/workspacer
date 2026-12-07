@@ -65,6 +65,8 @@ impl Tool {
             "read" | "read_file" => "Read",
             "bash" | "shell" | "exec_command" | "run_command" | "terminal" => "Command",
             "grep" | "glob" | "search" | "search_web" | "grep_search" | "find_by_name" => "Search",
+            // Claude Code's Code Mode script tool (alias `Eval`).
+            "repl" | "eval" => "Code",
             _ => "Tool",
         }
     }
@@ -84,6 +86,7 @@ impl Tool {
                 "message",
             ],
             "Command" => &["command", "cmd", "CommandLine"],
+            "Code" => &["description", "code"],
             _ => &[
                 "file_path",
                 "filePath",

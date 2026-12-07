@@ -190,3 +190,22 @@ returns for the same agent id. No other config section holds env values
 (profiles name a token's variable only). The native app defaults ACP launches
 to Ask (`Settings::default_access`).
 Pi stays refused: it has no MCP bridge and its ACP wrapper lacks `mcpServers`.
+
+## Claude launch profiles (native)
+
+The native Settings → Claude → Launch profiles pane edits hub profiles
+(`profiles.list/add/update/remove`); `apps/native/src/shell/launch_profiles.rs`
+owns parsing and `ui/shell/launch_profiles.rs` the pane. A profile is only
+`configDir` plus `extraArgs`: typed options (model, agent, tools, dirs, Chrome,
+safe mode, debug) are encoded as flags, and environment variables and settings
+keys go into ONE inline `--settings '{"env":{...},...}'` object, because that is
+the only per-launch env channel that works for a stream-transport `--print`
+session (e.g. `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`, which project settings
+ignore). `LaunchOptions::parse` is lossless — unrecognised args round-trip in
+`raw` — and `check()` refuses flags claudemon/the hub own (`owned_flag`: session,
+transport, permission and output flags) plus a second `--settings`, since the
+PTY wrapper merges hooks into the last one only. Fresh Claude launches from the
+new-session dialog send the default profile's `profileId`; resumes do not, the
+hub restores the original profile itself. The searchable catalog
+(`assets/claude/launch-catalog.json`, ~660 flags/settings/env vars) is research
+from the CLI's own docs and binary; regenerate it when the CLI moves on.

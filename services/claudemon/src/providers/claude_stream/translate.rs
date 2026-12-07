@@ -56,6 +56,111 @@ pub struct StreamTotals {
     /// The latest API message whose thinking streamed as deltas: its whole
     /// thinking block in the `assistant` frame must not be shown again.
     pub(super) thinking_streamed: Option<String>,
+    /// Code Mode (`REPL`) calls made by the main thread, and the calls their
+    /// scripts made that already became tool cards. See [`script_call`].
+    pub(super) scripts: ScriptCalls,
+}
+
+/// Code Mode bookkeeping for [`translate`].
+///
+/// In Code Mode (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) the model calls one
+/// tool, `REPL` (alias `Eval`), whose `{code}` input is JavaScript that makes
+/// the real tool calls. The CLI reports each of those calls as a
+/// `tool_progress` frame whose `parent_tool_use_id` is the script's tool use
+/// and whose `inner_call` (older builds: `repl_call`) names the call and its
+/// phase (verified against CLI 2.1.337's `scriptCallFrame`):
+///
+/// ```json
+/// {"type":"tool_progress","tool_use_id":"repl_…","parent_tool_use_id":"toolu_…",
+///  "inner_call":{"tool_name":"Edit","tool_input":{…},"tool_use_id":"repl_…",
+///                "phase":"start"|"executing"|"complete"|"error"}}
+/// ```
+///
+/// Those become ordinary [`AgentUpdate::ToolUse`] / [`AgentUpdate::ToolResult`]
+/// pairs under the inner call's own id (`repl_…` / `toolu_cc_…`), so every
+/// consumer that already understands `Edit`, `Bash`, … (the changes list,
+/// activity text, summaries) sees what the script did. Only calls of the main
+/// thread's own scripts count: a sub-agent's script is the sub-agent's run.
+#[derive(Debug, Default)]
+pub struct ScriptCalls {
+    parents: std::collections::HashSet<String>,
+    started: std::collections::HashSet<String>,
+    finished: std::collections::HashSet<String>,
+}
+
+/// Whether `name` is Claude Code's Code Mode script tool.
+pub fn is_script_tool(name: &str) -> bool {
+    matches!(name, "REPL" | "Eval")
+}
+
+/// Whether `id` names a call a Code Mode script made (the CLI's own test:
+/// `repl_` or `toolu_cc_` prefix).
+pub fn is_script_call_id(id: &str) -> bool {
+    id.starts_with("repl_") || id.starts_with("toolu_cc_")
+}
+
+/// One script call's `tool_progress` frame as tool updates (see [`ScriptCalls`]).
+fn script_call(value: &Value, scripts: &mut ScriptCalls) -> Vec<AgentUpdate> {
+    let mut out = Vec::new();
+    let parent = value
+        .get("parent_tool_use_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !scripts.parents.contains(parent) {
+        return out;
+    }
+    let (call, name_key, input_key, id_key) = match value.get("inner_call") {
+        Some(call) if call.is_object() => (call, "tool_name", "tool_input", "tool_use_id"),
+        _ => match value.get("repl_call") {
+            Some(call) if call.is_object() => (
+                call,
+                "inner_tool_name",
+                "inner_tool_input",
+                "inner_tool_use_id",
+            ),
+            _ => return out,
+        },
+    };
+    let text = |key: &str| call.get(key).and_then(Value::as_str).unwrap_or("");
+    let id = match text(id_key) {
+        "" => value
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        id => id,
+    };
+    let name = text(name_key);
+    if id.is_empty() || name.is_empty() || scripts.finished.contains(id) {
+        return out;
+    }
+    if scripts.started.insert(id.to_string()) {
+        let input = call
+            .get(input_key)
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        // Like a top-level `TodoWrite`: the session plan, not a card.
+        if name == "TodoWrite" {
+            scripts.finished.insert(id.to_string());
+            out.extend(crate::providers::plan_from_value(&input).map(AgentUpdate::Plan));
+            return out;
+        }
+        out.push(AgentUpdate::ToolUse {
+            id: id.to_string(),
+            name: name.to_string(),
+            input,
+        });
+    }
+    let phase = text("phase");
+    if matches!(phase, "complete" | "error") {
+        scripts.finished.insert(id.to_string());
+        out.push(AgentUpdate::ToolResult {
+            tool_use_id: id.to_string(),
+            content: String::new(),
+            is_error: phase == "error",
+        });
+    }
+    out
 }
 
 /// Translate one stdout event into typed updates. Pure and total: unknown
@@ -63,6 +168,11 @@ pub struct StreamTotals {
 /// the per-turn token counts `result` events carry (see [`StreamTotals`]).
 pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
     let mut out = Vec::new();
+    // A Code Mode script's own tool calls carry the script's tool use as their
+    // parent, like sub-agent traffic does, but they are the main thread's work.
+    if value.get("type").and_then(Value::as_str) == Some("tool_progress") {
+        return script_call(value, &mut totals.scripts);
+    }
     // Sub-agent (Task tool) traffic is tagged with the spawning tool_use id —
     // it belongs to the sub-agent's own run, not the main timeline (the same
     // filter the transcript tailer applies via `isSidechain`).
@@ -229,6 +339,16 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                         }
                         continue;
                     }
+                    if let Some(id) = id {
+                        if is_script_tool(name) {
+                            totals.scripts.parents.insert(id.to_string());
+                        }
+                        // A call a script made already became a card from
+                        // its `tool_progress` frames.
+                        if is_script_call_id(id) && !totals.scripts.started.insert(id.to_string()) {
+                            continue;
+                        }
+                    }
                     out.push(AgentUpdate::ToolUse {
                         id: id.map(str::to_owned).unwrap_or_default(),
                         name: name.to_string(),
@@ -279,6 +399,9 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                     tool_use_id: Some(tid),
                 } = b
                 {
+                    if is_script_call_id(tid) && !totals.scripts.finished.insert(tid.to_string()) {
+                        continue;
+                    }
                     out.push(AgentUpdate::ToolResult {
                         tool_use_id: tid.to_string(),
                         content: flatten_tool_result(content),
@@ -898,6 +1021,143 @@ mod tests {
         );
         // A status frame without the key says nothing about compaction.
         assert!(t(json!({ "type": "system", "subtype": "status" })).is_empty());
+    }
+
+    /// A Code Mode script call's `tool_progress` frame, as CLI 2.1.337's
+    /// `scriptCallFrame` writes it.
+    fn script_progress(parent: &str, id: &str, name: &str, input: Value, phase: &str) -> Value {
+        json!({ "type": "tool_progress", "tool_use_id": id, "tool_name": name,
+            "parent_tool_use_id": parent, "elapsed_time_seconds": 0,
+            "inner_call": { "tool_name": name, "tool_input": input, "tool_use_id": id, "phase": phase },
+            "repl_call": { "inner_tool_name": name, "inner_tool_input": input,
+                "inner_tool_use_id": id, "phase": phase } })
+    }
+
+    fn repl_use(id: &str) -> Value {
+        json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": id, "name": "REPL",
+              "input": { "code": "await edit('a.rs', 'x', 'y')", "description": "Bump x" } }
+        ]}})
+    }
+
+    #[test]
+    fn code_mode_script_calls_become_tool_cards_of_their_own() {
+        let mut totals = StreamTotals::default();
+        let updates = translate(&repl_use("toolu_script"), &mut totals);
+        assert!(matches!(&updates[..], [AgentUpdate::ToolUse { name, .. }] if name == "REPL"));
+        let edit = json!({ "file_path": "/w/a.rs", "old_string": "x", "new_string": "y" });
+        // start → the call's card; executing → nothing new; complete → its result.
+        assert_eq!(
+            translate(
+                &script_progress("toolu_script", "repl_1", "Edit", edit.clone(), "start"),
+                &mut totals
+            ),
+            vec![AgentUpdate::ToolUse {
+                id: "repl_1".into(),
+                name: "Edit".into(),
+                input: edit.clone(),
+            }]
+        );
+        assert!(translate(
+            &script_progress("toolu_script", "repl_1", "Edit", edit.clone(), "executing"),
+            &mut totals
+        )
+        .is_empty());
+        assert_eq!(
+            translate(
+                &script_progress("toolu_script", "repl_1", "Edit", edit.clone(), "complete"),
+                &mut totals
+            ),
+            vec![AgentUpdate::ToolResult {
+                tool_use_id: "repl_1".into(),
+                content: String::new(),
+                is_error: false,
+            }]
+        );
+        // A script's TodoWrite is the session plan, as at top level.
+        let todos = json!({ "todos": [ { "content": "ship", "status": "in_progress" } ] });
+        let updates = translate(
+            &script_progress(
+                "toolu_script",
+                "repl_todo",
+                "TodoWrite",
+                todos.clone(),
+                "start",
+            ),
+            &mut totals,
+        );
+        assert!(matches!(&updates[..], [AgentUpdate::Plan(plan)] if plan.steps.len() == 1));
+        assert!(translate(
+            &script_progress("toolu_script", "repl_todo", "TodoWrite", todos, "complete"),
+            &mut totals
+        )
+        .is_empty());
+        // A late duplicate frame for a finished call adds nothing.
+        assert!(translate(
+            &script_progress("toolu_script", "repl_1", "Edit", edit, "complete"),
+            &mut totals
+        )
+        .is_empty());
+        // A call first seen at its error still gets its card, then the error.
+        let bash = json!({ "command": "false" });
+        let updates = translate(
+            &script_progress("toolu_script", "toolu_cc_2", "Bash", bash, "error"),
+            &mut totals,
+        );
+        assert!(matches!(&updates[..], [
+            AgentUpdate::ToolUse { id, name, .. },
+            AgentUpdate::ToolResult { tool_use_id, is_error: true, .. },
+        ] if id == "toolu_cc_2" && name == "Bash" && tool_use_id == "toolu_cc_2"));
+    }
+
+    #[test]
+    fn code_mode_script_calls_of_sub_agents_and_strangers_are_dropped() {
+        let mut totals = StreamTotals::default();
+        // No main-thread REPL use names this parent: a sub-agent's script.
+        assert!(translate(
+            &script_progress("toolu_other", "repl_9", "Bash", json!({}), "start"),
+            &mut totals
+        )
+        .is_empty());
+        // A sub-agent's own REPL use never registers as a parent.
+        let mut sub = repl_use("toolu_sub_script");
+        sub["parent_tool_use_id"] = json!("toolu_agent");
+        assert!(translate(&sub, &mut totals).is_empty());
+        assert!(translate(
+            &script_progress("toolu_sub_script", "repl_8", "Bash", json!({}), "start"),
+            &mut totals
+        )
+        .is_empty());
+        // A frame with neither inner_call nor repl_call is not a script call.
+        translate(&repl_use("toolu_script"), &mut totals);
+        assert!(translate(
+            &json!({ "type": "tool_progress", "parent_tool_use_id": "toolu_script",
+                     "tool_use_id": "toolu_script", "tool_name": "REPL" }),
+            &mut totals
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn code_mode_older_repl_call_shape_and_top_level_echoes_are_deduplicated() {
+        let mut totals = StreamTotals::default();
+        translate(&repl_use("toolu_script"), &mut totals);
+        // Only the older `repl_call` object.
+        let frame = json!({ "type": "tool_progress", "parent_tool_use_id": "toolu_script",
+            "tool_use_id": "repl_3", "repl_call": { "inner_tool_name": "Read",
+            "inner_tool_input": { "file_path": "/w/b.rs" }, "inner_tool_use_id": "repl_3",
+            "phase": "start" } });
+        assert!(matches!(&translate(&frame, &mut totals)[..],
+            [AgentUpdate::ToolUse { id, name, .. }] if id == "repl_3" && name == "Read"));
+        // The same call surfacing as a top-level block is not a second card…
+        let echo = json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "repl_3", "name": "Read", "input": {} } ]}});
+        assert!(translate(&echo, &mut totals).is_empty());
+        // …and its result lands once.
+        let result = json!({ "type": "user", "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "repl_3", "content": "body" } ]}});
+        assert_eq!(translate(&result, &mut totals).len(), 1);
+        assert!(translate(&result, &mut totals).is_empty());
     }
 
     #[test]

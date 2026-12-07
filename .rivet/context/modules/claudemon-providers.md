@@ -150,6 +150,21 @@ background counts together.
 Inventory enrichment is disk-backed after the init frame; translation remains
 pure. See [Claude asset roots](claude-asset-roots.md) for path/origin resolution.
 
+Code Mode (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`) replaces most model-facing
+tools with one `REPL` tool (alias `Eval`; input `{code, description?, timeout?}`)
+whose script calls the old tools itself. The CLI does not persist those inner
+calls to the session jsonl, so a PTY/disk transcript only ever shows the REPL row.
+On the stream transport each inner call arrives as a `tool_progress` frame whose
+`parent_tool_use_id` is the REPL use id, carrying `inner_call{tool_name,
+tool_input, tool_use_id, phase}` (older builds: `repl_call{inner_tool_*}`); inner
+ids start `repl_` or `toolu_cc_`. `translate.rs` flattens them into ordinary
+ToolUse/ToolResult updates (`script_call`, `ScriptCalls`) under their own ids, so
+every client gets file changes and diffs without knowing about Code Mode. Only
+frames under a REPL parent seen on the main thread are taken — other
+`tool_progress` frames with a parent stay dropped, and duplicate assistant/user
+copies of script-call ids are skipped. The completion frame has no output, so the
+result is empty: clients must treat an empty result as settled, not pending.
+
 ### Card ids, decisions and "Always allow" (managed providers)
 
 **Card id.** Every card the Claude stream and Codex drivers park carries

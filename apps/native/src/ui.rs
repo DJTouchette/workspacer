@@ -1858,6 +1858,21 @@ impl Workspace {
                     cx,
                 );
             }
+            // The default launch profile rides fresh Claude launches.
+            if self.view.shell.connected
+                && !self.demo
+                && !self.view.loading("claude-profiles")
+                && self
+                    .view
+                    .may_call(wks_native::kernel::methods::PROFILES_LIST)
+            {
+                self.command(
+                    Command::Request(wks_native::requests::ContextRequest::Shell(
+                        wks_native::requests::ShellRequest::ClaudeProfiles { change: None },
+                    )),
+                    cx,
+                );
+            }
             self.choose_provider(self.settings.default_provider.clone(), window, cx);
             self.permission = self.settings.default_access(&self.provider);
             self.model_choice.clear();
@@ -1951,6 +1966,7 @@ impl Workspace {
             resume_session_id: self.extras.resume.clone(),
             acp_agent: self.acp_agent.clone(),
             worktree: self.worktree_requested(),
+            profile_id: self.extras.profiles.launch_profile_id(),
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {
             self.spawn_error = "Enter a custom model or choose Provider default.".into();

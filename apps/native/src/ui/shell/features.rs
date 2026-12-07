@@ -225,6 +225,8 @@ pub(in crate::ui) struct Extras {
     /// last read or saved (see `features::hub_settings`); `None` until read.
     pub hub_settings: Option<std::sync::Arc<wks_native::shell::hub_settings::HubSettings>>,
     pub hub_settings_receipt: u64,
+    /// The hub's Claude launch profiles and the Settings form over them.
+    pub profiles: crate::ui::shell::launch_profiles::ProfilePane,
     /// Jira (`tickets.jira`) Settings fields, and the last hub value copied
     /// into them so unrelated refreshes never overwrite edits in progress.
     pub jira_site: Entity<InputState>,
@@ -436,6 +438,7 @@ impl Extras {
             external_mcp_receipt: 0,
             hub_settings: None,
             hub_settings_receipt: 0,
+            profiles: crate::ui::shell::launch_profiles::ProfilePane::new(window, cx),
             jira_site: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://acme.atlassian.net")),
             jira_email: cx
@@ -851,6 +854,17 @@ impl Workspace {
                 {
                     self.request(WorkspaceRequest::TicketProviders, cx);
                 }
+            }
+        }
+        let profiles = &next.shell.claude_profiles;
+        if let Some(state) = profiles.status()
+            && !state.loading
+            && state.number > self.extras.profiles.receipt
+        {
+            self.extras.profiles.receipt = state.number;
+            // A failed write leaves the last verified list, never the guess.
+            if state.error.is_none() {
+                self.adopt_profiles(profiles.value.clone(), window, cx);
             }
         }
         let titles = &next.sessions.titles;

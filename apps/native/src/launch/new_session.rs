@@ -25,6 +25,10 @@ pub struct NewSession {
     /// own (`launch.spawn {worktree: true}`); the hub falls back to `cwd`
     /// itself, and says why, when it cannot make one.
     pub worktree: bool,
+    /// The hub launch profile (`profiles.*`) a fresh Claude launch starts
+    /// with: the default one, edited in Settings. A resume sends none; the
+    /// hub restarts a session with the profile it was launched with.
+    pub profile_id: Option<String>,
 }
 
 impl NewSession {
@@ -65,6 +69,14 @@ impl NewSession {
         }
         if !agent.is_empty() {
             params["acpAgent"] = json!(agent);
+        }
+        if let Some(profile) = self
+            .profile_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+            .filter(|_| self.provider == Provider::Claude && self.resume_session_id.is_none())
+        {
+            params["profileId"] = json!(profile);
         }
         if let Some(window) = self.context_window {
             anyhow::ensure!(
@@ -116,5 +128,22 @@ mod tests {
         // A resume continues in the folder the session already runs in.
         launch.resume_session_id = Some("s1".into());
         assert!(launch.params().unwrap().get("worktree").is_none());
+    }
+
+    #[test]
+    fn fresh_claude_launches_name_their_profile_resumes_and_others_do_not() {
+        let mut launch = NewSession {
+            provider: Provider::Claude,
+            cwd: "/work/project".into(),
+            profile_id: Some("p-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(launch.params().unwrap()["profileId"], "p-1");
+        // The hub restores a resumed session's own profile.
+        launch.resume_session_id = Some("s1".into());
+        assert!(launch.params().unwrap().get("profileId").is_none());
+        launch.resume_session_id = None;
+        launch.provider = "codex".into();
+        assert!(launch.params().unwrap().get("profileId").is_none());
     }
 }

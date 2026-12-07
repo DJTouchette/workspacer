@@ -21,6 +21,7 @@ function firstString(input) {
   for (const v of Object.values(input)) if (typeof v === 'string' && v) return v;
   return '';
 }
+const firstLine = (code) => String(code ?? '').split('\n').map((l) => l.trim()).find(Boolean) || '';
 /** The icon, verb and target a tool row shows (native transcript.rs names). */
 export function toolInfo(tc) {
   const n = lower(tc.name), i = tc.input || {};
@@ -35,6 +36,8 @@ export function toolInfo(tc) {
   if (n === 'webfetch' || n === 'web_fetch') return { icon: 'globe', verb: 'Fetch', arg: String(i.url ?? '') };
   if (n === 'websearch' || n === 'web_search') return { icon: 'globe', verb: 'Web search', arg: String(i.query ?? '') };
   if (n === 'todowrite' || n === 'update_plan') return { icon: 'list-todo', verb: 'Plan', arg: 'checklist' };
+  // Claude Code's Code Mode: one script whose own calls follow as rows of their own.
+  if (n === 'repl' || n === 'eval') return { icon: 'square-terminal', verb: 'Script', arg: oneLine(String(i.description || firstLine(i.code)), 120) };
   if (n === 'skill') return { icon: 'sparkles', verb: 'Skill', arg: String(i.skill ?? i.name ?? '') };
   if (/workflow/.test(n)) return { icon: 'gallery-vertical-end', verb: 'Workflow', arg: String(i.name ?? '') };
   if (isSpawn(tc)) return { icon: 'bot', verb: 'Spawn agent', arg: String(i.description ?? i.label ?? i.title ?? '') };

@@ -225,6 +225,19 @@ impl Workspace {
         if screen == Screen::Settings
             && !self.demo
             && self.view.shell.connected
+            && !self.view.loading("claude-profiles")
+            && self
+                .view
+                .may_call(wks_native::kernel::methods::PROFILES_LIST)
+        {
+            self.request(
+                wks_native::requests::ShellRequest::ClaudeProfiles { change: None },
+                cx,
+            );
+        }
+        if screen == Screen::Settings
+            && !self.demo
+            && self.view.shell.connected
             && self
                 .view
                 .may_call(wks_native::kernel::methods::TICKETS_PROVIDERS)
