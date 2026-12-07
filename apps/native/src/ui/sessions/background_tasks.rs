@@ -29,7 +29,8 @@ const MAX_LINE_CHARS: usize = 4_000;
 #[derive(Default)]
 pub(in crate::ui) struct TasksUi {
     pub(in crate::ui) open: bool,
-    /// The session whose tasks are shown (follows the selection).
+    /// The session whose tasks are shown: the one selected when it opened.
+    /// Selecting another session closes the panel.
     session: String,
     /// The task whose log is shown; `None` shows the list.
     pub(in crate::ui) log: Option<Log>,
@@ -236,19 +237,17 @@ impl Workspace {
         if !self.tasks.open {
             return;
         }
-        match &view.sessions.selected {
-            None => {
-                self.close_tasks(cx);
-                return;
-            }
-            Some(id) if *id != self.tasks.session => {
-                self.tasks.session = id.to_string();
-                self.tasks.log = None;
-                self.tasks.confirm_stop = None;
-                self.tasks.notice = None;
-                self.tasks.failed = None;
-            }
-            Some(_) => {}
+        // The panel belongs to the session it was opened on: selecting
+        // another one closes it rather than carrying it along. Viewing a
+        // child agent keeps the parent selected, so that is not a switch.
+        if view
+            .sessions
+            .selected
+            .as_ref()
+            .is_none_or(|id| *id != self.tasks.session)
+        {
+            self.close_tasks(cx);
+            return;
         }
         let mut read_more = false;
         let output = &view.sessions.task_output;

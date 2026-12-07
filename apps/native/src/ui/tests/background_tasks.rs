@@ -405,3 +405,47 @@ fn diagnose_sends_the_open_log_and_offers_an_issue_for_our_bugs(cx: &mut TestApp
     click(&mut visual, "diagnosis-close");
     assert!(workspace.read_with(&visual, |this, _| this.extras.diagnosis.is_none()));
 }
+
+#[gpui::test]
+fn switching_to_another_session_closes_the_panel(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(gpui::size(px(1400.), px(800.)));
+    let on_a =
+        with_tasks(serde_json::json!({"background_tasks":2,"background_task_list":task_rows()}));
+    show(&workspace, &mut visual, on_a.clone());
+    click(&mut visual, "title-tasks");
+    click(&mut visual, "task-row-sh1");
+    assert!(visual.debug_bounds("tasks-panel").is_some());
+
+    // An agent row opens its own chat under the same session: that is not
+    // a switch, so the panel stays.
+    let mut child = on_a.clone();
+    child.sessions.child = Some(wks_native::controller::ChildTarget {
+        parent: "a".into(),
+        agent: "ag1".into(),
+    });
+    show(&workspace, &mut visual, child);
+    assert!(workspace.read_with(&visual, |this, _| this.tasks.open));
+
+    let mut on_b = on_a.clone();
+    on_b.sessions.selected = Some("b".into());
+    show(&workspace, &mut visual, on_b);
+    assert!(
+        visual.debug_bounds("tasks-panel").is_none(),
+        "a's tasks never follow the user to b"
+    );
+    let (open, log) =
+        workspace.read_with(&visual, |this, _| (this.tasks.open, this.tasks.log.clone()));
+    assert!(!open);
+    assert!(log.is_none());
+    drain(&mut commands);
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    visual.run_until_parked();
+    assert_eq!(log_request(&drain(&mut commands)), None, "no more log reads");
+
+    // Coming back finds it closed too: the chip opens it again.
+    show(&workspace, &mut visual, on_a);
+    assert!(visual.debug_bounds("tasks-panel").is_none());
+}
