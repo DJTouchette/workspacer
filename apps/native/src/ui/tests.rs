@@ -103,6 +103,7 @@ fn project_read(command: &Command) -> bool {
                     | ContextRequest::Workspace(WorkspaceRequest::InspectProject { .. })
                     | ContextRequest::Workspace(WorkspaceRequest::BrowseFolders { .. })
                     | ContextRequest::Shell(ShellRequest::HubSettings { set: None })
+                    | ContextRequest::Shell(ShellRequest::ClaudeProfiles { change: None })
             )
     )
 }

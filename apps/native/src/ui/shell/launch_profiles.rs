@@ -193,12 +193,7 @@ impl Workspace {
         }
         let options = LaunchOptions::parse(&profile.extra_args);
         let pane = &self.extras.profiles;
-        let settings = if options.settings.is_empty() {
-            String::new()
-        } else {
-            serde_json::to_string_pretty(&serde_json::Value::Object(options.settings.clone()))
-                .unwrap_or_default()
-        };
+        let settings = wks_native::shell::launch_profiles::settings_text(&options.settings);
         for (input, value) in [
             (&pane.name, profile.name.clone()),
             (&pane.config_dir, profile.config_dir.clone()),
@@ -240,23 +235,7 @@ impl Workspace {
             .map(|p| LaunchOptions::parse(&p.extra_args))
             .unwrap_or_default();
         let settings_text = value(&pane.settings);
-        let settings = if settings_text.trim().is_empty() {
-            Default::default()
-        } else {
-            match serde_json::from_str::<serde_json::Value>(&settings_text) {
-                Ok(serde_json::Value::Object(object)) => object,
-                _ => anyhow::bail!(
-                    "Settings must be one JSON object, like {{\"outputStyle\": \"Explanatory\"}}"
-                ),
-            }
-        };
-        if let Some((key, _)) = settings.iter().find(|(_, v)| v.is_null()) {
-            anyhow::bail!("Give the setting \"{key}\" a value (it is null)");
-        }
-        anyhow::ensure!(
-            !settings.contains_key("env"),
-            "Put environment variables in the Environment box, not under \"env\""
-        );
+        let settings = wks_native::shell::launch_profiles::parse_settings_text(&settings_text)?;
         let options = LaunchOptions {
             model: value(&pane.model).trim().into(),
             fallback_model: value(&pane.fallback_model).trim().into(),
@@ -372,27 +351,15 @@ impl Workspace {
             }
             catalog::Kind::Setting => {
                 let text = pane.settings.read(cx).value().to_string();
-                let mut object = if text.trim().is_empty() {
-                    serde_json::Map::new()
-                } else {
-                    match serde_json::from_str::<serde_json::Value>(&text) {
-                        Ok(serde_json::Value::Object(object)) => object,
-                        _ => {
-                            self.extras.profiles.error =
-                                "Fix the Settings box first (one JSON object)".into();
-                            cx.notify();
-                            return;
-                        }
-                    }
+                let Some(text) =
+                    wks_native::shell::launch_profiles::with_setting_key(&text, &entry.name)
+                else {
+                    self.extras.profiles.error =
+                        "Fix the Settings box first (one JSON object)".into();
+                    cx.notify();
+                    return;
                 };
-                object
-                    .entry(entry.name.clone())
-                    .or_insert(serde_json::Value::Null);
-                (
-                    pane.settings.clone(),
-                    serde_json::to_string_pretty(&serde_json::Value::Object(object))
-                        .unwrap_or_default(),
-                )
+                (pane.settings.clone(), text)
             }
         };
         input.update(cx, |i, cx| i.set_value(text, window, cx));

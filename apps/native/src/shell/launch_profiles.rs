@@ -277,10 +277,22 @@ impl LaunchOptions {
                         field.push_str(&rules);
                     })
                 }
-                "--chrome" if inline.is_none() => Some(options.chrome = Some(true)),
-                "--no-chrome" if inline.is_none() => Some(options.chrome = Some(false)),
-                "--safe-mode" if inline.is_none() => Some(options.safe_mode = true),
-                "--debug" | "-d" => Some(options.debug = Some(inline.unwrap_or("").to_owned())),
+                "--chrome" if inline.is_none() => {
+                    options.chrome = Some(true);
+                    Some(())
+                }
+                "--no-chrome" if inline.is_none() => {
+                    options.chrome = Some(false);
+                    Some(())
+                }
+                "--safe-mode" if inline.is_none() => {
+                    options.safe_mode = true;
+                    Some(())
+                }
+                "--debug" | "-d" => {
+                    options.debug = Some(inline.unwrap_or("").to_owned());
+                    Some(())
+                }
                 "--settings" => {
                     // Only an inline object is typed; a settings file stays raw.
                     let parsed = value(&mut i, inline).and_then(|v| {
@@ -418,7 +430,7 @@ impl LaunchOptions {
                 );
             }
         }
-        for (name, _) in &self.env {
+        for name in self.env.keys() {
             ensure!(
                 !name.is_empty()
                     && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -456,6 +468,49 @@ impl LaunchOptions {
 
 /// Environment lines as the pane edits them: `NAME=value`, one per line;
 /// blank lines and `#` comments are skipped.
+/// The Settings box's text for a profile's settings: pretty JSON, or empty.
+pub fn settings_text(settings: &Map<String, Value>) -> String {
+    if settings.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string_pretty(&Value::Object(settings.clone())).unwrap_or_default()
+    }
+}
+
+/// Reads the Settings box: one JSON object (empty text is none) whose keys
+/// all have values. `env` is refused because the Environment box owns it.
+pub fn parse_settings_text(text: &str) -> Result<Map<String, Value>> {
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let Ok(Value::Object(settings)) = serde_json::from_str::<Value>(text) else {
+        bail!("Settings must be one JSON object, like {{\"outputStyle\": \"Explanatory\"}}");
+    };
+    if let Some((key, _)) = settings.iter().find(|(_, v)| v.is_null()) {
+        bail!("Give the setting \"{key}\" a value (it is null)");
+    }
+    ensure!(
+        !settings.contains_key("env"),
+        "Put environment variables in the Environment box, not under \"env\""
+    );
+    Ok(settings)
+}
+
+/// Adds `key` (with a null value for the user to fill in) to the Settings
+/// box's text. `None` when the text is not one JSON object.
+pub fn with_setting_key(text: &str, key: &str) -> Option<String> {
+    let mut settings = if text.trim().is_empty() {
+        Map::new()
+    } else {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(settings)) => settings,
+            _ => return None,
+        }
+    };
+    settings.entry(key.to_string()).or_insert(Value::Null);
+    serde_json::to_string_pretty(&Value::Object(settings)).ok()
+}
+
 pub fn parse_env_lines(text: &str) -> Result<BTreeMap<String, String>> {
     let mut env = BTreeMap::new();
     for line in text.lines().map(str::trim) {
@@ -493,6 +548,24 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_settings_box_round_trips_and_refuses_what_it_cannot_launch() {
+        assert!(parse_settings_text("  ").unwrap().is_empty());
+        let settings = parse_settings_text(r#"{"outputStyle":"Explanatory"}"#).unwrap();
+        assert_eq!(
+            parse_settings_text(&settings_text(&settings)).unwrap(),
+            settings
+        );
+        assert_eq!(settings_text(&Map::new()), "");
+        for bad in ["[1]", "{", r#"{"x":null}"#, r#"{"env":{"A":"1"}}"#] {
+            assert!(parse_settings_text(bad).is_err(), "{bad} must be refused");
+        }
+        let added = with_setting_key(&settings_text(&settings), "model").unwrap();
+        let added: Value = serde_json::from_str(&added).unwrap();
+        assert_eq!(added, json!({"outputStyle":"Explanatory","model":null}));
+        assert!(with_setting_key("not json", "model").is_none());
     }
 
     #[test]
