@@ -664,7 +664,6 @@ fn viewer_ignores_stale_states_and_reports_interrupted_loads(cx: &mut TestAppCon
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, _| assert!(this.file_viewer().is_none()));
-    assert!(visual.debug_bounds("file-viewer-error").is_none());
     preview_state(
         &workspace,
         &mut visual,

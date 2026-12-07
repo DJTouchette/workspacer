@@ -430,22 +430,31 @@ fn switching_to_another_session_closes_the_panel(cx: &mut TestAppContext) {
     let mut on_b = on_a.clone();
     on_b.sessions.selected = Some("b".into());
     show(&workspace, &mut visual, on_b);
-    assert!(
-        visual.debug_bounds("tasks-panel").is_none(),
-        "a's tasks never follow the user to b"
-    );
-    let (open, log) =
-        workspace.read_with(&visual, |this, _| (this.tasks.open, this.tasks.log.clone()));
-    assert!(!open);
+    // (Debug bounds outlive the element they measured, so the panel's
+    // absence is read from the workspace, not the frame.)
+    let (open, showing, log) = workspace.read_with(&visual, |this, _| {
+        (
+            this.tasks.open,
+            this.tasks_showing(),
+            this.tasks.log.clone(),
+        )
+    });
+    assert!(!open && !showing, "a's tasks never follow the user to b");
     assert!(log.is_none());
     drain(&mut commands);
     visual
         .executor()
         .advance_clock(std::time::Duration::from_secs(3));
     visual.run_until_parked();
-    assert_eq!(log_request(&drain(&mut commands)), None, "no more log reads");
+    assert_eq!(
+        log_request(&drain(&mut commands)),
+        None,
+        "no more log reads"
+    );
 
     // Coming back finds it closed too: the chip opens it again.
     show(&workspace, &mut visual, on_a);
-    assert!(visual.debug_bounds("tasks-panel").is_none());
+    assert!(!workspace.read_with(&visual, |this, _| this.tasks_showing()));
+    click(&mut visual, "title-tasks");
+    assert!(workspace.read_with(&visual, |this, _| this.tasks_showing()));
 }
