@@ -9,6 +9,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.171.0] - 2026-12-08
+
 ### Added
 - ACP agents: list any agent that speaks the Agent Client Protocol under
   `acp.agents` in the hub's `config.yaml` (`id`, `name`, `command`, `args`,
