@@ -451,8 +451,14 @@ const IDENTITY: (&str, &str) = ("Workspacer", "checkpoints@workspacer.invalid");
 /// A `git` command for `cwd` with the inherited git environment removed.
 /// `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_*` and friends
 /// from the host would otherwise point every command somewhere else.
+///
+/// No console window on Windows: the GUI app reads a session's checkpoints
+/// whenever it is selected, and a console `git` started without
+/// `CREATE_NO_WINDOW` flashes a window on every switch.
 pub(crate) fn command(cwd: &Path) -> Command {
+    use crate::background_process::BackgroundCommand;
     let mut command = Command::new("git");
+    command.no_console_window();
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);

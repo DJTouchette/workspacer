@@ -144,6 +144,9 @@ pub async fn search(params: Value) -> Result<Value> {
         return Ok(json!({"results":[],"truncated":false}));
     }
     let mut command = tokio::process::Command::new("rg");
+    // `rg` is a console program: without this, every search from the
+    // Windows GUI app flashes a console window.
+    claudemon::background_process::BackgroundCommand::no_console_window(&mut command);
     command
         .current_dir(&cwd)
         .kill_on_drop(true)
