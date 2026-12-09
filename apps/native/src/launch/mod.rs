@@ -221,6 +221,16 @@ impl ModelChoice {
     }
 }
 
+/// The key of a harness's catalog in [`state::LaunchState::known`] and of
+/// its favorites: the provider, or `acp/<agent>` for a configured ACP agent.
+pub fn catalog_slot(provider: &Provider, agent: &str) -> String {
+    if *provider == Provider::Acp {
+        format!("acp/{agent}")
+    } else {
+        provider.as_str().to_owned()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogKey {
     pub provider: Provider,

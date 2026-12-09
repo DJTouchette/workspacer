@@ -325,16 +325,24 @@ started yet, laid out like a live one rather than as a form:
   **Run on** sits beneath as one switch (This machine, each peer, Best fit)
   with **Queue if busy**; choosing a peer lists that machine's folders.
 - **Composer** (bottom): the first message (optional; an empty one starts the
-  agent idle), three menus picked in place — **harness** (Claude, Codex,
-  Antigravity, then each ACP agent configured under `acp.agents` in the hub's
-  `config.yaml`, by name; with none configured, one row says where to add
-  them; see [docs/acp-agents.md](../../docs/acp-agents.md)), **model** (wider, with a search field; each model's name with
-  its raw ID muted beside it) and **access** (each mode with what it allows) —
-  a **More options** button, the non-default options as chips, and **Start
-  agent** where Send will be. The menus open from the keyboard too (`Enter`
-  or an arrow opens, arrows move, `Enter` picks, `Esc` closes); a click
-  outside closes them. Picking a harness resets the model, effort and access
-  to that harness's defaults. The line under it
+  agent idle), one **model pill** (the harness's mark, the model and its
+  thinking level), a **More options** button, the non-default options as
+  chips, and **Start agent** where Send will be. The pill opens the **model
+  menu** above it: a rail with **Favorites** and each harness (Claude,
+  Codex, Antigravity, then each ACP agent configured under `acp.agents` in
+  the hub's `config.yaml`, by name; see
+  [docs/acp-agents.md](../../docs/acp-agents.md)); the models, each name with
+  its raw ID muted beside it, under a search that covers every harness; the
+  chosen model's **Thinking level** (and **Context window** when it offers
+  more than one); and **access** in the footer, with **Custom ID…** for an
+  exact model ID. Every harness's list loads in the background when the menu
+  opens. A row on another harness switches to it, resetting effort and
+  access to that harness's defaults. The star on a row adds it to
+  Favorites, kept on this device in star order; `Ctrl/Cmd+1`–`9` picks
+  them. `Enter` in the search picks the first match; `Esc` or a click
+  outside closes the menu. The title's model chip opens the same menu on a
+  running session, offering only its own harness and applying each pick at
+  once. The line under it
   reports a short failure, progress or a missing project, and the keys
   (`Ctrl/Cmd+Enter` starts, `Esc` goes back). The message box rests at three
   lines and grows with the draft, up to a third of the window (twelve lines at

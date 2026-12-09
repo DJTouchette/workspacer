@@ -36,6 +36,77 @@ impl ControllerLoop {
         if self.view.launch.catalog.key.provider.is_claude() {
             crate::launch::relabel_claude_models(&mut self.view.launch.catalog.models);
         }
+        let claude_slot = crate::launch::catalog_slot(&Provider::Claude, "");
+        if let Some(models) = self.view.launch.known.get_mut(&claude_slot) {
+            crate::launch::relabel_claude_models(models);
+        }
+    }
+
+    /// Load each catalog not yet known or loading, beside whatever New Agent
+    /// is showing: the model menu lists every harness's models.
+    pub(crate) fn prefetch_models(&mut self, keys: Vec<CatalogKey>) {
+        if !self.view.shell.connected {
+            return;
+        }
+        for key in keys {
+            let acp = key.provider == Provider::Acp && !key.agent.is_empty();
+            if !key.provider.launchable() && !acp {
+                continue;
+            }
+            let slot = (key.provider.clone(), key.agent.clone());
+            if self.catalogs.contains_key(&slot) || !self.prefetching.insert(slot) {
+                continue;
+            }
+            let backend = self.backend.clone();
+            let epoch = self.epoch;
+            self.push_in_flight(Box::pin(async move {
+                let result = backend
+                    .models(&key)
+                    .await
+                    .and_then(|value| parse_models(&key.provider, value));
+                Completion::Prefetched(epoch, key, result)
+            }));
+        }
+    }
+
+    /// A background catalog arrived. A failure is quiet: the menu offers
+    /// that harness's default and a custom ID, and New Agent's own load
+    /// reports the error when the harness is chosen.
+    pub(crate) fn prefetched(
+        &mut self,
+        epoch: u64,
+        key: CatalogKey,
+        result: Result<Vec<crate::launch::ModelChoice>>,
+    ) -> bool {
+        if epoch != self.epoch {
+            return false;
+        }
+        let slot = (key.provider.clone(), key.agent.clone());
+        self.prefetching.remove(&slot);
+        let Ok(mut models) = result else {
+            return false;
+        };
+        if models.is_empty() || self.catalogs.contains_key(&slot) {
+            return false;
+        }
+        if key.provider.is_claude() {
+            crate::launch::relabel_claude_models(&mut models);
+        }
+        self.view.launch.known.insert(
+            crate::launch::catalog_slot(&key.provider, &key.agent),
+            models.clone(),
+        );
+        self.catalogs.insert(
+            slot,
+            Catalog {
+                key,
+                loading: false,
+                models,
+                error: None,
+            },
+        );
+        self.dirty = true;
+        true
     }
 
     /// Read the Claude catalog once per connect, whatever screen is open:
@@ -284,6 +355,10 @@ impl ControllerLoop {
                 self.view.launch.catalog.models = models;
                 self.view.launch.catalog.error = None;
                 let key = &self.view.launch.catalog.key;
+                self.view.launch.known.insert(
+                    crate::launch::catalog_slot(&key.provider, &key.agent),
+                    self.view.launch.catalog.models.clone(),
+                );
                 self.catalogs.insert(
                     (key.provider.clone(), key.agent.clone()),
                     self.view.launch.catalog.clone(),

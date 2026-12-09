@@ -406,6 +406,7 @@ actions!(
         RefAccept,
         RefEnter,
         RefClose,
+        ModelMenuClose,
         QueueEditSave,
         QueueEditCancel,
         SubmitAsyncAnswers,
@@ -566,6 +567,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", RefEnter, Some("RefMenu > Input")),
         KeyBinding::new("tab", RefAccept, Some("RefMenu > Input")),
         KeyBinding::new("escape", RefClose, Some("RefMenu > Input")),
+        // The open model menu: Escape closes it from its search or anywhere
+        // in it, ahead of the search field's own Escape.
+        KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu > Input")),
+        KeyBinding::new("escape", ModelMenuClose, Some("ModelMenu")),
         // The queue panel's inline editor.
         KeyBinding::new("enter", QueueEditSave, Some("QueueEditor > Input")),
         KeyBinding::new("ctrl-enter", QueueEditSave, Some("QueueEditor > Input")),
@@ -770,8 +775,8 @@ pub struct Workspace {
     effort: String,
     effort_picker: Entity<SelectState<SearchableVec<PickerItem>>>,
     effort_picker_subscription: gpui::Subscription,
-    /// The New Agent composer's harness and access menus.
-    launch_menus: launch::LaunchMenus,
+    /// The model menu (New Agent's pill and the title's model chip).
+    model_menu: launch::model_menu::ModelMenuUi,
     /// Levels/default/selection the effort menu was last built for.
     effort_key: String,
     context_window: Option<u64>,
@@ -1016,7 +1021,7 @@ impl Workspace {
             }
         }));
         window.focus(&focus);
-        let launch_menus = launch::LaunchMenus::new(Appearance::default().palette(), window, cx);
+        let model_menu = launch::model_menu::ModelMenuUi::new(window, cx);
         let queue = message_queue::QueueUi::new(window, cx);
         let omni = shell::palette::OmniUi::new(window, cx);
         // Any change to the workspace redraws its main view.
@@ -1123,7 +1128,7 @@ impl Workspace {
             effort: String::new(),
             effort_picker,
             effort_picker_subscription,
-            launch_menus,
+            model_menu,
             effort_key: String::new(),
             context_window: None,
             permission: Permission::Ask,
@@ -2169,9 +2174,7 @@ impl Workspace {
         self.track_orientation(window);
         self.settle_peek(window, cx);
         self.fit_composer_rows(window, cx);
-        if self.new_session {
-            self.sync_launch_menus(window, cx);
-        }
+        self.settle_model_menu();
         let portrait = self.portrait(window);
         // A tall window's conversation is about as wide as the window (the
         // sidebar is a rail), so it is narrow by the room the conversation

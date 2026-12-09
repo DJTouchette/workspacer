@@ -97,6 +97,7 @@ fn project_read(command: &Command) -> bool {
     matches!(
         command,
         Command::LoadModels { .. }
+            | Command::PrefetchModels(_)
             | Command::Request(
                 ContextRequest::Workspace(WorkspaceRequest::Projects)
                     | ContextRequest::Workspace(WorkspaceRequest::ProjectGroups)

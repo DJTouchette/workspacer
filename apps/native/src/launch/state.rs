@@ -9,6 +9,10 @@ use crate::requests::{LaunchRequest, Slot};
 #[derive(Clone, Debug, Default)]
 pub struct LaunchState {
     pub catalog: Catalog,
+    /// Every catalog this connection has loaded, by
+    /// [`crate::launch::catalog_slot`]: the model menu lists them all, not
+    /// only the one `catalog` shows.
+    pub known: BTreeMap<String, Vec<crate::launch::ModelChoice>>,
     /// Whether each provider's CLI is installed on the hub's host, from
     /// `launch.providers`. A provider missing here is unknown.
     pub installed: BTreeMap<String, bool>,

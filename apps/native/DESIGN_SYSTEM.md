@@ -94,7 +94,7 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 | Composer action | `pill_button` | 32 px pill, primary or tonal |
 | Icon-only | `icon_button` / `primary_icon_button` | 28 px (`control::HEIGHT_SM`), always a tooltip |
 | Small enumeration | `segmented` / `segmented_enabled` | 28 px options |
-| Compact choice in a toolbar | `chrome::dropdown` | Tonal pill over the component Select: keyboard, Escape, outside click; optional search. Opens above the pill (vendored `Select::menu_above`), since its menus live at the bottom of the window. Rows are `launch::PickerItem` (label, muted detail, optional brand mark). New Agent's harness, model and access menus |
+| Model, thinking level and access | `launch::model_menu` | One tonal pill (New Agent's composer; the title's model chip on a session) opening one popover toward the room: a rail (Favorites, each harness), searchable model rows with a star and the `Ctrl/⌘ 1–9` favorite shortcuts, a Thinking level / Context window column, and access in the footer. Escape or an outside click closes it. On a session it offers only the session's harness and applies each pick live |
 | On/off preference | `Switch` (gpui-component) | |
 | Raised group | `chrome::card(p)` | |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |

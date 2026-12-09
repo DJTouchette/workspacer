@@ -117,6 +117,10 @@ pub enum Command {
         key: CatalogKey,
         refresh: bool,
     },
+    /// Load these catalogs in the background, without changing the one New
+    /// Agent shows, so the model menu can list every harness's models. A
+    /// catalog already loaded or loading is not asked for again.
+    PrefetchModels(Vec<CatalogKey>),
     /// An agent's interactive shell; see [`crate::sessions::terminal`].
     Terminal(crate::sessions::terminal::Command),
     /// The Hosts view opened (`true`) or closed: while open, `hosts.*` and
@@ -199,6 +203,8 @@ pub(crate) enum Completion {
     Models(u64, u64, Result<Vec<crate::launch::ModelChoice>>),
     /// The Claude catalog read at connect: its (alias, label) version guesses.
     ModelSeed(u64, Result<Vec<(String, String)>>),
+    /// A background catalog (`Command::PrefetchModels`).
+    Prefetched(u64, CatalogKey, Result<Vec<crate::launch::ModelChoice>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::launch::handoff::Request, Result<Value>),
     Fleet(u64, Result<Value>),
@@ -265,6 +271,8 @@ pub(crate) struct ControllerLoop {
     /// per provider is reused for any. ACP agents share a provider, so the
     /// key is the provider and the agent id (empty for the others).
     pub(crate) catalogs: BTreeMap<(Provider, String), Catalog>,
+    /// Background catalog loads in flight, by the same key as `catalogs`.
+    pub(crate) prefetching: std::collections::BTreeSet<(Provider, String)>,
     /// [`crate::launch::model_catalog::alias_versions_generation`] the Claude catalogs were
     /// last named at.
     pub(crate) alias_generation: u64,
@@ -333,6 +341,7 @@ impl ControllerLoop {
             catalog_number: 0,
             catalog_abort: None,
             catalogs: BTreeMap::new(),
+            prefetching: Default::default(),
             alias_generation: crate::launch::model_catalog::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
             created_row: None,
@@ -457,6 +466,7 @@ impl ControllerLoop {
             Command::Create(request) => self.create(request),
             Command::Handoff(request) => self.handoff(request),
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
+            Command::PrefetchModels(keys) => self.prefetch_models(keys),
             Command::ResumePowerPause(generation) => {
                 if self.view.shell.power_paused
                     && self.view.shell.power_pause_generation == generation
@@ -804,6 +814,8 @@ impl ControllerLoop {
 
     pub(crate) fn disconnected(&mut self, reason: String, power_paused: bool) {
         self.epoch += 1;
+        // Their answers carry the old epoch and are dropped: ask again later.
+        self.prefetching.clear();
         // The hub that guessed the alias versions is gone; its guesses go too.
         crate::launch::model_catalog::forget_alias_guesses();
         self.view.shell.connected = false;
@@ -1045,6 +1057,11 @@ impl ControllerLoop {
             }
             Completion::ModelSeed(epoch, result) => {
                 if !self.model_seed_loaded(epoch, result) {
+                    return;
+                }
+            }
+            Completion::Prefetched(epoch, key, result) => {
+                if !self.prefetched(epoch, key, result) {
                     return;
                 }
             }

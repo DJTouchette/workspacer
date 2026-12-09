@@ -1,4 +1,5 @@
 pub(super) mod handoff;
+pub(super) mod model_menu;
 pub(super) mod provider_cli;
 pub(super) mod worktree;
 use super::*;
@@ -10,26 +11,16 @@ use wks_native::kernel::Provider;
 use wks_native::launch::AcpAgentChoice;
 use wks_native::topology::hosts::{self, HostChoice};
 
-/// One row of a launch dropdown ([`chrome::dropdown`] and the effort menu)
-/// or of the title-model menu. `label` is what the row and the closed menu
-/// say; `detail` is muted secondary text on the row (a model's raw ID, what
-/// an access mode allows); `glyph` is a provider mark before the label.
+/// One row of a Select menu: Change model's model and effort menus and the
+/// title-model menu. `label` is what the row and the closed menu say;
+/// `detail` is muted secondary text on the row (a model's raw ID).
 #[derive(Clone)]
 pub(super) struct PickerItem {
     id: String,
     label: String,
     detail: Option<String>,
-    glyph: Option<Glyph>,
-    /// Test selector prefix: `model-option`, `effort-option`, `harness-option`…
+    /// Test selector prefix: `model-option`, `effort-option`…
     kind: &'static str,
-}
-
-/// A provider mark with the color it was resolved to when its menu was
-/// built (the launch menus rebuild when the palette changes).
-#[derive(Clone, Copy)]
-pub(super) struct Glyph {
-    path: &'static str,
-    color: u32,
 }
 
 impl PickerItem {
@@ -41,7 +32,6 @@ impl PickerItem {
             id: id.into(),
             label: label.into(),
             detail: None,
-            glyph: None,
             kind,
         }
     }
@@ -49,19 +39,6 @@ impl PickerItem {
         let detail = detail.into();
         self.detail = (!detail.is_empty()).then_some(detail);
         self
-    }
-    fn glyph(mut self, glyph: Option<Glyph>) -> Self {
-        self.glyph = glyph;
-        self
-    }
-    fn mark(&self) -> Option<gpui::Svg> {
-        self.glyph.map(|g| {
-            gpui::svg()
-                .path(g.path)
-                .size(px(icon_size::LG))
-                .flex_shrink_0()
-                .text_color(rgb(g.color))
-        })
     }
 }
 impl SelectItem for PickerItem {
@@ -74,16 +51,13 @@ impl SelectItem for PickerItem {
             None => self.label.clone().into(),
         }
     }
-    /// The closed menu: the mark and the label, never the detail.
+    /// The closed menu: the label, never the detail.
     fn display_title(&self) -> Option<gpui::AnyElement> {
         Some(
             div()
                 .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .children(self.mark())
-                .child(div().min_w_0().truncate().child(self.label.clone()))
+                .truncate()
+                .child(self.label.clone())
                 .into_any_element(),
         )
     }
@@ -102,7 +76,6 @@ impl SelectItem for PickerItem {
             .flex()
             .items_center()
             .gap_2()
-            .children(self.mark())
             .child(div().flex_shrink_0().child(self.label.clone()))
             .when_some(self.detail.clone(), |d, detail| {
                 d.child(
@@ -182,105 +155,16 @@ pub(super) fn effort_items(levels: &[String]) -> Vec<PickerItem> {
         .collect()
 }
 
-/// The built-in harnesses a launch can start, first in the composer's menu.
+/// The built-in harnesses a launch can start, first on the model menu's rail.
 pub(super) const HARNESSES: [Provider; 3] = wks_native::launch::LAUNCH_PROVIDERS;
 
-/// The menu value of a configured ACP agent's row. Menu-only: the launch
-/// sends `provider:"acp"` with the id as `acpAgent`.
-pub(super) fn acp_row(agent: &str) -> String {
-    format!("acp/{agent}")
-}
-
-/// The menu value of the one row shown when no ACP agent is configured.
-pub(super) const ACP_HINT_ROW: &str = "acp-hint";
-
-/// What a configured agent's row says beside its name.
+/// What the model menu's rail says about a configured agent, beside its name.
 pub(super) fn acp_agent_detail(agent: &AcpAgentChoice) -> String {
     match (&agent.problem, agent.found) {
         (Some(problem), _) => problem.clone(),
         (None, false) => "Command not found on the hub".into(),
         (None, true) => "ACP agent".into(),
     }
-}
-
-/// The harness menu's rows: each built-in with its brand mark in `p`'s
-/// colors, then each ACP agent configured on the hub by name, or one hint
-/// row saying where to configure them when there are none.
-pub(super) fn harness_items(p: Palette, agents: &[AcpAgentChoice]) -> Vec<PickerItem> {
-    let builtins = HARNESSES.iter().map(|provider| {
-        let glyph =
-            chrome::provider_glyph_source(provider, p).map(|(path, color)| Glyph { path, color });
-        PickerItem::new(provider.as_str(), provider.label(), "harness-option").glyph(glyph)
-    });
-    let agents: Vec<PickerItem> = if agents.is_empty() {
-        vec![
-            PickerItem::new(ACP_HINT_ROW, "ACP agents", "harness-option")
-                .detail("Add one under acp.agents in the hub's config.yaml"),
-        ]
-    } else {
-        agents
-            .iter()
-            .map(|agent| {
-                PickerItem::new(acp_row(&agent.id), agent.name.clone(), "harness-option")
-                    .detail(acp_agent_detail(agent))
-            })
-            .collect()
-    };
-    builtins.chain(agents).collect()
-}
-
-/// The access modes `provider` accepts, each with what it allows. The row's
-/// value is the mode's label ([`Permission::label`] is unique per mode).
-pub(super) fn access_items(provider: &Provider) -> Vec<PickerItem> {
-    Permission::choices(provider)
-        .iter()
-        .map(|mode| {
-            PickerItem::new(mode.label(), mode.label(), "access-option").detail(mode.description())
-        })
-        .collect()
-}
-
-/// The composer's harness and access menus. The model and effort menus are
-/// older and are rebuilt per launch, so they stay on `Workspace` itself.
-pub(super) struct LaunchMenus {
-    pub(super) harness: Entity<SelectState<SearchableVec<PickerItem>>>,
-    pub(super) access: Entity<SelectState<SearchableVec<PickerItem>>>,
-    /// Provider, access mode and palette the menus last showed.
-    key: String,
-    _subscriptions: [gpui::Subscription; 2],
-}
-
-impl LaunchMenus {
-    pub(super) fn new(p: Palette, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
-        let harness = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(harness_items(p, &[])), None, window, cx)
-        });
-        let access = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(access_items(&Provider::Claude)),
-                None,
-                window,
-                cx,
-            )
-        });
-        Self {
-            _subscriptions: [
-                cx.subscribe_in(&harness, window, Workspace::on_harness_pick),
-                cx.subscribe_in(&access, window, Workspace::on_access_pick),
-            ],
-            harness,
-            access,
-            key: String::new(),
-        }
-    }
-}
-
-/// Built-in access mode for a menu row's value.
-pub(super) fn access_for(provider: &Provider, value: &str) -> Option<Permission> {
-    Permission::choices(provider)
-        .iter()
-        .copied()
-        .find(|mode| mode.label() == value)
 }
 
 impl Workspace {
@@ -346,102 +230,6 @@ impl Workspace {
         }
         self.effort = value.clone().unwrap_or_default();
         cx.notify();
-    }
-
-    /// Picking a harness is choosing a provider: its model, effort and access
-    /// start over from that harness's defaults, and its catalog loads.
-    pub(super) fn on_harness_pick(
-        &mut self,
-        _: &Entity<SelectState<SearchableVec<PickerItem>>>,
-        event: &SelectEvent<SearchableVec<PickerItem>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(value) = event;
-        let value = value.as_deref().unwrap_or_default();
-        let provider = HARNESSES
-            .iter()
-            .find(|provider| provider.as_str() == value)
-            .cloned();
-        // Only an agent the hub lists; the hint row picks nothing.
-        let agent = value
-            .strip_prefix("acp/")
-            .filter(|id| self.view.launch.acp_agents.iter().any(|a| a.id == *id))
-            .map(str::to_owned);
-        match (self.launch_busy(), provider, agent) {
-            (false, Some(provider), _) => {
-                self.choose_provider(provider, window, cx);
-                self.load_models(false, cx);
-            }
-            (false, None, Some(agent)) => {
-                self.choose_acp_agent(agent, window, cx);
-                self.load_models(false, cx);
-            }
-            // A refused or empty pick: the Select already shows the row
-            // clicked, so forget what the menus last showed and the sync
-            // below puts the draft's harness back.
-            _ => self.launch_menus.key.clear(),
-        }
-        self.sync_launch_menus(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn on_access_pick(
-        &mut self,
-        _: &Entity<SelectState<SearchableVec<PickerItem>>>,
-        event: &SelectEvent<SearchableVec<PickerItem>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let SelectEvent::Confirm(value) = event;
-        let mode = value
-            .as_deref()
-            .and_then(|value| access_for(&self.provider, value));
-        match (self.launch_busy(), mode) {
-            (false, Some(mode)) => self.permission = mode,
-            // As for the harness: the sync restores the draft's mode.
-            _ => self.launch_menus.key.clear(),
-        }
-        self.sync_launch_menus(window, cx);
-        cx.notify();
-    }
-
-    /// Keep the composer's harness and access menus showing the draft's
-    /// provider and access mode. Many paths set those directly (a new
-    /// launch, Settings defaults, a handoff, a resume), so the menus follow
-    /// the draft each frame rather than each path updating them; the work
-    /// is only done when the provider, mode or palette changed.
-    pub(super) fn sync_launch_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let p = self.palette();
-        let agents = &self.view.launch.acp_agents;
-        let key = format!(
-            "{}|{}|{}|{:06x}|{:06x}|{agents:?}",
-            self.provider,
-            self.acp_agent,
-            self.permission.label(),
-            p.text,
-            p.accent
-        );
-        if key == self.launch_menus.key {
-            return;
-        }
-        self.launch_menus.key = key;
-        let provider = if self.provider == Provider::Acp {
-            acp_row(&self.acp_agent)
-        } else {
-            self.provider.as_str().to_owned()
-        };
-        let access = self.permission.label().to_owned();
-        let harness = harness_items(p, agents);
-        let modes = access_items(&self.provider);
-        self.launch_menus.harness.update(cx, |menu, cx| {
-            menu.set_items(SearchableVec::new(harness), window, cx);
-            menu.set_selected_value(&provider, window, cx);
-        });
-        self.launch_menus.access.update(cx, |menu, cx| {
-            menu.set_items(SearchableVec::new(modes), window, cx);
-            menu.set_selected_value(&access, window, cx);
-        });
     }
 
     /// The levels the current provider/model accepts and the default it
@@ -1080,9 +868,6 @@ impl Workspace {
     ) -> Div {
         let p = self.palette();
         let open = self.launch_details_open;
-        // A pick or Escape in the composer's menus gives the typing back to
-        // the draft ("Custom model…" then moves it to its own field).
-        let draft = self.prompt.read(cx).focus_handle(cx);
         let uncertain = wks_native::launch::uncertain_outcome(&self.spawn_error);
         let detailed = uncertain || self.spawn_error.chars().count() > 72;
         let queued = self.queued_launch().is_some();
@@ -1176,44 +961,9 @@ impl Workspace {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            // Harness, model and access: one menu each,
-                            // picked in place without leaving the composer.
-                            .child(chrome::dropdown(
-                                &self.launch_menus.harness,
-                                "launch-harness",
-                                HARNESS_PILL,
-                                HARNESS_MENU,
-                                None,
-                                !busy,
-                                draft.clone(),
-                                p,
-                            ))
-                            .child(chrome::dropdown(
-                                &self.model_picker,
-                                "launch-model-picker",
-                                MODEL_PILL,
-                                MODEL_MENU,
-                                Some("Find a model…"),
-                                !busy,
-                                draft.clone(),
-                                p,
-                            ))
-                            .child(
-                                chrome::dropdown(
-                                    &self.launch_menus.access,
-                                    "launch-access-menu",
-                                    ACCESS_PILL,
-                                    ACCESS_MENU,
-                                    None,
-                                    !busy,
-                                    draft,
-                                    p,
-                                )
-                                // Full access reads as the warning it is.
-                                .when(!busy && self.permission == Permission::FullAccess, |d| {
-                                    d.text_color(rgb(p.warning))
-                                }),
-                            )
+                            // Harness, model, thinking level and access: one
+                            // pill, one menu (`model_menu`).
+                            .child(self.render_launch_model_pill(busy, cx))
                             .child(options)
                             .children(self.launch_option_chips(cx).into_iter().enumerate().map(
                                 |(ix, (text, color))| {
@@ -1758,16 +1508,6 @@ impl Workspace {
 const PANEL_WIDTH: f32 = 640.;
 /// The project's mark above its name.
 const HERO_MARK: f32 = 56.;
-/// The composer's menus, closed (pill) and open (menu). The harness pill fits
-/// "Antigravity" with its mark; the model pill "Provider default" or a
-/// model name, and its menu a name with the raw ID beside it; the access menu a
-/// mode with what it allows.
-const HARNESS_PILL: f32 = 118.;
-const HARNESS_MENU: f32 = 180.;
-const MODEL_PILL: f32 = 180.;
-const MODEL_MENU: f32 = 380.;
-const ACCESS_PILL: f32 = 140.;
-const ACCESS_MENU: f32 = 430.;
 
 /// `200K`, `1M`.
 pub(super) fn context_label(tokens: u64) -> String {

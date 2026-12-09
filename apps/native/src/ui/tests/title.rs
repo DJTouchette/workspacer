@@ -1058,11 +1058,95 @@ fn context_hairline_springs_to_new_readings_and_snaps_across_chats(cx: &mut Test
     assert!((fill.size.width / line.size.width - 0.8).abs() < 0.02);
 }
 
-/// The title bar's model chip opens Change model on the session's exact
-/// model and effort, lists the efforts the provider reports, and Apply
-/// sends only what changed: nothing, the effort, or model then effort.
+/// The title's model chip opens the model menu below it on the session's
+/// own harness only, and each pick applies at once: a model as `SetModel`,
+/// a thinking level as `SetEffort`, access as `SetPermission`. Picking what
+/// the session already runs sends nothing.
 #[gpui::test]
-fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut TestAppContext) {
+fn title_model_chip_opens_the_model_menu_and_applies_picks_live(cx: &mut TestAppContext) {
+    use wks_native::launch::ModelChoice;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut next = state("a");
+            Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
+                "provider":"codex","cwd":"/project","transport":"stream",
+                "settings":{"model":"gpt-5.5","effort":"medium"}}));
+            let model = |id: &str, efforts: &[&str]| ModelChoice {
+                id: id.into(),
+                label: id.to_uppercase(),
+                efforts: efforts.iter().map(|e| (*e).into()).collect(),
+                ..Default::default()
+            };
+            next.launch.known.insert(
+                "codex".into(),
+                vec![
+                    model("gpt-5.5", &["low", "medium", "high"]),
+                    model("gpt-5.4", &["low", "high"]),
+                ],
+            );
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let chip = visual.debug_bounds("title-model").unwrap();
+    while commands.try_effect().is_ok() {}
+    visual.simulate_click(chip.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.screen, Screen::Conversation, "no page opens");
+        assert!(this.model_menu.open.is_some());
+    });
+    let menu = visual.debug_bounds("model-menu").unwrap();
+    assert!(menu.top() >= chip.bottom(), "opens below the title: {menu:?}");
+    // Only the session's harness: another is a handoff, not a model change.
+    assert!(visual.debug_bounds("model-menu-tab-codex").is_some());
+    assert!(visual.debug_bounds("model-menu-tab-claude").is_none());
+    let prefetch = effects(&mut commands);
+    assert!(
+        matches!(prefetch.as_slice(), [Command::PrefetchModels(keys)]
+            if keys.len() == 1 && keys[0].provider == "codex" && keys[0].cwd == "/project"),
+        "opening asks for the session's own catalog only"
+    );
+    // The current model and level are marked; choosing them again is quiet.
+    click(&mut visual, "model-menu-row-codex/gpt-5.5");
+    click(&mut visual, "model-menu-effort-medium");
+    assert!(effects(&mut commands).is_empty());
+    assert!(
+        visual.debug_bounds("model-menu-effort-default").is_none(),
+        "a session has no Default level to go back to"
+    );
+    click(&mut visual, "model-menu-row-codex/gpt-5.4");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetModel { model, context_window: None, effort: None }, .. }]
+        if model == "gpt-5.4"));
+    click(&mut visual, "model-menu-effort-high");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetEffort(effort), .. }] if effort == "high"));
+    click(&mut visual, "model-menu-access-Full access");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetPermission { label, .. }, .. }] if label == "Full access"));
+    // Selecting another session closes the menu.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = (*this.view).clone();
+            next.sessions.selected = Some("b".into());
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(this.model_menu.open.is_none()));
+}
+
+/// Change model (the session tools' page) opens on the session's exact
+/// model and effort, lists the efforts the provider reports, and Apply
+/// sends only what changed: nothing, the effort, or model then effort. The
+/// title's model chip opens the model menu instead; see
+/// `title_model_chip_opens_the_model_menu_and_applies_picks_live`.
+#[gpui::test]
+fn change_model_switches_model_and_effort_without_substitution(cx: &mut TestAppContext) {
     use wks_native::launch::{Catalog, ModelChoice};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let codex = |next: &mut View| {
@@ -1081,10 +1165,9 @@ fn title_model_chip_switches_model_and_effort_without_substitution(cx: &mut Test
         })
     });
     visual.run_until_parked();
-    let chip = visual
-        .debug_bounds("title-model")
-        .expect("model chip in the title bar");
-    visual.simulate_click(chip.center(), gpui::Modifiers::none());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_feature(Screen::Model, window, cx))
+    });
     visual.run_until_parked();
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

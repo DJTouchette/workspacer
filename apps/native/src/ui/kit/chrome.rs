@@ -182,60 +182,6 @@ pub(in crate::ui) fn card(p: Palette) -> Div {
         .border_color(rgb(p.border))
 }
 
-/// The shared compact dropdown: a 28 px pill naming the current choice that
-/// opens its menu below or above it. The component library's Select gives it
-/// the keyboard (Enter or an arrow opens, arrows move, Enter picks, Escape
-/// closes), closes it on an outside click, and, with `search`, puts a filter
-/// field at the top of the menu. A pick or Escape hands focus to `typing`
-/// (the composer's draft, so typing after a pick lands there, not on the
-/// pill). The New Agent composer's harness, model and access menus all use
-/// it, so they look and behave alike. `menu` is the open menu's width (wider
-/// than the pill for rows that carry a detail).
-#[allow(clippy::too_many_arguments)]
-pub(in crate::ui) fn dropdown<D>(
-    state: &Entity<SelectState<D>>,
-    selector: &'static str,
-    width: f32,
-    menu: f32,
-    search: Option<&'static str>,
-    enabled: bool,
-    typing: gpui::FocusHandle,
-    p: Palette,
-) -> Div
-where
-    D: gpui_component::select::SelectDelegate + 'static,
-{
-    use gpui_component::Sizable;
-    // Rounded like the pill around it, so the Select's own focus border
-    // follows the pill instead of drawing a square box. The composer's
-    // menus sit at the bottom of the window, so they open upward (a
-    // vendored Select option): opening below snapped the menu back up over
-    // its own pill.
-    let select = Select::new(state)
-        .small()
-        .rounded_full()
-        .appearance(false)
-        .menu_above(true)
-        .return_focus(typing)
-        .menu_width(px(menu))
-        .disabled(!enabled);
-    div()
-        .debug_selector(move || selector.into())
-        .w(px(width))
-        .max_w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(rgb(p.selected))
-        .text_size(px(scale::META))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(if enabled { p.text } else { p.disabled }))
-        .child(match search {
-            Some(placeholder) => select.search_placeholder(placeholder),
-            None => select,
-        })
-}
-
 /// What a status line means; color and icon follow from it, so loading is
 /// never shown as a warning and a success never reads as an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1101,6 +1047,13 @@ impl Workspace {
                 d.child(
                     interactive_control(div().id("title-model"), p, model_enabled)
                         .debug_selector(|| "title-model".into())
+                        .relative()
+                        // The model menu's anchor: read when it opens, so a
+                        // move needs no redraw.
+                        .child(measure(cx.entity().downgrade(), |this: &mut Self, bounds, _| {
+                            this.model_menu.session_anchor = bounds;
+                            false
+                        }))
                         .flex_shrink_0()
                         .max_w(px(240.))
                         .pl(px(6.))
@@ -1145,11 +1098,20 @@ impl Workspace {
                             )
                             .hover(|s| s.bg(rgb(p.border)))
                             .tooltip(|window, cx| {
-                                Tooltip::new("Change model, effort or access").build(window, cx)
+                                Tooltip::new("Change model, thinking level or access")
+                                    .build(window, cx)
                             })
-                            .on_click(cx.listener(
-                                |this, _, window, cx| this.open_feature(Screen::Model, window, cx),
-                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.model_menu.open.is_some() {
+                                    this.close_model_menu(window, cx)
+                                } else {
+                                    this.open_model_menu(
+                                        crate::ui::launch::model_menu::Target::Session,
+                                        window,
+                                        cx,
+                                    )
+                                }
+                            }))
                         }),
                 )
             }) // Background work is status, not a hidden action: the chip

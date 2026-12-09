@@ -112,7 +112,19 @@ pub struct Settings {
     /// Projects whose new agents start in an isolated git worktree, by hub
     /// identity: the New session form's switch, remembered per project.
     pub isolated_worktrees: BTreeMap<String, BTreeSet<String>>,
+    /// Models starred in the model menu, in the order starred: the menu's
+    /// Favorites tab lists them first, and Ctrl/Cmd+1…9 picks them.
+    pub favorite_models: Vec<FavoriteModel>,
 }
+
+/// One starred model: the harness it runs on
+/// ([`crate::launch::catalog_slot`]) and its exact ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteModel {
+    pub harness: String,
+    pub model: String,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -145,10 +157,35 @@ impl Default for Settings {
             default_antigravity_access: crate::launch::Permission::Ask,
             projects: BTreeMap::new(),
             isolated_worktrees: BTreeMap::new(),
+            favorite_models: Vec::new(),
         }
     }
 }
 impl Settings {
+    pub fn is_favorite(&self, harness: &str, model: &str) -> bool {
+        self.favorite_models
+            .iter()
+            .any(|f| f.harness == harness && f.model == model)
+    }
+
+    /// Star `model` on `harness`, or unstar it when starred. A new star goes
+    /// last, so the shortcuts of the ones before it do not move. An empty ID
+    /// (the provider default) is never starred.
+    pub fn toggle_favorite(&mut self, harness: &str, model: &str) {
+        if model.is_empty() {
+            return;
+        }
+        let before = self.favorite_models.len();
+        self.favorite_models
+            .retain(|f| !(f.harness == harness && f.model == model));
+        if self.favorite_models.len() == before {
+            self.favorite_models.push(FavoriteModel {
+                harness: harness.to_owned(),
+                model: model.to_owned(),
+            });
+        }
+    }
+
     /// Whether new agents in `project` on hub `scope` start in an isolated
     /// worktree.
     pub fn isolated_worktree(&self, scope: &str, project: &str) -> bool {
@@ -298,6 +335,34 @@ mod tests {
         assert!(settings.isolated_worktrees.is_empty());
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.isolated_worktree("hub-a", "/work/api"));
+    }
+
+    #[test]
+    fn favorite_models_toggle_in_star_order_and_persist() {
+        let mut settings = Settings::default();
+        settings.toggle_favorite("claude", "opus");
+        settings.toggle_favorite("codex", "gpt-5.5");
+        settings.toggle_favorite("claude", "sonnet");
+        // The provider default is not a model to star.
+        settings.toggle_favorite("claude", "");
+        let order: Vec<_> = settings
+            .favorite_models
+            .iter()
+            .map(|f| (f.harness.as_str(), f.model.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [("claude", "opus"), ("codex", "gpt-5.5"), ("claude", "sonnet")]
+        );
+        // The same ID on another harness is another favorite.
+        assert!(!settings.is_favorite("codex", "opus"));
+        settings.toggle_favorite("codex", "gpt-5.5");
+        assert!(!settings.is_favorite("codex", "gpt-5.5"));
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(saved.favorite_models, settings.favorite_models);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.favorite_models.is_empty());
     }
 
     #[test]

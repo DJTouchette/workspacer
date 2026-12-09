@@ -9,6 +9,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+- Native app: the model, thinking level and access are one pill and one
+  menu. New Agent's harness, model and access dropdowns became a popover
+  with a rail (Favorites, each harness), a model search across every
+  harness, the chosen model's thinking level and context window, and access
+  in its footer. Star a model to keep it in Favorites (saved on this
+  device) and pick the first nine with `Ctrl/Cmd+1`–`9`; a model on another
+  harness switches to it. The title's model chip opens the same menu on a
+  running session, for its own harness, and applies each pick at once.
+
 ## [0.171.0] - 2026-12-08
 
 ### Added
