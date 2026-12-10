@@ -115,6 +115,7 @@ pub fn resolve(
         "label",
         "parentSessionId",
         "jobId",
+        "continuesFrom",
         "role",
         "message",
         "acpAgent",
@@ -466,7 +467,10 @@ pub fn resolve(
     }
     // `jobId`: the hub job that launched this session, so clients can show
     // where it came from. Attribution only; it grants nothing.
-    for key in ["label", "parentSessionId", "jobId"] {
+    // `continuesFrom`: the session this one carries on in another provider
+    // (a provider switch), so clients show the two as one conversation.
+    // Presentation only: unlike `parentSessionId` it grants and routes nothing.
+    for key in ["label", "parentSessionId", "jobId", "continuesFrom"] {
         if !text(params, key).is_empty() {
             metadata[key] = params[key].clone();
         }
@@ -655,6 +659,41 @@ mod contract_delivery_tests {
                 format!("{existing}\n\nOTHER")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod continues_from_tests {
+    use super::resolve;
+    use serde_json::json;
+
+    /// A provider switch's successor records the session it continues, and
+    /// that alone: no parent, no escalation contract, nothing widened.
+    #[test]
+    fn continues_from_is_recorded_without_a_parents_effects() {
+        let root = tempfile::tempdir().unwrap();
+        let plan = resolve(
+            &json!({"provider":"codex","transport":"stream","cwd":root.path(),
+                "continuesFrom":"sess-claude"}),
+            &json!({}),
+            None,
+            root.path(),
+            "fixture",
+            false,
+        )
+        .unwrap();
+        assert_eq!(plan.metadata["continuesFrom"], "sess-claude");
+        assert!(plan.metadata.get("parentSessionId").is_none());
+        assert!(plan.request.get("instructions").is_none());
+        let refused = resolve(
+            &json!({"provider":"codex","cwd":root.path(),"continuesFrom":7}),
+            &json!({}),
+            None,
+            root.path(),
+            "fixture",
+            false,
+        );
+        assert!(refused.is_err(), "continuesFrom must be a string");
     }
 }
 

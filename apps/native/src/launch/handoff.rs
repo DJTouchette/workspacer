@@ -138,12 +138,17 @@ pub fn carry_permission(target: &Provider, source_mode: &str) -> Permission {
     }
 }
 
+/// How every takeover message begins: what a client recognizes to show a
+/// provider switch's message as the divider instead.
+pub const TAKEOVER_LEAD: &str =
+    "You are taking over an in-progress session from another AI coding agent.";
+
 /// The takeover message staged in the successor's composer. Keeps the
 /// desktop's wording (and its `handoff brief at ` phrase) so every client
 /// hands off the same way.
 pub fn successor_prompt(path: &str) -> String {
     format!(
-        "You are taking over an in-progress session from another AI coding agent. \
+        "{TAKEOVER_LEAD} \
          First read the handoff brief at {path}, then continue the work from where it left off — \
          don't start over or redo completed steps. Reply with a one-paragraph summary of the \
          state and your next step."
@@ -203,6 +208,26 @@ pub struct Request {
     pub source: SessionId,
     pub brief: Brief,
     pub successor: NewSession,
+    /// A provider switch inside one conversation (the model menu): the
+    /// successor `continuesFrom` the source, its takeover message is sent
+    /// rather than staged, and the source's agent is ended once it starts.
+    pub switch: bool,
+}
+
+/// The request a model menu's pick on the other provider makes: the
+/// session goes on in `successor`'s provider from the hub's digest of its
+/// conversation (instant, no model call), with its access carried over.
+pub fn switch(source: &Session, mut successor: NewSession) -> Request {
+    successor.cwd = source.cwd.to_string();
+    successor.label = source.label.trim().to_owned();
+    successor.permission = carry_permission(&successor.provider, source_mode(source));
+    successor.continues_from = Some(source.id.to_string());
+    Request {
+        source: source.id.clone(),
+        brief: Brief::Mechanical,
+        successor,
+        switch: true,
+    }
 }
 
 impl Request {
@@ -226,6 +251,23 @@ impl Request {
             self.successor.message.trim().is_empty() && self.successor.resume_session_id.is_none(),
             "A handoff starts a fresh session and stages its first message for review"
         );
+        if self.switch {
+            ensure!(
+                self.successor.provider == other,
+                "{} sessions switch to {}",
+                same.label(),
+                other.label()
+            );
+            ensure!(
+                self.successor.continues_from.as_deref() == Some(source.id.as_str()),
+                "A switched session must continue this one"
+            );
+        } else {
+            ensure!(
+                self.successor.continues_from.is_none(),
+                "Only a provider switch continues the same conversation"
+            );
+        }
         ensure!(
             self.brief != Brief::Agent || !source.stopped(),
             "An ended session's agent cannot write its own brief; use a summary"
@@ -325,6 +367,41 @@ mod tests {
         session
     }
 
+    /// A switch goes to the other provider, continues its source, keeps its
+    /// folder and name, and reads the hub's digest; a plain handoff never
+    /// claims to continue the same conversation.
+    #[test]
+    fn a_switch_continues_its_source_on_the_other_provider() {
+        let mut source = session("claude");
+        source.label = "Fix login".into();
+        let switch = super::switch(
+            &source,
+            NewSession {
+                provider: Provider::Codex,
+                cwd: "/elsewhere".into(),
+                ..Default::default()
+            },
+        );
+        assert!(switch.switch);
+        assert_eq!(switch.brief, Brief::Mechanical);
+        assert_eq!(switch.successor.cwd, "/work/repo-wt");
+        assert_eq!(switch.successor.label, "Fix login");
+        assert_eq!(switch.successor.continues_from.as_deref(), Some("src"));
+        switch.validate(&source).unwrap();
+        assert_eq!(switch.successor.params().unwrap()["continuesFrom"], "src");
+        let same = super::switch(
+            &source,
+            NewSession {
+                provider: Provider::Claude,
+                ..Default::default()
+            },
+        );
+        assert!(same.validate(&source).is_err(), "a switch changes provider");
+        let mut plain = request(&source, "codex");
+        plain.successor.continues_from = Some("src".into());
+        assert!(plain.validate(&source).is_err());
+    }
+
     fn request(source: &Session, provider: &str) -> Request {
         Request {
             source: source.id.clone(),
@@ -334,6 +411,7 @@ mod tests {
                 cwd: source.cwd.to_string(),
                 ..Default::default()
             },
+            switch: false,
         }
     }
 

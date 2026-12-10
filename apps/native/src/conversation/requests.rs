@@ -17,13 +17,24 @@ pub enum Request {
         session: crate::kernel::SessionId,
         agent: crate::kernel::AgentId,
     },
+    /// The earlier parts of `session`'s conversation: the sessions it
+    /// continues in another provider (`parts`, oldest first), read once so
+    /// the timeline shows them above its own.
+    Earlier {
+        session: crate::kernel::SessionId,
+        parts: Vec<crate::kernel::SessionId>,
+    },
 }
+
+/// The newest items read of each earlier part; older ones stay in its History.
+pub const EARLIER_PART_ITEMS: usize = 400;
 
 impl Policy for Request {
     fn key(&self) -> &'static str {
         match self {
             Self::History { .. } => "history",
             Self::SubagentHistory { .. } => "subagent-history",
+            Self::Earlier { .. } => "earlier",
         }
     }
 }
@@ -34,6 +45,23 @@ impl Request {
         match self {
             Self::History { session } => {
                 history_document(backend.conversation(session, None).await?)
+            }
+            Self::Earlier { session, parts } => {
+                let mut read = Vec::new();
+                for part in parts {
+                    let snapshot: crate::conversation::transcript::ConversationSnapshot =
+                        serde_json::from_value(
+                            backend
+                                .conversation(part.as_str(), Some(EARLIER_PART_ITEMS))
+                                .await?,
+                        )?;
+                    let mut transcript = crate::conversation::transcript::Transcript::default();
+                    transcript.snapshot(snapshot);
+                    let rows: Vec<_> = transcript.rows.iter().map(AsRef::as_ref).collect();
+                    read.push(json!({"session_id":part,"rows":rows,
+                        "omitted":transcript.omitted}));
+                }
+                Ok(json!({"session_id":session,"parts":read}))
             }
             Self::SubagentHistory { session, agent } => {
                 let value = backend

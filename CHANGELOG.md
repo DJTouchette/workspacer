@@ -19,6 +19,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   harness switches to it. The title's model chip opens the same menu on a
   running session, for its own harness, and applies each pick at once.
 
+### Added
+- Switch provider inside one conversation: in a running Claude or Codex
+  session's model menu, pick a model on the other provider and the
+  conversation carries on there. The hub writes its digest of the session,
+  a new agent starts in the same folder with it (`launch.spawn
+  {continuesFrom}`), and the old agent ends. The chat shows the earlier
+  messages above a "Switched to Codex · GPT-6 Astra" divider, and the
+  sidebar keeps one row.
+- A divider in the chat wherever a session's model, context window or
+  thinking level changed ("Switched to Opus 5.5 · 1M · High thinking"),
+  recorded by claudemon as a `model_switch` conversation item.
+- The title's model menu shows the session's thinking level (Default while
+  it runs at the provider's) and its context window, which it can change.
+
 ## [0.171.0] - 2026-12-08
 
 ### Added

@@ -735,20 +735,34 @@ impl Fixture {
     async fn spawn(&mut self, socket: &mut Socket, params: &Value) -> Result<Value, Closed> {
         let id = format!("fixture-spawn-{}", self.spawned.len() + 1);
         let message = params["message"].as_str().unwrap_or_default().to_owned();
+        let codex = params["provider"] == "codex";
         let mut row = json!({
             "sessionId": id,
             "provider": params["provider"],
             "cwd": params["cwd"],
-            "model": params["model"].as_str().unwrap_or("sonnet"),
+            "model": params["model"]
+                .as_str()
+                .filter(|m| !m.is_empty())
+                .unwrap_or(if codex { "gpt-6-astra" } else { "sonnet" }),
             "transport": "stream",
             "mode": "responding",
         });
+        // A provider switch's successor, as the hub lists it.
+        let switched = params["continuesFrom"].as_str().filter(|s| !s.is_empty());
+        if let Some(source) = switched {
+            row["continuesFrom"] = json!(source);
+        }
         if let Some(label) = params["label"].as_str().filter(|l| !l.trim().is_empty()) {
             row["label"] = json!(label);
         } else if params["autoTitle"] == true {
             row["autoTitle"] = json!({"state": "pending"});
         }
-        let reply = "I traced the redirect to the session cookie check and will patch the guard.";
+        let reply = if switched.is_some() {
+            "Picked up from the brief: the native client's session list and its model menu are \
+             in place, and the switch divider is next. Continuing with the transcript test."
+        } else {
+            "I traced the redirect to the session cookie check and will patch the guard."
+        };
         let opening = vec![
             json!({"kind": "user_message", "text": message}),
             json!({"kind": "assistant_text", "text": reply}),

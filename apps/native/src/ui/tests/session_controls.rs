@@ -866,3 +866,75 @@ fn a_confirmed_delivery_is_shown_with_dismiss(cx: &mut TestAppContext) {
     assert!(matches!(acts(&mut commands).as_slice(),
         [Action::Queue(wks_native::sessions::message_queue::Op::Remove(id))] if id == "q-9"));
 }
+
+/// A session that continues another in a new provider reads as one
+/// conversation: it asks once for the earlier part, shows it above a
+/// "Switched to" divider, hides its own takeover message, and is the only
+/// row of the two in the sidebar.
+#[gpui::test]
+fn a_switched_session_shows_its_earlier_part_above_a_divider(cx: &mut TestAppContext) {
+    use wks_native::conversation::state::{EarlierPart, EarlierParts};
+    use wks_native::requests::{ConversationRequest, ContextRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let takeover = wks_native::launch::handoff::successor_prompt("/home/u/.workspacer/handoffs/b.md");
+    let mut view = chat(
+        "codex",
+        "stream",
+        json!([
+            {"kind":"user_message","text":takeover},
+            {"kind":"assistant_text","text":"Picked up: the parser fix is next."}
+        ]),
+        json!({"continuesFrom":"b","settings":{"model":"gpt-6-astra"}}),
+    );
+    show(&workspace, &mut visual, view.clone());
+    let asked: Vec<_> = std::iter::from_fn(|| commands.try_effect().ok())
+        .filter_map(|command| match command {
+            Command::Request(ContextRequest::Conversation(ConversationRequest::Earlier {
+                session,
+                parts,
+            })) => Some((session.to_string(), parts)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "asked once for the earlier part");
+    assert_eq!(asked[0].0, "a");
+    assert_eq!(asked[0].1.iter().map(|p| p.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert!(
+        visual.debug_bounds("provider-switch-row").is_some(),
+        "the divider shows while the earlier part loads"
+    );
+    // The earlier part lands.
+    let row = |role: &str, text: &str| wks_native::conversation::transcript::Row {
+        role: role.into(),
+        text: text.into(),
+        ..Default::default()
+    };
+    view.conversation.earlier.value = Some(Arc::new(EarlierParts {
+        session: "a".into(),
+        parts: vec![EarlierPart {
+            session: "b".into(),
+            rows: vec![row("You", "Fix the parser"), row("Assistant", "Looking at the lexer.")],
+            omitted: false,
+        }],
+    }));
+    show(&workspace, &mut visual, view);
+    assert!(visual.debug_bounds("earlier-parts").is_some());
+    let divider = visual.debug_bounds("provider-switch-row").unwrap();
+    let reply = visual.debug_bounds("last-transcript-row").unwrap();
+    assert!(divider.bottom() <= reply.bottom());
+    workspace.read_with(&visual, |this, cx| {
+        assert!(
+            this.is_takeover(&this.view.conversation.transcript.rows[0]),
+            "the takeover message is not drawn as a message"
+        );
+        let listed: Vec<_> = this
+            .session_sections(cx)
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .map(|(ix, _)| this.view.sessions.roster[ix].id.to_string())
+            .collect();
+        assert!(listed.contains(&"a".to_owned()));
+        assert!(!listed.contains(&"b".to_owned()), "the earlier part has no row: {listed:?}");
+    });
+}

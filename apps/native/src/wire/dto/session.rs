@@ -637,6 +637,9 @@ impl Session {
         if let Some(parent) = text(&["parentSessionId", "parent_session_id"]) {
             self.parent_session_id = parent.into();
         }
+        if let Some(source) = text(&["continuesFrom"]) {
+            self.continues_from = source.into();
+        }
         if let Some(job) = text(&["jobId"]) {
             self.job_id = Some(job.into()).filter(|job: &JobId| !job.is_empty());
         }

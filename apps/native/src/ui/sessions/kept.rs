@@ -148,6 +148,8 @@ impl Workspace {
             acp_agent: session.acp_agent.clone(),
             worktree: false,
             profile_id: None,
+            // The hub keeps a resumed session's link from its own record.
+            continues_from: None,
         };
         match request
             .params()

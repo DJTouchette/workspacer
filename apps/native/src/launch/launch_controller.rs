@@ -17,6 +17,9 @@ use crate::wire::dto::session::SessionPatch;
 pub(crate) struct HandoffSpawn {
     pub(crate) source: SessionId,
     pub(crate) brief: crate::launch::handoff::Written,
+    /// A provider switch: the takeover message went with the launch, and
+    /// the source's agent ends once the successor is up.
+    pub(crate) switch: bool,
 }
 
 impl ControllerLoop {
@@ -424,6 +427,12 @@ impl ControllerLoop {
                     return false;
                 }
             };
+        // A switch sends the takeover message itself: the conversation goes
+        // straight on in the new provider.
+        let mut request = request;
+        if request.switch {
+            request.successor.message = crate::launch::handoff::successor_prompt(&brief.path);
+        }
         // Launch checks again: the connection may have dropped while
         // the source agent was writing.
         let params = request.successor.params().and_then(|params| {
@@ -450,6 +459,7 @@ impl ControllerLoop {
                 let spawn = HandoffSpawn {
                     source: request.source.clone(),
                     brief,
+                    switch: request.switch,
                 };
                 self.push_in_flight(Box::pin(async move {
                     let result = backend.spawn(params).await;
@@ -482,10 +492,10 @@ impl ControllerLoop {
                 // A handoff's takeover message is staged for review,
                 // never sent on the user's behalf.
                 let unsent_message = match &handoff {
-                    Some(handoff) => Some(crate::launch::handoff::successor_prompt(
-                        &handoff.brief.path,
-                    )),
-                    None => (!request.message.trim().is_empty() && !spawned.message_queued)
+                    Some(handoff) if !handoff.switch => Some(
+                        crate::launch::handoff::successor_prompt(&handoff.brief.path),
+                    ),
+                    _ => (!request.message.trim().is_empty() && !spawned.message_queued)
                         .then(|| request.message.clone()),
                 };
                 // An isolated worktree is where the agent runs, not the
@@ -541,6 +551,19 @@ impl ControllerLoop {
                     unsent_message,
                 });
                 if let Some(handoff) = handoff {
+                    // One conversation runs one agent: the source's ends now
+                    // that its successor has started (its history stays).
+                    if handoff.switch
+                        && self
+                            .sessions
+                            .get(&handoff.source)
+                            .is_some_and(|source| !source.stopped())
+                    {
+                        self.request(crate::sessions::requests::Request::EndSession {
+                            session: handoff.source.to_string(),
+                        });
+                    }
+                    let switch = handoff.switch;
                     self.finish_handoff(
                         number,
                         (&handoff.source, &request.provider),
@@ -548,6 +571,12 @@ impl ControllerLoop {
                         Some(handoff.brief),
                         None,
                     );
+                    if switch {
+                        self.view.shell.notice = format!(
+                            "Switched to {}: it picks up from a summary of the conversation",
+                            request.provider.label()
+                        );
+                    }
                 }
                 self.fetch_fleet();
             }

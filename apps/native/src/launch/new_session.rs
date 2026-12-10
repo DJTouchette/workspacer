@@ -29,6 +29,10 @@ pub struct NewSession {
     /// with: the default one, edited in Settings. A resume sends none; the
     /// hub restarts a session with the profile it was launched with.
     pub profile_id: Option<String>,
+    /// The session this one carries on in another provider (a provider
+    /// switch): `launch.spawn {continuesFrom}`, so clients show the two as
+    /// one conversation.
+    pub continues_from: Option<String>,
 }
 
 impl NewSession {
@@ -101,6 +105,14 @@ impl NewSession {
             if !value.trim().is_empty() {
                 params[key] = json!(value.trim());
             }
+        }
+        if let Some(source) = self
+            .continues_from
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            params["continuesFrom"] = json!(source);
         }
         // No name given: ask the owning hub to name it after its first
         // exchange (`agents.autoTitle`). A typed label is never replaced.

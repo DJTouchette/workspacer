@@ -343,7 +343,14 @@ started yet, laid out like a live one rather than as a form:
   running session, offering only its own harness and applying each pick at
   once: its level (**Default** while it runs at the provider's) and its
   window are marked, and another window is sent as a model change to the
-  same model. The line under it
+  same model. Each change leaves a divider in the chat ("Switched to Opus
+  5.5 · 1M · High thinking"). The menu also offers the other provider
+  (Claude ↔ Codex): a model there switches the conversation to it. The hub
+  writes its digest of the session, a new agent of that provider starts in
+  the same folder with it and continues this session (`continuesFrom`),
+  and this one's agent ends. The chat keeps the earlier messages above a
+  "Switched to Codex · GPT-6 Astra" divider, the takeover message is not
+  shown, and the sidebar lists only the latest session of the thread. The line under it
   reports a short failure, progress or a missing project, and the keys
   (`Ctrl/Cmd+Enter` starts, `Esc` goes back). The message box rests at three
   lines and grows with the draft, up to a third of the window (twelve lines at

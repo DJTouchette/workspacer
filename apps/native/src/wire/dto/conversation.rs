@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::decode::{lenient, object};
 
-use crate::conversation::state::{HistoryPart, HistoryRows};
+use crate::conversation::state::{EarlierPart, EarlierParts, HistoryPart, HistoryRows};
 use crate::conversation::transcript::Row;
 use crate::requests::Reply;
 
@@ -27,6 +27,30 @@ impl Reply for HistoryRows {
                 .collect(),
             first_seq: reply["first_seq"].as_u64().unwrap_or(0),
             omitted: reply["omitted"] == true,
+        })
+    }
+}
+
+/// `ConversationRequest::Earlier`: `{session_id, parts: [{session_id, rows,
+/// omitted}]}`; a row that is not a transcript row is skipped.
+impl Reply for EarlierParts {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(EarlierParts {
+            session: reply["session_id"].as_str()?.to_owned(),
+            parts: reply["parts"]
+                .as_array()?
+                .iter()
+                .map(|part| EarlierPart {
+                    session: part["session_id"].as_str().unwrap_or_default().to_owned(),
+                    rows: part["rows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| serde_json::from_value::<Row>(row.clone()).ok())
+                        .collect(),
+                    omitted: part["omitted"] == true,
+                })
+                .collect(),
         })
     }
 }

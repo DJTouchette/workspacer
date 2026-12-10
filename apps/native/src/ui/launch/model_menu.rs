@@ -216,10 +216,21 @@ impl Workspace {
             agent: String::new(),
             name: provider.label().to_owned(),
         };
+        // A session offers its own harness, and the provider it can switch
+        // to inside the same conversation (see `switch_session_provider`).
         if self.model_menu.open == Some(Target::Session) {
             return self
                 .selected_session()
-                .map(|s| vec![builtin(&s.provider)])
+                .map(|s| {
+                    std::iter::once(builtin(&s.provider))
+                        .chain(
+                            wks_native::launch::handoff::target(s)
+                                .ok()
+                                .filter(|_| !s.stopped())
+                                .map(|other| builtin(&other)),
+                        )
+                        .collect()
+                })
                 .unwrap_or_default();
         }
         HARNESSES
@@ -429,6 +440,10 @@ impl Workspace {
         let Some(session) = self.selected_session().cloned() else {
             return;
         };
+        if row.harness.provider != session.provider {
+            self.switch_session_provider(&session, row, cx);
+            return;
+        }
         if row.model.is_empty() || row.model == session.model {
             return;
         }
@@ -449,6 +464,42 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// A model on the other provider: the conversation goes on there. The
+    /// hub writes its digest of the session, a new agent of that provider
+    /// starts in the same folder with it and `continuesFrom` this one, and
+    /// this one's agent ends; the timeline shows both, a divider between.
+    fn switch_session_provider(&mut self, session: &Session, row: &Row, cx: &mut Context<Self>) {
+        if self.view.launch.handoff.is_some() || self.view.launch.creating {
+            self.extras.notice = "A switch or launch is already in progress".into();
+            return;
+        }
+        let windows = self
+            .menu_catalogs()
+            .get(&row.harness.slot)
+            .and_then(|c| c.iter().find(|m| m.id == row.model))
+            .map(|m| m.windows.clone())
+            .unwrap_or_default();
+        let request = wks_native::launch::handoff::switch(
+            session,
+            wks_native::controller::NewSession {
+                provider: row.harness.provider.clone(),
+                model: row.model.clone(),
+                context_window: windows.first().copied(),
+                ..Default::default()
+            },
+        );
+        if let Err(error) = request.validate(session) {
+            self.extras.notice = error.to_string();
+            return;
+        }
+        match self.controller.command(Command::Handoff(request)) {
+            // The controller's notice says when the new agent is up.
+            Ok(()) => self.model_menu.open = None,
+            Err(error) => self.extras.notice = error.to_string(),
+        }
+        cx.notify();
     }
 
     fn toggle_menu_favorite(&mut self, row: &Row, cx: &mut Context<Self>) {
@@ -1024,6 +1075,42 @@ impl Workspace {
 
     fn render_menu_side(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
+        // A session's menu on the other provider's tab: what a pick there
+        // does, instead of the current model's levels.
+        if self.model_menu.open == Some(Target::Session)
+            && let Some(s) = self.selected_session()
+            && let Tab::Harness(slot) = &self.model_menu.tab
+            && *slot != catalog_slot(&s.provider, "")
+        {
+            let other = self
+                .menu_harnesses()
+                .into_iter()
+                .find(|h| &h.slot == slot)
+                .map(|h| h.name)
+                .unwrap_or_default();
+            return div()
+                .debug_selector(|| "model-menu-switch-note".into())
+                .w(px(SIDE))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .text_size(px(scale::META))
+                .text_color(rgb(p.muted))
+                .child(
+                    div()
+                        .text_size(px(scale::CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(format!("Switch to {other}")),
+                )
+                .child(format!(
+                    "This conversation continues with {other} in the same folder. It starts \
+                     from a summary of everything so far, which stays above a divider. The \
+                     {} agent is ended.",
+                    s.provider.label()
+                ));
+        }
         let (levels, chosen, windows, window_choice) = self.menu_effort();
         let session = self.model_menu.open == Some(Target::Session);
         let (_, model) = self.menu_current(cx);

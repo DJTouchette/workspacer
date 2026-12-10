@@ -1101,14 +1101,15 @@ fn title_model_chip_opens_the_model_menu_and_applies_picks_live(cx: &mut TestApp
     });
     let menu = visual.debug_bounds("model-menu").unwrap();
     assert!(menu.top() >= chip.bottom(), "opens below the title: {menu:?}");
-    // Only the session's harness: another is a handoff, not a model change.
+    // The session's harness, and the provider it can switch to.
     assert!(visual.debug_bounds("model-menu-tab-codex").is_some());
-    assert!(visual.debug_bounds("model-menu-tab-claude").is_none());
+    assert!(visual.debug_bounds("model-menu-tab-claude").is_some());
     let prefetch = effects(&mut commands);
     assert!(
         matches!(prefetch.as_slice(), [Command::PrefetchModels(keys)]
-            if keys.len() == 1 && keys[0].provider == "codex" && keys[0].cwd == "/project"),
-        "opening asks for the session's own catalog only"
+            if keys.len() == 2 && keys[0].provider == "codex" && keys[0].cwd == "/project"
+                && keys[1].provider == "claude"),
+        "opening asks for both catalogs it offers"
     );
     // The current model and level are marked; choosing them again is quiet.
     click(&mut visual, "model-menu-row-codex/gpt-5.5");
@@ -1187,6 +1188,57 @@ fn title_model_menu_shows_the_sessions_level_and_context_window(cx: &mut TestApp
     assert!(matches!(effects(&mut commands).as_slice(),
         [Command::Act { action: Action::SetModel { model, context_window: Some(1000000), effort: None }, .. }]
         if model == "sonnet"));
+}
+
+/// A model on the other provider switches the conversation there: one
+/// mechanical-brief handoff whose successor continues this session, in its
+/// folder, with its name and access; the menu closes. The tab explains it.
+#[gpui::test]
+fn title_model_menu_switches_provider_in_the_same_conversation(cx: &mut TestAppContext) {
+    use wks_native::launch::ModelChoice;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut next = state("a");
+            Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
+                "provider":"claude","cwd":"/project","transport":"stream","label":"Fix login",
+                "settings":{"model":"sonnet","permissionMode":"acceptEdits"}}));
+            next.launch.known.insert(
+                "codex".into(),
+                vec![ModelChoice {
+                    id: "gpt-6-astra".into(),
+                    label: "GPT-6 Astra".into(),
+                    ..Default::default()
+                }],
+            );
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let chip = visual.debug_bounds("title-model").unwrap();
+    visual.simulate_click(chip.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    click(&mut visual, "model-menu-tab-codex");
+    assert!(visual.debug_bounds("model-menu-switch-note").is_some());
+    while commands.try_effect().is_ok() {}
+    click(&mut visual, "model-menu-row-codex/gpt-6-astra");
+    let sent = effects(&mut commands);
+    let [Command::Handoff(request)] = sent.as_slice() else {
+        panic!("one handoff, got {} commands", sent.len());
+    };
+    assert!(request.switch);
+    assert_eq!(request.source.as_str(), "a");
+    assert_eq!(request.brief, wks_native::launch::handoff::Brief::Mechanical);
+    let successor = &request.successor;
+    assert_eq!(successor.provider, wks_native::kernel::Provider::Codex);
+    assert_eq!(successor.model, "gpt-6-astra");
+    assert_eq!(successor.cwd, "/project");
+    assert_eq!(successor.label, "Fix login");
+    assert_eq!(successor.continues_from.as_deref(), Some("a"));
+    assert!(successor.message.is_empty(), "the brief's path is not known yet");
+    workspace.read_with(&visual, |this, _| assert!(this.model_menu.open.is_none()));
 }
 
 /// Change model (the session tools' page) opens on the session's exact

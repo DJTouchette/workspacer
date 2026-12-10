@@ -576,6 +576,51 @@ pub fn ancestors(sessions: &[Session], ix: usize) -> Vec<usize> {
     chain
 }
 
+/// The sessions another listed session continues in a new provider
+/// (`continuesFrom`): earlier parts of one conversation, not rows of their own.
+pub fn continued(sessions: &[Session]) -> std::collections::HashSet<crate::kernel::SessionId> {
+    sessions
+        .iter()
+        .filter(|s| !s.continues_from.is_empty() && s.continues_from != s.id)
+        .map(|s| s.continues_from.clone())
+        .collect()
+}
+
+/// The ids of the sessions `session` continues, oldest first: the listed
+/// chain, beginning with the earliest one the roster no longer lists (its
+/// conversation is still the hub's to read).
+pub fn earlier_ids(sessions: &[Session], session: &Session) -> Vec<crate::kernel::SessionId> {
+    let chain = earlier_parts(sessions, session);
+    let first = chain.first().copied().unwrap_or(session);
+    let unlisted = (!first.continues_from.is_empty()
+        && first.continues_from != session.id
+        && !sessions.iter().any(|s| s.id == first.continues_from))
+    .then(|| first.continues_from.clone());
+    unlisted
+        .into_iter()
+        .chain(chain.into_iter().map(|s| s.id.clone()))
+        .collect()
+}
+
+/// The chain a session continues, oldest first and itself excluded: each
+/// `continuesFrom` back while the roster still lists it (a cycle stops).
+pub fn earlier_parts<'a>(sessions: &'a [Session], session: &Session) -> Vec<&'a Session> {
+    let mut chain = Vec::new();
+    let mut next = &session.continues_from;
+    while !next.is_empty() && next != &session.id && chain.len() < 16 {
+        let Some(found) = sessions.iter().find(|s| &s.id == next) else {
+            break;
+        };
+        if chain.iter().any(|s: &&Session| s.id == found.id) {
+            break;
+        }
+        chain.push(found);
+        next = &found.continues_from;
+    }
+    chain.reverse();
+    chain
+}
+
 /// Filters apply to whole lineages, not single rows: spawned workers run in
 /// their own worktree folders, so a project or search that matches the parent
 /// would otherwise drop its children (and a match on a child would show it
@@ -802,6 +847,34 @@ pub fn next_after_removal(before: &[String], after: &[String], removed: &str) ->
 #[cfg(test)]
 mod sidebar_tests {
     use super::*;
+
+    /// Switched twice (Claude → Codex → Claude): only the latest is listed,
+    /// and its earlier parts come oldest first; a loop or a missing part
+    /// ends the chain.
+    #[test]
+    fn a_switched_thread_lists_its_latest_and_walks_back_oldest_first() {
+        let row = |id: &str, from: &str| Session {
+            id: id.into(),
+            continues_from: from.into(),
+            ..Default::default()
+        };
+        let roster = vec![row("one", ""), row("two", "one"), row("three", "two"), row("solo", "")];
+        let continued = continued(&roster);
+        assert!(continued.contains("one") && continued.contains("two"));
+        assert!(!continued.contains("three") && !continued.contains("solo"));
+        let ids = |chain: Vec<&Session>| chain.iter().map(|s| s.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(earlier_parts(&roster, &roster[2])), ["one", "two"]);
+        assert!(earlier_parts(&roster, &roster[3]).is_empty());
+        let looped = vec![row("x", "y"), row("y", "x")];
+        assert_eq!(ids(earlier_parts(&looped, &looped[0])), ["y"]);
+        let gap = vec![row("late", "gone")];
+        assert!(earlier_parts(&gap, &gap[0]).is_empty());
+        // An earlier part the hub stopped listing is still read.
+        assert_eq!(earlier_ids(&gap, &gap[0]), ["gone"]);
+        assert_eq!(earlier_ids(&roster, &roster[2]), ["one", "two"]);
+        let partial = vec![row("two", "one"), row("three", "two")];
+        assert_eq!(earlier_ids(&partial, &partial[1]), ["one", "two"]);
+    }
 
     #[test]
     fn next_after_removal_prefers_below_then_above_then_none() {

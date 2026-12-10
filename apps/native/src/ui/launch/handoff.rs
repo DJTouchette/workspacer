@@ -197,6 +197,7 @@ impl Workspace {
                 effort: self.effort.clone(),
                 ..Default::default()
             },
+            switch: false,
         };
         // The controller checks again against its own session state; this
         // only keeps an invalid form from leaving the window.

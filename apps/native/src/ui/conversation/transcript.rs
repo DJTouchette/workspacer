@@ -316,7 +316,7 @@ impl Workspace {
                     ))
                 },
             );
-        } else {
+        } else if !self.is_takeover(row) {
             body = body.child(self.render_message(row, "live", false, window, cx));
         }
         // A turn the engine recorded shows its exact changes instead of the
@@ -434,6 +434,12 @@ impl Workspace {
         }
         let earlier = (ix == 0 && self.view.conversation.transcript.has_older)
             .then(|| self.render_earlier(cx));
+        // The sessions this one continues come before all of its own rows.
+        let earlier_parts = (ix == 0
+            && !self.view.conversation.transcript.has_older
+            && self.view.sessions.child.is_none())
+        .then(|| self.render_earlier_parts(window, cx))
+        .flatten();
         // Sends the transcript has not echoed yet follow its last message.
         let pending = if ix + 1 == rows.len() && self.view.sessions.child.is_none() {
             self.render_pending_messages(window, cx)
@@ -452,6 +458,7 @@ impl Workspace {
             .child(
                 chrome::chat_column()
                     .children(earlier)
+                    .children(earlier_parts)
                     .child(body)
                     .children(pending),
             )
@@ -1630,4 +1637,151 @@ pub(in crate::ui) const META_GAP_BELOW: f32 = 8.;
 
 fn meta_spacing(footer: Div) -> Div {
     footer.mt(px(META_GAP_ABOVE)).mb(px(META_GAP_BELOW))
+}
+
+impl Workspace {
+    /// The selected session continues others in a new provider: read their
+    /// conversations once, to show above its own (see
+    /// [`ConversationRequest::Earlier`]).
+    pub(in crate::ui) fn sync_earlier(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        if session.continues_from.is_empty() || !self.view.shell.connected {
+            return;
+        }
+        let parts =
+            wks_native::shell::navigation::earlier_ids(&self.view.sessions.roster, session);
+        let asked = (session.id.clone(), parts);
+        if asked.1.is_empty() || self.extras.earlier_asked.as_ref() == Some(&asked) {
+            return;
+        }
+        self.extras.earlier_asked = Some(asked.clone());
+        let (session, parts) = asked;
+        self.command(
+            Command::Request(
+                wks_native::requests::ConversationRequest::Earlier { session, parts }.into(),
+            ),
+            cx,
+        );
+    }
+}
+
+impl Workspace {
+    /// The message a provider switch sent its new agent: the divider above
+    /// says what happened, so the brief's instructions are not shown.
+    pub(in crate::ui) fn is_takeover(&self, row: &Row) -> bool {
+        row.role == "You"
+            && row.text.starts_with(TAKEOVER_LEAD)
+            && self
+                .selected_session()
+                .is_some_and(|s| !s.continues_from.is_empty())
+    }
+
+    /// The earlier parts of a switched conversation, oldest first, each
+    /// followed by the divider naming the provider it switched to; `None`
+    /// when the selected session continues none.
+    fn render_earlier_parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let session = self.selected_session()?.clone();
+        if session.continues_from.is_empty() {
+            return None;
+        }
+        let p = self.palette();
+        let roster = self.view.sessions.roster.clone();
+        let chain = wks_native::shell::navigation::earlier_parts(&roster, &session);
+        let slot = &self.view.conversation.earlier;
+        let loaded = slot
+            .value
+            .clone()
+            .filter(|parts| parts.session == session.id.as_str());
+        let mut column = div()
+            .debug_selector(|| "earlier-parts".into())
+            .w_full()
+            .flex()
+            .flex_col();
+        match &loaded {
+            Some(parts) => {
+                for (ix, part) in parts.parts.iter().enumerate() {
+                    if ix > 0
+                        && let Some(owner) = chain.iter().find(|s| s.id.as_str() == part.session)
+                    {
+                        column = column.child(switch_divider(owner, p));
+                    }
+                    if part.omitted {
+                        column = column.child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child("Older messages of this part are in its History"),
+                        );
+                    }
+                    for row in &part.rows {
+                        if ix > 0 && row.role == "You" && row.text.starts_with(TAKEOVER_LEAD) {
+                            continue;
+                        }
+                        column = column.child(div().w_full().py_1().child(
+                            self.render_message(row, "earlier", false, window, cx),
+                        ));
+                    }
+                }
+            }
+            None => {
+                let failed = slot.error.clone().filter(|_| !slot.loading);
+                column = column.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .justify_center()
+                        .gap_2()
+                        .text_size(px(scale::CAPTION))
+                        .text_color(rgb(p.muted))
+                        .when(failed.is_none(), |d| {
+                            d.child(brand_spinner(11., p))
+                                .child("Loading the conversation before the switch…")
+                        })
+                        .when_some(failed, |d, error| {
+                            d.child(format!("The conversation before the switch did not load: {error}"))
+                        }),
+                );
+            }
+        }
+        Some(column.child(switch_divider(&session, p)))
+    }
+}
+
+use wks_native::launch::handoff::TAKEOVER_LEAD;
+
+/// "Switched to Codex · GPT-6 Astra": where `session`'s part of the
+/// conversation begins.
+fn switch_divider(session: &Session, p: Palette) -> Div {
+    let model = session.display_model();
+    let label = if model.is_empty() {
+        format!("Switched to {}", session.provider.label())
+    } else {
+        format!("Switched to {} · {model}", session.provider.label())
+    };
+    div()
+        .debug_selector(|| "provider-switch-row".into())
+        .w_full()
+        .px_3()
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_size(px(scale::CAPTION))
+        .text_color(rgb(p.muted))
+        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Icon::new(IconName::Replace).size(px(icon_size::SM)))
+                .child(label),
+        )
+        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
 }

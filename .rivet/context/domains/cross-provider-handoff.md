@@ -163,6 +163,33 @@ fixture path (its spawn is fake), so the whole flow can be captured in a private
 Xvfb: demo-0000 (Claude) shows the Codex-missing state, demo-0001 (Codex) the
 normal one. No live Claude/Codex handoff was run for this flow.
 
+## Provider switch inside one conversation (native)
+
+The title chip's model menu offers the session's own harness and, when
+`handoff::target` allows (Claude ↔ Codex, live, not a Fleet Manager), the
+other one. A pick there builds `handoff::switch(source, successor)`: a
+`Request` with `switch: true`, `Brief::Mechanical` (instant, no model call),
+the source's cwd and label, carried access, and
+`NewSession.continues_from = source`. After the brief, the controller puts
+`successor_prompt(path)` into the launch's `message` (sent, not staged),
+spawns with `continuesFrom`, then ends the source with `sessions.signal
+SIGTERM` (`EndSession`). The notice reads `Switched to <Provider>: …`.
+
+`continuesFrom` is a plain string param in `spawn_plan::resolve`, copied to
+launch metadata (agent-launches.json, survives restarts), refilled on
+resume, and published through the `Lifecycle::enrich` allowlist. Unlike
+`parentSessionId` it adds no escalation contract, no `childFullAccess`, and
+no wake routing. Native reads it into `Session.continues_from`;
+`shell::navigation::continued` hides a continued session from the sidebar,
+and `earlier_ids` walks the chain oldest first, keeping an earliest part
+the roster no longer lists. `ConversationRequest::Earlier` reads each
+part's newest 400 items into the `earlier` slot. The timeline draws them
+above the session's first row, each part followed by a `provider-switch-row`
+divider, and hides a `You` row that starts with `TAKEOVER_LEAD`. A context
+switch on the same provider is a separate thing: claudemon's `model_switch`
+item (`ConversationItem::ModelSwitch`, pushed by `post_model` for managed
+sessions once the provider accepts; a Claude PTY gets its `/model` card).
+
 ## Desktop and TUI successor flows
 
 `HandoffDialog.tsx` collects provider/model/effort/permission settings and brief

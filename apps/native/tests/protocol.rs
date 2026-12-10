@@ -3390,6 +3390,7 @@ fn handoff_request(
             cwd: "/work/repo-wt".into(),
             ..Default::default()
         },
+        switch: false,
     }
 }
 
@@ -3509,6 +3510,67 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
             .any(|s| s.id == "succ" && s.provider == "codex")
     );
     assert_no_side_effects(&mut hub);
+}
+
+/// A provider switch from the model menu: the hub's digest, then one
+/// successor that continues the source and gets the takeover message with
+/// its launch, then the source's agent ends. Nothing is left in a composer.
+#[tokio::test]
+async fn provider_switch_continues_the_source_sends_the_takeover_and_ends_it() {
+    let (mut hub, controller) = handoff_hub(handoff_source(json!({"label":"Fix login"}))).await;
+    let source = view(&controller, |v| v.sessions.roster.iter().any(|s| s.id == "src")).await;
+    let source = source.sessions.roster.iter().find(|s| s.id == "src").unwrap().clone();
+    let request = wks_native::launch::handoff::switch(
+        &source,
+        wks_native::controller::NewSession {
+            provider: "codex".into(),
+            model: "gpt-6-astra".into(),
+            ..Default::default()
+        },
+    );
+    controller.command(Command::Handoff(request)).unwrap();
+    let brief = hub.frame("call", Some("launch.handoffBrief")).await;
+    assert_eq!(brief.value["params"], json!({"sessionId":"src"}));
+    let path = "/home/u/.workspacer/handoffs/20261005-120000-abcd1234.md";
+    brief.result(json!({"ok":true,"path":path})).await;
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let params = &spawn.value["params"];
+    assert_eq!(params["provider"], "codex");
+    assert_eq!(params["cwd"], "/work/repo-wt");
+    assert_eq!(params["model"], "gpt-6-astra");
+    assert_eq!(params["label"], "Fix login");
+    assert_eq!(params["continuesFrom"], "src");
+    assert_eq!(
+        params["message"],
+        wks_native::launch::handoff::successor_prompt(path)
+    );
+    spawn
+        .result(json!({"sessionId":"succ","messageQueued":true}))
+        .await;
+    let signal = hub.frame("call", Some("sessions.signal")).await;
+    assert_eq!(
+        signal.value["params"],
+        json!({"sessionId":"src","signal":"SIGTERM"})
+    );
+    signal.result(json!({"ok":true})).await;
+    let done = view(&controller, |v| {
+        v.launch
+            .handoff_receipt
+            .as_ref()
+            .is_some_and(|r| r.successor.is_some())
+    })
+    .await;
+    assert_eq!(done.selected_id(), Some("succ"));
+    assert!(
+        done.launch
+            .spawn_receipt
+            .as_ref()
+            .unwrap()
+            .unsent_message
+            .is_none(),
+        "the takeover went with the launch"
+    );
+    assert!(done.shell.notice.starts_with("Switched to Codex"), "{}", done.shell.notice);
 }
 
 #[tokio::test]

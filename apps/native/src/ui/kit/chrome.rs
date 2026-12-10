@@ -282,6 +282,7 @@ pub(in crate::ui) fn notice_tone(text: &str) -> Tone {
     } else if lower.contains("saved")
         || lower == "session created"
         || lower.starts_with("handoff ready:")
+        || lower.starts_with("switched to ")
         || lower.starts_with("pinned")
         || lower.starts_with("unpinned")
         || lower.ends_with(" applied")
@@ -1732,6 +1733,10 @@ mod tests {
     #[test]
     fn notices_read_by_what_they_say() {
         assert_eq!(notice_tone("Name saved"), Tone::Success);
+        assert_eq!(
+            notice_tone("Switched to Codex: it picks up from a summary of the conversation"),
+            Tone::Success
+        );
         assert_eq!(notice_tone("Pinned /work/api"), Tone::Success);
         assert_eq!(notice_tone("Saving project…"), Tone::Loading);
         assert_eq!(notice_tone("Attachment failed: too large"), Tone::Error);

@@ -321,6 +321,7 @@ impl Lifecycle {
                 "label",
                 "parentSessionId",
                 "jobId",
+                "continuesFrom",
                 "isWakeTarget",
                 "settings",
                 "livePermissionMode",

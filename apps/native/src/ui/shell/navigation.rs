@@ -122,12 +122,19 @@ impl Workspace {
             |ix| !self.archived(sessions[ix].id.as_str()),
             |ix| Some(&sessions[ix].id) != open && self.session_cleared(&sessions[ix]),
         );
+        // A session another provider carries on is part of that one's
+        // conversation: only the latest of a switched thread is listed.
+        let continued = wks_native::shell::navigation::continued(sessions);
         // Project and search each match a lineage, so workers in their own
         // worktrees stay nested under a manager the filter matched.
         let groups = self.project_groups();
         let in_project = wks_native::shell::navigation::lineage_filter(
             sessions,
-            |ix| !self.archived(sessions[ix].id.as_str()) && !cleared[ix],
+            |ix| {
+                !self.archived(sessions[ix].id.as_str())
+                    && !cleared[ix]
+                    && !continued.contains(&sessions[ix].id)
+            },
             |ix| self.filter_holds(&groups, ix) && self.host_holds(ix),
         );
         let visible = wks_native::shell::navigation::lineage_filter(

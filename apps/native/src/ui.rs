@@ -1572,6 +1572,7 @@ impl Workspace {
         }
         self.sync_projects(&view);
         self.view = view;
+        self.sync_earlier(cx);
         self.sync_linked(window, cx);
         self.mark_viewed_seen(window, cx);
         self.resume_summary_handoff(window, cx);
@@ -1972,6 +1973,7 @@ impl Workspace {
             acp_agent: self.acp_agent.clone(),
             worktree: self.worktree_requested(),
             profile_id: self.extras.profiles.launch_profile_id(),
+            continues_from: None,
         };
         if self.model_choice == "__custom" && request.model.trim().is_empty() {
             self.spawn_error = "Enter a custom model or choose Provider default.".into();

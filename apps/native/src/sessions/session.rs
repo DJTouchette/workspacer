@@ -53,6 +53,10 @@ pub struct Session {
     /// session. An empty id rather than `Option`, so lineage checks stay
     /// `is_empty()` / `==` against another session's id.
     pub parent_session_id: SessionId,
+    /// The session this one carries on in another provider (`continuesFrom`,
+    /// a provider switch): the two read as one conversation, this one last.
+    /// Empty when it continues none.
+    pub continues_from: SessionId,
     /// The hub job that launched this session (`jobId`).
     pub job_id: Option<JobId>,
     /// Shared, not copied: the session list is rebuilt whenever any session

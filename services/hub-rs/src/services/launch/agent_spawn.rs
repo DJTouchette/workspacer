@@ -524,6 +524,7 @@ impl SpawnCoordinator {
                 ("transport", previous.metadata["transport"].clone()),
                 ("label", previous.metadata["label"].clone()),
                 ("jobId", previous.metadata["jobId"].clone()),
+                ("continuesFrom", previous.metadata["continuesFrom"].clone()),
                 (
                     "parentSessionId",
                     previous.metadata["parentSessionId"].clone(),

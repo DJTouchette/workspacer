@@ -14,12 +14,32 @@ pub struct ConversationState {
     pub history: Slot<HistoryRows, ConversationRequest>,
     /// A subagent's transcript; its request names the session and agent.
     pub subagent_history: Slot<HistoryRows, ConversationRequest>,
+    /// The selected session's earlier parts: the sessions it continues in
+    /// another provider, shown above its own timeline.
+    pub earlier: Slot<EarlierParts, ConversationRequest>,
 }
 
 crate::typed_slots!(ConversationState {
     "history" => history,
     "subagent-history" => subagent_history,
+    "earlier" => earlier,
 });
+
+/// The conversation a provider switch continued, oldest part first.
+#[derive(Clone, Debug, Default)]
+pub struct EarlierParts {
+    /// The session whose earlier parts these are.
+    pub session: String,
+    pub parts: Vec<EarlierPart>,
+}
+
+/// One earlier session's rows (its newest, when `omitted`).
+#[derive(Clone, Debug, Default)]
+pub struct EarlierPart {
+    pub session: String,
+    pub rows: Vec<Row>,
+    pub omitted: bool,
+}
 
 /// A conversation read once for a view: its rows, the first item's
 /// sequence number (above 1 when earlier items were dropped) and whether

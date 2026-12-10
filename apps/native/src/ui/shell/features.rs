@@ -66,6 +66,9 @@ pub(in crate::ui) struct Extras {
     /// The approval card's "Deny with note" box, open while it is shown.
     pub deny_note: Entity<InputState>,
     pub deny_open: bool,
+    /// The earlier parts last asked for: (session, the sessions it
+    /// continues), so a roster update does not ask again.
+    pub earlier_asked: Option<(wks_native::kernel::SessionId, Vec<wks_native::kernel::SessionId>)>,
     /// The limit card the user closed: (session, window, reset). A different
     /// window or reset shows it again.
     pub limit_dismissed: Option<(wks_native::kernel::SessionId, &'static str, Option<i64>)>,
@@ -336,6 +339,7 @@ impl Extras {
                 InputState::new(window, cx).placeholder("Tell the agent what to do instead")
             }),
             deny_open: false,
+            earlier_asked: None,
             limit_dismissed: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Session name")),
             commit_message: cx.new(|cx| {
