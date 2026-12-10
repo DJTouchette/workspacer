@@ -431,11 +431,11 @@ impl Fixture {
                     .is_none_or(|provider| provider == "claude") =>
             {
                 json!({"aliases": [
-                    {"model": "sonnet", "label": "Sonnet 5.5"},
-                    {"model": "sonnet[1m]", "label": "Sonnet 5.5"},
-                    {"model": "opus", "label": "Opus 5.5"},
-                    {"model": "opus[1m]", "label": "Opus 5.5"},
-                    {"model": "haiku", "label": "Haiku"},
+                    {"model": "sonnet", "label": "Sonnet 5.5", "contextWindow": 200000},
+                    {"model": "sonnet", "value": "sonnet[1m]", "label": "Sonnet 5.5", "contextWindow": 1000000},
+                    {"model": "opus", "label": "Opus 5.5", "contextWindow": 200000},
+                    {"model": "opus", "value": "opus[1m]", "label": "Opus 5.5", "contextWindow": 1000000},
+                    {"model": "haiku", "label": "Haiku", "contextWindow": 200000},
                 ]})
             }
             methods::LAUNCH_MODELS => json!([

@@ -438,8 +438,7 @@ impl Workspace {
             .and_then(|c| c.iter().find(|m| m.id == row.model))
             .map(|m| m.windows.clone())
             .unwrap_or_default();
-        let context_window = session
-            .context_window
+        let context_window = session_window(&session)
             .filter(|w| windows.contains(w))
             .or_else(|| windows.first().copied());
         self.act(
@@ -469,8 +468,39 @@ impl Workspace {
         }
     }
 
+    /// Pick a context window. New Agent: the launch's window. A session:
+    /// change it now, as a model change to the same model; its current
+    /// window again sends nothing.
+    fn pick_menu_window(&mut self, tokens: u64, cx: &mut Context<Self>) {
+        match self.model_menu.open {
+            Some(Target::Session) => {
+                let Some(session) = self.selected_session() else {
+                    return;
+                };
+                if session.model.is_empty() || session_window(session) == Some(tokens) {
+                    return;
+                }
+                let model = session.model.clone();
+                self.act(
+                    Action::SetModel {
+                        model,
+                        context_window: Some(tokens),
+                        effort: None,
+                    },
+                    cx,
+                );
+            }
+            _ => {
+                if !self.launch_busy() {
+                    self.context_window = Some(tokens);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     /// The thinking levels the chosen model takes, the one chosen ("" =
-    /// default) and, for New Agent, the context windows offered.
+    /// default), and the chosen model's context windows with the one in use.
     fn menu_effort(&self) -> (Vec<String>, String, Vec<u64>, Option<u64>) {
         match self.model_menu.open {
             Some(Target::Session) => {
@@ -482,12 +512,12 @@ impl Workspace {
                     .get(&catalog_slot(&s.provider, ""))
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let model = catalog.iter().find(|m| m.id == s.model);
+                let model = session_catalog_model(catalog, &s.model);
                 (
                     wks_native::launch::effort_levels(&s.provider, model, catalog),
                     s.effort.clone(),
-                    Vec::new(),
-                    None,
+                    model.map(|m| m.windows.clone()).unwrap_or_default(),
+                    session_window(s),
                 )
             }
             _ => {
@@ -1032,8 +1062,9 @@ impl Workspace {
                 })
         };
         // A session's level is whatever it runs at: no "default" to go back
-        // to, so the row is offered only for a launch.
-        let default_effort = (!session).then(|| {
+        // to, so a session shows the row only while it runs at the
+        // provider's default, marked, and choosing it sends nothing.
+        let default_effort = (!session || chosen.is_empty()).then(|| {
             option("effort-default".into(), "Default".into(), chosen.is_empty()).on_click(
                 cx.listener(|this, _, _, cx| this.pick_menu_effort(String::new(), cx)),
             )
@@ -1086,22 +1117,18 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_menu_effort(pick.clone(), cx)))
             }))
-            .when(windows.len() > 1, |d| {
-                d.child(heading("Context window")).children(windows.into_iter().map(
-                    |tokens| {
+            .when(!windows.is_empty(), |d| {
+                d.child(heading("Context window"))
+                    .children(windows.into_iter().map(|tokens| {
                         option(
                             format!("window-{tokens}"),
                             context_label(tokens),
                             window_choice == Some(tokens),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.launch_busy() {
-                                this.context_window = Some(tokens);
-                                cx.notify();
-                            }
-                        }))
-                    },
-                ))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.pick_menu_window(tokens, cx)),
+                        )
+                    }))
             })
     }
 
@@ -1197,6 +1224,25 @@ impl Workspace {
                     })),
             )
     }
+}
+
+/// The catalog row a session's model belongs to: its own id, or a Claude
+/// alias's family row for a `[1m]` selection.
+fn session_catalog_model<'a>(catalog: &'a [ModelChoice], model: &str) -> Option<&'a ModelChoice> {
+    let base = model.strip_suffix("[1m]").unwrap_or(model);
+    catalog
+        .iter()
+        .find(|m| m.id == model)
+        .or_else(|| catalog.iter().find(|m| m.id == base))
+}
+
+/// The window a session runs with: what it selected, else what its status
+/// line reports, else what a `[1m]` id carries.
+fn session_window(session: &wks_native::sessions::session::Session) -> Option<u64> {
+    session
+        .context_window
+        .or(session.context.status_window)
+        .or_else(|| session.model.ends_with("[1m]").then_some(1_000_000))
 }
 
 #[cfg(test)]

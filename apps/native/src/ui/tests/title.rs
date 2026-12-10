@@ -1140,6 +1140,55 @@ fn title_model_chip_opens_the_model_menu_and_applies_picks_live(cx: &mut TestApp
     workspace.read_with(&visual, |this, _| assert!(this.model_menu.open.is_none()));
 }
 
+/// The title's model menu shows the session's thinking level and context
+/// window: a session at the provider default has Default marked, its
+/// model's windows are listed with the one in use marked, and another
+/// window applies at once as a model change to the same model.
+#[gpui::test]
+fn title_model_menu_shows_the_sessions_level_and_context_window(cx: &mut TestAppContext) {
+    use wks_native::launch::ModelChoice;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut next = state("a");
+            Arc::make_mut(&mut next.sessions.roster)[0].merge(&serde_json::json!({
+                "provider":"claude","cwd":"/project","transport":"stream",
+                "settings":{"model":"sonnet","contextWindow":200000}}));
+            next.launch.known.insert(
+                "claude".into(),
+                vec![ModelChoice {
+                    id: "sonnet".into(),
+                    label: "Sonnet".into(),
+                    windows: vec![200000, 1000000],
+                    ..Default::default()
+                }],
+            );
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let chip = visual.debug_bounds("title-model").unwrap();
+    visual.simulate_click(chip.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    while commands.try_effect().is_ok() {}
+    assert!(
+        visual.debug_bounds("model-menu-effort-default").is_some(),
+        "no level named: the provider default is shown as the current level"
+    );
+    assert!(visual.debug_bounds("model-menu-window-200000").is_some());
+    assert!(visual.debug_bounds("model-menu-window-1000000").is_some());
+    // The current level and window again send nothing.
+    click(&mut visual, "model-menu-effort-default");
+    click(&mut visual, "model-menu-window-200000");
+    assert!(effects(&mut commands).is_empty());
+    click(&mut visual, "model-menu-window-1000000");
+    assert!(matches!(effects(&mut commands).as_slice(),
+        [Command::Act { action: Action::SetModel { model, context_window: Some(1000000), effort: None }, .. }]
+        if model == "sonnet"));
+}
+
 /// Change model (the session tools' page) opens on the session's exact
 /// model and effort, lists the efforts the provider reports, and Apply
 /// sends only what changed: nothing, the effort, or model then effort. The

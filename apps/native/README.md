@@ -333,8 +333,7 @@ started yet, laid out like a live one rather than as a form:
   the hub's `config.yaml`, by name; see
   [docs/acp-agents.md](../../docs/acp-agents.md)); the models, each name with
   its raw ID muted beside it, under a search that covers every harness; the
-  chosen model's **Thinking level** (and **Context window** when it offers
-  more than one); and **access** in the footer, with **Custom ID…** for an
+  chosen model's **Thinking level** and **Context window**; and **access** in the footer, with **Custom ID…** for an
   exact model ID. Every harness's list loads in the background when the menu
   opens. A row on another harness switches to it, resetting effort and
   access to that harness's defaults. The star on a row adds it to
@@ -342,7 +341,9 @@ started yet, laid out like a live one rather than as a form:
   them. `Enter` in the search picks the first match; `Esc` or a click
   outside closes the menu. The title's model chip opens the same menu on a
   running session, offering only its own harness and applying each pick at
-  once. The line under it
+  once: its level (**Default** while it runs at the provider's) and its
+  window are marked, and another window is sent as a model change to the
+  same model. The line under it
   reports a short failure, progress or a missing project, and the keys
   (`Ctrl/Cmd+Enter` starts, `Esc` goes back). The message box rests at three
   lines and grows with the draft, up to a third of the window (twelve lines at
