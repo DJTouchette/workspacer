@@ -33,6 +33,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 - The title's model menu shows the session's thinking level (Default while
   it runs at the provider's) and its context window, which it can change.
 
+### Fixed
+- Native app: the chat no longer jumps to its first message while you read
+  history. An image preview arriving, or toggling "One card per turn" or the
+  12-hour clock, re-measured every message and dropped the scroll position;
+  so could new messages landing while the window was in the background.
+
 ## [0.171.0] - 2026-12-08
 
 ### Added

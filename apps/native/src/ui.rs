@@ -1371,7 +1371,16 @@ impl Workspace {
             self.chat.wanted.clear();
             self.follow = true;
         } else {
-            let anchor = (!self.follow).then(|| self.scroll_anchor());
+            // Following can still leave a row offset behind (the tail was
+            // reached by layout, or the window was inactive when rows came),
+            // and splicing over that row drops it to the range's start. Keep
+            // it unless the list really sits at the end.
+            let anchor = if self.follow {
+                let top = self.list.logical_scroll_top();
+                (top.item_ix < self.view.conversation.transcript.rows.len()).then_some(top)
+            } else {
+                Some(self.scroll_anchor())
+            };
             let old = &self.view.conversation.transcript.rows;
             let new = &view.conversation.transcript.rows;
             let first = old

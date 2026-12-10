@@ -422,3 +422,67 @@ fn switching_back_lands_on_the_latest_message(cx: &mut TestAppContext) {
         assert_ne!(this.list.logical_scroll_top().item_ix, 12);
     });
 }
+
+#[gpui::test]
+fn an_image_preview_arriving_keeps_the_reader_in_place(cx: &mut TestAppContext) {
+    use base64::Engine as _;
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 40,
+        first_seq: 1,
+        items: (0..40)
+            .map(|i| Item {
+                kind: "assistant_text".into(),
+                text: format!("Message {i}\n\nA paragraph to keep in view."),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: gpui::point(px(600.), px(300.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(350.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    let before = workspace.read_with(&visual, |this, _| {
+        assert!(!this.follow);
+        this.list.logical_scroll_top()
+    });
+    assert!(before.item_ix > 0, "reading history, not the first message");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(4, 3)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    let shot = "/hub/uploads/a/shot.png";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = (*this.view).clone();
+            next.put_request(RequestState {
+                number: 1,
+                request: SessionsRequest::Previews {
+                    paths: vec![shot.into()],
+                }
+                .into(),
+                loading: false,
+                value: Arc::new(serde_json::json!({
+                    shot: {"width":4,"height":3,"dataUrl":format!("data:image/png;base64,{data}")}
+                })),
+                error: None,
+            });
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.follow);
+        let after = this.list.logical_scroll_top();
+        assert_eq!(after.item_ix, before.item_ix, "{before:?} -> {after:?}");
+        assert!((after.offset_in_item - before.offset_in_item).abs() < px(1.));
+    });
+}

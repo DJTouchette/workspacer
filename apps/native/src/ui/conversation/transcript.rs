@@ -136,10 +136,7 @@ impl Workspace {
                 }
             }
             // Invalidate heights after asynchronous thumbnail arrival.
-            self.list.splice(
-                0..self.view.conversation.transcript.rows.len(),
-                self.view.conversation.transcript.rows.len(),
-            );
+            self.remeasure_chat();
         }
         let turn_changes = &view.workspace.turn_changes;
         if let Some(state) = turn_changes

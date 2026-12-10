@@ -53,6 +53,19 @@ impl Workspace {
         self.list.logical_scroll_top()
     }
 
+    /// Drop every row's measured height without moving the reader. GPUI's
+    /// splice puts the scroll at the start of the replaced range when the top
+    /// row is inside it, so a bare full-range splice (a thumbnail arriving, a
+    /// chat setting) sent a reader of history to the first message.
+    pub(in crate::ui) fn remeasure_chat(&self) {
+        let count = self.view.conversation.transcript.rows.len();
+        let top = self.list.logical_scroll_top();
+        self.list.splice(0..count, count);
+        if top.item_ix < count {
+            self.list.scroll_to(top);
+        }
+    }
+
     pub(in crate::ui) fn pause_follow(&mut self) {
         self.scroll_anchor();
         self.follow = false;

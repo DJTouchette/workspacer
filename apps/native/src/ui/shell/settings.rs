@@ -761,7 +761,7 @@ impl Workspace {
                 .tooltip("One card per turn")
                 .on_click(cx.listener(|this, checked, _, cx| {
                     this.settings.merge_turn_tools = *checked;
-                    this.list.splice(0..this.view.conversation.transcript.rows.len(), this.view.conversation.transcript.rows.len());
+                    this.remeasure_chat();
                     this.save_settings(cx);
                 })),
         ));
@@ -777,10 +777,7 @@ impl Workspace {
                 .tooltip("12-hour clock")
                 .on_click(cx.listener(|this, checked, _, cx| {
                     this.settings.twelve_hour_clock = *checked;
-                    this.list.splice(
-                        0..this.view.conversation.transcript.rows.len(),
-                        this.view.conversation.transcript.rows.len(),
-                    );
+                    this.remeasure_chat();
                     this.save_settings(cx);
                 })),
         ));
