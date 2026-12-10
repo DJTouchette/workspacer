@@ -170,6 +170,9 @@ struct Fixture {
     finish_at: Instant,
     finished_parent: Option<Value>,
     catalog: Option<catalog::Catalog>,
+    /// Live model switches: session → its row's new settings and selection,
+    /// kept over every later roster.
+    switched: BTreeMap<String, Value>,
 }
 
 impl Fixture {
@@ -228,6 +231,7 @@ impl Fixture {
             due: Vec::new(),
             finish_at: Instant::now() + Duration::from_secs(4),
             finished_parent: None,
+            switched: BTreeMap::new(),
             catalog: options.catalog.then(|| catalog::Catalog::new(now)),
         }
     }
@@ -453,7 +457,10 @@ impl Fixture {
                     "defaultEffort": "low",
                 },
             ]),
-            methods::SESSIONS_SET_EFFORT => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SET_EFFORT => {
+                self.switch_model(socket, id, params).await?;
+                json!({"ok": true, "disposition": "accepted", "effort": params["effort"]})
+            }
             methods::UI_DOWNLOAD_PROJECT_ICON => {
                 json!({"ok": true, "file": "fixture-project-icon.png"})
             }
@@ -602,7 +609,10 @@ impl Fixture {
                 ])
             }
             methods::LAUNCH_PROVIDER_READINESS => json!({"state": "unchecked"}),
-            methods::SESSIONS_SET_MODEL => json!({"ok": true, "disposition": "queued"}),
+            methods::SESSIONS_SET_MODEL => {
+                self.switch_model(socket, id, params).await?;
+                json!({"ok": true, "disposition": "accepted", "model": params["model"]})
+            }
             methods::SESSIONS_SNAPSHOTS => self.snapshots(),
             methods::SESSION_SEEN_GET => self.unseen(),
             methods::SESSION_SEEN_MARK => {
@@ -986,13 +996,27 @@ impl Fixture {
                 snapshot["pendingQuestions"] = questions;
                 snapshot["mode"] = json!("question");
             }
+            if let Some(switch) = self.switched.get(&id) {
+                for (key, value) in switch.as_object().into_iter().flatten() {
+                    if key == "settings" {
+                        if !snapshot["settings"].is_object() {
+                            snapshot["settings"] = json!({});
+                        }
+                        for (k, v) in value.as_object().into_iter().flatten() {
+                            snapshot["settings"][k] = v.clone();
+                        }
+                    } else {
+                        snapshot[key] = value.clone();
+                    }
+                }
+            }
             snapshot
         });
         Value::Array(fixed.chain(self.spawned.iter().cloned()).collect())
     }
 
-    /// A message to any session makes it the active one and streams a reply.
-    async fn send_message(&mut self, socket: &mut Socket, id: &str, text: &Value) {
+    /// Switch the conversation the fixture streams to `id`'s.
+    fn activate(&mut self, id: &str) {
         if self.active_id != id {
             let (next, next_seq) = self
                 .history
@@ -1004,6 +1028,66 @@ impl Fixture {
             self.seq = next_seq;
             self.active_id = id.to_owned();
         }
+    }
+
+    /// A live switch, as the daemon marks it: a `model_switch` item in the
+    /// session's conversation, and its new settings on the roster.
+    async fn switch_model(
+        &mut self,
+        socket: &mut Socket,
+        id: &str,
+        params: &Value,
+    ) -> Result<(), Closed> {
+        self.activate(id);
+        let mut item = json!({"kind": "model_switch"});
+        let mut settings = json!({});
+        for (wire, key) in [
+            ("model", "model"),
+            ("contextWindow", "context_window"),
+            ("effort", "effort"),
+        ] {
+            if let Some(value) = params
+                .get(wire)
+                .filter(|v| !v.is_null() && v.as_str() != Some(""))
+            {
+                item[key] = value.clone();
+                settings[wire] = value.clone();
+            }
+        }
+        self.items.push(item);
+        self.seq += 1;
+        let topic = format!("{}{}", events::SESSIONS_CONVERSATION_PREFIX, self.active_id);
+        if self.topics.contains(&topic) {
+            let delta = json!({"seq": self.seq, "items": &self.items[self.items.len() - 1..]});
+            let _ = socket.send(event(&topic, delta)).await;
+        }
+        let mut patch = json!({"sessionId": id, "settings": settings});
+        if let Some(model) = params.get("model").filter(|m| m.is_string()) {
+            patch["requestedSelection"] =
+                json!({"model": model, "contextWindow": params["contextWindow"]});
+        }
+        let kept = self.switched.entry(id.to_owned()).or_insert_with(|| json!({}));
+        for (key, value) in patch.as_object().into_iter().flatten() {
+            if key == "settings" {
+                if !kept["settings"].is_object() {
+                    kept["settings"] = json!({});
+                }
+                for (k, v) in value.as_object().into_iter().flatten() {
+                    kept["settings"][k] = v.clone();
+                }
+            } else if key != "sessionId" {
+                kept[key] = value.clone();
+            }
+        }
+        if self.topics.contains(events::SESSIONS_SNAPSHOT) {
+            send(socket, event(events::SESSIONS_SNAPSHOT, patch)).await?;
+        }
+        Ok(())
+    }
+
+    /// A message to any session makes it the active one and streams a reply.
+    async fn send_message(&mut self, socket: &mut Socket, id: &str, text: &Value) {
+        self.activate(id);
         self.items
             .push(json!({"kind": "user_message", "text": text}));
         self.items

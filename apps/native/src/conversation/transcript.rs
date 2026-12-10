@@ -60,6 +60,93 @@ pub struct Item {
     pub pre_tokens: Option<u64>,
     #[serde(default)]
     pub post_tokens: Option<u64>,
+    /// A `model_switch` item's new selection; an empty or absent field was
+    /// left as it was.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, alias = "contextWindow")]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// What one or more adjacent `model_switch` items set: the divider's label
+/// and, in a `Switch` row's `item_id`, the parts a following switch merges
+/// into (`model|window|effort`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Switch {
+    pub model: String,
+    pub context_window: Option<u64>,
+    pub effort: String,
+}
+
+impl Switch {
+    fn encode(&self) -> String {
+        format!(
+            "{}|{}|{}",
+            self.model,
+            self.context_window
+                .map(|w| w.to_string())
+                .unwrap_or_default(),
+            self.effort
+        )
+    }
+
+    fn decode(parts: &str) -> Self {
+        let mut it = parts.splitn(3, '|');
+        let model = it.next().unwrap_or_default().to_owned();
+        let context_window = it.next().and_then(|w| w.parse().ok());
+        let effort = it.next().unwrap_or_default().to_owned();
+        Self {
+            model,
+            context_window,
+            effort,
+        }
+    }
+
+    /// `later` on top of this one: what it set wins.
+    fn then(mut self, later: Self) -> Self {
+        if !later.model.is_empty() {
+            self.model = later.model;
+        }
+        if later.context_window.is_some() {
+            self.context_window = later.context_window;
+        }
+        if !later.effort.is_empty() {
+            self.effort = later.effort;
+        }
+        self
+    }
+
+    /// "Switched to Opus 5.5 · 1M · High thinking"; a switch that left the
+    /// model names only what it changed ("Thinking level: High").
+    pub fn label(&self) -> String {
+        let window = self
+            .context_window
+            .map(crate::launch::model_catalog::context_window_label);
+        let effort = (!self.effort.is_empty()).then(|| crate::launch::effort_label(&self.effort));
+        if !self.model.is_empty() {
+            let mut parts = vec![crate::launch::model_catalog::model_display_name(
+                &self.model,
+            )];
+            // The display name may already carry the window ("Opus 5.5 · 1M").
+            if let Some(window) = window.filter(|w| !parts[0].contains(w.as_str())) {
+                parts.push(window);
+            }
+            if let Some(effort) = effort {
+                parts.push(format!("{effort} thinking"));
+            }
+            return format!("Switched to {}", parts.join(" · "));
+        }
+        match (window, effort) {
+            (Some(window), Some(effort)) => {
+                format!("Context window: {window} · Thinking level: {effort}")
+            }
+            (Some(window), None) => format!("Context window: {window}"),
+            (None, Some(effort)) => format!("Thinking level: {effort}"),
+            (None, None) => String::new(),
+        }
+    }
 }
 
 impl Item {
@@ -108,6 +195,15 @@ impl Item {
                 },
                 self.output,
             ),
+            "model_switch" => (
+                "Switch",
+                Switch {
+                    model: self.model.unwrap_or_default(),
+                    context_window: self.context_window,
+                    effort: self.effort.unwrap_or_default(),
+                }
+                .label(),
+            ),
             "plan" => (
                 "Plan",
                 serde_json::to_string_pretty(&self.steps).unwrap_or_default(),
@@ -152,7 +248,8 @@ pub struct Row {
     pub result_id: String,
     /// A `Questions` row's questions, and the provider item they belong to.
     pub questions: Vec<crate::sessions::questions::AsyncQuestion>,
-    /// A `Questions` row's provider item, or the `Thinking` block it folds.
+    /// A `Questions` row's provider item, the `Thinking` block it folds, or
+    /// a `Switch` row's parts (see [`Switch`]).
     pub item_id: String,
     /// A `You` row's provider uuid (see [`Item::uuid`]); empty when unknown.
     pub uuid: String,
@@ -587,12 +684,37 @@ impl Transcript {
         } else {
             String::new()
         };
+        let switch = (item.kind == "model_switch").then(|| Switch {
+            model: item.model.clone().unwrap_or_default(),
+            context_window: item.context_window,
+            effort: item.effort.clone().unwrap_or_default(),
+        });
         let Some((role, text)) = item.display() else {
             return;
         };
+        // Switches in a row (a model, then its thinking level) are one
+        // divider: the later one's parts on top of the earlier one's.
+        if let Some(switch) = &switch
+            && let Some(last) = self.rows.back_mut().filter(|r| r.role == "Switch")
+        {
+            self.bytes -= last.bytes();
+            let last = Arc::make_mut(last);
+            let merged = Switch::decode(&last.item_id).then(switch.clone());
+            last.text = merged.label();
+            last.item_id = merged.encode();
+            last.timestamp_ms = timestamp_ms.or(last.timestamp_ms);
+            last.timestamp = timestamp.or(last.timestamp.take());
+            self.bytes += last.bytes();
+            self.enforce_bounds();
+            return;
+        }
         let (questions, item_id) = match role {
             "Questions" => (questions, item_id),
             "Thinking" => (Vec::new(), item_id),
+            "Switch" => (
+                Vec::new(),
+                switch.as_ref().map(Switch::encode).unwrap_or_default(),
+            ),
             _ => (Vec::new(), String::new()),
         };
         // Reasoning streams as fragments of one item: each appends to the
@@ -1583,6 +1705,39 @@ mod tests {
             true,
         );
         assert_eq!(t.rows.len(), 2);
+    }
+
+    /// A switch is a divider of its own; a model then its thinking level
+    /// (two calls, nothing between them) read as one, and a later switch
+    /// after a message is another.
+    #[test]
+    fn model_switches_are_dividers_that_merge_when_adjacent() {
+        let items: Vec<Item> = serde_json::from_value(json!([
+            {"kind":"user_message","text":"first"},
+            {"kind":"model_switch","model":"opus","context_window":1000000},
+            {"kind":"model_switch","effort":"high"},
+            {"kind":"user_message","text":"second"},
+            {"kind":"model_switch","effort":"low","model":null},
+            {"kind":"model_switch","contextWindow":200000}
+        ]))
+        .unwrap();
+        let mut t = Transcript::default();
+        t.snapshot(ConversationSnapshot {
+            seq: 6,
+            first_seq: 1,
+            items,
+        });
+        let rows: Vec<_> = t.rows.iter().map(|r| (r.role.as_str(), r.text.as_str())).collect();
+        let opus = crate::launch::model_catalog::model_display_name("opus");
+        assert_eq!(
+            rows,
+            [
+                ("You", "first"),
+                ("Switch", format!("Switched to {opus} · 1M · High thinking").as_str()),
+                ("You", "second"),
+                ("Switch", "Context window: 200K · Thinking level: Low"),
+            ]
+        );
     }
 
     #[test]

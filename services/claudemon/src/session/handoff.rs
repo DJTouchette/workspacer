@@ -224,12 +224,13 @@ pub fn build_brief(
                 }
             }
             // Reasoning is the source model's private working, not the
-            // exchange; a compaction boundary is bookkeeping. Neither belongs
-            // in a successor's brief.
+            // exchange; a compaction boundary or model switch is
+            // bookkeeping. None belongs in a successor's brief.
             ConversationItem::Usage { .. }
             | ConversationItem::AssistantNotice { .. }
             | ConversationItem::Reasoning { .. }
-            | ConversationItem::Compaction { .. } => continue,
+            | ConversationItem::Compaction { .. }
+            | ConversationItem::ModelSwitch { .. } => continue,
             ConversationItem::SlashCommand { name, args, .. } => match args {
                 Some(args) => format!("**User ran:** /{name} {}\n", clip(args, RECENT_TEXT_CAP)),
                 None => format!("**User ran:** /{name}\n"),

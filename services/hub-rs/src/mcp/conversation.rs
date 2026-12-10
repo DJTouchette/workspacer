@@ -16,9 +16,9 @@ pub(super) fn reduce(value: Value, last_message: bool, text_only: bool) -> Value
         let mut blocks = Vec::new();
         for item in items.iter().rev() {
             match item["kind"].as_str().unwrap_or("") {
-                // Reasoning and compaction boundaries sit between the
+                // Reasoning, compaction boundaries and model switches sit between the
                 // fragments of one reply without ending it.
-                "usage" | "plan" | "reasoning" | "compaction" => (),
+                "usage" | "plan" | "reasoning" | "compaction" | "model_switch" => (),
                 "assistant_text" => {
                     if let Some(text) = item["text"].as_str().filter(|s| !s.is_empty()) {
                         blocks.push(text);

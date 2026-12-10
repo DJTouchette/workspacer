@@ -182,6 +182,21 @@ pub enum ConversationItem {
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
+    /// The user switched the session's model, context window or thinking
+    /// level here (`POST /sessions/:id/model`, once the provider accepted
+    /// it): the daemon's own marker, not the agent's. Each field is what the
+    /// switch set; an absent one was left as it was. Clients that do not know
+    /// the kind ignore it.
+    ModelSwitch {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timestamp: Option<String>,
+    },
     /// The provider compacted the conversation here: everything before this
     /// item was summarized out of the model's context. `trigger` is
     /// `"manual"` or `"auto"` when the provider says (Claude does; Codex does

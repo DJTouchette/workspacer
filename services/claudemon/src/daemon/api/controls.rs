@@ -424,6 +424,7 @@ pub(super) struct ModelSwitchPayload {
 pub(super) async fn post_model(
     State(store): State<SessionStore>,
     State(db): State<Db>,
+    State(conv): State<ConversationStore>,
     Path(id): Path<String>,
     Json(payload): Json<ModelSwitchPayload>,
 ) -> impl IntoResponse {
@@ -484,7 +485,8 @@ pub(super) async fn post_model(
         model: provider_model.clone(),
         effort: effort.clone(),
     };
-    let confirmed = if store.is_managed(&id) {
+    let managed = store.is_managed(&id);
+    let confirmed = if managed {
         // A confirming driver (Claude stream) answers with the provider's own
         // verdict, so a refused or unanswered switch is an error here rather
         // than an "accepted" the caller would record as live.
@@ -552,6 +554,25 @@ pub(super) async fn post_model(
                 store.accept_requested_model_selection(&id, selection);
                 db.note_requested_model_selection(&id, selection);
             }
+            // The chat's divider at the switch. A Claude PTY needs none: its
+            // `/model` command lands in the transcript as a command card.
+            if managed {
+                conv.push(
+                    &id,
+                    vec![crate::session::conversation::ConversationItem::ModelSwitch {
+                        model: persisted_selection
+                            .as_ref()
+                            .map(|selection| selection.selection.model.clone()),
+                        context_window: persisted_selection
+                            .as_ref()
+                            .and_then(|selection| selection.selection.context_window),
+                        effort: effort.clone(),
+                        timestamp: time::OffsetDateTime::now_utc()
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .ok(),
+                    }],
+                );
+            }
             Json(json!({
                 "ok": true,
                 "queued": queued,
@@ -572,6 +593,7 @@ mod tests {
 
     use serde_json::json;
 
+    use crate::session::conversation::ConversationItem;
     use crate::session::ModelSwitch;
 
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -630,8 +652,27 @@ mod tests {
             (v["ok"].clone(), v["queued"].clone()),
             (json!(true), json!(false))
         );
+        // The accepted switch leaves its divider in the conversation.
+        let switches = |state: &ApiState| {
+            state
+                .conv
+                .snapshot("sess-1")
+                .map(|(_, items)| {
+                    items
+                        .into_iter()
+                        .filter(|i| matches!(i, ConversationItem::ModelSwitch { .. }))
+                        .map(|i| serde_json::to_value(i).unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        let marked = switches(&state);
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0]["kind"], "model_switch");
+        assert_eq!(marked[0]["effort"], "low");
+        assert!(marked[0].get("model").is_none(), "the model was left as it was");
         let (status, body) = request(
-            state,
+            state.clone(),
             post_json("/sessions/sess-1/model", json!({ "effort": "bogus" })),
         )
         .await;
@@ -639,6 +680,7 @@ mod tests {
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(v["ok"], false);
         assert!(v["error"].as_str().unwrap().contains("bogus"));
+        assert_eq!(switches(&state).len(), 1, "a refused switch marks nothing");
     }
 
     // --- /signal ------------------------------------------------------------

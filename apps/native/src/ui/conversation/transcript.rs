@@ -657,6 +657,31 @@ impl Workspace {
                         .child(div().flex_shrink_0().child(row.text.clone()))
                         .child(div().flex_1().h(px(1.)).bg(rgb(p.border)));
                 }
+                // Where the session's model, window or thinking level
+                // changed: everything below ran on the new selection.
+                "Switch" => {
+                    return div()
+                        .debug_selector(|| "model-switch-row".into())
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_size(px(scale::CAPTION))
+                        .text_color(rgb(p.muted))
+                        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(Icon::new(IconName::Replace).size(px(icon_size::SM)))
+                                .child(row.text.clone()),
+                        )
+                        .child(div().flex_1().h(px(1.)).bg(rgb(p.border)));
+                }
                 "Questions" if !row.questions.is_empty() => {
                     return div().w_full().py_1().child(self.render_async_questions(
                         row,
