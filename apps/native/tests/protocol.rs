@@ -3518,8 +3518,17 @@ async fn handoff_writes_the_brief_then_stages_one_successor_in_the_same_folder()
 #[tokio::test]
 async fn provider_switch_continues_the_source_sends_the_takeover_and_ends_it() {
     let (mut hub, controller) = handoff_hub(handoff_source(json!({"label":"Fix login"}))).await;
-    let source = view(&controller, |v| v.sessions.roster.iter().any(|s| s.id == "src")).await;
-    let source = source.sessions.roster.iter().find(|s| s.id == "src").unwrap().clone();
+    let source = view(&controller, |v| {
+        v.sessions.roster.iter().any(|s| s.id == "src")
+    })
+    .await;
+    let source = source
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == "src")
+        .unwrap()
+        .clone();
     let request = wks_native::launch::handoff::switch(
         &source,
         wks_native::controller::NewSession {
@@ -3570,7 +3579,11 @@ async fn provider_switch_continues_the_source_sends_the_takeover_and_ends_it() {
             .is_none(),
         "the takeover went with the launch"
     );
-    assert!(done.shell.notice.starts_with("Switched to Codex"), "{}", done.shell.notice);
+    assert!(
+        done.shell.notice.starts_with("Switched to Codex"),
+        "{}",
+        done.shell.notice
+    );
 }
 
 #[tokio::test]

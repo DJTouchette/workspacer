@@ -1727,13 +1727,20 @@ mod tests {
             first_seq: 1,
             items,
         });
-        let rows: Vec<_> = t.rows.iter().map(|r| (r.role.as_str(), r.text.as_str())).collect();
+        let rows: Vec<_> = t
+            .rows
+            .iter()
+            .map(|r| (r.role.as_str(), r.text.as_str()))
+            .collect();
         let opus = crate::launch::model_catalog::model_display_name("opus");
         assert_eq!(
             rows,
             [
                 ("You", "first"),
-                ("Switch", format!("Switched to {opus} · 1M · High thinking").as_str()),
+                (
+                    "Switch",
+                    format!("Switched to {opus} · 1M · High thinking").as_str()
+                ),
                 ("You", "second"),
                 ("Switch", "Context window: 200K · Thinking level: Low"),
             ]

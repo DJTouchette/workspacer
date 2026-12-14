@@ -1647,8 +1647,7 @@ impl Workspace {
         if session.continues_from.is_empty() || !self.view.shell.connected {
             return;
         }
-        let parts =
-            wks_native::shell::navigation::earlier_ids(&self.view.sessions.roster, session);
+        let parts = wks_native::shell::navigation::earlier_ids(&self.view.sessions.roster, session);
         let asked = (session.id.clone(), parts);
         if asked.1.is_empty() || self.extras.earlier_asked.as_ref() == Some(&asked) {
             return;
@@ -1718,9 +1717,12 @@ impl Workspace {
                         if ix > 0 && row.role == "You" && row.text.starts_with(TAKEOVER_LEAD) {
                             continue;
                         }
-                        column = column.child(div().w_full().py_1().child(
-                            self.render_message(row, "earlier", false, window, cx),
-                        ));
+                        column = column.child(
+                            div()
+                                .w_full()
+                                .py_1()
+                                .child(self.render_message(row, "earlier", false, window, cx)),
+                        );
                     }
                 }
             }
@@ -1740,7 +1742,9 @@ impl Workspace {
                                 .child("Loading the conversation before the switch…")
                         })
                         .when_some(failed, |d, error| {
-                            d.child(format!("The conversation before the switch did not load: {error}"))
+                            d.child(format!(
+                                "The conversation before the switch did not load: {error}"
+                            ))
                         }),
                 );
             }

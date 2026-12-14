@@ -332,9 +332,7 @@ fn model_menu_picks_harness_model_and_access_in_place(cx: &mut TestAppContext) {
 /// typing back to the draft. Enter in its search picks the first match and
 /// closes it.
 #[gpui::test]
-fn model_menu_closes_on_escape_or_outside_and_enter_picks_the_first_match(
-    cx: &mut TestAppContext,
-) {
+fn model_menu_closes_on_escape_or_outside_and_enter_picks_the_first_match(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _) = fixture(cx);
     visual.simulate_resize(size(px(1000.), px(800.)));
     visual.update(|window, cx| {
@@ -378,9 +376,7 @@ fn model_menu_closes_on_escape_or_outside_and_enter_picks_the_first_match(
     // A click outside closes it; the row it covered is not picked.
     click(&mut visual, "launch-model-menu");
     click(&mut visual, "model-menu-tab-codex");
-    let row = visual
-        .debug_bounds("model-menu-row-codex/gpt-6.2")
-        .unwrap();
+    let row = visual.debug_bounds("model-menu-row-codex/gpt-6.2").unwrap();
     let hero = visual.debug_bounds("launch-hero").unwrap();
     visual.simulate_click(hero.center(), gpui::Modifiers::default());
     visual.run_until_parked();
@@ -392,7 +388,11 @@ fn model_menu_closes_on_escape_or_outside_and_enter_picks_the_first_match(
     click(&mut visual, "launch-model-menu");
     visual.simulate_input("gpt");
     visual.run_until_parked();
-    assert!(visual.debug_bounds("model-menu-row-codex/gpt-6.2").is_some());
+    assert!(
+        visual
+            .debug_bounds("model-menu-row-codex/gpt-6.2")
+            .is_some()
+    );
     visual.simulate_keystrokes("enter");
     visual.run_until_parked();
     assert!(!open(&mut visual));
@@ -457,7 +457,11 @@ fn favorites_are_starred_listed_in_order_and_picked_by_number(cx: &mut TestAppCo
         assert!(this.model_choice.is_empty());
     });
     // The provider default has no star.
-    assert!(visual.debug_bounds("model-menu-star-claude/default").is_none());
+    assert!(
+        visual
+            .debug_bounds("model-menu-star-claude/default")
+            .is_none()
+    );
     click(&mut visual, "model-menu-tab-favorites");
     let first = visual.debug_bounds("model-menu-row-codex/gpt-6.2").unwrap();
     let second = visual.debug_bounds("model-menu-row-claude/fable").unwrap();
@@ -1159,7 +1163,11 @@ fn open_model_menu_renders_arriving_catalog(cx: &mut TestAppContext) {
     });
     visual.run_until_parked();
     click(&mut visual, "launch-model-menu");
-    assert!(visual.debug_bounds("model-menu-row-claude/default").is_some());
+    assert!(
+        visual
+            .debug_bounds("model-menu-row-claude/default")
+            .is_some()
+    );
     assert!(visual.debug_bounds("model-menu-row-claude/opus").is_none());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -2100,7 +2108,11 @@ fn acp_agents_are_listed_after_the_builtins_and_launch_by_id(cx: &mut TestAppCon
     assert!(antigravity.bottom() <= gemini.top() && gemini.bottom() <= gone.top());
     while commands.try_recv().is_ok() {}
     click(&mut visual, "model-menu-tab-acp-gem");
-    assert!(visual.debug_bounds("model-menu-row-acp/gem/default").is_some());
+    assert!(
+        visual
+            .debug_bounds("model-menu-row-acp/gem/default")
+            .is_some()
+    );
     click(&mut visual, "model-menu-row-acp/gem/default");
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();

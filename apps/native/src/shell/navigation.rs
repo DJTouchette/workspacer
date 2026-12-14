@@ -352,7 +352,11 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            [("claude", "opus"), ("codex", "gpt-5.5"), ("claude", "sonnet")]
+            [
+                ("claude", "opus"),
+                ("codex", "gpt-5.5"),
+                ("claude", "sonnet")
+            ]
         );
         // The same ID on another harness is another favorite.
         assert!(!settings.is_favorite("codex", "opus"));
@@ -858,7 +862,12 @@ mod sidebar_tests {
             continues_from: from.into(),
             ..Default::default()
         };
-        let roster = vec![row("one", ""), row("two", "one"), row("three", "two"), row("solo", "")];
+        let roster = vec![
+            row("one", ""),
+            row("two", "one"),
+            row("three", "two"),
+            row("solo", ""),
+        ];
         let continued = continued(&roster);
         assert!(continued.contains("one") && continued.contains("two"));
         assert!(!continued.contains("three") && !continued.contains("solo"));

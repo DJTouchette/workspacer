@@ -559,18 +559,20 @@ pub(super) async fn post_model(
             if managed {
                 conv.push(
                     &id,
-                    vec![crate::session::conversation::ConversationItem::ModelSwitch {
-                        model: persisted_selection
-                            .as_ref()
-                            .map(|selection| selection.selection.model.clone()),
-                        context_window: persisted_selection
-                            .as_ref()
-                            .and_then(|selection| selection.selection.context_window),
-                        effort: effort.clone(),
-                        timestamp: time::OffsetDateTime::now_utc()
-                            .format(&time::format_description::well_known::Rfc3339)
-                            .ok(),
-                    }],
+                    vec![
+                        crate::session::conversation::ConversationItem::ModelSwitch {
+                            model: persisted_selection
+                                .as_ref()
+                                .map(|selection| selection.selection.model.clone()),
+                            context_window: persisted_selection
+                                .as_ref()
+                                .and_then(|selection| selection.selection.context_window),
+                            effort: effort.clone(),
+                            timestamp: time::OffsetDateTime::now_utc()
+                                .format(&time::format_description::well_known::Rfc3339)
+                                .ok(),
+                        },
+                    ],
                 );
             }
             Json(json!({
@@ -670,7 +672,10 @@ mod tests {
         assert_eq!(marked.len(), 1);
         assert_eq!(marked[0]["kind"], "model_switch");
         assert_eq!(marked[0]["effort"], "low");
-        assert!(marked[0].get("model").is_none(), "the model was left as it was");
+        assert!(
+            marked[0].get("model").is_none(),
+            "the model was left as it was"
+        );
         let (status, body) = request(
             state.clone(),
             post_json("/sessions/sess-1/model", json!({ "effort": "bogus" })),

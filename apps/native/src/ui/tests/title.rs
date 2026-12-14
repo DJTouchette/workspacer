@@ -1100,7 +1100,10 @@ fn title_model_chip_opens_the_model_menu_and_applies_picks_live(cx: &mut TestApp
         assert!(this.model_menu.open.is_some());
     });
     let menu = visual.debug_bounds("model-menu").unwrap();
-    assert!(menu.top() >= chip.bottom(), "opens below the title: {menu:?}");
+    assert!(
+        menu.top() >= chip.bottom(),
+        "opens below the title: {menu:?}"
+    );
     // The session's harness, and the provider it can switch to.
     assert!(visual.debug_bounds("model-menu-tab-codex").is_some());
     assert!(visual.debug_bounds("model-menu-tab-claude").is_some());
@@ -1230,14 +1233,20 @@ fn title_model_menu_switches_provider_in_the_same_conversation(cx: &mut TestAppC
     };
     assert!(request.switch);
     assert_eq!(request.source.as_str(), "a");
-    assert_eq!(request.brief, wks_native::launch::handoff::Brief::Mechanical);
+    assert_eq!(
+        request.brief,
+        wks_native::launch::handoff::Brief::Mechanical
+    );
     let successor = &request.successor;
     assert_eq!(successor.provider, wks_native::kernel::Provider::Codex);
     assert_eq!(successor.model, "gpt-6-astra");
     assert_eq!(successor.cwd, "/project");
     assert_eq!(successor.label, "Fix login");
     assert_eq!(successor.continues_from.as_deref(), Some("a"));
-    assert!(successor.message.is_empty(), "the brief's path is not known yet");
+    assert!(
+        successor.message.is_empty(),
+        "the brief's path is not known yet"
+    );
     workspace.read_with(&visual, |this, _| assert!(this.model_menu.open.is_none()));
 }
 
