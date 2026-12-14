@@ -8,6 +8,7 @@
     "capability",
     "cols",
     "contextWindow",
+    "continuesFrom",
     "cwd",
     "decisionDensity",
     "decisionId",
@@ -73,7 +74,8 @@
     "risk": "Retired with limit-aware routing: once a routing signal, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "decisionDensity": "Retired with limit-aware routing: once a routing signal, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "ticketId": "Retired with limit-aware routing: once a decision-log attribution, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
-    "acpAgent": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing."
+    "acpAgent": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing.",
+    "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing."
   },
   "vocabulary": {
     "blocks": {
@@ -163,6 +165,12 @@
       "key": "acpAgent",
       "alias": "ACPAGENT",
       "why": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing."
+    },
+    {
+      "name": "continuesFrom canonical spelling",
+      "key": "continuesFrom",
+      "alias": "CONTINUESFROM",
+      "why": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing."
     }
   ]
 }
