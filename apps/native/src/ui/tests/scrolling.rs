@@ -486,3 +486,58 @@ fn an_image_preview_arriving_keeps_the_reader_in_place(cx: &mut TestAppContext) 
         assert!((after.offset_in_item - before.offset_in_item).abs() < px(1.));
     });
 }
+
+/// GPUI's `ListState::scroll_to` stores a negative row offset as given (a
+/// header shrinking while reading history used to make one), and upstream
+/// `scroll_by` then asserted "cannot seek backward" on the next scroll down:
+/// on Windows, an abort with nothing in the log (vendor/gpui patch).
+#[gpui::test]
+fn a_negative_row_offset_then_scrolling_down_does_not_abort(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 40,
+        first_seq: 1,
+        items: (0..40)
+            .map(|i| Item {
+                kind: "assistant_text".into(),
+                text: format!("Message {i}\n\nA paragraph to keep in view."),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    let wheel = |visual: &mut gpui::VisualTestContext, lines: f32| {
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(600.), px(300.)),
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(800));
+        visual.run_until_parked();
+    };
+    wheel(&mut visual, 6.);
+    let before = workspace.update(&mut visual, |this, _| {
+        assert!(!this.follow, "reading history");
+        let anchor = this.scroll_anchor();
+        assert!(anchor.item_ix > 0);
+        this.list.scroll_to(ListOffset {
+            item_ix: anchor.item_ix,
+            offset_in_item: -px(60.),
+        });
+        anchor.item_ix
+    });
+    wheel(&mut visual, -1.);
+    let after = workspace.read_with(&visual, |this, _| this.list.logical_scroll_top());
+    assert!(after.offset_in_item >= px(0.), "{after:?}");
+    assert!(
+        after.item_ix + 1 >= before,
+        "scrolled down from {before}: {after:?}"
+    );
+}

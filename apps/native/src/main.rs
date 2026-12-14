@@ -214,7 +214,36 @@ fn log_to_file(data_dir: Option<PathBuf>) {
         .with_ansi(false)
         .with_writer(std::sync::Mutex::new(file))
         .try_init();
+    log_panics();
     wks_native::shell::perf::start(directory);
+}
+
+/// Put every panic in the log before the default hook runs. A panic in UI
+/// code runs inside the window procedure on Windows, where it cannot unwind
+/// and aborts the app; the default hook's message goes to a stderr a GUI app
+/// does not have, so without this a crash left no trace in the log.
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("(non-string panic payload)");
+        let location = info
+            .location()
+            .map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column()))
+            .unwrap_or_default();
+        tracing::error!(
+            thread = thread.name().unwrap_or("unnamed"),
+            location,
+            backtrace = %std::backtrace::Backtrace::force_capture(),
+            "panic: {message}"
+        );
+        previous(info);
+    }));
 }
 
 /// The update helper starts in its own process group, which makes Windows
