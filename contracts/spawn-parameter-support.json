@@ -80,6 +80,19 @@
       }
     },
     {
+      "name": "continuesFrom",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "Presentation only: the session a provider switch carries on, recorded in launch metadata so clients show one conversation. Routes and grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\", \"continuesFrom\"]",
+          "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
+        ]
+      }
+    },
+    {
       "name": "cwd",
       "rust": {
         "observed": true,
@@ -185,7 +198,7 @@
         "reason": "Attribution only: the hub job that launched the session, recorded in launch metadata and projected onto its row. Grants nothing.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\", \"continuesFrom\"]",
           "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
         ]
       }
@@ -198,7 +211,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\", \"continuesFrom\"]",
           "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
         ]
       }
@@ -310,7 +323,7 @@
         "reason": "Applied by the launch plan or its admission adapter within the provider-specific contract; support does not bypass caller authorization.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\"]",
+          "services::launch::spawn_plan::resolve|for key in [\"label\", \"parentSessionId\", \"jobId\", \"continuesFrom\"]",
           "services::launch::spawn_plan::resolve|metadata[key] = params[key].clone();"
         ]
       }
