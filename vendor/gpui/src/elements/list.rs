@@ -332,7 +332,10 @@ impl ListState {
 
         let start_pixel_offset = cursor.start().height + current_offset.offset_in_item;
         let new_pixel_offset = (start_pixel_offset + distance).max(px(0.));
-        if new_pixel_offset > start_pixel_offset {
+        // Workspacer patch: a negative `offset_in_item` puts the target
+        // behind the cursor even when scrolling forward, and `seek_forward`
+        // asserts "cannot seek backward". Seek from the start then.
+        if new_pixel_offset >= cursor.start().height {
             cursor.seek_forward(&Height(new_pixel_offset), Bias::Right);
         } else {
             cursor.seek(&Height(new_pixel_offset), Bias::Right);

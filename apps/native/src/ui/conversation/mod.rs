@@ -293,9 +293,11 @@ impl Workspace {
             }
             let delta = bounds.size.height - this.header_bounds.size.height;
             if !this.follow && delta != px(0.) {
-                let mut anchor = this.scroll_anchor();
-                anchor.offset_in_item += delta;
-                this.list.scroll_to(anchor);
+                // scroll_by, not scroll_to with `offset_in_item += delta`: a
+                // shrinking header would leave a negative row offset, which
+                // GPUI's list stores as given and later trips over.
+                this.scroll_anchor();
+                this.list.scroll_by(delta);
             }
             this.header_bounds = bounds;
             true

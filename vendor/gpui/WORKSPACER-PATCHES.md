@@ -90,3 +90,14 @@ letter right after one overflowed. Pinned by
 `test_wrap_line` cases are unchanged) and
 `a_word_that_fits_a_line_never_breaks_mid_word` (apps/native UI tests; fails
 against upstream 0.2.2).
+
+`src/elements/list.rs`, `ListState::scroll_by`: a scroll top with a negative
+`offset_in_item` no longer panics (2026-12-14). `scroll_to` stores such an
+offset as given. Upstream then took any forward scroll that stayed short of
+the current row's start as a `seek_forward` to a height behind the cursor,
+which asserts "cannot seek backward". On Windows the panic happens inside the
+window procedure, cannot unwind, and aborts the app. The patch uses
+`seek_forward` only when the target is at or past the cursor and otherwise
+seeks from the start. Pinned by
+`a_negative_row_offset_then_scrolling_down_does_not_abort` (apps/native UI
+tests; fails against upstream 0.2.2).
