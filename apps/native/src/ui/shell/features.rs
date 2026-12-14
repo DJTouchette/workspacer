@@ -68,7 +68,10 @@ pub(in crate::ui) struct Extras {
     pub deny_open: bool,
     /// The earlier parts last asked for: (session, the sessions it
     /// continues), so a roster update does not ask again.
-    pub earlier_asked: Option<(wks_native::kernel::SessionId, Vec<wks_native::kernel::SessionId>)>,
+    pub earlier_asked: Option<(
+        wks_native::kernel::SessionId,
+        Vec<wks_native::kernel::SessionId>,
+    )>,
     /// The limit card the user closed: (session, window, reset). A different
     /// window or reset shows it again.
     pub limit_dismissed: Option<(wks_native::kernel::SessionId, &'static str, Option<i64>)>,

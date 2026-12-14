@@ -137,20 +137,16 @@ pub(in crate::ui) fn rows(
             .iter()
             .filter_map(|f| {
                 let harness = harnesses.iter().find(|h| h.slot == f.harness)?;
-                Some(
-                    match catalog(harness).iter().find(|m| m.id == f.model) {
-                        Some(model) => catalog_row(harness, model, favorites),
-                        None => Row {
-                            harness: harness.clone(),
-                            model: f.model.clone(),
-                            label: wks_native::launch::model_catalog::model_display_name(
-                                &f.model,
-                            ),
-                            detail: Some(f.model.clone()),
-                            favorite: true,
-                        },
+                Some(match catalog(harness).iter().find(|m| m.id == f.model) {
+                    Some(model) => catalog_row(harness, model, favorites),
+                    None => Row {
+                        harness: harness.clone(),
+                        model: f.model.clone(),
+                        label: wks_native::launch::model_catalog::model_display_name(&f.model),
+                        detail: Some(f.model.clone()),
+                        favorite: true,
                     },
-                )
+                })
             })
             .collect()
     };
@@ -195,7 +191,11 @@ fn shortcut_label(n: usize) -> &'static str {
     const OTHER: [&str; 9] = [
         "Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4", "Ctrl 5", "Ctrl 6", "Ctrl 7", "Ctrl 8", "Ctrl 9",
     ];
-    let table = if cfg!(target_os = "macos") { MAC } else { OTHER };
+    let table = if cfg!(target_os = "macos") {
+        MAC
+    } else {
+        OTHER
+    };
     table[n.clamp(1, 9) - 1]
 }
 
@@ -381,7 +381,8 @@ impl Workspace {
                 self.prompt.update(cx, |input, cx| input.focus(window, cx));
             }
             Some(Target::Session) => {
-                self.composer.update(cx, |input, cx| input.focus(window, cx));
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
             }
             None => {}
         }
@@ -648,10 +649,7 @@ impl Workspace {
         if self.effort.is_empty() {
             model
         } else {
-            format!(
-                "{model} {}",
-                wks_native::launch::effort_label(&self.effort)
-            )
+            format!("{model} {}", wks_native::launch::effort_label(&self.effort))
         }
     }
 
@@ -693,12 +691,7 @@ impl Workspace {
                 },
             ))
             .child(chrome::provider_glyph(&self.provider, icon_size::LG, p))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.launch_pill_text(cx)),
-            )
+            .child(div().min_w_0().truncate().child(self.launch_pill_text(cx)))
             .when(full, |d| {
                 d.child(
                     div()
@@ -763,49 +756,50 @@ impl Workspace {
         let close = move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
             let _ = workspace.update(cx, |this, cx| this.close_model_menu(window, cx));
         };
-        let menu = div()
-            .id("model-menu")
-            .debug_selector(|| "model-menu".into())
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .key_context("ModelMenu")
-            .on_action(cx.listener(|this, _: &ModelMenuClose, window, cx| {
-                this.close_model_menu(window, cx)
-            }))
-            // Ctrl/Cmd+1…9 have no binding; the keys come here unclaimed.
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let keys = &event.keystroke;
-                let platform = if cfg!(target_os = "macos") {
-                    keys.modifiers.platform
-                } else {
-                    keys.modifiers.control
-                };
-                if platform
-                    && let Ok(n) = keys.key.parse::<usize>()
-                    && (1..=9).contains(&n)
-                    && this.pick_favorite(n, window, cx)
-                {
-                    cx.stop_propagation();
-                }
-            }))
-            .w(px(RAIL + LIST + SIDE))
-            .flex()
-            .flex_col()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.surface))
-            .shadow(chrome::floating_shadow(p))
-            .overflow_hidden()
-            .child(
-                div()
-                    .h(px(BODY_HEIGHT))
-                    .flex()
-                    .child(self.render_menu_rail(cx))
-                    .child(self.render_menu_list(cx))
-                    .child(self.render_menu_side(cx)),
-            )
-            .child(self.render_menu_footer(cx));
+        let menu =
+            div()
+                .id("model-menu")
+                .debug_selector(|| "model-menu".into())
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .key_context("ModelMenu")
+                .on_action(cx.listener(|this, _: &ModelMenuClose, window, cx| {
+                    this.close_model_menu(window, cx)
+                }))
+                // Ctrl/Cmd+1…9 have no binding; the keys come here unclaimed.
+                .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                    let keys = &event.keystroke;
+                    let platform = if cfg!(target_os = "macos") {
+                        keys.modifiers.platform
+                    } else {
+                        keys.modifiers.control
+                    };
+                    if platform
+                        && let Ok(n) = keys.key.parse::<usize>()
+                        && (1..=9).contains(&n)
+                        && this.pick_favorite(n, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+                .w(px(RAIL + LIST + SIDE))
+                .flex()
+                .flex_col()
+                .rounded(px(p.panel_radius))
+                .border_1()
+                .border_color(rgb(p.border))
+                .bg(rgb(p.surface))
+                .shadow(chrome::floating_shadow(p))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h(px(BODY_HEIGHT))
+                        .flex()
+                        .child(self.render_menu_rail(cx))
+                        .child(self.render_menu_list(cx))
+                        .child(self.render_menu_side(cx)),
+                )
+                .child(self.render_menu_footer(cx));
         let layer = div()
             .id("model-menu-backdrop")
             .absolute()
@@ -984,7 +978,11 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(p.selected)))
                             .when(chosen, |d| d.bg(rgb(p.selected)))
-                            .child(chrome::provider_glyph(&row.harness.provider, icon_size::LG, p))
+                            .child(chrome::provider_glyph(
+                                &row.harness.provider,
+                                icon_size::LG,
+                                p,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -1152,9 +1150,8 @@ impl Workspace {
         // to, so a session shows the row only while it runs at the
         // provider's default, marked, and choosing it sends nothing.
         let default_effort = (!session || chosen.is_empty()).then(|| {
-            option("effort-default".into(), "Default".into(), chosen.is_empty()).on_click(
-                cx.listener(|this, _, _, cx| this.pick_menu_effort(String::new(), cx)),
-            )
+            option("effort-default".into(), "Default".into(), chosen.is_empty())
+                .on_click(cx.listener(|this, _, _, cx| this.pick_menu_effort(String::new(), cx)))
         });
         div()
             .w(px(SIDE))
@@ -1202,7 +1199,9 @@ impl Workspace {
                     wks_native::launch::effort_label(&level),
                     active,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_menu_effort(pick.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.pick_menu_effort(pick.clone(), cx)),
+                )
             }))
             .when(!windows.is_empty(), |d| {
                 d.child(heading("Context window"))
@@ -1241,37 +1240,26 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .when(launch, |d| {
-                        d.child(
-                            self.quiet_button(
-                                "model-menu-custom",
-                                "Custom ID…",
-                                IconName::Settings2,
-                                true,
-                            )
-                            .debug_selector(|| "model-menu-custom".into())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.model_choice = "__custom".into();
-                                let choice = this.model_choice.clone();
-                                this.model_picker.update(cx, |picker, cx| {
-                                    picker.set_selected_value(&choice, window, cx)
-                                });
-                                this.launch_details_open = true;
-                                if !this.projects.cwd.is_empty() {
-                                    this.projects.picker_open = false;
-                                }
-                                this.model_menu.open = None;
-                                this.model.update(cx, |input, cx| input.focus(window, cx));
-                                cx.notify();
-                            })),
-                        )
-                    }),
-            )
+            .child(div().flex().items_center().gap_1().when(launch, |d| {
+                d.child(
+                    self.quiet_button("model-menu-custom", "Custom ID…", IconName::Settings2, true)
+                        .debug_selector(|| "model-menu-custom".into())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.model_choice = "__custom".into();
+                            let choice = this.model_choice.clone();
+                            this.model_picker.update(cx, |picker, cx| {
+                                picker.set_selected_value(&choice, window, cx)
+                            });
+                            this.launch_details_open = true;
+                            if !this.projects.cwd.is_empty() {
+                                this.projects.picker_open = false;
+                            }
+                            this.model_menu.open = None;
+                            this.model.update(cx, |input, cx| input.focus(window, cx));
+                            cx.notify();
+                        })),
+                )
+            }))
             .child(
                 div()
                     .debug_selector(|| "model-menu-access".into())
@@ -1304,9 +1292,9 @@ impl Workspace {
                             })
                             .child(mode.label())
                             .when(!active, |d| {
-                                d.on_click(
-                                    cx.listener(move |this, _, _, cx| this.pick_menu_access(mode, cx)),
-                                )
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_menu_access(mode, cx)
+                                }))
                             })
                     })),
             )

@@ -1051,10 +1051,13 @@ impl Workspace {
                         .relative()
                         // The model menu's anchor: read when it opens, so a
                         // move needs no redraw.
-                        .child(measure(cx.entity().downgrade(), |this: &mut Self, bounds, _| {
-                            this.model_menu.session_anchor = bounds;
-                            false
-                        }))
+                        .child(measure(
+                            cx.entity().downgrade(),
+                            |this: &mut Self, bounds, _| {
+                                this.model_menu.session_anchor = bounds;
+                                false
+                            },
+                        ))
                         .flex_shrink_0()
                         .max_w(px(240.))
                         .pl(px(6.))
@@ -1102,17 +1105,19 @@ impl Workspace {
                                 Tooltip::new("Change model, thinking level or access")
                                     .build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.model_menu.open.is_some() {
-                                    this.close_model_menu(window, cx)
-                                } else {
-                                    this.open_model_menu(
-                                        crate::ui::launch::model_menu::Target::Session,
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            }))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    if this.model_menu.open.is_some() {
+                                        this.close_model_menu(window, cx)
+                                    } else {
+                                        this.open_model_menu(
+                                            crate::ui::launch::model_menu::Target::Session,
+                                            window,
+                                            cx,
+                                        )
+                                    }
+                                },
+                            ))
                         }),
                 )
             }) // Background work is status, not a hidden action: the chip

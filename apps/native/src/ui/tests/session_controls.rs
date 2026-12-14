@@ -874,10 +874,11 @@ fn a_confirmed_delivery_is_shown_with_dismiss(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_switched_session_shows_its_earlier_part_above_a_divider(cx: &mut TestAppContext) {
     use wks_native::conversation::state::{EarlierPart, EarlierParts};
-    use wks_native::requests::{ConversationRequest, ContextRequest};
+    use wks_native::requests::{ContextRequest, ConversationRequest};
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     visual.simulate_resize(size(px(1200.), px(800.)));
-    let takeover = wks_native::launch::handoff::successor_prompt("/home/u/.workspacer/handoffs/b.md");
+    let takeover =
+        wks_native::launch::handoff::successor_prompt("/home/u/.workspacer/handoffs/b.md");
     let mut view = chat(
         "codex",
         "stream",
@@ -899,7 +900,10 @@ fn a_switched_session_shows_its_earlier_part_above_a_divider(cx: &mut TestAppCon
         .collect();
     assert_eq!(asked.len(), 1, "asked once for the earlier part");
     assert_eq!(asked[0].0, "a");
-    assert_eq!(asked[0].1.iter().map(|p| p.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert_eq!(
+        asked[0].1.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        ["b"]
+    );
     assert!(
         visual.debug_bounds("provider-switch-row").is_some(),
         "the divider shows while the earlier part loads"
@@ -914,7 +918,10 @@ fn a_switched_session_shows_its_earlier_part_above_a_divider(cx: &mut TestAppCon
         session: "a".into(),
         parts: vec![EarlierPart {
             session: "b".into(),
-            rows: vec![row("You", "Fix the parser"), row("Assistant", "Looking at the lexer.")],
+            rows: vec![
+                row("You", "Fix the parser"),
+                row("Assistant", "Looking at the lexer."),
+            ],
             omitted: false,
         }],
     }));
@@ -935,6 +942,9 @@ fn a_switched_session_shows_its_earlier_part_above_a_divider(cx: &mut TestAppCon
             .map(|(ix, _)| this.view.sessions.roster[ix].id.to_string())
             .collect();
         assert!(listed.contains(&"a".to_owned()));
-        assert!(!listed.contains(&"b".to_owned()), "the earlier part has no row: {listed:?}");
+        assert!(
+            !listed.contains(&"b".to_owned()),
+            "the earlier part has no row: {listed:?}"
+        );
     });
 }

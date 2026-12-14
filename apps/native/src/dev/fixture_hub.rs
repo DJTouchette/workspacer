@@ -1080,7 +1080,10 @@ impl Fixture {
             patch["requestedSelection"] =
                 json!({"model": model, "contextWindow": params["contextWindow"]});
         }
-        let kept = self.switched.entry(id.to_owned()).or_insert_with(|| json!({}));
+        let kept = self
+            .switched
+            .entry(id.to_owned())
+            .or_insert_with(|| json!({}));
         for (key, value) in patch.as_object().into_iter().flatten() {
             if key == "settings" {
                 if !kept["settings"].is_object() {
