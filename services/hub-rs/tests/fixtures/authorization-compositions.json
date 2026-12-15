@@ -182,6 +182,7 @@
     "sessions.conversation",
     "sessions.detachTerminal",
     "sessions.history",
+    "sessions.search",
     "sessions.kept",
     "layoutPresets.list",
     "sessions.mcpStatus",

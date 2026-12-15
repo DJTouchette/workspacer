@@ -78,6 +78,7 @@ const FULL: &[&str] = &[
     "sessions.detachTerminal",
     "sessions.recent",
     "sessions.history",
+    "sessions.search",
     "sessions.forget",
     "fleet.reportProgress",
     "fleet.notifyWhen",

@@ -11,6 +11,7 @@ mod input;
 mod maintenance;
 mod output;
 mod pending;
+mod search;
 mod sessions;
 mod streams;
 mod tasks;
@@ -24,6 +25,7 @@ use input::*;
 use maintenance::*;
 use output::*;
 use pending::*;
+use search::*;
 use sessions::*;
 use streams::*;
 use tasks::*;
@@ -294,6 +296,7 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .route("/sessions/:id", get(get_session))
         .route("/sessions/:id/forget", post(forget_session))
         .route("/history", get(get_history))
+        .route("/search", get(get_search))
         .route("/sessions/:id/input", post(post_input))
         .route("/sessions/:id/message", post(post_message))
         .route("/sessions/:id/approve", post(post_approve))

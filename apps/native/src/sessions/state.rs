@@ -63,6 +63,8 @@ pub struct SessionsState {
     pub recent_more: Slot<HistoryList, SessionsRequest>,
     /// The hub's own search of history for one query.
     pub recent_search: Slot<HistoryList, SessionsRequest>,
+    /// Text said in sessions, for one query (`sessions.search`).
+    pub search: Slot<crate::sessions::search::SearchResults, SessionsRequest>,
     /// Automatic session names (`agents.autoTitle`); a write's request
     /// names the change.
     pub titles: Slot<TitleSettings, SessionsRequest>,
@@ -138,6 +140,7 @@ crate::typed_slots!(SessionsState {
     "recent" => recent,
     "recent-more" => recent_more,
     "recent-search" => recent_search,
+    "session-search" => search,
     "titles" => titles,
     "terminal-shell" => terminal_shell,
     "task-output" => task_output,

@@ -51,6 +51,13 @@ struct History {
     query: Value,
     cwd: Value,
 }
+/// `sessions.search { query, limit? }`, checked by [`search_query`].
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Search {
+    query: Value,
+    limit: Value,
+}
 /// `sessions.setPermissionMode { sessionId, mode }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -319,6 +326,27 @@ impl Controls {
         let mut reply = json!({ "sessions": sessions });
         if let Some(next) = page["next"].as_str().filter(|s| !s.is_empty()) {
             reply["next"] = next.into();
+        }
+        Ok(reply)
+    }
+    /// `sessions.search`: text said in any session (live logs and stopped
+    /// or history transcripts), newest sessions first, with this hub's own
+    /// session names applied.
+    async fn search(&self, params: Search) -> Result<Value> {
+        let query = search_query(&params)?;
+        let mut reply = self.request("GET", format!("/search{query}"), None).await?;
+        let name = self.namer();
+        for hit in reply["results"].as_array_mut().into_iter().flatten() {
+            let (Some(id), cwd) = (
+                hit["session_id"].as_str().map(str::to_owned),
+                hit["cwd"].as_str().unwrap_or_default().to_owned(),
+            ) else {
+                continue;
+            };
+            let named = name(&id, &cwd);
+            if !named.is_empty() {
+                hit["title"] = named.into();
+            }
         }
         Ok(reply)
     }
@@ -776,6 +804,36 @@ fn history_query(p: &History) -> Result<String> {
     })
 }
 
+const MAX_SEARCH_LIMIT: u64 = 100;
+
+/// `sessions.search` params as claudemon's `/search` query string.
+fn search_query(p: &Search) -> Result<String> {
+    let text = p
+        .query
+        .as_str()
+        .map(str::trim)
+        .ok_or_else(|| anyhow::anyhow!("sessions.search: query must be text"))?;
+    anyhow::ensure!(
+        text.len() <= 200 && !text.chars().any(char::is_control),
+        "sessions.search: invalid query"
+    );
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("q", text);
+    match &p.limit {
+        Value::Null => {}
+        value => {
+            let limit = value
+                .as_u64()
+                .filter(|n| (1..=MAX_SEARCH_LIMIT).contains(n))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("sessions.search: limit must be 1-{MAX_SEARCH_LIMIT}")
+                })?;
+            query.append_pair("limit", &limit.to_string());
+        }
+    }
+    Ok(format!("?{}", query.finish()))
+}
+
 /// One claudemon history row as a `sessions.history` row: the recent-row
 /// shape plus Hide/sidebar state and the permanent record's fields. A live
 /// session reports its live mode (the store only records it as stopped).
@@ -970,6 +1028,12 @@ pub(crate) fn install(registrar: &mut crate::Registrar, services: &crate::servic
         methods::SESSIONS_HISTORY,
         &service,
         |s, p| async move { s.history(p).await },
+    );
+    route(
+        registrar,
+        methods::SESSIONS_SEARCH,
+        &service,
+        |s, p| async move { s.search(p).await },
     );
     route(
         registrar,
@@ -1352,6 +1416,25 @@ mod history_tests {
     use crate::runtime::params::parse;
 
     #[test]
+    fn search_params_map_to_the_daemon_query_and_reject_bad_input() {
+        assert_eq!(
+            search_query(&parse(json!({"query":"  flaky test ","limit":20})).unwrap()).unwrap(),
+            "?q=flaky+test&limit=20"
+        );
+        for bad in [
+            json!({}),
+            json!({"query":7}),
+            json!({"query":"a\nb"}),
+            json!({"query":"x".repeat(201)}),
+            json!({"query":"ok","limit":0}),
+            json!({"query":"ok","limit":101}),
+            json!({"query":"ok","limit":"5"}),
+        ] {
+            assert!(search_query(&parse(bad.clone()).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn history_params_map_to_the_daemon_query_and_reject_bad_input() {
         assert_eq!(history_query(&parse(json!({})).unwrap()).unwrap(), "");
         assert_eq!(
@@ -1569,6 +1652,19 @@ mod history_tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["sessionId"], "done");
         assert!(controls.history(parse(json!({"limit":0}))?).await.is_err());
+        // Transcript search reaches the engine; these hook-only sessions
+        // wrote no transcript, so nothing is said to match.
+        let searched = controls
+            .search(parse(json!({"query":"history probe"}))?)
+            .await?;
+        assert_eq!(searched["query"], "history probe");
+        assert_eq!(searched["results"], json!([]));
+        assert!(
+            controls
+                .search(parse(json!({"query":"x","limit":0}))?)
+                .await
+                .is_err()
+        );
 
         // Recents still list the live in-memory row.
         let recent = controls.recent(parse(json!({}))?).await?;

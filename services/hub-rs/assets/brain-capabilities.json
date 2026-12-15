@@ -139,6 +139,7 @@
     "sessions.forget",
     "sessions.gate",
     "sessions.history",
+    "sessions.search",
     "sessions.linkPullRequest",
     "sessions.mcpReconnect",
     "sessions.mcpStatus",

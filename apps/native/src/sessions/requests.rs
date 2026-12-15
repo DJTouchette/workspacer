@@ -35,6 +35,11 @@ pub enum Request {
         query: String,
         cursor: Option<String>,
     },
+    /// Text said in any session (`sessions.search`), for the `Ctrl+K`
+    /// palette's Messages. A newer query supersedes one in flight.
+    Search {
+        query: String,
+    },
     /// Delete one stopped session from history for good
     /// (`sessions.forget`): its row, events and transcript copy. The only
     /// way anything leaves history. Never superseded while in flight.
@@ -164,6 +169,7 @@ impl Policy for Request {
                 cursor: Some(_), ..
             } => "recent-more",
             Self::HistoryPage { cursor: None, .. } => "recent-search",
+            Self::Search { .. } => "session-search",
             Self::ForgetSession { .. } => "session-forget",
             Self::Archive => "archive",
             Self::OpenSessions => "session-open",
@@ -213,6 +219,7 @@ impl Policy for Request {
             Self::TurnDiff { .. } => Some(methods::SESSIONS_TURN_DIFF),
             Self::RestoreCheckpoint { .. } => Some(methods::SESSIONS_RESTORE_CHECKPOINT),
             Self::HistoryPage { .. } => Some(methods::SESSIONS_HISTORY),
+            Self::Search { .. } => Some(methods::SESSIONS_SEARCH),
             Self::ForgetSession { .. } => Some(methods::SESSIONS_FORGET),
             Self::EndSession { .. } => Some(methods::SESSIONS_SIGNAL),
             _ => None,
@@ -263,6 +270,12 @@ impl Request {
                 history_page(page, query.trim(), cursor.as_deref())
                     .ok_or_else(|| anyhow::anyhow!("The hub returned an invalid history page."))
             }
+            Self::Search { query } => backend
+                .call(
+                    methods::SESSIONS_SEARCH,
+                    json!({"query": query.trim(), "limit": crate::sessions::search::SEARCH_LIMIT}),
+                )
+                .await,
             Self::ForgetSession { session } => {
                 backend
                     .call(methods::SESSIONS_FORGET, json!({"sessionId": session}))

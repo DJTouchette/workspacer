@@ -8,7 +8,7 @@ use gpui_component::input::{InputEvent, MoveDown, MoveUp};
 use std::collections::HashSet;
 use wks_native::{
     kernel::{Provider, SessionId, methods},
-    requests::WorkspaceRequest,
+    requests::{SessionsRequest, WorkspaceRequest},
     workspace::tickets::Summary as TicketSummary,
 };
 
@@ -27,6 +27,7 @@ const FILTERED_CAP: usize = 8;
 enum OmniSection {
     Actions,
     Sessions,
+    Messages,
     Tickets,
     PullRequests,
     Projects,
@@ -34,9 +35,10 @@ enum OmniSection {
 }
 
 impl OmniSection {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Actions,
         Self::Sessions,
+        Self::Messages,
         Self::Tickets,
         Self::PullRequests,
         Self::Projects,
@@ -47,6 +49,7 @@ impl OmniSection {
         match self {
             Self::Actions => "ACTIONS",
             Self::Sessions => "SESSIONS",
+            Self::Messages => "MESSAGES",
             Self::Tickets => "TICKETS",
             Self::PullRequests => "PULL REQUESTS",
             Self::Projects => "PROJECTS — NEW AGENT",
@@ -68,6 +71,9 @@ enum OmniAction {
     NewSession,
     NewSessionInProject(String),
     SelectSession(SessionId),
+    /// A Messages hit: its session, from the roster or (history only) as
+    /// the hub named it.
+    OpenSearchHit(wks_native::sessions::search::SearchHit),
     OpenScreen(Screen),
     OpenSettings(SettingsSection),
     OpenTicket(String),
@@ -106,7 +112,7 @@ impl OmniUi {
     pub(in crate::ui) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let query = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search sessions, tickets, PRs, projects, commands…")
+                .placeholder("Search sessions, messages, tickets, PRs, projects, commands…")
         });
         let _watch = cx.subscribe_in(
             &query,
@@ -231,6 +237,14 @@ impl Workspace {
                 .is_some_and(|t| t.available && t.signed_in)
     }
 
+    /// Whether to search what was said for `query`: the hub offers it and
+    /// the query is long enough to mean something.
+    fn omni_messages_ready(&self, query: &str) -> bool {
+        self.view.shell.connected
+            && self.view.may_call(methods::SESSIONS_SEARCH)
+            && query.trim().chars().count() >= wks_native::sessions::search::MIN_QUERY_CHARS
+    }
+
     fn omni_pr_cwd(&self) -> Option<String> {
         self.selected_session()
             .map(|s| s.cwd.to_string())
@@ -246,7 +260,7 @@ impl Workspace {
         }
         let cwd = self.omni_pr_cwd();
         let tickets = self.omni_tickets_ready();
-        if cwd.is_none() && !tickets {
+        if cwd.is_none() && !tickets && !self.omni_messages_ready(&raw) {
             self.omni.pending = None;
             return;
         }
@@ -276,6 +290,10 @@ impl Workspace {
                 let cwd = this.omni_pr_cwd();
                 let tickets = this.omni_tickets_ready();
                 this.omni.searched = Some((cwd.clone().unwrap_or_default(), current.clone()));
+                let said = this.omni.query.read(cx).value().trim().to_owned();
+                if this.omni_messages_ready(&said) {
+                    this.request(SessionsRequest::Search { query: said }, cx);
+                }
                 if let Some(cwd) = cwd {
                     this.request(
                         WorkspaceRequest::PrSearch {
@@ -452,6 +470,47 @@ impl Workspace {
         }
         session_hits.sort_by_key(|hit| std::cmp::Reverse(hit.rank));
         items.extend(session_hits.into_iter().take(session_cap));
+
+        // 2b. Messages: what was said in any session (`sessions.search`).
+        if searching
+            && matches!(
+                &self.view.sessions.search.request,
+                Some(SessionsRequest::Search { query: q }) if q.trim() == query
+            )
+            && let Some(found) = self.view.sessions.search.ready()
+        {
+            for (ix, hit) in found.hits.iter().take(FILTERED_CAP).enumerate() {
+                let known = self
+                    .view
+                    .sessions
+                    .roster
+                    .iter()
+                    .find(|s| s.id.as_str() == hit.session_id);
+                let title = match known {
+                    Some(session) => self.session_title(session),
+                    None if !hit.title.is_empty() => hit.title.clone(),
+                    None => folder_of(&hit.cwd),
+                };
+                items.push(OmniItem {
+                    id: format!("message-{ix}-{}", hit.session_id),
+                    section: OmniSection::Messages,
+                    title: hit.snippet.clone(),
+                    subtitle: if hit.cwd.is_empty() {
+                        title
+                    } else {
+                        format!("{title} · {}", folder_of(&hit.cwd))
+                    },
+                    badge: hit.speaker().into(),
+                    key_prefix: String::new(),
+                    icon: match known {
+                        Some(session) => OmniIcon::Provider(session.provider.clone()),
+                        None => OmniIcon::Name(IconName::BookOpen),
+                    },
+                    action: OmniAction::OpenSearchHit(hit.clone()),
+                    rank: 1,
+                });
+            }
+        }
 
         // 3. Jira tickets (live search results + assigned tickets, deduplicated)
         let ticket_cap = if searching {
@@ -791,6 +850,27 @@ impl Workspace {
             OmniAction::SelectSession(id) => {
                 self.show_screen(Screen::Conversation, window, cx);
                 self.command(Command::Select(id), cx);
+                self.composer
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            OmniAction::OpenSearchHit(hit) => {
+                self.show_screen(Screen::Conversation, window, cx);
+                let id: SessionId = hit.session_id.as_str().into();
+                if self.view.sessions.roster.iter().any(|s| s.id == id) {
+                    self.command(Command::Select(id), cx);
+                } else {
+                    // Only History knows it: open it as History does.
+                    self.command(
+                        Command::OpenRecent(Box::new(Session {
+                            id,
+                            cwd: hit.cwd.as_str().into(),
+                            label: hit.title.clone(),
+                            mode: Some("stopped".into()),
+                            ..Default::default()
+                        })),
+                        cx,
+                    );
+                }
                 self.composer
                     .update(cx, |input, cx| input.focus(window, cx));
             }

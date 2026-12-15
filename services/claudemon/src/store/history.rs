@@ -335,6 +335,29 @@ impl Db {
 
     /// One History page, newest first by last activity.
     pub fn history_page(&self, query: &HistoryQuery) -> Result<HistoryPage> {
+        let (rows, next) = self.history_query(query)?;
+        Ok(HistoryPage {
+            sessions: rows.iter().map(HistoryRow::to_json).collect(),
+            next,
+        })
+    }
+
+    /// Rows newest first, from the cursor `before` (a page's `next`), and
+    /// the cursor for the page after them when more remain.
+    pub fn history_rows(
+        &self,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<HistoryRow>, Option<String>)> {
+        self.history_query(&HistoryQuery {
+            before: before.map(str::to_owned),
+            limit: Some(limit),
+            q: None,
+            cwd: None,
+        })
+    }
+
+    fn history_query(&self, query: &HistoryQuery) -> Result<(Vec<HistoryRow>, Option<String>)> {
         let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let before = query.before.as_deref().map(parse_cursor).transpose()?;
         let needle = query
@@ -358,7 +381,7 @@ impl Db {
               LIMIT ?5"
         );
         let mut stmt = guard.prepare(&sql)?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(
                 params![
                     before.as_ref().map(|(ts, _)| *ts),
@@ -371,14 +394,11 @@ impl Db {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let more = rows.len() > limit;
-        let rows = &rows[..rows.len().min(limit)];
+        rows.truncate(limit);
         let next = more
             .then(|| rows.last().map(|r| cursor(r.last_event_at, &r.id)))
             .flatten();
-        Ok(HistoryPage {
-            sessions: rows.iter().map(HistoryRow::to_json).collect(),
-            next,
-        })
+        Ok((rows, next))
     }
 
     /// One session's history row, if it has one.

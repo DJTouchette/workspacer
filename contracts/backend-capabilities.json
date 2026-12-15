@@ -176,6 +176,7 @@
     "sessions.queueUpdate",
     "sessions.forget",
     "sessions.history",
+    "sessions.search",
     "sessions.recent",
     "sessions.snapshot",
     "sessions.snapshots",

@@ -143,6 +143,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_QUEUE_UPDATE,
     methods::SESSIONS_FORGET,
     methods::SESSIONS_HISTORY,
+    methods::SESSIONS_SEARCH,
     methods::SESSIONS_RECENT,
     methods::SESSIONS_RENAME,
     methods::SESSIONS_REPARENT,
@@ -519,6 +520,8 @@ pub mod methods {
     pub const SESSIONS_FORGET: &str = "sessions.forget";
     /// `sessions.history`
     pub const SESSIONS_HISTORY: &str = "sessions.history";
+    /// `sessions.search`
+    pub const SESSIONS_SEARCH: &str = "sessions.search";
     /// `sessions.recent`
     pub const SESSIONS_RECENT: &str = "sessions.recent";
     /// `sessions.rename`

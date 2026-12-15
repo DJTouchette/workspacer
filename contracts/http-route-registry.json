@@ -94,6 +94,19 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/search",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "get_search"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "finds a substring in session conversations — snippets of the same text /sessions/:id/conversation serves, from live logs and the transcripts it already replays, with the session ids, cwd and titles /history discloses"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/hooks/stream",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {
