@@ -170,6 +170,26 @@ pub fn encoded_cwd(cwd: &str) -> String {
     trimmed.replace(['/', '\\', ':'], "-")
 }
 
+/// The project folder Claude Code itself names for `cwd`: every character
+/// but an ASCII letter or digit becomes `-` (one per UTF-16 unit, as the CLI
+/// counts them), so `/home/u/my.app` is `-home-u-my-app` and
+/// `C:\Users\a.b` is `C--Users-a-b`. `None` for an empty cwd.
+pub fn claude_project_dir_name(cwd: &str) -> Option<String> {
+    let trimmed = cwd.trim_end_matches(['/', '\\']);
+    let name: String = trimmed
+        .chars()
+        .flat_map(|c| {
+            let dashes = if c.is_ascii_alphanumeric() {
+                0
+            } else {
+                c.len_utf16()
+            };
+            std::iter::repeat_n('-', dashes).chain((dashes == 0).then_some(c))
+        })
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
 /// [`encoded_cwd`] plus the one thing the encoding does not give you on its own:
 /// the guarantee that the result is a PLAIN COMPONENT. `None` means refuse.
 ///

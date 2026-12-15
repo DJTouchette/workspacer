@@ -771,6 +771,44 @@ mod tests {
         assert_eq!(user_texts(&v), ["pick this up later"]);
     }
 
+    /// A paused session on a profile, in a folder whose name has a dot and an
+    /// underscore: after a restart nothing registered the profile's root,
+    /// and Claude named the project folder its own way (every
+    /// non-alphanumeric is `-`). The transcript is still found and replayed.
+    #[tokio::test]
+    async fn a_profile_session_in_a_dotted_folder_replays_after_a_restart() {
+        let scratch = crate::session::conversation::tests::Scratch::new();
+        let profile = scratch.0.join("accounts").join("work");
+        let cwd = "/home/dj.t/bi_git";
+        let project = profile.join("projects").join("-home-dj-t-bi-git");
+        std::fs::create_dir_all(&project).unwrap();
+        let body: String = crate::session::conversation::tests::two_turn_rows()
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect();
+        let id = format!("dotted{}", uuid::Uuid::new_v4().simple());
+        std::fs::write(project.join(format!("{id}.jsonl")), body).unwrap();
+        let state = test_state();
+        state.store.hydrate(vec![crate::store::RestoredSession {
+            id: id.clone(),
+            cwd: Some(cwd.into()),
+            tool_calls: 0,
+            created_at: 1000,
+            last_event_at: 2000,
+            user_prompt_count: 1,
+            model: None,
+            requested_model: None,
+            requested_selection: None,
+            transcript_path: None,
+            config_root: Some(profile.to_string_lossy().into_owned()),
+            provider: Some("claude".into()),
+            transport: Some("stream".into()),
+        }]);
+        let (_, body) = request(state, get(&format!("/sessions/{id}/conversation"))).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(user_texts(&v), ["pick this up later"]);
+    }
+
     /// The same for a session past the hydrate window: only its history row
     /// knows it, with no path and no copy.
     #[tokio::test]

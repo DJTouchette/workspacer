@@ -230,26 +230,81 @@ pub async fn discover_parent(state: &SessionState) -> Option<String> {
     if !state.provider.is_claude() || !valid_id(&state.session_id) {
         return None;
     }
-    let cwd = state.cwd.as_deref()?;
-    let project = transcript::project_dir_name(cwd)?;
-    for root in transcript::allowed_roots() {
-        let candidate = root
-            .join(&project)
-            .join(format!("{}.jsonl", state.session_id));
-        let Ok(path) = tokio::fs::canonicalize(candidate).await else {
+    let file = format!("{}.jsonl", state.session_id);
+    // The config root the daemon spawned this session with is a transcript
+    // root (as its spawn registered it); registrations die with the process,
+    // so after a restart only the row remembers it.
+    if let Some(root) = state
+        .config_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+    {
+        transcript::allow_root(PathBuf::from(root).join("projects"));
+    }
+    let roots = transcript::allowed_roots();
+    // The folder Claude names for the cwd. Claude Code replaces every
+    // character but ASCII letters and digits; older layouts (and the other
+    // encoder here) replace only separators and `:`, so try both.
+    let mut names = Vec::new();
+    if let Some(cwd) = state.cwd.as_deref() {
+        names.extend(transcript::project_dir_name(cwd));
+        if let Some(name) = transcript::claude_project_dir_name(cwd) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    for root in &roots {
+        for name in &names {
+            if let Some(path) = confined_transcript(root, name, &file).await {
+                return Some(path);
+            }
+        }
+    }
+    // Last resort: the folder name could not be predicted (a long cwd Claude
+    // shortened with a hash, a cwd recorded differently). The id is unique, so
+    // any project folder of a root holding exactly this file is its own.
+    for root in &roots {
+        let Ok(mut entries) = tokio::fs::read_dir(root).await else {
             continue;
         };
-        let Ok(root) = tokio::fs::canonicalize(root).await else {
-            continue;
-        };
-        let expected = root
-            .join(&project)
-            .join(format!("{}.jsonl", state.session_id));
-        if path == expected && path.is_file() {
-            return Some(path.to_string_lossy().into_owned());
+        let mut seen = 0;
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            seen += 1;
+            if seen > MAX_DISCOVERY_FOLDERS {
+                break;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if names.contains(&name) {
+                continue;
+            }
+            if let Some(path) = confined_transcript(root, &name, &file).await {
+                return Some(path);
+            }
         }
     }
     None
+}
+
+/// Project folders one root is scanned through when the cwd's folder name
+/// finds nothing.
+const MAX_DISCOVERY_FOLDERS: usize = 5_000;
+
+/// `root/project/file` when it is a real file exactly there: no component
+/// may redirect it elsewhere, and `project` must be one plain folder name.
+async fn confined_transcript(root: &Path, project: &str, file: &str) -> Option<String> {
+    if project.is_empty() || project == "." || project == ".." || project.contains(['/', '\\']) {
+        return None;
+    }
+    let path = tokio::fs::canonicalize(root.join(project).join(file))
+        .await
+        .ok()?;
+    let root = tokio::fs::canonicalize(root).await.ok()?;
+    let expected = root.join(project).join(file);
+    (path == expected && path.is_file()).then(|| path.to_string_lossy().into_owned())
 }
 
 /// A trusted parent transcript's `subagents` directory, confined: resolved
@@ -1353,5 +1408,84 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A paused session read back after a restart has no recorded path: its
+    /// transcript is found under the folder Claude Code really names (every
+    /// non-alphanumeric is `-`), under its own profile's root, or by its id.
+    #[tokio::test]
+    async fn discovery_finds_transcripts_claude_named_its_own_way() {
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let base = std::env::temp_dir().join(format!("claude-discover-{unique}"));
+        let state = |id: &str, cwd: &str, config_root: Option<&Path>| {
+            let mut state = SessionState::new(id.to_owned(), Some(cwd.to_owned()));
+            state.provider = crate::session::Provider::Claude;
+            state.config_root = config_root.map(|root| root.to_string_lossy().into_owned());
+            state
+        };
+        let write = |projects: &Path, folder: &str, id: &str| {
+            let dir = projects.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(format!("{id}.jsonl"));
+            std::fs::write(&file, "{}").unwrap();
+            std::fs::canonicalize(file)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+
+        // A dot and an underscore in the cwd: Claude's folder, not ours.
+        let registered = base.join("registered").join("projects");
+        transcript::allow_root(registered.clone());
+        let cwd = format!("/home/dj.t/{unique}/my_app");
+        let named = transcript::claude_project_dir_name(&cwd).unwrap();
+        assert_ne!(Some(&named), transcript::project_dir_name(&cwd).as_ref());
+        let dotted = format!("dotted{unique}");
+        let expected = write(&registered, &named, &dotted);
+        assert_eq!(
+            discover_parent(&state(&dotted, &cwd, None)).await,
+            Some(expected)
+        );
+
+        // A profile root no spawn registered in this process.
+        let profile = base.join("profile");
+        let profiled = format!("profiled{unique}");
+        let cwd = format!("/work{unique}");
+        let expected = write(
+            &profile.join("projects"),
+            &transcript::project_dir_name(&cwd).unwrap(),
+            &profiled,
+        );
+        assert_eq!(discover_parent(&state(&profiled, &cwd, None)).await, None);
+        assert_eq!(
+            discover_parent(&state(&profiled, &cwd, Some(&profile))).await,
+            Some(expected)
+        );
+
+        // A folder name nothing predicts: found by the id alone.
+        let hashed = format!("hashed{unique}");
+        let expected = write(&registered, &format!("-very-long-{unique}-abc123"), &hashed);
+        assert_eq!(
+            discover_parent(&state(&hashed, &format!("/elsewhere{unique}"), None)).await,
+            Some(expected)
+        );
+        assert_eq!(
+            discover_parent(&state(&format!("missing{unique}"), "/x", None)).await,
+            None
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn claudes_folder_names_replace_every_non_alphanumeric() {
+        assert_eq!(
+            transcript::claude_project_dir_name("/home/u/my.app_v2/").as_deref(),
+            Some("-home-u-my-app-v2")
+        );
+        assert_eq!(
+            transcript::claude_project_dir_name(r"C:\Users\dj.touchette\BI-GIT").as_deref(),
+            Some("C--Users-dj-touchette-BI-GIT")
+        );
+        assert_eq!(transcript::claude_project_dir_name(""), None);
     }
 }

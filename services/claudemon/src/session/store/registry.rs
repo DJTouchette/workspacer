@@ -181,6 +181,15 @@ impl SessionStore {
                 // `SessionState::config_root`). `None` here is honest — a row
                 // written before v8, or a session the daemon did not spawn.
                 st.config_root = s.config_root.clone();
+                // Its transcripts stay readable: the spawn that registered
+                // this root as a transcript root died with the old process.
+                if let Some(root) = s.config_root.as_deref().map(str::trim) {
+                    if !root.is_empty() {
+                        crate::session::transcript::allow_root(
+                            std::path::PathBuf::from(root).join("projects"),
+                        );
+                    }
+                }
                 // Managed and stream sessions have history rows too now
                 // (`store::history`). Without these a restarted daemon would
                 // rebuild a Codex session as a Claude PTY row.
