@@ -181,6 +181,9 @@ pub const ALL_METHODS: &[&str] = &[
     methods::FS_COMPARE_WRITE,
     methods::PR_COMMENT,
     methods::SESSIONS_LINK_PULL_REQUEST,
+    methods::SESSIONS_REFERENCES,
+    methods::SESSIONS_ATTACH_REFERENCE,
+    methods::SESSIONS_DETACH_REFERENCE,
     methods::PR_REPLY,
     methods::PR_RESOLVE,
     methods::PR_CREATE,
@@ -596,6 +599,12 @@ pub mod methods {
     pub const PR_COMMENT: &str = "pr.comment";
     /// `sessions.linkPullRequest`
     pub const SESSIONS_LINK_PULL_REQUEST: &str = "sessions.linkPullRequest";
+    /// `sessions.references`
+    pub const SESSIONS_REFERENCES: &str = "sessions.references";
+    /// `sessions.attachReference`
+    pub const SESSIONS_ATTACH_REFERENCE: &str = "sessions.attachReference";
+    /// `sessions.detachReference`
+    pub const SESSIONS_DETACH_REFERENCE: &str = "sessions.detachReference";
     /// `pr.reply`
     pub const PR_REPLY: &str = "pr.reply";
     /// `pr.resolve`

@@ -140,6 +140,9 @@ pub struct Session {
     pub slash_commands: Vec<SlashCommand>,
     /// The pull request this session is linked to (the hub's `pullRequest`).
     pub pull_request: Option<crate::workspace::pull_requests::Link>,
+    /// The tickets, pull requests and links attached to it (the hub's
+    /// `references`); see [`crate::sessions::session_references`].
+    pub references: Vec<crate::sessions::session_references::SessionReference>,
 }
 
 impl Session {

@@ -26,6 +26,7 @@ use maintenance::*;
 use output::*;
 use pending::*;
 use search::*;
+pub use search::{find_match, needle_of};
 use sessions::*;
 use streams::*;
 use tasks::*;

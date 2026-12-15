@@ -634,6 +634,8 @@ pub struct Workspace {
     pr: pull_request::PrUi,
     tickets: workspace::tickets::TicketsUi,
     refs: sessions::references::RefsUi,
+    /// Session details' Tickets & links card.
+    session_refs: sessions::session_refs::SessionRefsUi,
     omni: shell::palette::OmniUi,
     explorer: explorer::Explorer,
     review: review::ReviewUi,
@@ -915,6 +917,7 @@ impl Workspace {
         let extras = features::Extras::new(window, cx);
         let tools = session_tools::ToolsUi::new(window, cx);
         let pr = pull_request::PrUi::new(window, cx);
+        let session_refs = sessions::session_refs::SessionRefsUi::new(window, cx);
         // Enter in Session details' name field saves, like its button.
         focus_watch.push(cx.subscribe_in(
             &extras.name,
@@ -1042,6 +1045,7 @@ impl Workspace {
             tools,
             turn_changes: Default::default(),
             pr,
+            session_refs,
             tickets: Default::default(),
             refs: Default::default(),
             omni,

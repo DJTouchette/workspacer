@@ -187,6 +187,41 @@
       "name": "approve"
     },
     {
+      "name": "attach_reference",
+      "description": "Attach a ticket, pull request or link to your session, so the user sees what you are working on beside your session and finds the session by it in search. A session may carry several. Pass the URL when you have one: the kind and key (PROJ-7, owner/repo#12) are read from it. Attach the ticket you were asked to work on, and any pull request you open or review. A pull request attached to a session with no linked pull request also becomes its link (see link_pull_request). Attaching one already attached updates its title or URL; what the user attached is never rewritten.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "how it is written: PROJ-7, #12, owner/repo#12; omit to read it from url",
+            "type": "string"
+          },
+          "kind": {
+            "description": "ticket, pullRequest or link; omit to infer it",
+            "enum": [
+              "ticket",
+              "pullRequest",
+              "link"
+            ],
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "the session to attach to; omit for your own session",
+            "type": "string"
+          },
+          "title": {
+            "description": "a short title, e.g. the ticket's summary",
+            "type": "string"
+          },
+          "url": {
+            "description": "its http(s) web URL",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "description": "Atomically add a brief line (Recently prepends). With sessionId/result, line is your significance sentence; host adds date, facts and reference. Returns section size; overlong lines are refused.",
       "inputSchema": {
         "additionalProperties": false,
@@ -518,6 +553,37 @@
         "type": "object"
       },
       "name": "delete_workflow"
+    },
+    {
+      "name": "detach_reference",
+      "description": "Remove a ticket, pull request or link you attached to your session (kind and key as session_references lists them). What the user attached cannot be removed: ask them.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "its key, as session_references lists it",
+            "type": "string"
+          },
+          "kind": {
+            "description": "ticket, pullRequest or link",
+            "enum": [
+              "ticket",
+              "pullRequest",
+              "link"
+            ],
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "the session to attach to; omit for your own session",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key"
+        ],
+        "type": "object"
+      }
     },
     {
       "description": "Disable an unselected custom definition at expectedRevision. Pinned tasks continue.",
@@ -1870,6 +1936,20 @@
         "type": "object"
       },
       "name": "send_message"
+    },
+    {
+      "name": "session_references",
+      "description": "The tickets, pull requests and links attached to your session (or sessionId), by you or by the user: kind, key, url, title and who attached it. Check it at the start of a task to see which ticket the work is for.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sessionId": {
+            "description": "the session to read; omit for your own session",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
     },
     {
       "description": "Turn an agent's approval gate on or off — a workspacer-side hold that pauses the session's tool calls for your approval (surfaced via list_agents / get_snapshot). SEPARATE from the session's Claude permission mode: gate off does NOT stop the session's own permission prompts — only its permission mode governs those (a bypass mode never prompts). The response reports the session's current permission mode so the two are distinguishable.",

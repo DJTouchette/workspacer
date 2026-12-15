@@ -952,6 +952,14 @@ impl Session {
             None if full => self.pull_request = None,
             None => {}
         }
+        match field(&["references"]) {
+            Some(list) => {
+                self.references =
+                    crate::sessions::session_references::SessionReference::parse_list(list)
+            }
+            None if full => self.references.clear(),
+            None => {}
+        }
         match field(&["collaborationMode", "collaboration_mode"]) {
             Some(mode) => self.collaboration_mode = Some(text(mode, 32)).filter(|m| !m.is_empty()),
             None if full => self.collaboration_mode = None,

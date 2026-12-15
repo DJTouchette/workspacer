@@ -175,6 +175,34 @@
         }
       }
     },
+    "attach_reference": {
+      "type": "attachReferenceIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "key": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "kind": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "title": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "url": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "brief_append": {
       "type": "briefAppendIn",
       "rule": {
@@ -572,6 +600,24 @@
             "kind": "string",
             "omit": "nil",
             "pointer": true
+          }
+        }
+      }
+    },
+    "detach_reference": {
+      "type": "detachReferenceIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "key": {
+            "kind": "string"
+          },
+          "kind": {
+            "kind": "string"
+          },
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
           }
         }
       }
@@ -1904,6 +1950,18 @@
           },
           "text": {
             "kind": "string"
+          }
+        }
+      }
+    },
+    "session_references": {
+      "type": "sessionReferencesIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
           }
         }
       }

@@ -1662,6 +1662,7 @@ impl Workspace {
         let context = self.render_context_card(s, cx);
         let mcp = self.render_mcp_card(s, cx);
         let codex = self.render_codex_card(s, cx);
+        let references = self.render_references_card(s, cx);
         div()
             .flex()
             .flex_col()
@@ -1675,6 +1676,7 @@ impl Workspace {
             })
             .child(details)
             .child(actions)
+            .children(references)
             .children(context)
             .children(codex)
             .children(mcp)

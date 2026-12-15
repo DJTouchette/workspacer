@@ -21,6 +21,7 @@ pub mod search;
 pub mod session;
 pub mod session_controller;
 pub mod session_controls;
+pub mod session_references;
 pub mod sets;
 pub mod slash_commands;
 pub mod state;

@@ -11,7 +11,9 @@
 //!
 //! Bus namespaces: `sessions.*` (including a session's pull request link,
 //! `sessions.linkPullRequest`, `sessions.unlinkPullRequest` and
-//! `sessions.pullRequest`), `sessionOpen.*`, `sessionSeen.*`,
+//! `sessions.pullRequest`, and its attached tickets and links,
+//! `sessions.references`, `sessions.attachReference` and
+//! `sessions.detachReference`), `sessionOpen.*`, `sessionSeen.*`,
 //! `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
@@ -27,6 +29,7 @@ pub mod row;
 pub mod service;
 pub mod session_archive;
 pub mod session_open;
+pub mod session_references;
 pub mod session_seen;
 pub mod snapshots;
 pub mod terminals;
@@ -46,6 +49,8 @@ pub(crate) struct ViewSets {
     pub archive: Arc<session_archive::SessionArchive>,
     pub open: Arc<session_open::SessionOpen>,
     pub unseen: Arc<session_seen::SessionSeen>,
+    /// Tickets, pull requests and links attached to sessions.
+    pub references: Arc<session_references::SessionReferences>,
 }
 
 impl ViewSets {
@@ -70,10 +75,14 @@ impl ViewSets {
             Some(handle.clone()),
         ));
         open.set_unseen(unseen.clone());
+        let references = Arc::new(session_references::SessionReferences::open(
+            directory.join("session-references.json"),
+        ));
         Self {
             archive,
             open,
             unseen,
+            references,
         }
     }
 }

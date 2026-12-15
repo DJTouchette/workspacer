@@ -223,6 +223,19 @@ pub enum Request {
         session: String,
         url: Option<String>,
     },
+    /// Attach a ticket, pull request or link to a session
+    /// (`sessions.attachReference`). The session's snapshot carries the
+    /// result. Never superseded.
+    AttachReference {
+        session: String,
+        attach: crate::sessions::session_references::Attach,
+    },
+    /// Remove one (`sessions.detachReference`). Never superseded.
+    DetachReference {
+        session: String,
+        kind: crate::sessions::session_references::Kind,
+        key: String,
+    },
     /// Reply, comment or resolve; answers with the refreshed threads.
     PrAction(PrAction),
     /// A proposed title and description for the branch checked out in
@@ -351,6 +364,8 @@ impl Policy for Request {
             Self::PrThreads { .. } => "pr-threads",
             Self::PrForBranch { .. } => "pr-branch",
             Self::PrLink { .. } => "pr-link",
+            Self::AttachReference { .. } => "reference-attach",
+            Self::DetachReference { .. } => "reference-detach",
             Self::PrAction(_) => "pr-action",
             Self::PrDraft { .. } => "pr-draft",
             Self::ReviewPrBranch { .. } => "review-pr-branch",
@@ -385,6 +400,8 @@ impl Policy for Request {
                 | Self::RemoveProjectGroup { .. }
                 | Self::LinkAction(_)
                 | Self::PrLink { .. }
+                | Self::AttachReference { .. }
+                | Self::DetachReference { .. }
                 | Self::PrAction(_)
                 | Self::PrCreate(_)
                 | Self::Git(_)
@@ -401,6 +418,8 @@ impl Policy for Request {
             Self::PrCreate(_) => Some(methods::PR_CREATE),
             Self::PrLink { url: Some(_), .. } => Some(methods::SESSIONS_LINK_PULL_REQUEST),
             Self::PrLink { url: None, .. } => Some(methods::SESSIONS_UNLINK_PULL_REQUEST),
+            Self::AttachReference { .. } => Some(methods::SESSIONS_ATTACH_REFERENCE),
+            Self::DetachReference { .. } => Some(methods::SESSIONS_DETACH_REFERENCE),
             Self::PrAction(PrAction::Reply { .. }) => Some(methods::PR_REPLY),
             Self::PrAction(PrAction::Comment { .. }) => Some(methods::PR_COMMENT),
             Self::PrAction(PrAction::Resolve { .. }) => Some(methods::PR_RESOLVE),
@@ -576,6 +595,23 @@ impl Request {
                         .await
                 }
             },
+            Self::AttachReference { session, attach } => {
+                let value = backend
+                    .call(methods::SESSIONS_ATTACH_REFERENCE, attach.params(session))
+                    .await?;
+                Ack::parse(&value).check("The hub did not attach it")?;
+                Ok(value)
+            }
+            Self::DetachReference { session, kind, key } => {
+                let value = backend
+                    .call(
+                        methods::SESSIONS_DETACH_REFERENCE,
+                        json!({"sessionId":session,"kind":kind.wire(),"key":key}),
+                    )
+                    .await?;
+                Ack::parse(&value).check("The hub did not remove it")?;
+                Ok(value)
+            }
             Self::PrAction(action) => {
                 let (method, params) = match action {
                     PrAction::Reply { url, thread, body } => (

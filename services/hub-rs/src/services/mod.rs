@@ -376,6 +376,11 @@ impl Services {
     pub(crate) fn session_open(&self) -> Option<Arc<sessions::session_open::SessionOpen>> {
         self.view_sets.as_ref().map(|sets| sets.open.clone())
     }
+    pub(crate) fn session_references(
+        &self,
+    ) -> Option<Arc<sessions::session_references::SessionReferences>> {
+        self.view_sets.as_ref().map(|sets| sets.references.clone())
+    }
 }
 
 /// The observers and tasks the installed contexts started. The runtime owns

@@ -1377,6 +1377,28 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        if let Some(text) = super::session_refs::chip_text(&session.references) {
+            let tip = SharedString::from(
+                session
+                    .references
+                    .iter()
+                    .map(|r| match &r.title {
+                        Some(title) => format!("{} {title}", r.short()),
+                        None => r.short(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            chips.push(
+                chip("title-refs", text, p.muted)
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_feature(Screen::Session, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         let failed = session.status.failed_servers();
         if failed > 0 {
             chips.push(

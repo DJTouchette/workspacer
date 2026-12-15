@@ -16,6 +16,7 @@ mod plugin_catalog;
 mod presentation;
 mod project_status;
 mod pull_request;
+mod references;
 mod respawn;
 mod spawn;
 mod ui;
@@ -234,6 +235,7 @@ fn method(name: &str) -> Option<&'static str> {
         "run_job" => "jobs.run",
         "remove_job" => "jobs.remove",
         name if pull_request::handles(name) => return pull_request::method(name),
+        name if references::handles(name) => return references::method(name),
         _ => return None,
     })
 }
@@ -598,6 +600,9 @@ impl ServerHandler for Adapter {
                 layouts::call(&client, &request.name, params.clone()).await?
             } else if pull_request::handles(&request.name) {
                 pull_request::call(&client, &request.name, params.clone(), &identity.session_id)
+                    .await?
+            } else if references::handles(&request.name) {
+                references::call(&client, &request.name, params.clone(), &identity.session_id)
                     .await?
             } else if respawning {
                 respawn::call(&client, params.clone(), &identity.session_id).await?

@@ -99,6 +99,10 @@ pub struct WorkspaceState {
     /// Status only: a pull request (un)link lands on the session row's
     /// `pullRequest` through the next snapshot.
     pub pr_link: Slot<Done, WorkspaceRequest>,
+    /// Status only: an attached reference lands on the session row's
+    /// `references` through the next snapshot.
+    pub reference_attach: Slot<Done, WorkspaceRequest>,
+    pub reference_detach: Slot<Done, WorkspaceRequest>,
     /// Last 128 completed touches; pending touches are never evicted or coalesced.
     pub touch_receipts: VecDeque<ProjectTouchReceipt>,
 }
@@ -141,6 +145,8 @@ crate::typed_slots!(WorkspaceState {
     "project-touch" => project_touch,
     "link-action" => link_action,
     "pr-link" => pr_link,
+    "reference-attach" => reference_attach,
+    "reference-detach" => reference_detach,
 });
 
 impl WorkspaceState {

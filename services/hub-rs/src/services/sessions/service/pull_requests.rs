@@ -31,6 +31,24 @@ pub(super) struct LinkPullRequest {
     provider: Option<String>,
 }
 
+impl LinkPullRequest {
+    pub(super) fn new(session: &str, url: &str, source: Source) -> Self {
+        Self {
+            session_id: Some(SessionId::new(session)),
+            url: Some(url.to_owned()),
+            source: Some(
+                match source {
+                    Source::User => "user",
+                    Source::Branch => "branch",
+                    Source::Agent => "agent",
+                }
+                .to_owned(),
+            ),
+            provider: None,
+        }
+    }
+}
+
 impl Sessions {
     /// The pull request service and the local session a method names: a
     /// remote session's link is kept on its owning hub.

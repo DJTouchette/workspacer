@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "inputs": {
-    "mcp-tools.json": "16fb8be4cb17182d082f5ea39fd6a904025b7d9bc7f910004c8025e9c69913da",
-    "mcp-help.json": "0a9bea9355bbd71e26b4efa5f1ef60916b843478389d53fb2f090913a0b3b38e",
+    "mcp-tools.json": "d1baaf65c4c3fba256a2053dc7d4c659e0cb7be5f7fd6afa8ec6d21d5d341b8f",
+    "mcp-help.json": "68f399a9571656da6182c7f263db9fa2b6389af019c8b7e72ab0db76fd793491",
     "mcp-rust-presentation.json": "6d3598361ffcbc277e98fe5b31e553d7d44c060dfde66d6ff83455b7807d54ef",
-    "mcp-wire-contract.json": "efc5fb3f5c794599cb7c5ad05eb808b634a89161361653e0f5101e22193dcba5",
+    "mcp-wire-contract.json": "204eb3ea4f6d2f6ff8776f664f0e781d36ae13bd05eff7b46e0dd5030d08bae6",
     "mcp-wire-overrides.json": "e82a1a69381b40ed1c27f188aa513a7bd367c0b022f3884cf5ec9b088cd20413"
   }
 }

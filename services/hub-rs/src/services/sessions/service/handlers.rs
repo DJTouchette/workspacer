@@ -221,6 +221,25 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::pull_request_link,
     );
+    // Attached tickets, pull requests and links (`references`).
+    route(
+        registrar,
+        methods::SESSIONS_REFERENCES,
+        service,
+        Sessions::references,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_ATTACH_REFERENCE,
+        service,
+        Sessions::attach_reference,
+    );
+    route(
+        registrar,
+        methods::SESSIONS_DETACH_REFERENCE,
+        service,
+        Sessions::detach_reference,
+    );
     // The message queue (`queue`).
     route(
         registrar,

@@ -1,0 +1,663 @@
+//! What a session is about: the tickets, pull requests and links attached to
+//! it. A session may carry several of each.
+//!
+//! An attachment is a concrete record, not text in a prompt: native attaches
+//! a ticket when it is sent to an agent or picked from the `#` menu, a person
+//! adds or removes one in Session details, and an agent attaches its own work
+//! through the MCP tool `attach_reference`. Every session snapshot carries the
+//! list as `references`, and `sessions.search` finds a session by them.
+//!
+//! The session's single *linked* pull request (`sessions.linkPullRequest`,
+//! the one the hub watches for reviews and merges) is separate; attaching a
+//! pull request to a session with no link also links it.
+//!
+//! Rules:
+//! - Identity is `(kind, key)`, case-insensitive: attaching the same ticket
+//!   again updates its URL or title instead of adding a second one.
+//! - An agent may attach and remove what agents attached, but never removes
+//!   or rewrites what a person attached.
+//!
+//! The document is `<data>/session-references.json`,
+//! `{sessions: {sessionId: [reference…]}}`.
+use crate::services::workspace::pull_requests::remote;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+
+/// References one session may carry.
+pub const MAX_PER_SESSION: usize = 50;
+/// Sessions the document keeps; past it the least recently touched go first.
+pub const MAX_SESSIONS: usize = 5_000;
+const MAX_KEY_CHARS: usize = 200;
+const MAX_TITLE_CHARS: usize = 300;
+const MAX_ID_BYTES: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Ticket,
+    PullRequest,
+    Link,
+}
+
+impl Kind {
+    pub fn from_wire(wire: &str) -> Option<Self> {
+        Some(match wire {
+            "ticket" | "issue" => Self::Ticket,
+            "pullRequest" | "pull_request" | "pr" => Self::PullRequest,
+            "link" => Self::Link,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    User,
+    Agent,
+}
+
+impl Source {
+    pub fn from_wire(wire: Option<&str>) -> Result<Self> {
+        match wire {
+            None | Some("user") => Ok(Self::User),
+            Some("agent") => Ok(Self::Agent),
+            Some(_) => bail!("source must be 'user' or 'agent'"),
+        }
+    }
+}
+
+/// One attachment, in the wire shape clients read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    pub kind: Kind,
+    /// How it is written: `PROJ-7`, `#12`, `owner/repo#12`, or a link's URL.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub source: Source,
+    /// Epoch milliseconds.
+    pub added_at: i64,
+}
+
+impl Reference {
+    fn same(&self, kind: Kind, key: &str) -> bool {
+        self.kind == kind && self.key.eq_ignore_ascii_case(key)
+    }
+
+    /// Whether `needle` (see `claudemon::daemon::api::needle_of`) matches
+    /// its key, title or URL.
+    pub fn matches(&self, needle: &str) -> bool {
+        let find = claudemon::daemon::api::find_match;
+        [Some(&self.key), self.title.as_ref(), self.url.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|text| {
+                let lower = text.to_lowercase();
+                // `#12` is stored as written; the needle has no `#`.
+                find(&lower, needle).is_some()
+            })
+    }
+
+    /// One line describing it: `PROJ-7 · Fix login`.
+    pub fn line(&self) -> String {
+        match &self.title {
+            Some(title) => format!("{} · {title}", self.key),
+            None => self.key.clone(),
+        }
+    }
+}
+
+/// What a caller asks to attach, before it is checked.
+#[derive(Default)]
+pub struct Draft {
+    pub kind: Option<String>,
+    pub key: Option<String>,
+    pub url: Option<String>,
+    pub title: Option<String>,
+}
+
+fn text(value: Option<String>, max: usize, name: &str) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.chars().count() > max {
+        bail!("{name} must be at most {max} characters");
+    }
+    Ok(Some(value))
+}
+
+/// An http(s) URL without credentials, as a link may be opened.
+fn web_url(text: &str) -> Result<String> {
+    let url = url::Url::parse(text).map_err(|_| anyhow::anyhow!("url must be an http(s) URL"))?;
+    if !["http", "https"].contains(&url.scheme())
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("only http(s) URLs without credentials can be attached");
+    }
+    Ok(url.to_string())
+}
+
+/// Whether `key` is written like a ticket: `#12`, `PROJ-7`, `owner/repo#12`.
+fn ticket_like(key: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some((before, number)) = key.rsplit_once('#') {
+        return digits(number) && !before.contains(char::is_whitespace);
+    }
+    key.rsplit_once('-').is_some_and(|(project, number)| {
+        digits(number)
+            && project.starts_with(|c: char| c.is_ascii_alphabetic())
+            && project
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// A ticket's key read from its URL: Jira `/browse/PROJ-7`, Linear
+/// `/issue/ENG-12/…`, GitHub or GitLab `/owner/repo/issues/12`.
+fn ticket_key(url: &url::Url) -> Option<String> {
+    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
+    for (at, segment) in segments.iter().enumerate() {
+        let next = segments.get(at + 1);
+        match *segment {
+            "browse" | "issue" | "selectedIssue" => {
+                if let Some(next) = next.filter(|k| ticket_like(k)) {
+                    return Some(next.to_uppercase());
+                }
+            }
+            "issues" | "work_items" => {
+                let number = next.filter(|n| n.bytes().all(|b| b.is_ascii_digit()))?;
+                let repo: Vec<&str> = segments[..at]
+                    .iter()
+                    .copied()
+                    .filter(|s| *s != "-")
+                    .collect();
+                return Some(match repo.len() {
+                    0 => format!("#{number}"),
+                    _ => format!("{}#{number}", repo.join("/")),
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Check and complete a draft: the kind is inferred when absent, and a key is
+/// derived from the URL when absent.
+pub fn admit(draft: Draft, source: Source, now: i64) -> Result<Reference> {
+    let url = match text(draft.url, 2048, "url")? {
+        Some(url) => Some(web_url(&url)?),
+        None => None,
+    };
+    let key = text(draft.key, MAX_KEY_CHARS, "key")?;
+    let title = text(draft.title, MAX_TITLE_CHARS, "title")?;
+    let parsed = url.as_deref().and_then(|u| url::Url::parse(u).ok());
+    let pull_request = url
+        .as_deref()
+        .and_then(|u| remote::parse_pull_request(u, None));
+    let kind = match draft.kind.as_deref().map(str::trim) {
+        Some(wire) if !wire.is_empty() => Kind::from_wire(wire)
+            .ok_or_else(|| anyhow::anyhow!("kind must be 'ticket', 'pullRequest' or 'link'"))?,
+        _ if pull_request.is_some() => Kind::PullRequest,
+        _ if key.as_deref().is_some_and(ticket_like) => Kind::Ticket,
+        _ if parsed.as_ref().and_then(ticket_key).is_some() => Kind::Ticket,
+        _ if url.is_some() => Kind::Link,
+        _ if key.is_some() => Kind::Ticket,
+        _ => bail!("a reference needs a key or a url"),
+    };
+    let key = match (kind, key) {
+        (_, Some(key)) => key,
+        (Kind::PullRequest, None) => match &pull_request {
+            Some(pr) => format!("{}#{}", pr.repo.display(), pr.number),
+            None => url.clone().unwrap_or_default(),
+        },
+        (Kind::Ticket, None) => parsed
+            .as_ref()
+            .and_then(ticket_key)
+            .or_else(|| url.clone())
+            .unwrap_or_default(),
+        (Kind::Link, None) => url.clone().unwrap_or_default(),
+    };
+    if key.is_empty() {
+        bail!("a reference needs a key or a url");
+    }
+    if key.chars().count() > 2048 {
+        bail!("key must be at most 2048 characters");
+    }
+    Ok(Reference {
+        kind,
+        key,
+        url,
+        title,
+        source,
+        added_at: now,
+    })
+}
+
+/// What a detach did.
+#[derive(Debug, PartialEq)]
+pub enum Detached {
+    Removed,
+    Missing,
+    /// An agent asked to remove what a person attached.
+    Refused(String),
+}
+
+/// What an attach did.
+#[derive(Debug, PartialEq)]
+pub enum Attached {
+    Added,
+    Updated,
+    Unchanged,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct File {
+    #[serde(default)]
+    sessions: BTreeMap<String, Vec<Reference>>,
+}
+
+#[derive(Default)]
+pub struct SessionReferences {
+    path: Option<PathBuf>,
+    state: Mutex<BTreeMap<String, Vec<Reference>>>,
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control)
+}
+
+impl SessionReferences {
+    pub fn open(path: PathBuf) -> Self {
+        let sessions = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<File>(&bytes) {
+                Ok(file) => file
+                    .sessions
+                    .into_iter()
+                    .filter(|(id, refs)| valid_id(id) && !refs.is_empty())
+                    .map(|(id, mut refs)| {
+                        refs.truncate(MAX_PER_SESSION);
+                        (id, refs)
+                    })
+                    .collect(),
+                Err(error) => {
+                    eprintln!("session references were unreadable and start empty: {error}");
+                    BTreeMap::new()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => {
+                eprintln!("session references could not be read: {e}");
+                BTreeMap::new()
+            }
+        };
+        Self {
+            path: Some(path),
+            state: Mutex::new(sessions),
+        }
+    }
+
+    pub fn get(&self, session: &str) -> Vec<Reference> {
+        self.state
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Attach `reference` to `session`. Attaching one it already has fills in
+    /// or changes its URL and title, except that an agent never rewrites what
+    /// a person attached; a person attaching an agent's makes it theirs.
+    pub fn attach(&self, session: &str, reference: Reference) -> Result<Attached> {
+        if !valid_id(session) {
+            bail!("sessionId is invalid");
+        }
+        let mut outcome = Attached::Added;
+        self.update(|sessions| {
+            let list = sessions.entry(session.to_owned()).or_default();
+            if let Some(existing) = list
+                .iter_mut()
+                .find(|r| r.same(reference.kind, &reference.key))
+            {
+                let before = existing.clone();
+                if reference.source == Source::User {
+                    existing.source = Source::User;
+                    existing.key = reference.key.clone();
+                }
+                let owned = existing.source == reference.source;
+                if reference.url.is_some() && (owned || existing.url.is_none()) {
+                    existing.url = reference.url.clone();
+                }
+                if reference.title.is_some() && (owned || existing.title.is_none()) {
+                    existing.title = reference.title.clone();
+                }
+                outcome = if *existing == before {
+                    Attached::Unchanged
+                } else {
+                    Attached::Updated
+                };
+                return Ok(());
+            }
+            if list.len() >= MAX_PER_SESSION {
+                bail!("a session may carry at most {MAX_PER_SESSION} references");
+            }
+            list.push(reference.clone());
+            Ok(())
+        })?;
+        Ok(outcome)
+    }
+
+    /// Remove `(kind, key)` from `session`. An agent may not remove what a
+    /// person attached.
+    pub fn detach(&self, session: &str, kind: Kind, key: &str, source: Source) -> Result<Detached> {
+        let mut outcome = Detached::Missing;
+        self.update(|sessions| {
+            let Some(list) = sessions.get_mut(session) else {
+                return Ok(());
+            };
+            let Some(at) = list.iter().position(|r| r.same(kind, key)) else {
+                return Ok(());
+            };
+            if source == Source::Agent && list[at].source == Source::User {
+                outcome = Detached::Refused(format!(
+                    "the user attached {}; ask them to remove it",
+                    list[at].key
+                ));
+                return Ok(());
+            }
+            list.remove(at);
+            outcome = Detached::Removed;
+            Ok(())
+        })?;
+        Ok(outcome)
+    }
+
+    /// Drop everything attached to a session deleted for good.
+    pub fn forget(&self, session: &str) -> Result<()> {
+        self.update(|sessions| {
+            sessions.remove(session);
+            Ok(())
+        })
+    }
+
+    /// Every session with a reference matching `needle`, each with its
+    /// matching references.
+    pub fn search(&self, needle: &str) -> Vec<(String, Vec<Reference>)> {
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(String, Vec<Reference>)> = self
+            .state
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, refs)| {
+                let hits: Vec<Reference> =
+                    refs.iter().filter(|r| r.matches(needle)).cloned().collect();
+                (!hits.is_empty()).then(|| (id.clone(), hits))
+            })
+            .collect();
+        let newest = |refs: &[Reference]| refs.iter().map(|r| r.added_at).max().unwrap_or(0);
+        found.sort_by_key(|(_, refs)| std::cmp::Reverse(newest(refs)));
+        found
+    }
+
+    /// Adds `references` to a session snapshot that has any.
+    pub fn enrich(&self, mut row: Value) -> Value {
+        let Some(id) = crate::services::sessions::row::SessionRow::new(&row).id_wire() else {
+            return row;
+        };
+        let refs = self.get(id);
+        if !refs.is_empty()
+            && let Some(object) = row.as_object_mut()
+        {
+            object.insert("references".into(), json!(refs));
+        }
+        row
+    }
+
+    fn update(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, Vec<Reference>>) -> Result<()>,
+    ) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        change(&mut next)?;
+        next.retain(|_, refs| !refs.is_empty());
+        if next.len() > MAX_SESSIONS {
+            let mut touched: Vec<(i64, String)> = next
+                .iter()
+                .map(|(id, refs)| {
+                    (
+                        refs.iter().map(|r| r.added_at).max().unwrap_or(0),
+                        id.clone(),
+                    )
+                })
+                .collect();
+            touched.sort();
+            for (_, id) in touched.into_iter().take(next.len() - MAX_SESSIONS) {
+                next.remove(&id);
+            }
+        }
+        if next == *state {
+            return Ok(());
+        }
+        if let Some(path) = &self.path {
+            let bytes = serde_json::to_vec_pretty(&File {
+                sessions: next.clone(),
+            })?;
+            crate::services::shell::config::atomic_bytes(path, &bytes)?;
+        }
+        *state = next;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(kind: Option<&str>, key: Option<&str>, url: Option<&str>) -> Draft {
+        Draft {
+            kind: kind.map(Into::into),
+            key: key.map(Into::into),
+            url: url.map(Into::into),
+            title: None,
+        }
+    }
+
+    #[test]
+    fn kinds_and_keys_are_inferred() {
+        let r = admit(draft(None, Some("PROJ-7"), None), Source::User, 1).unwrap();
+        assert_eq!((r.kind, r.key.as_str()), (Kind::Ticket, "PROJ-7"));
+        let r = admit(draft(None, Some("#12"), None), Source::User, 1).unwrap();
+        assert_eq!(r.kind, Kind::Ticket);
+        let r = admit(
+            draft(None, None, Some("https://github.com/acme/app/pull/42")),
+            Source::User,
+            1,
+        )
+        .unwrap();
+        assert_eq!((r.kind, r.key.as_str()), (Kind::PullRequest, "acme/app#42"));
+        let r = admit(
+            draft(None, None, Some("https://acme.atlassian.net/browse/PROJ-9")),
+            Source::User,
+            1,
+        )
+        .unwrap();
+        assert_eq!((r.kind, r.key.as_str()), (Kind::Ticket, "PROJ-9"));
+        let r = admit(
+            draft(
+                None,
+                None,
+                Some("https://linear.app/acme/issue/ENG-12/fix-it"),
+            ),
+            Source::User,
+            1,
+        )
+        .unwrap();
+        assert_eq!((r.kind, r.key.as_str()), (Kind::Ticket, "ENG-12"));
+        let r = admit(
+            draft(None, None, Some("https://github.com/acme/app/issues/5")),
+            Source::User,
+            1,
+        )
+        .unwrap();
+        assert_eq!((r.kind, r.key.as_str()), (Kind::Ticket, "acme/app#5"));
+        let r = admit(
+            draft(None, None, Some("https://example.com/doc")),
+            Source::User,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            (r.kind, r.key.as_str()),
+            (Kind::Link, "https://example.com/doc")
+        );
+        assert!(admit(draft(None, None, None), Source::User, 1).is_err());
+        assert!(admit(draft(Some("bogus"), Some("x"), None), Source::User, 1).is_err());
+        assert!(admit(draft(None, None, Some("ftp://x/y")), Source::User, 1).is_err());
+        assert!(
+            admit(
+                draft(None, None, Some("https://u:p@example.com/")),
+                Source::User,
+                1
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn attaching_again_updates_and_agents_never_override_people() {
+        let store = SessionReferences::default();
+        let mut ticket = admit(draft(None, Some("PROJ-7"), None), Source::User, 1).unwrap();
+        assert_eq!(store.attach("s", ticket.clone()).unwrap(), Attached::Added);
+        assert_eq!(
+            store.attach("s", ticket.clone()).unwrap(),
+            Attached::Unchanged
+        );
+
+        // An agent may fill in what is missing but not rewrite it.
+        let mut agent = admit(draft(None, Some("proj-7"), None), Source::Agent, 2).unwrap();
+        agent.title = Some("Fix login".into());
+        assert_eq!(store.attach("s", agent.clone()).unwrap(), Attached::Updated);
+        agent.title = Some("Something else".into());
+        assert_eq!(store.attach("s", agent).unwrap(), Attached::Unchanged);
+        let refs = store.get("s");
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].title.as_deref(), Some("Fix login"));
+        assert_eq!(refs[0].source, Source::User);
+
+        // A person may.
+        ticket.title = Some("Fix the login page".into());
+        assert_eq!(store.attach("s", ticket).unwrap(), Attached::Updated);
+        assert_eq!(
+            store.get("s")[0].title.as_deref(),
+            Some("Fix the login page")
+        );
+
+        // An agent cannot remove it; a person can.
+        assert!(matches!(
+            store
+                .detach("s", Kind::Ticket, "PROJ-7", Source::Agent)
+                .unwrap(),
+            Detached::Refused(_)
+        ));
+        assert_eq!(
+            store
+                .detach("s", Kind::Ticket, "proj-7", Source::User)
+                .unwrap(),
+            Detached::Removed
+        );
+        assert!(store.get("s").is_empty());
+    }
+
+    #[test]
+    fn a_session_carries_many_and_an_agent_removes_its_own() {
+        let store = SessionReferences::default();
+        for key in ["PROJ-7", "PROJ-8", "#12"] {
+            let r = admit(draft(None, Some(key), None), Source::Agent, 1).unwrap();
+            store.attach("s", r).unwrap();
+        }
+        assert_eq!(store.get("s").len(), 3);
+        assert_eq!(
+            store
+                .detach("s", Kind::Ticket, "PROJ-8", Source::Agent)
+                .unwrap(),
+            Detached::Removed
+        );
+        assert_eq!(
+            store
+                .detach("s", Kind::Ticket, "PROJ-8", Source::Agent)
+                .unwrap(),
+            Detached::Missing
+        );
+        assert_eq!(store.get("s").len(), 2);
+        for n in 0..MAX_PER_SESSION - 2 {
+            let r = admit(draft(None, Some(&format!("X-{n}")), None), Source::User, 1).unwrap();
+            store.attach("s", r).unwrap();
+        }
+        let r = admit(draft(None, Some("Y-1"), None), Source::User, 1).unwrap();
+        assert!(store.attach("s", r).is_err());
+    }
+
+    #[test]
+    fn search_matches_whole_numbers_and_enrich_adds_the_list() {
+        let store = SessionReferences::default();
+        let mut r = admit(draft(None, Some("PROJ-71"), None), Source::User, 1).unwrap();
+        r.title = Some("Login is slow".into());
+        store.attach("a", r).unwrap();
+        store
+            .attach(
+                "b",
+                admit(draft(None, Some("#12"), None), Source::User, 2).unwrap(),
+            )
+            .unwrap();
+        let needle = |q: &str| claudemon::daemon::api::needle_of(q);
+        assert!(store.search(&needle("proj-7")).is_empty());
+        assert_eq!(store.search(&needle("proj-71"))[0].0, "a");
+        assert_eq!(store.search(&needle("login"))[0].0, "a");
+        assert_eq!(store.search(&needle("#12"))[0].0, "b");
+        assert_eq!(store.search(&needle("12"))[0].0, "b");
+        assert!(store.search(&needle("1")).is_empty());
+
+        let row = store.enrich(json!({"sessionId":"b"}));
+        assert_eq!(row["references"][0]["key"], "#12");
+        assert_eq!(row["references"][0]["kind"], "ticket");
+        assert!(
+            store
+                .enrich(json!({"sessionId":"c"}))
+                .get("references")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_document_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-references.json");
+        let store = SessionReferences::open(path.clone());
+        store
+            .attach(
+                "s",
+                admit(draft(None, Some("PROJ-7"), None), Source::User, 1).unwrap(),
+            )
+            .unwrap();
+        let reopened = SessionReferences::open(path);
+        assert_eq!(reopened.get("s")[0].key, "PROJ-7");
+        reopened.forget("s").unwrap();
+        assert!(reopened.get("s").is_empty());
+    }
+}

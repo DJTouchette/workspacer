@@ -378,7 +378,7 @@ fn matches<'a>(entries: &'a [Entry], needle: &str, room: usize) -> Vec<&'a Entry
 /// What is looked for: the query lowercased, without the `#` in front of a
 /// number (`#12` is how a pull request or issue is written, and the same
 /// number is also said as "PR 12" or `pull/12`).
-fn needle_of(query: &str) -> String {
+pub fn needle_of(query: &str) -> String {
     let lower = query.trim().to_lowercase();
     match lower.strip_prefix('#') {
         Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.to_owned(),
@@ -390,7 +390,7 @@ fn needle_of(query: &str) -> String {
 /// starts or ends with a digit matches whole numbers only on that side, so
 /// `proj-7` never finds `proj-71` and `42` never finds `1423`; letters on
 /// either side still match, so typing part of a word finds the word.
-fn find_match(hay: &str, needle: &str) -> Option<usize> {
+pub fn find_match(hay: &str, needle: &str) -> Option<usize> {
     let digit_start = needle.starts_with(|c: char| c.is_ascii_digit());
     let digit_end = needle.ends_with(|c: char| c.is_ascii_digit());
     if !digit_start && !digit_end {

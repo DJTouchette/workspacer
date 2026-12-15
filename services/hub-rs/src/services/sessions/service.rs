@@ -6,6 +6,7 @@ mod params;
 mod pull_request_watch;
 mod pull_requests;
 mod queue;
+mod references;
 mod send;
 mod sidebar_fill;
 mod titles;
@@ -62,6 +63,8 @@ struct Sessions {
     idle_resumes: tokio::sync::Mutex<BTreeMap<String, std::time::Instant>>,
     /// Pull request links (see `pull_requests`).
     pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
+    /// Tickets, pull requests and links attached to sessions (see `references`).
+    references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
     /// Sidebar sessions claudemon evicted from memory (see `sidebar_fill`).
     evicted: sidebar_fill::Evicted,
 }
@@ -99,6 +102,7 @@ pub(crate) async fn install(
         idle_resumes: Default::default(),
         evicted: Default::default(),
         pull_requests: services.pull_requests.clone(),
+        references: services.session_references(),
         titles: title_offers,
         workflow_artifacts: services.fleet_hooks.workflow_artifacts(),
         dismissals: Default::default(),
@@ -460,6 +464,10 @@ impl Sessions {
         let row = self.queue.enrich(row);
         let row = match &self.pull_requests {
             Some(service) => service.links.enrich(row),
+            None => row,
+        };
+        let row = match &self.references {
+            Some(references) => references.enrich(row),
             None => row,
         };
         let row = match &self.workflow_artifacts {
@@ -1027,6 +1035,7 @@ mod projection_tests {
         )?;
         let service = Arc::new(Sessions {
             pull_requests: None,
+            references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
             tokens: None,
@@ -1156,6 +1165,7 @@ mod projection_tests {
         viewer.topics(["sessions.snapshot".into()].into()).await?;
         let service = Arc::new(Sessions {
             pull_requests: None,
+            references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
             tokens: None,
@@ -1246,6 +1256,7 @@ mod projection_tests {
         ));
         let service = Arc::new(Sessions {
             pull_requests: None,
+            references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
             tokens: None,
@@ -1423,8 +1434,11 @@ mod projection_tests {
             workspacer_kernel::SessionId::new("remote"),
             json!({"sessionId": "remote", "hub": "peer"}),
         );
+        let references =
+            Arc::new(crate::services::sessions::session_references::SessionReferences::default());
         let service = Arc::new(Sessions {
             pull_requests: Some(pull_requests.clone()),
+            references: Some(references.clone()),
             dismissals: Default::default(),
             confirmed: Default::default(),
             tokens: None,
@@ -1511,6 +1525,102 @@ mod projection_tests {
             .link_opened_pull_request("local".into(), pr(2), Source::User)
             .await?;
         assert_eq!(moved["ok"], true);
+
+        // Tickets, pull requests and links attach alongside, several at once.
+        fn parse<P: serde::de::DeserializeOwned>(v: Value) -> P {
+            crate::runtime::params::parse(v).unwrap()
+        }
+        let attached = service
+            .clone()
+            .attach_reference(parse(
+                json!({"sessionId":"local","key":"PROJ-7","title":"Fix login"}),
+            ))
+            .await?;
+        assert_eq!(
+            (attached["ok"].clone(), attached["outcome"].clone()),
+            (json!(true), json!("added"))
+        );
+        assert_eq!(attached["reference"]["kind"], "ticket");
+        service
+            .clone()
+            .attach_reference(parse(
+                json!({"sessionId":"local","key":"#12","source":"agent"}),
+            ))
+            .await?;
+        let listed = service
+            .clone()
+            .references(parse(json!({"sessionId":"local"})))
+            .await?;
+        assert_eq!(listed["references"].as_array().unwrap().len(), 2);
+        let row = service.enrich(json!({"sessionId":"local"}));
+        assert_eq!(row["references"][0]["key"], "PROJ-7");
+        assert_eq!(row["references"][1]["source"], "agent");
+        // The agent cannot remove the user's ticket, only its own.
+        let refused = service
+            .clone()
+            .detach_reference(parse(
+                json!({"sessionId":"local","kind":"ticket","key":"proj-7","source":"agent"}),
+            ))
+            .await?;
+        assert_eq!(refused["ok"], false);
+        let removed = service
+            .clone()
+            .detach_reference(parse(
+                json!({"sessionId":"local","kind":"ticket","key":"#12","source":"agent"}),
+            ))
+            .await?;
+        assert_eq!(removed["removed"], true);
+        assert!(
+            service
+                .clone()
+                .attach_reference(parse(json!({"sessionId":"remote","key":"PROJ-7"})))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("owning hub")
+        );
+        assert!(
+            service
+                .clone()
+                .attach_reference(parse(json!({"sessionId":"local","kind":"bogus","key":"x"})))
+                .await
+                .is_err()
+        );
+        // A pull request attached to a session with no link becomes its link;
+        // one with a link keeps it.
+        service.rows.write().unwrap().insert(
+            workspacer_kernel::SessionId::new("fresh"),
+            json!({"sessionId": "fresh", "status": "idle"}),
+        );
+        let attached = service
+            .clone()
+            .attach_reference(parse(
+                json!({"sessionId":"fresh","url":"https://github.com/o/r/pull/9"}),
+            ))
+            .await?;
+        assert_eq!(attached["reference"]["kind"], "pullRequest");
+        assert_eq!(attached["reference"]["key"], "o/r#9");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while pull_requests.links.get("fresh").is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        assert_eq!(
+            pull_requests.links.get("fresh").and_then(|l| l.url),
+            Some("https://github.com/o/r/pull/9".into())
+        );
+        service
+            .clone()
+            .attach_reference(parse(
+                json!({"sessionId":"local","url":"https://github.com/o/r/pull/9"}),
+            ))
+            .await?;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            pull_requests.links.get("local").and_then(|l| l.url),
+            Some("https://github.com/o/r/pull/2".into())
+        );
         hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())

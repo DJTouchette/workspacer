@@ -124,6 +124,9 @@ struct Controls {
     home: PathBuf,
     config: PathBuf,
     utilities: Option<Arc<crate::services::shell::provider_utilities::Service>>,
+    /// Tickets, pull requests and links attached to sessions, which
+    /// `sessions.search` also finds.
+    references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
 }
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
@@ -335,6 +338,7 @@ impl Controls {
     async fn search(&self, params: Search) -> Result<Value> {
         let query = search_query(&params)?;
         let mut reply = self.request("GET", format!("/search{query}"), None).await?;
+        self.search_references(&params, &mut reply);
         let name = self.namer();
         for hit in reply["results"].as_array_mut().into_iter().flatten() {
             let (Some(id), cwd) = (
@@ -349,6 +353,55 @@ impl Controls {
             }
         }
         Ok(reply)
+    }
+    /// Put the sessions whose attached tickets, pull requests or links match
+    /// first in a search reply, one `reference` hit each.
+    fn search_references(&self, params: &Search, reply: &mut Value) {
+        let (Some(store), Some(text)) = (&self.references, params.query.as_str()) else {
+            return;
+        };
+        let needle = claudemon::daemon::api::needle_of(text);
+        if needle.chars().count() < 2 && !needle.starts_with(|c: char| c.is_ascii_digit()) {
+            return;
+        }
+        let found = store.search(&needle);
+        if found.is_empty() {
+            return;
+        }
+        let results = reply["results"].as_array().cloned().unwrap_or_default();
+        let rows = self.rows.read().unwrap();
+        let mut hits: Vec<Value> = found
+            .into_iter()
+            .take(MAX_REFERENCE_HITS)
+            .map(|(id, refs)| {
+                let cwd = rows
+                    .get(id.as_str())
+                    .and_then(|row| row["cwd"].as_str().map(str::to_owned))
+                    .or_else(|| {
+                        results
+                            .iter()
+                            .find(|hit| hit["session_id"] == id.as_str())
+                            .and_then(|hit| hit["cwd"].as_str().map(str::to_owned))
+                    });
+                let snippet = refs
+                    .iter()
+                    .map(|r| r.line())
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                let at = refs.iter().map(|r| r.added_at).max().unwrap_or(0);
+                json!({
+                    "session_id": id,
+                    "cwd": cwd,
+                    "kind": "reference",
+                    "snippet": snippet,
+                    "timestamp": chrono::DateTime::from_timestamp_millis(at)
+                        .map(|at| at.to_rfc3339()),
+                })
+            })
+            .collect();
+        drop(rows);
+        hits.extend(results);
+        reply["results"] = Value::Array(hits);
     }
     /// `sessions.forget`: delete a stopped session from History for good.
     async fn forget(&self, params: Target) -> Result<Value> {
@@ -372,7 +425,12 @@ impl Controls {
                 }
             }
         };
-        // Deleted for good: no sidebar or archive entry may keep naming it.
+        // Deleted for good: no sidebar, archive or reference entry may keep
+        // naming it.
+        if let Some(store) = self.references.clone() {
+            let owned = id.to_owned();
+            tokio::task::spawn_blocking(move || store.forget(&owned)).await??;
+        }
         if let Some(open) = self.open.clone() {
             let owned = id.to_owned();
             tokio::task::spawn_blocking(move || open.forget_history(&owned)).await??;
@@ -807,6 +865,9 @@ fn history_query(p: &History) -> Result<String> {
 const MAX_SEARCH_LIMIT: u64 = 100;
 
 /// `sessions.search` params as claudemon's `/search` query string.
+/// Sessions a search lists for their attached references.
+const MAX_REFERENCE_HITS: usize = 10;
+
 fn search_query(p: &Search) -> Result<String> {
     let text = p
         .query
@@ -965,6 +1026,7 @@ fn controls(services: &crate::services::Services) -> Option<Arc<Controls>> {
         home: services.host.home_dir.clone().unwrap_or_default(),
         config: services.host.config_dir.clone().unwrap_or_default(),
         utilities: services.provider_utilities.clone(),
+        references: services.session_references(),
     }))
 }
 /// Registers the handoff briefs, which are Launch's (`launch::install`
@@ -1246,6 +1308,7 @@ mod tests {
             home: dir.path().into(),
             config: dir.path().into(),
             utilities: None,
+            references: None,
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
             let target = || parse(json!({"sessionId":invalid.clone()}));
@@ -1569,6 +1632,7 @@ mod history_tests {
             home: dir.path().into(),
             config: dir.path().into(),
             utilities: None,
+            references: None,
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {
@@ -1665,6 +1729,34 @@ mod history_tests {
                 .await
                 .is_err()
         );
+        // A session is found by what is attached to it, first, by name.
+        let references =
+            Arc::new(crate::services::sessions::session_references::SessionReferences::default());
+        use crate::services::sessions::session_references::{Draft, Source, admit};
+        references.attach(
+            "done",
+            admit(
+                Draft {
+                    key: Some("PROJ-12".into()),
+                    title: Some("Fix login".into()),
+                    ..Default::default()
+                },
+                Source::User,
+                1,
+            )?,
+        )?;
+        let controls = Controls {
+            references: Some(references),
+            ..controls
+        };
+        let searched = controls.search(parse(json!({"query":"proj-12"}))?).await?;
+        let hit = &searched["results"][0];
+        assert_eq!(hit["session_id"], "done");
+        assert_eq!(hit["kind"], "reference");
+        assert_eq!(hit["snippet"], "PROJ-12 · Fix login");
+        assert_eq!(hit["title"], "Probe project");
+        let searched = controls.search(parse(json!({"query":"proj-1"}))?).await?;
+        assert_eq!(searched["results"], json!([]));
 
         // Recents still list the live in-memory row.
         let recent = controls.recent(parse(json!({}))?).await?;

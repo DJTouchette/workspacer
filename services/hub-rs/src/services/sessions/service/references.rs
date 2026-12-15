@@ -1,0 +1,165 @@
+//! Attaching tickets, pull requests and links to a session (see
+//! `session_references`): `sessions.references {sessionId}`,
+//! `sessions.attachReference {sessionId, kind?, key?, url?, title?, source?}`
+//! and `sessions.detachReference {sessionId, kind, key, source?}`. A change
+//! republishes the session's snapshot, whose `references` field carries the
+//! list.
+use super::Sessions;
+use super::handlers::{Target, session};
+use crate::runtime::params::lenient;
+use crate::services::sessions::session_references::{
+    Attached, Detached, Draft, Kind, SessionReferences, Source, admit,
+};
+use crate::services::workspace::pull_requests::links::Source as LinkSource;
+use anyhow::{Result, anyhow, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use workspacer_kernel::SessionId;
+
+/// `sessions.attachReference`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Attach {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    key: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    url: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    title: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    source: Option<String>,
+}
+
+/// `sessions.detachReference`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Detach {
+    #[serde(deserialize_with = "lenient")]
+    session_id: Option<SessionId>,
+    #[serde(deserialize_with = "lenient")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    key: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    source: Option<String>,
+}
+
+impl Sessions {
+    /// The references store and the local session a method names: a remote
+    /// session's references are kept on its owning hub.
+    fn references_session(
+        &self,
+        id: &Option<SessionId>,
+    ) -> Result<(Arc<SessionReferences>, String)> {
+        let store = self
+            .references
+            .clone()
+            .ok_or_else(|| anyhow!("session references are not available on this hub"))?;
+        let id = session(id)?.to_owned();
+        if self.is_remote(&id) {
+            bail!("attach to a remote session on its owning hub");
+        }
+        Ok((store, id))
+    }
+
+    /// `sessions.references`.
+    pub(super) async fn references(self: Arc<Self>, params: Target) -> Result<Value> {
+        let (store, id) = self.references_session(&params.session_id)?;
+        Ok(json!({"sessionId": id, "references": store.get(&id)}))
+    }
+
+    /// `sessions.attachReference`.
+    pub(super) async fn attach_reference(self: Arc<Self>, params: Attach) -> Result<Value> {
+        let source = Source::from_wire(params.source.as_deref())?;
+        let (store, id) = self.references_session(&params.session_id)?;
+        let reference = admit(
+            Draft {
+                kind: params.kind,
+                key: params.key,
+                url: params.url,
+                title: params.title,
+            },
+            source,
+            chrono::Utc::now().timestamp_millis(),
+        )?;
+        let outcome = {
+            let (store, id, reference) = (store.clone(), id.clone(), reference.clone());
+            tokio::task::spawn_blocking(move || store.attach(&id, reference)).await??
+        };
+        // A pull request attached to a session with no linked one becomes
+        // its link too, so the hub watches it.
+        if reference.kind == Kind::PullRequest
+            && let (Some(url), Some(prs)) = (&reference.url, &self.pull_requests)
+            && prs.links.get(&id).is_none()
+            && self.rows.read().unwrap().contains_key(id.as_str())
+        {
+            let service = self.clone();
+            let params = super::pull_requests::LinkPullRequest::new(
+                &id,
+                url,
+                match source {
+                    Source::User => LinkSource::User,
+                    Source::Agent => LinkSource::Agent,
+                },
+            );
+            tokio::spawn(async move {
+                if let Err(error) = service.link_pull_request(params).await {
+                    tracing::debug!(%error, "attached pull request was not linked");
+                }
+            });
+        }
+        if outcome != Attached::Unchanged {
+            self.pull_request_changed(&id).await;
+        }
+        let stored = store
+            .get(&id)
+            .into_iter()
+            .find(|r| r.kind == reference.kind && r.key.eq_ignore_ascii_case(&reference.key));
+        Ok(json!({
+            "ok": true,
+            "outcome": match outcome {
+                Attached::Added => "added",
+                Attached::Updated => "updated",
+                Attached::Unchanged => "unchanged",
+            },
+            "reference": stored,
+            "references": store.get(&id),
+        }))
+    }
+
+    /// `sessions.detachReference`.
+    pub(super) async fn detach_reference(self: Arc<Self>, params: Detach) -> Result<Value> {
+        let source = Source::from_wire(params.source.as_deref())?;
+        let (store, id) = self.references_session(&params.session_id)?;
+        let kind = params
+            .kind
+            .as_deref()
+            .and_then(Kind::from_wire)
+            .ok_or_else(|| anyhow!("kind must be 'ticket', 'pullRequest' or 'link'"))?;
+        let key = params
+            .key
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| anyhow!("key is required"))?;
+        let outcome = {
+            let (store, id) = (store.clone(), id.clone());
+            tokio::task::spawn_blocking(move || store.detach(&id, kind, &key, source)).await??
+        };
+        let removed = match outcome {
+            Detached::Refused(error) => {
+                return Ok(json!({"ok": false, "error": error, "references": store.get(&id)}));
+            }
+            Detached::Removed => true,
+            Detached::Missing => false,
+        };
+        if removed {
+            self.pull_request_changed(&id).await;
+        }
+        Ok(json!({"ok": true, "removed": removed, "references": store.get(&id)}))
+    }
+}

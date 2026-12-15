@@ -144,6 +144,9 @@
     "pr.forBranch",
     "pr.get",
     "sessions.linkPullRequest",
+    "sessions.references",
+    "sessions.attachReference",
+    "sessions.detachReference",
     "pr.providers",
     "pr.reply",
     "pr.resolve",
@@ -510,6 +513,18 @@
     "pr.create": {
       "authority": "git.push",
       "reason": "Rust pull-request create for the checked-out branch: an external write as the signed-in user, comparable to git.push. cwd is canonicalized as for pr.detect; a detached HEAD, the default branch, a branch that is its own base, or one with no commits its base lacks is refused before anything is pushed or sent. When the remote lacks commits, exactly that one branch is pushed to the remote pr.detect chose with hub-built argv `git push [-u] <remote> refs/heads/<branch>:refs/heads/<branch>` (never forced, never a bare push, so push.default and the branch's upstream cannot widen it; -u only when the upstream is not <remote>/<branch>). base is checked as a branch name and only placed inside hub-built refs. title is one line of at most 256 characters and body inert text of at most 64 KiB (4000 characters on Azure DevOps), sent as GraphQL variables or JSON values. An open pull request for the same-repository branch is returned instead of creating another. With sessionId, the session is linked through sessions.linkPullRequest's checks. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the detected remote's host."
+    },
+    "sessions.references": {
+      "authority": "sessions.snapshot",
+      "reason": "Rust session references read: sessionId is validated as one segment and the hub returns that session's attached tickets, pull requests and links from its own session-references.json, the same references value the sessions.snapshot feed already carries. No path, network or process access."
+    },
+    "sessions.attachReference": {
+      "authority": "sessions.rename",
+      "reason": "Rust session reference attach: like sessions.rename, a hub-owned session-state mutation. sessionId is validated as one segment and must be local; kind is the closed enum ticket|pullRequest|link; key and title are bounded one-line inert text; url must be http(s) without credentials; source is the closed enum user|agent and an agent never rewrites or removes what a user attached. Persisted in the hub's own session-references.json and the session's sessions.snapshot is republished with references. A pull request attached to a session with no linked one is linked through sessions.linkPullRequest's checks."
+    },
+    "sessions.detachReference": {
+      "authority": "sessions.rename",
+      "reason": "Rust session reference detach: removes one (kind, key) from the session's attached references in the hub's own session-references.json and republishes its sessions.snapshot. kind is the closed enum ticket|pullRequest|link and key is inert text compared case-insensitively; an agent cannot remove what a user attached."
     },
     "sessions.linkPullRequest": {
       "authority": "sessions.rename",

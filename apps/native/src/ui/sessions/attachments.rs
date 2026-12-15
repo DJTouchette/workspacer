@@ -41,7 +41,8 @@ impl Workspace {
             && receipt.number > self.last_receipt
         {
             if receipt.error.is_none() && receipt.action.draft_text().is_some() {
-                if let Some(sent) = self.extras.sent_drafts.remove(receipt.session.as_str()) {
+                let sent_draft = self.extras.sent_drafts.remove(receipt.session.as_str());
+                if let Some(sent) = sent_draft.clone() {
                     if self.view.sessions.selected.as_ref() == Some(&receipt.session) {
                         if self.composer.read(cx).value().as_ref() == sent {
                             self.composer
@@ -64,10 +65,21 @@ impl Workspace {
                 {
                     draft.retain(|quote| !sent.contains(quote));
                 }
-                if let Some(sent) = self.refs.sent.remove(receipt.session.as_str())
-                    && let Some(picked) = self.refs.picked.get_mut(receipt.session.as_str())
-                {
-                    picked.retain(|item| !sent.iter().any(|s| s.id() == item.id()));
+                if let Some(sent) = self.refs.sent.remove(receipt.session.as_str()) {
+                    if let Some(picked) = self.refs.picked.get_mut(receipt.session.as_str()) {
+                        picked.retain(|item| !sent.iter().any(|s| s.id() == item.id()));
+                    }
+                    // What the message was about stays on the session.
+                    let draft = sent_draft.as_deref().unwrap_or_default();
+                    for choice in sent.iter().filter(|c| {
+                        wks_native::workspace::references::draft_contains_ref(draft, &c.insert)
+                    }) {
+                        self.attach_reference(
+                            receipt.session.as_str(),
+                            crate::ui::sessions::session_refs::attach_choice(choice),
+                            cx,
+                        );
+                    }
                 }
             } else {
                 self.extras
