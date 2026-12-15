@@ -250,3 +250,52 @@ fn ctrl_k_searches_what_was_said_and_opens_live_or_history_sessions(cx: &mut Tes
         opened.len()
     );
 }
+
+#[gpui::test]
+fn ctrl_k_finds_a_session_by_a_pasted_id_and_asks_about_ticket_keys(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1400.), px(900.)));
+    let mut view = state("a");
+    {
+        let roster = Arc::make_mut(&mut view.sessions.roster);
+        roster[1].id = "7f3c2a91-4b0e-4c1d-9a55-0d2e8f6b1c42".into();
+    }
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(view), window, cx);
+            window.focus(&this.focus);
+        })
+    });
+    visual.run_until_parked();
+
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    // Its first 8+ characters find it (shorter fragments are
+    // `palette::id_tests`).
+    visual.simulate_input("7f3c2a91-4b0e");
+    refresh(&mut visual);
+    assert!(
+        visual
+            .debug_bounds("omni-item-session-7f3c2a91-4b0e-4c1d-9a55-0d2e8f6b1c42")
+            .is_some()
+    );
+
+    // A ticket key goes to the hub as typed; matching whole numbers is the
+    // engine's (`PROJ-7` never finds `PROJ-71`).
+    visual.simulate_keystrokes("escape");
+    refresh(&mut visual);
+    visual.simulate_keystrokes("ctrl-k");
+    refresh(&mut visual);
+    effects(&mut commands);
+    visual.simulate_input("PROJ-7");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(400));
+    visual.run_until_parked();
+    assert!(effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Sessions(SessionsRequest::Search { query }))
+            if query == "PROJ-7"
+    )));
+}

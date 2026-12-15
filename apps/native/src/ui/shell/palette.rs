@@ -147,6 +147,16 @@ impl OmniUi {
     }
 }
 
+/// A pasted session id, or its first 8+ characters: shorter fragments of
+/// an id would match almost anything.
+fn id_matches(id: &str, query: &str) -> bool {
+    let query = query.trim();
+    query.len() >= 8
+        && id
+            .to_ascii_lowercase()
+            .starts_with(&query.to_ascii_lowercase())
+}
+
 /// Score a match against `query`: `None` if not every search term matches;
 /// higher scores for exact or prefix hits on the primary label/key.
 fn match_rank(query: &str, primary: &str, haystacks: &[&str]) -> Option<u8> {
@@ -449,7 +459,11 @@ impl Workspace {
                 query,
                 &title,
                 &[&title, &folder, session.cwd.as_str(), provider, status],
-            ) {
+            )
+            // A pasted session id (or its first 8+ characters) finds it;
+            // shorter fragments of an id would match almost anything.
+            .or_else(|| id_matches(session.id.as_str(), query).then_some(4))
+            {
                 let badge = if self.view.sessions.selected.as_ref() == Some(&session.id) {
                     "Current".into()
                 } else {
@@ -1153,5 +1167,21 @@ impl Workspace {
             .with_priority(3)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::id_matches;
+
+    #[test]
+    fn only_a_long_enough_id_prefix_matches() {
+        let id = "7f3c2a91-4b0e-4c1d-9a55-0d2e8f6b1c42";
+        assert!(id_matches(id, "7f3c2a91"));
+        assert!(id_matches(id, " 7F3C2A91-4B0E "));
+        assert!(id_matches(id, id));
+        assert!(!id_matches(id, "7f3c2a9"));
+        assert!(!id_matches(id, "4b0e-4c1d"));
+        assert!(!id_matches(id, "42"));
     }
 }

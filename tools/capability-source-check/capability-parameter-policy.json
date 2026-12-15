@@ -625,7 +625,7 @@
     "sessions.search": {
       "query": {
         "kind": "regex",
-        "reason": "a plain substring, not a pattern: claudemon lowercases it and finds it with str::contains over conversation text in memory; bounded to 200 bytes with control characters refused, and never reaches SQL, argv, a path or a regex engine"
+        "reason": "a plain substring, not a pattern: claudemon lowercases it (dropping a leading # before a number) and finds it with str::match_indices over conversation text in memory, digits matching whole numbers only; bounded to 200 bytes with control characters refused, and never reaches SQL, argv, a path or a regex engine"
       }
     },
     "sessions.delete": {

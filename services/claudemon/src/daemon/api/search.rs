@@ -84,7 +84,7 @@ pub(super) async fn get_search(
     }
     let limit = p.limit.unwrap_or(DEFAULT_RESULTS).clamp(1, MAX_RESULTS);
     let candidates = candidates(&store, &db).await;
-    let needle = query.to_lowercase();
+    let needle = needle_of(&query);
     let mut results = Vec::new();
     let mut scanned = 0;
     for candidate in &candidates {
@@ -364,7 +364,7 @@ fn matches<'a>(entries: &'a [Entry], needle: &str, room: usize) -> Vec<&'a Entry
     let mut hits: Vec<&Entry> = entries
         .iter()
         .rev()
-        .filter(|e| e.lower.contains(needle))
+        .filter(|e| find_match(&e.lower, needle).is_some())
         .collect();
     hits.sort_by_key(|e| match e.kind {
         "user" | "assistant" => 0,
@@ -373,6 +373,35 @@ fn matches<'a>(entries: &'a [Entry], needle: &str, room: usize) -> Vec<&'a Entry
     });
     hits.truncate(room);
     hits
+}
+
+/// What is looked for: the query lowercased, without the `#` in front of a
+/// number (`#12` is how a pull request or issue is written, and the same
+/// number is also said as "PR 12" or `pull/12`).
+fn needle_of(query: &str) -> String {
+    let lower = query.trim().to_lowercase();
+    match lower.strip_prefix('#') {
+        Some(rest) if rest.starts_with(|c: char| c.is_ascii_digit()) => rest.to_owned(),
+        _ => lower,
+    }
+}
+
+/// Where `needle` first occurs in `hay` (both lowercase). A needle that
+/// starts or ends with a digit matches whole numbers only on that side, so
+/// `proj-7` never finds `proj-71` and `42` never finds `1423`; letters on
+/// either side still match, so typing part of a word finds the word.
+fn find_match(hay: &str, needle: &str) -> Option<usize> {
+    let digit_start = needle.starts_with(|c: char| c.is_ascii_digit());
+    let digit_end = needle.ends_with(|c: char| c.is_ascii_digit());
+    if !digit_start && !digit_end {
+        return hay.find(needle);
+    }
+    hay.match_indices(needle).map(|(at, _)| at).find(|&at| {
+        let before = hay[..at].chars().next_back();
+        let after = hay[at + needle.len()..].chars().next();
+        !(digit_start && before.is_some_and(|c| c.is_ascii_digit()))
+            && !(digit_end && after.is_some_and(|c| c.is_ascii_digit()))
+    })
 }
 
 /// The match with some text either side, on one line.
@@ -384,7 +413,7 @@ fn snippet(entry: &Entry, needle: &str) -> String {
     } else {
         &entry.lower
     };
-    let Some(at) = entry.lower.find(needle) else {
+    let Some(at) = find_match(&entry.lower, needle) else {
         return collapse(
             source
                 .chars()
@@ -571,6 +600,27 @@ mod tests {
         assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
         assert!(s.contains("needle — é"), "{s}");
         assert!(s.chars().count() < 200, "{s}");
+    }
+
+    #[test]
+    fn numbers_and_ticket_keys_match_whole_numbers_only() {
+        let n = needle_of;
+        assert_eq!(find_match("work on proj-71: x", &n("PROJ-7")), None);
+        assert_eq!(find_match("work on proj-7: x", &n("PROJ-7")), Some(8));
+        assert_eq!(
+            find_match("see proj-71 and proj-7.", &n("proj-7")),
+            Some(16)
+        );
+        assert_eq!(find_match("1423 files", &n("42")), None);
+        assert_eq!(find_match("v42 ready", &n("42")), Some(1));
+        // `#12` also finds the number written other ways, and only it.
+        for said in ["fixes #12", "pr 12 merged", "gh pr view 12", "/pull/12"] {
+            assert!(find_match(said, &n("#12")).is_some(), "{said}");
+        }
+        assert_eq!(find_match("#123", &n("#12")), None);
+        // Words still match as prefixes while typing.
+        assert_eq!(find_match("the flaky parser", &n("flak")), Some(4));
+        assert_eq!(n("#tag"), "#tag");
     }
 
     #[test]
