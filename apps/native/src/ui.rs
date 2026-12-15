@@ -670,6 +670,11 @@ pub struct Workspace {
     sidebar_collapsed: bool,
     /// Where the sidebar's Workspace menu was opened from, while it is open.
     nav_menu: Option<gpui::Point<gpui::Pixels>>,
+    /// A sidebar session's right-click menu, while it is open.
+    session_menu: Option<sessions::session_menu::SessionMenu>,
+    /// Session details to open once this session is the selected one (a
+    /// menu's Rename on a session not yet shown).
+    details_pending: Option<wks_native::kernel::SessionId>,
     sidebar_drag: Option<(gpui::Pixels, f32)>,
     /// Tall-window layout: its shape tracking, rail flyout and bottom dock.
     layout: portrait::LayoutUi,
@@ -1071,6 +1076,8 @@ impl Workspace {
             navigation_selected: None,
             sidebar_collapsed: false,
             nav_menu: None,
+            session_menu: None,
+            details_pending: None,
             sidebar_drag: None,
             layout: Default::default(),
             has_connected: false,
@@ -1581,6 +1588,7 @@ impl Workspace {
         }
         self.sync_projects(&view);
         self.view = view;
+        self.open_pending_details(window, cx);
         self.sync_earlier(cx);
         self.sync_linked(window, cx);
         self.mark_viewed_seen(window, cx);

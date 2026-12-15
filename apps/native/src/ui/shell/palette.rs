@@ -176,6 +176,7 @@ impl Workspace {
     pub(in crate::ui) fn open_omni(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.links.menu = None;
         self.nav_menu = None;
+        self.session_menu = None;
         self.omni.open = true;
         self.omni.cursor = 0;
         self.omni.pending = None;

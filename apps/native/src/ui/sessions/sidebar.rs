@@ -29,7 +29,7 @@ fn provider_clear(parent: &str, child: &ChildAgent) -> (String, ClearMark) {
     )
 }
 
-fn session_clear(session: &Session) -> (String, ClearMark) {
+pub(in crate::ui) fn session_clear(session: &Session) -> (String, ClearMark) {
     (
         clear_key_session(session.id.as_str()),
         ClearMark::session(session, super::timing::now_ms()),
@@ -963,6 +963,20 @@ impl Workspace {
                                             }
                                         }),
                                     )
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Right,
+                                        cx.listener({
+                                            let id = id.clone();
+                                            move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.open_session_menu(
+                                                    id.clone(),
+                                                    event.position,
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                    )
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             this.new_session = false;
@@ -1560,6 +1574,13 @@ impl Workspace {
                                                     )
                                                 }),
                                         )
+                                        .on_mouse_down(gpui::MouseButton::Right, cx.listener({
+                                            let id = id.clone();
+                                            move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.open_session_menu(id.clone(), event.position, cx);
+                                            }
+                                        }))
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.new_session = false;

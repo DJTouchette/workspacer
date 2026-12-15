@@ -47,6 +47,7 @@ mod scrolling;
 mod session_cleanup;
 mod session_controls;
 mod session_list;
+mod session_menu;
 mod switching;
 mod tables;
 mod task_list;

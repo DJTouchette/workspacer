@@ -285,6 +285,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if self.session_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.close_peek(window, cx) {
             return;
         }
@@ -486,6 +490,7 @@ impl Workspace {
             .children(self.render_tasks_sheet(window, cx))
             .children(self.render_link_menu(cx))
             .children(self.render_nav_menu(cx))
+            .children(self.render_session_menu(cx))
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
             .key_context(if viewer {

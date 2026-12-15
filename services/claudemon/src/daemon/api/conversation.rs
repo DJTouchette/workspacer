@@ -367,14 +367,16 @@ pub(super) async fn retained_conversation(
         }
     }
     if !conv.has_conversation(id) {
-        if let Some(path) = store
-            .get(id)
-            .filter(|s| {
-                session_adapter(s).writes_claude_transcript() && s.mode == SessionMode::Stopped
-            })
-            .and_then(|s| s.transcript_path)
-        {
-            if let Ok(items) = crate::session::conversation::replay_transcript(&path).await {
+        // The recorded path, else the one the provider's layout gives for
+        // this id. A session cut off by a reboot or crash never stopped
+        // cleanly, so a stream session (no hooks) may have no path recorded
+        // and no history copy: discovery is all that finds its transcript.
+        if let Some(state) = store.get(id).filter(|s| {
+            session_adapter(s).writes_claude_transcript() && s.mode == SessionMode::Stopped
+        }) {
+            let adapter = session_adapter(&state);
+            if let Some(path) = adapter.source_transcript(&state).await {
+                let items = adapter.replay_transcript(&path).await;
                 if !items.is_empty() {
                     let replay = ConversationStore::new();
                     replay.set_launch_preambles(id, preambles.clone());
@@ -390,6 +392,8 @@ pub(super) async fn retained_conversation(
         let (db, owned) = (db.clone(), id.to_owned());
         let found = tokio::task::spawn_blocking(move || {
             crate::store::history::readable_transcript(&db, &owned)
+                .map(|(path, row)| (Some(path), row))
+                .or_else(|| db.history_row(&owned).ok().flatten().map(|row| (None, row)))
         })
         .await
         .ok()
@@ -399,6 +403,24 @@ pub(super) async fn retained_conversation(
                 &Provider::from(row.provider()),
                 &Transport::from(row.transport()),
             );
+            // No path recorded and no copy (it never stopped cleanly): find
+            // the provider's file for this id and folder.
+            let path = match path {
+                Some(path) => Some(path),
+                None => {
+                    let mut probe = crate::session::SessionState::new(
+                        row.id.clone(),
+                        (!row.cwd.is_empty()).then(|| row.cwd.clone()),
+                    );
+                    probe.provider = Provider::from(row.provider());
+                    probe.transport = Transport::from(row.transport());
+                    probe.mode = SessionMode::Stopped;
+                    adapter.source_transcript(&probe).await
+                }
+            };
+            let Some(path) = path else {
+                return conv.clone();
+            };
             let items = adapter.replay_transcript(&path).await;
             if !items.is_empty() {
                 let replay = ConversationStore::new();
@@ -716,6 +738,59 @@ mod tests {
             provider: None,
             transport: None,
         }]);
+    }
+
+    /// A reboot ends a stream session without a clean stop: no transcript
+    /// path was ever recorded (stream sessions fire no hooks) and no history
+    /// copy was made. Its conversation is still found by id and folder, as
+    /// the tailer and a resume find it, instead of reading back empty.
+    #[tokio::test]
+    async fn a_session_cut_off_by_a_reboot_still_replays_its_transcript() {
+        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
+            &crate::session::conversation::tests::two_turn_rows(),
+        );
+        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let state = test_state();
+        state.store.hydrate(vec![crate::store::RestoredSession {
+            id: "resumable".into(),
+            cwd: Some("/work".into()),
+            tool_calls: 0,
+            created_at: 1000,
+            last_event_at: 2000,
+            user_prompt_count: 1,
+            model: None,
+            requested_model: None,
+            requested_selection: None,
+            transcript_path: None,
+            config_root: None,
+            provider: Some("claude".into()),
+            transport: Some("stream".into()),
+        }]);
+        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(user_texts(&v), ["pick this up later"]);
+    }
+
+    /// The same for a session past the hydrate window: only its history row
+    /// knows it, with no path and no copy.
+    #[tokio::test]
+    async fn a_history_only_session_without_a_recorded_path_still_replays() {
+        let (scratch, _) = crate::session::conversation::tests::transcript_fixture(
+            &crate::session::conversation::tests::two_turn_rows(),
+        );
+        crate::session::transcript::allow_root(scratch.0.join(".claude/projects"));
+        let state = test_state();
+        let mut s = crate::session::SessionState::new("resumable".into(), Some("/work".into()));
+        s.mode = crate::session::SessionMode::Stopped;
+        s.transport = crate::session::Transport::Stream;
+        state
+            .db
+            .record_history(&[(crate::store::history::HistoryFacts::from_state(&s), true)])
+            .unwrap();
+        assert!(state.store.get("resumable").is_none());
+        let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(user_texts(&v), ["pick this up later"]);
     }
 
     fn user_texts(conversation: &Value) -> Vec<String> {
