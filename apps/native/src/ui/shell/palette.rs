@@ -917,7 +917,7 @@ impl Workspace {
 
     pub(in crate::ui) fn render_omni_palette(
         &self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.omni.open {
@@ -1142,6 +1142,14 @@ impl Workspace {
                         "Sessions · PRs · Projects · Commands"
                     }),
             );
+        // Sit the search field around eye level (~22% down) rather than hugging
+        // the title bar. The card stays top-anchored so it doesn't jump as the
+        // result list grows, and the offset shrinks on short windows so the
+        // full-height card (~480px) still fits.
+        let viewport_h = window.viewport_size().height;
+        let top = (viewport_h * 0.22)
+            .min((viewport_h - px(480.)).max(px(24.)))
+            .max(px(24.));
         Some(
             gpui::deferred(
                 div()
@@ -1153,7 +1161,7 @@ impl Workspace {
                     .flex()
                     .items_start()
                     .justify_center()
-                    .pt(px(72.))
+                    .pt(top)
                     .px_4()
                     .bg(chrome::tonal(p, alpha::FAINT))
                     .on_mouse_down(
