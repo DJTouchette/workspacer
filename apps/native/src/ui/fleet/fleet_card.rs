@@ -5,7 +5,9 @@
 //! and keeps the delivered text one disclosure away.
 use super::*;
 use gpui_component::tooltip::Tooltip;
-use wks_native::conversation::presentation::{Fleet, FleetEntry, FleetKind};
+use wks_native::conversation::presentation::{
+    Fleet, FleetEntry, FleetKind, LimitReset, UsageLimit,
+};
 use wks_native::kernel::Provider;
 
 /// How the card reads at a glance: overline, icon and tone.
@@ -92,7 +94,7 @@ pub(in crate::ui) fn entry_status(
 }
 
 /// A tinted pill: the one strong mark per entry.
-fn status_badge(label: &'static str, tone: u32) -> Div {
+fn status_badge(label: impl Into<SharedString>, tone: u32) -> Div {
     div()
         .flex_shrink_0()
         .px_2()
@@ -102,8 +104,14 @@ fn status_badge(label: &'static str, tone: u32) -> Div {
         .text_color(rgb(tone))
         .text_size(px(scale::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(label)
+        .child(label.into())
 }
+
+/// The longest reset phrase the header badge carries; a longer one ("Resets
+/// in 4 days 2 hours 3 minutes") reads as a line under the title instead.
+const RESET_BADGE_CHARS: usize = 24;
+/// The limit card's `pl_4` header inset, icon and gap: where its title starts.
+const LIMIT_TEXT_INSET: f32 = 16. + icon_size::LG + 8.;
 
 /// Provider mark (20px) plus the row's gap, so details align with the name.
 const DETAIL_INDENT: f32 = 28.;
@@ -562,6 +570,148 @@ fn interactive_reply(
                 p.disabled
             })),
     )
+}
+
+impl Workspace {
+    /// A provider's "you've hit your limit" reply as a card in the fleet
+    /// cards' shape: warning rail, what ran out, and when it comes back.
+    pub(in crate::ui) fn render_usage_limit_card(
+        &self,
+        key: &str,
+        limit: UsageLimit,
+        copy: String,
+    ) -> Div {
+        let p = self.palette();
+        let tone = p.warning;
+        let provider = self
+            .selected_session()
+            .map(|s| wks_native::launch::handoff::same(s).label().to_owned());
+        let overline = match provider {
+            Some(provider) => format!("{provider} · usage limit"),
+            None => "Usage limit".into(),
+        };
+        let reset = limit.reset.as_ref().map(|reset| match reset {
+            LimitReset::At(at) => {
+                let now = wks_native::conversation::timing::now_ms() / 1000;
+                if *at > now {
+                    format!(
+                        "Resets in {}",
+                        wks_native::usage::accounts::resets_in(*at, now)
+                    )
+                } else {
+                    "Limit has reset".into()
+                }
+            }
+            LimitReset::Text(text) => format!("Resets {text}"),
+        });
+        let (badge, reset_line) = match reset {
+            Some(r) if r.chars().count() <= RESET_BADGE_CHARS => (r, None),
+            Some(r) => ("Paused".into(), Some(r)),
+            None => ("Paused".into(), None),
+        };
+        let mut card = div()
+            .debug_selector(|| "usage-limit-card".into())
+            .relative()
+            .w_full()
+            .overflow_hidden()
+            .rounded(px(p.panel_radius))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(5.))
+                    .top(px(10.))
+                    .bottom(px(10.))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(rgb(tone)),
+            )
+            .child(
+                div()
+                    .pl_4()
+                    .pr_2()
+                    .pt_2()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::empty()
+                            .path("lucide/hourglass.svg")
+                            .size(px(icon_size::LG))
+                            .text_color(rgb(tone))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(chrome::scale::OVERLINE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.muted))
+                                    .child(overline.to_uppercase()),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "usage-limit-title".into())
+                                    .truncate()
+                                    .text_size(px(scale::LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .child(limit.title()),
+                            ),
+                    )
+                    .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into()))
+                    .child(
+                        self.icon_button(
+                            SharedString::from(format!("copy-{key}")),
+                            "Copy message",
+                            IconName::Copy,
+                            true,
+                        )
+                        .size(px(24.))
+                        .opacity(0.)
+                        .group_hover("message", |style| style.opacity(1.))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        }),
+                    ),
+            );
+        let lines: Vec<(String, u32)> = reset_line
+            .map(|r| (r, p.text))
+            .into_iter()
+            .chain(limit.detail.map(|d| (d, p.muted)))
+            .collect();
+        if !lines.is_empty() {
+            card = card.child(
+                div()
+                    .debug_selector(|| "usage-limit-details".into())
+                    // Under the title, past the rail inset and the icon.
+                    .pl(px(LIMIT_TEXT_INSET))
+                    .pr_3()
+                    .pb_2()
+                    .mt(px(-4.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_size(px(scale::META))
+                    .children(
+                        lines
+                            .into_iter()
+                            .map(|(line, color)| div().text_color(rgb(color)).child(line)),
+                    ),
+            );
+        }
+        card
+    }
 }
 
 #[cfg(test)]

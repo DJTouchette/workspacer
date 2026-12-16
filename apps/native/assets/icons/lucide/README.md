@@ -24,3 +24,7 @@ same `lucide-react` 0.564 icon nodes.
 `ticket.svg` (the Workspace menu's Tickets row and the Tickets page) and
 `paperclip.svg` (a ticket's attachments) come from the official Lucide
 repository's `icons/` directory.
+
+`hourglass.svg` (the chat's usage-limit card, where a provider's "you've hit
+your limit" reply renders) comes from the official Lucide repository's `icons/`
+directory.

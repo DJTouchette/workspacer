@@ -142,6 +142,7 @@ bundled_icons!(
     "lucide/text-quote.svg",
     "lucide/ticket.svg",
     "lucide/paperclip.svg",
+    "lucide/hourglass.svg",
 );
 
 impl gpui::AssetSource for Assets {

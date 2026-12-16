@@ -1590,3 +1590,73 @@ fn timestamps_keep_clear_space_from_neighbouring_cards(cx: &mut TestAppContext) 
         "{above:?} / {below:?}"
     );
 }
+
+fn limit_reply_view(text: &str) -> View {
+    let mut view = state("manager");
+    view.sessions.roster = Arc::new(fleet_sessions());
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 2,
+        first_seq: 1,
+        items: vec![
+            Item {
+                kind: "user_message".into(),
+                text: "Keep going with the plan.".into(),
+                ..Default::default()
+            },
+            Item {
+                kind: "assistant_text".into(),
+                text: text.into(),
+                ..Default::default()
+            },
+        ],
+    });
+    view
+}
+
+#[gpui::test]
+fn usage_limit_replies_render_as_a_card(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let view = limit_reply_view("You've hit your weekly limit · resets Oct 9, 10am");
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let card = visual.debug_bounds("usage-limit-card").unwrap();
+    let column = visual.debug_bounds("chat-content-column").unwrap();
+    assert!(card.size.width >= column.size.width - px(8.));
+    // A short reset rides in the header badge; nothing else to say.
+    assert!(visual.debug_bounds("usage-limit-reset").is_some());
+    assert!(visual.debug_bounds("usage-limit-details").is_none());
+    assert!(card.size.height <= px(72.), "card {:?}", card.size);
+}
+
+#[gpui::test]
+fn codex_limit_errors_keep_their_advice_under_the_card(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let view = limit_reply_view(
+                "⚠️ Error: You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again in 4 days 2 hours 3 minutes.\n",
+            );
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("usage-limit-card").is_some());
+    assert!(visual.debug_bounds("usage-limit-details").is_some());
+}
+
+#[gpui::test]
+fn assistant_prose_about_limits_stays_prose(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let view = limit_reply_view("I raised the retry limit so the batch finishes.");
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("usage-limit-card").is_none());
+}

@@ -544,6 +544,23 @@ impl Workspace {
                 .child(card)
                 .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
         }
+        // A provider's "you've hit your limit" reply (Codex's as an error
+        // line) is not the agent speaking either: a card says what ran out
+        // and when it comes back.
+        if row.tool.is_none()
+            && row.role == "Assistant"
+            && let Some(limit) = content::usage_limit(&row.text)
+        {
+            let key = format!("{namespace}:{}:{}", self.chat_owner(), row.key);
+            let card = self.render_usage_limit_card(&key, limit, row.copy_text());
+            return div()
+                .w_full()
+                .py_1()
+                .flex()
+                .flex_col()
+                .child(card)
+                .when(has_meta, |d| d.child(meta_spacing(footer.px_3())));
+        }
         if row.tool.is_none() && row.role == "Assistant" {
             // Hover-only copy lives on the metadata line so it reserves no row.
             let owner = self.chat_owner();

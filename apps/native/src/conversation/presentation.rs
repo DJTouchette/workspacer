@@ -931,6 +931,144 @@ pub fn fleet(text: &str) -> Option<Fleet> {
     })
 }
 
+/// When a usage limit lifts, as the provider put it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LimitReset {
+    /// An epoch in seconds (Claude's older `…limit reached|<epoch>` form).
+    At(i64),
+    /// The provider's own words: "3pm (America/Toronto)", "in 2 hours 5
+    /// minutes", "at 3:05 PM".
+    Text(String),
+}
+
+/// A provider's "you've hit your limit" reply. It arrives as plain assistant
+/// text (Codex's as a `⚠️ Error:` line), so without this it reads as a bare
+/// sentence the agent said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageLimit {
+    /// "5-hour", "Weekly", "Opus"… when the message names one.
+    pub window: Option<String>,
+    pub reset: Option<LimitReset>,
+    /// Anything else it said, such as Codex's upgrade advice.
+    pub detail: Option<String>,
+}
+
+impl UsageLimit {
+    pub fn title(&self) -> String {
+        match &self.window {
+            Some(window) => format!("{window} limit reached"),
+            None => "Usage limit reached".into(),
+        }
+    }
+}
+
+/// The message without a leading `Error:` marker.
+fn strip_error_marker(text: &str) -> &str {
+    let mut text = text.trim();
+    for prefix in ["⚠️ Error:", "⚠ Error:", "API Error:", "Error:"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.trim_start();
+        }
+    }
+    text
+}
+
+/// `Some` only when the whole row is a usage-limit notice: a short, single
+/// paragraph, so an agent that merely talks about limits keeps its prose.
+pub fn usage_limit(text: &str) -> Option<UsageLimit> {
+    let text = strip_error_marker(text);
+    if text.is_empty() || text.len() > 400 || text.contains("\n\n") || text.contains("```") {
+        return None;
+    }
+    let text = text.replace('’', "'");
+    let lower = text.to_lowercase();
+    // Byte offsets found in `lower` index `text`; a case change that resized
+    // a character would make them miss.
+    if lower.len() != text.len() {
+        return None;
+    }
+    // Claude's older form: "Claude AI usage limit reached|1752159600".
+    if let Some((head, epoch)) = text.split_once('|')
+        && head.to_lowercase().ends_with("usage limit reached")
+    {
+        let at = epoch.trim().parse::<i64>().ok()?;
+        return Some(UsageLimit {
+            window: None,
+            reset: Some(LimitReset::At(at)),
+            detail: None,
+        });
+    }
+    // "You've hit your weekly limit · resets …", "You've hit your usage
+    // limit. Upgrade to Pro … or try again in 2 hours."
+    let window = if let Some(rest) = [
+        "you've hit your ",
+        "you have hit your ",
+        "you've reached your ",
+    ]
+    .iter()
+    .find_map(|p| lower.strip_prefix(p))
+    {
+        let at = rest.find("limit")?;
+        let offset = text.len() - rest.len();
+        text[offset..offset + at].trim().to_owned()
+    } else {
+        // "5-hour limit reached ∙ resets 3pm", "Claude usage limit reached."
+        let at = lower.find(" limit reached")?;
+        let head = &text[..at];
+        if head.contains(['.', '\n']) || head.split_whitespace().count() > 3 {
+            return None;
+        }
+        head.trim_start_matches("Claude AI ")
+            .trim_start_matches("Claude ")
+            .trim()
+            .to_owned()
+    };
+    let window = (!window.is_empty() && !window.eq_ignore_ascii_case("usage")).then(|| {
+        let mut chars = window.chars();
+        chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    });
+
+    // The reset clause, in the order the providers word it.
+    const MARKERS: [(&str, &str); 6] = [
+        ("your limit will reset at ", "at "),
+        ("resets at ", "at "),
+        ("resets ", ""),
+        ("reset at ", "at "),
+        ("try again in ", "in "),
+        ("try again at ", "at "),
+    ];
+    let found = MARKERS
+        .iter()
+        .filter_map(|(marker, lead)| lower.find(marker).map(|at| (at, *marker, *lead)))
+        .min_by_key(|(at, ..)| *at);
+    let reset = found.map(|(at, marker, lead)| {
+        let rest = &text[at + marker.len()..];
+        let rest = rest.split(". ").next().unwrap_or(rest);
+        LimitReset::Text(format!("{lead}{}", rest.trim().trim_end_matches('.')))
+    });
+
+    // What is left past the first sentence and before the reset clause.
+    let first_end = text.find(". ").map(|at| at + 2);
+    let detail = first_end.and_then(|start| {
+        let end = found.map_or(text.len(), |(at, ..)| at).max(start);
+        let detail = text[start..end]
+            .trim()
+            .trim_end_matches(',')
+            .trim_end_matches(" or")
+            .trim_end_matches('.')
+            .trim();
+        (!detail.is_empty()).then(|| format!("{detail}."))
+    });
+    Some(UsageLimit {
+        window,
+        reset,
+        detail,
+    })
+}
+
 impl Tool {
     /// The tool's input for display: pretty JSON, or the raw text when it
     /// was clipped (and so no longer parses).
@@ -956,6 +1094,59 @@ impl Tool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn usage_limit_reads_each_providers_wording() {
+        let text = |s: &str| Some(LimitReset::Text(s.into()));
+        let claude = usage_limit("You've hit your limit · resets 3pm (America/Toronto)").unwrap();
+        assert_eq!(claude.window, None);
+        assert_eq!(claude.title(), "Usage limit reached");
+        assert_eq!(claude.reset, text("3pm (America/Toronto)"));
+        assert_eq!(claude.detail, None);
+
+        let weekly = usage_limit("You’ve hit your weekly limit · resets Oct 9, 10am").unwrap();
+        assert_eq!(weekly.title(), "Weekly limit reached");
+        assert_eq!(weekly.reset, text("Oct 9, 10am"));
+
+        let five = usage_limit("5-hour limit reached ∙ resets 3pm").unwrap();
+        assert_eq!(five.title(), "5-hour limit reached");
+        assert_eq!(five.reset, text("3pm"));
+
+        let older = usage_limit("Claude AI usage limit reached|1752159600").unwrap();
+        assert_eq!(older.reset, Some(LimitReset::At(1_752_159_600)));
+
+        let sentence = usage_limit(
+            "Claude usage limit reached. Your limit will reset at 3pm (America/New_York).",
+        )
+        .unwrap();
+        assert_eq!(sentence.window, None);
+        assert_eq!(sentence.reset, text("at 3pm (America/New_York)"));
+        assert_eq!(sentence.detail, None);
+
+        let codex = usage_limit(
+            "⚠️ Error: You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again in 4 days 2 hours 3 minutes.\n",
+        )
+        .unwrap();
+        assert_eq!(codex.title(), "Usage limit reached");
+        assert_eq!(codex.reset, text("in 4 days 2 hours 3 minutes"));
+        assert_eq!(
+            codex.detail.as_deref(),
+            Some("Upgrade to Pro (https://openai.com/chatgpt/pricing).")
+        );
+    }
+
+    #[test]
+    fn usage_limit_leaves_prose_about_limits_alone() {
+        for text in [
+            "The API has a rate limit reached after 100 calls, so I batched them.",
+            "You've hit your stride — the tests pass now.",
+            "I raised the limit.\n\nYou've hit your limit · resets 3pm",
+            "Here is the plan: we check whether the usage limit reached its cap before retrying.",
+            "",
+        ] {
+            assert_eq!(usage_limit(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn workspacer_spawn_receipts_link_only_successful_workspacer_sessions() {
         let mut tool = Tool {
