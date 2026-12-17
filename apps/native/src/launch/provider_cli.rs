@@ -17,6 +17,13 @@
 //! global prefix, or `brew upgrade`. Anything else is shown as text to copy,
 //! never guessed. Nothing here elevates privileges, and one update runs at a
 //! time, across every provider CLI, until its process tree is gone.
+//!
+//! Whether an update exists ([`releases`]) comes from the npm registry's
+//! dist-tags for the CLI's package, on the channel the CLI itself updates on
+//! (Claude Code's `autoUpdatesChannel`; Codex has only `latest`). The app
+//! asks shortly after launch, every few hours and after each Update, only
+//! when the hub is on this machine; a newer release is a sidebar pill and a
+//! line on that provider's Settings tab, and updating stays a click.
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -969,10 +976,199 @@ pub async fn update(provider: &str, checks: &Value) -> Result<Value, String> {
     }))
 }
 
+/// The npm package whose dist-tags name `provider`'s newest release; `None`
+/// for a CLI with no public release feed (Antigravity).
+pub fn release_package(provider: &str) -> Option<&'static str> {
+    match provider {
+        "claude" => Some("@anthropic-ai/claude-code"),
+        "codex" => Some("@openai/codex"),
+        _ => None,
+    }
+}
+
+/// The channel Claude Code updates itself on: `autoUpdatesChannel` in its
+/// `settings.json` (`stable` or `latest`, the default). Every profile that
+/// shares assets reads the same file; a separate one updates the same binary,
+/// so the default config root decides.
+pub fn claude_channel(config_root: Option<&Path>) -> &'static str {
+    let channel = config_root
+        .and_then(|root| std::fs::read_to_string(root.join("settings.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| settings["autoUpdatesChannel"].as_str().map(str::to_owned));
+    match channel.as_deref() {
+        Some("stable") => "stable",
+        _ => "latest",
+    }
+}
+
+/// Claude Code's default config root on this machine.
+fn claude_config_root(home: Option<&Path>) -> Option<PathBuf> {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => Some(normalize(&dir.to_string_lossy(), home)),
+        None => home.map(|home| home.join(".claude")),
+    }
+}
+
+/// `(major, minor, patch)` and whether it is a pre-release, from a version
+/// as [`parse_version`] gives it.
+fn release_key(version: &str) -> Option<((u64, u64, u64), bool)> {
+    let (core, pre) = match version.split_once(['-', '+']) {
+        Some((core, rest)) => (core, !rest.is_empty()),
+        None => (version, false),
+    };
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    let key = (
+        parts.next()??,
+        parts.next()??,
+        parts.next().flatten().unwrap_or(0),
+    );
+    Some((key, pre))
+}
+
+/// Whether `latest` is a newer release than `installed`. Anything either side
+/// that isn't a version says no, so a notice never rests on a guess.
+pub fn newer(installed: &str, latest: &str) -> bool {
+    match (release_key(installed), release_key(latest)) {
+        (Some((have, have_pre)), Some((next, next_pre))) => {
+            next > have || (next == have && have_pre && !next_pre)
+        }
+        _ => false,
+    }
+}
+
+/// How long the release feed may take.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `package`'s dist-tags from the npm registry.
+async fn dist_tags(package: &str) -> Result<Value, String> {
+    let url = format!(
+        "https://registry.npmjs.org/-/package/{}/dist-tags",
+        package.replace('/', "%2F")
+    );
+    let client = reqwest::Client::builder()
+        .user_agent("Workspacer-Native")
+        .timeout(RELEASE_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client.get(url).send().await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("the npm registry answered {}", response.status()));
+    }
+    response.json().await.map_err(|e| e.to_string())
+}
+
+/// One release row: what is installed against what `tags` says is newest on
+/// `channel` (falling back to `latest` when the channel has no tag).
+pub fn release_row(
+    provider: &str,
+    installed: Option<String>,
+    channel: &str,
+    tags: Result<Value, String>,
+) -> Value {
+    let (latest, error) = match tags {
+        Ok(tags) => {
+            let tag = tags[channel].as_str().or(tags["latest"].as_str());
+            match tag {
+                Some(tag) => (Some(tag.to_owned()), None),
+                None => (
+                    None,
+                    Some("the release feed names no latest version".to_owned()),
+                ),
+            }
+        }
+        Err(error) => (None, Some(error)),
+    };
+    serde_json::json!({
+        "provider": provider,
+        "installed": installed,
+        "latest": latest,
+        "channel": channel,
+        "error": error,
+    })
+}
+
+/// The newest release of each provider CLI installed on this machine,
+/// beside the installed version (read again, so a CLI that updated itself
+/// in the background never shows as behind). `checks` is the hub's
+/// `launch.providers`, so this compares exactly the binary Update would
+/// update. Providers with no binary here, or no release feed, are left out.
+pub async fn releases(checks: &Value) -> Value {
+    let home = home_dir();
+    let rows = PROVIDERS.iter().filter_map(|provider| {
+        let package = release_package(provider)?;
+        let path = resolve(provider, hub_row(checks, provider), home.as_deref()).path?;
+        let channel = match *provider {
+            "claude" => claude_channel(claude_config_root(home.as_deref()).as_deref()),
+            _ => "latest",
+        };
+        Some(async move {
+            let (installed, tags) =
+                futures_util::future::join(probe_version(&path), dist_tags(package)).await;
+            release_row(provider, installed.ok(), channel, tags)
+        })
+    });
+    Value::Array(futures_util::future::join_all(rows).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_release_is_newer_only_when_it_is_a_later_version() {
+        assert!(newer("2.1.345", "2.1.351"));
+        assert!(newer("2.1.9", "2.1.10"), "numeric, not text, order");
+        assert!(newer("2.1.351-beta.1", "2.1.351"));
+        assert!(!newer("2.1.351", "2.1.351"));
+        assert!(
+            !newer("2.1.352", "2.1.351"),
+            "ahead of the channel is not behind"
+        );
+        assert!(!newer("2.1.351", "2.1.351-beta.1"));
+        assert!(!newer("unknown", "2.1.351"));
+        assert!(!newer("2.1.351", "next"));
+    }
+
+    #[test]
+    fn claude_follows_its_own_update_channel() {
+        let dir = Scratch::new();
+        assert_eq!(claude_channel(Some(dir.path())), "latest");
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"autoUpdatesChannel":"stable"}"#,
+        )
+        .unwrap();
+        assert_eq!(claude_channel(Some(dir.path())), "stable");
+        std::fs::write(dir.path().join("settings.json"), "not json").unwrap();
+        assert_eq!(claude_channel(Some(dir.path())), "latest");
+        assert_eq!(claude_channel(None), "latest");
+        assert_eq!(release_package("claude"), Some("@anthropic-ai/claude-code"));
+        assert_eq!(release_package("antigravity"), None);
+    }
+
+    #[test]
+    fn a_release_row_reads_the_channel_tag_and_says_why_it_has_none() {
+        let tags = json!({"stable":"2.1.345","latest":"2.1.351"});
+        let row = release_row("claude", Some("2.1.340".into()), "stable", Ok(tags.clone()));
+        assert_eq!(row["latest"], "2.1.345");
+        assert_eq!(row["channel"], "stable");
+        assert!(row["error"].is_null());
+        // A channel with no tag of its own falls back to `latest`.
+        let row = release_row("codex", None, "beta-less", Ok(tags));
+        assert_eq!(row["latest"], "2.1.351");
+        assert!(row["installed"].is_null());
+        let row = release_row("codex", None, "latest", Ok(json!({})));
+        assert!(row["latest"].is_null());
+        assert!(row["error"].as_str().is_some());
+        let row = release_row(
+            "codex",
+            Some("1.0.0".into()),
+            "latest",
+            Err("offline".into()),
+        );
+        assert_eq!(row["error"], "offline");
+    }
 
     /// A fresh folder removed on drop.
     struct Scratch(PathBuf);

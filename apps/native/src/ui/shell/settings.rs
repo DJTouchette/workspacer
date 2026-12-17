@@ -1155,7 +1155,12 @@ impl Workspace {
             .child(notice)
     }
 
-    fn select_agents_tab(&mut self, tab: AgentsTab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn select_agents_tab(
+        &mut self,
+        tab: AgentsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings_agents_tab == tab {
             return;
         }

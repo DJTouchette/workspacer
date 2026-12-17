@@ -5,7 +5,9 @@ use serde_json::Value;
 
 use super::decode::{exactly_true, lenient, object};
 use crate::kernel::SessionId;
-use crate::launch::state::{CliReport, CliRow, CliUpdated, Forked, Setup, UpdatePlan};
+use crate::launch::state::{
+    CliRelease, CliReleases, CliReport, CliRow, CliUpdated, Forked, Setup, UpdatePlan,
+};
 use crate::requests::Reply;
 
 /// `sessions.spawn`'s receipt: the new session and whether its first
@@ -179,6 +181,25 @@ impl Reply for CliReport {
                         command: row["update"]["command"] == true,
                         method: text(&row["update"]["method"]).unwrap_or_default(),
                     },
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// `crate::launch::provider_cli::releases`' rows; no answer unless an array.
+impl Reply for CliReleases {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(CliReleases(
+            reply
+                .as_array()?
+                .iter()
+                .map(|row| CliRelease {
+                    provider: text(&row["provider"]).unwrap_or_default(),
+                    installed: text(&row["installed"]),
+                    latest: text(&row["latest"]),
+                    channel: text(&row["channel"]).unwrap_or_else(|| "latest".into()),
+                    error: text(&row["error"]),
                 })
                 .collect(),
         ))

@@ -30,6 +30,8 @@ pub struct LaunchState {
     pub setup: Slot<Setup, LaunchRequest>,
     /// Each provider CLI's binary, version and update plan.
     pub provider_clis: Slot<CliReport, LaunchRequest>,
+    /// The newest release of each provider CLI installed on this machine.
+    pub cli_releases: Slot<CliReleases, LaunchRequest>,
     /// One Update per provider family, so updating Codex never supersedes
     /// a Claude update still running; see [`Self::cli_update`].
     pub update_claude: Slot<CliUpdated, LaunchRequest>,
@@ -43,6 +45,7 @@ pub struct LaunchState {
 crate::typed_slots!(LaunchState {
     "setup" => setup,
     "provider-clis" => provider_clis,
+    "cli-releases" => cli_releases,
     "provider-cli-update-claude" => update_claude,
     "provider-cli-update-codex" => update_codex,
     "provider-cli-update-antigravity" => update_antigravity,
@@ -127,6 +130,46 @@ pub struct UpdatePlan {
     pub command: bool,
     /// How the CLI was installed.
     pub method: String,
+}
+
+/// The newest release of each provider CLI on this machine (see
+/// [`crate::launch::provider_cli::releases`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CliReleases(pub Vec<CliRelease>);
+
+impl CliReleases {
+    pub fn row(&self, provider: &str) -> Option<&CliRelease> {
+        self.0.iter().find(|row| row.provider == provider)
+    }
+
+    /// The first provider CLI with a newer release, in Settings' order.
+    pub fn first_behind(&self) -> Option<&CliRelease> {
+        self.0.iter().find(|row| row.behind())
+    }
+}
+
+/// One provider CLI's installed version beside its channel's newest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CliRelease {
+    pub provider: String,
+    pub installed: Option<String>,
+    pub latest: Option<String>,
+    /// `latest` or `stable` (Claude Code's `autoUpdatesChannel`).
+    pub channel: String,
+    /// Why the newest release couldn't be read.
+    pub error: Option<String>,
+}
+
+impl CliRelease {
+    /// A newer release exists than the one installed.
+    pub fn behind(&self) -> bool {
+        match (&self.installed, &self.latest) {
+            (Some(installed), Some(latest)) => {
+                crate::launch::provider_cli::newer(installed, latest)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A finished provider CLI update: the version before and after.

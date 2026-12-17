@@ -1633,7 +1633,9 @@ impl Workspace {
             // fixture, or a lost/paused connection. A healthy connection is
             // the norm and takes no room, so the destinations below never move.
             .when(
-                self.update_available() || self.footer_connection_label().is_some(),
+                self.update_available()
+                    || self.cli_release_behind().is_some()
+                    || self.footer_connection_label().is_some(),
                 |d| {
                     d.child(
                         div()
@@ -1661,6 +1663,32 @@ impl Workspace {
                                 )
                             })
                             .child(div().flex_1())
+                            .when_some(self.cli_release_pill(), |d, (provider, label, tip)| {
+                                d.child(
+                                    div()
+                                        .id("cli-update-pill")
+                                        .debug_selector(|| "cli-update-pill".into())
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py(px(2.))
+                                        .rounded_full()
+                                        .bg(gpui::Hsla::from(rgb(p.accent)).opacity(0.15))
+                                        .text_size(px(chrome::scale::CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.accent))
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(gpui::Hsla::from(rgb(p.accent)).opacity(0.25))
+                                        })
+                                        .child(label)
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tip.clone()).build(window, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.show_cli_update(&provider, window, cx)
+                                        })),
+                                )
+                            })
                             .when(self.update_available(), |d| {
                                 d.child(
                                     div()
@@ -1704,7 +1732,9 @@ impl Workspace {
                     .py_2()
                     // One rule above the footer: the status line's when it shows.
                     .when(
-                        !(self.update_available() || self.footer_connection_label().is_some()),
+                        !(self.update_available()
+                            || self.cli_release_behind().is_some()
+                            || self.footer_connection_label().is_some()),
                         |d| d.border_t_1(),
                     )
                     .border_color(rgb(p.border))

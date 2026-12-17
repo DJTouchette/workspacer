@@ -34,6 +34,10 @@ pub enum Request {
     /// Settings' Update for one provider CLI: runs that install's own updater on
     /// this machine and reads the version again. Only ever sent by a click.
     ProviderCliUpdate { provider: String },
+    /// The newest release of each provider CLI installed on this machine,
+    /// beside its version (see [`crate::launch::provider_cli::releases`]).
+    /// Nothing when the hub is on another machine: Update can't run there.
+    CliReleases,
     /// A new session from this one (`launch.fork`), optionally keeping only
     /// the history before a user message. The controller opens it.
     Fork {
@@ -48,6 +52,7 @@ impl Policy for Request {
         match self {
             Self::Setup { .. } => "setup",
             Self::ProviderClis { .. } => "provider-clis",
+            Self::CliReleases => "cli-releases",
             Self::ProviderCliUpdate { provider } => provider_cli_update_key(provider),
             Self::Fork { .. } => "fork",
         }
@@ -114,6 +119,13 @@ impl Request {
                 }
                 let checks = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
                 Ok(bins::report(&checks, local).await)
+            }
+            Self::CliReleases => {
+                if !backend.on_this_machine().await {
+                    return Ok(json!([]));
+                }
+                let checks = backend.call(methods::LAUNCH_PROVIDERS, json!({})).await?;
+                Ok(crate::launch::provider_cli::releases(&checks).await)
             }
             Self::ProviderCliUpdate { provider } => {
                 ensure!(

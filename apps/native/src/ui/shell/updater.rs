@@ -38,6 +38,7 @@ impl Workspace {
                 .await;
         })
         .detach();
+        self.start_cli_release_checks(cx);
         self.extras._update_timer = Some(cx.spawn(async move |this, cx| {
             let mut wait = std::time::Duration::from_secs(8);
             loop {

@@ -20,6 +20,7 @@ mod background_tasks;
 mod bus_requests;
 mod chat;
 mod child_agents;
+mod cli_releases;
 mod cold_cache;
 mod composer;
 mod connection;

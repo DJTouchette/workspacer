@@ -7,9 +7,14 @@ use super::*;
 use wks_native::{
     launch::provider_cli::{self as bins, PROVIDERS},
     launch::requests::provider_cli_update_key,
-    launch::state::CliRow,
+    launch::state::{CliRelease, CliRow},
     requests::LaunchRequest,
 };
+
+/// How often to look for newer provider CLI releases once a check was sent.
+const RELEASE_RECHECK: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+/// How soon to try again while there is no hub to ask.
+const RELEASE_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Workspace {
     /// Read each provider CLI's binary (and, on this machine, its version).
@@ -18,6 +23,81 @@ impl Workspace {
             return;
         }
         self.request(LaunchRequest::ProviderClis { set: None }, cx);
+    }
+
+    /// Ask for the newest provider CLI releases; `false` when it can't be
+    /// asked now (no hub, the demo, a check or an update already running).
+    pub(in crate::ui) fn check_cli_releases(&mut self, cx: &mut Context<Self>) -> bool {
+        let updating = PROVIDERS.iter().any(|p| self.provider_cli_updating(p));
+        if self.demo || !self.view.shell.connected || self.view.loading("cli-releases") || updating
+        {
+            return false;
+        }
+        self.request(LaunchRequest::CliReleases, cx);
+        true
+    }
+
+    /// Called by the app with the self-update checks; tests never start it,
+    /// so they make no network requests. Shortly after launch, then every few
+    /// hours, retrying sooner while there is no hub to ask.
+    pub fn start_cli_release_checks(&mut self, cx: &mut Context<Self>) {
+        self.extras._cli_release_timer = Some(cx.spawn(async move |this, cx| {
+            let mut wait = std::time::Duration::from_secs(10);
+            loop {
+                cx.background_executor().timer(wait).await;
+                let Ok(sent) = this.update(cx, |this, cx| this.check_cli_releases(cx)) else {
+                    break;
+                };
+                wait = if sent { RELEASE_RECHECK } else { RELEASE_RETRY };
+            }
+        }));
+    }
+
+    /// The newest release check's row for `provider`.
+    pub(in crate::ui) fn cli_release(&self, provider: &str) -> Option<&CliRelease> {
+        self.view.launch.cli_releases.ready()?.row(provider)
+    }
+
+    /// The first provider CLI with a newer release, for the sidebar.
+    pub(in crate::ui) fn cli_release_behind(&self) -> Option<&CliRelease> {
+        self.view.launch.cli_releases.ready()?.first_behind()
+    }
+
+    /// The sidebar pill for the first provider CLI behind: its provider,
+    /// label and tooltip.
+    pub(in crate::ui) fn cli_release_pill(&self) -> Option<(String, &'static str, String)> {
+        let release = self.cli_release_behind()?;
+        let (label, name) = match release.provider.as_str() {
+            "codex" => ("Codex CLI", "Codex CLI"),
+            _ => ("Claude CLI", "Claude Code"),
+        };
+        Some((
+            release.provider.clone(),
+            label,
+            format!(
+                "{name} {} is available (you have {}). Click to update.",
+                release.latest.as_deref().unwrap_or_default(),
+                release.installed.as_deref().unwrap_or_default(),
+            ),
+        ))
+    }
+
+    /// Settings → Providers → that provider's tab, where Update is.
+    pub(in crate::ui) fn show_cli_update(
+        &mut self,
+        provider: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use settings::AgentsTab;
+        let tab = match provider {
+            "codex" => AgentsTab::Codex,
+            "antigravity" => AgentsTab::Antigravity,
+            _ => AgentsTab::Claude,
+        };
+        self.settings_section = settings::SettingsSection::Providers;
+        self.show_screen(Screen::Settings, window, cx);
+        self.select_agents_tab(tab, window, cx);
     }
 
     fn provider_cli_row(&self, provider: &str) -> Option<&CliRow> {
@@ -138,10 +218,12 @@ impl Workspace {
                 self.extras
                     .provider_cli_update_seen
                     .insert(key, state.number);
-                // Read the versions again after an update.
+                // Read the versions again after an update, and whether
+                // it is still behind.
                 if !self.view.loading("provider-clis") {
                     self.request(LaunchRequest::ProviderClis { set: None }, cx);
                 }
+                self.check_cli_releases(cx);
             }
         }
     }
@@ -315,6 +397,28 @@ impl Workspace {
         );
     }
 
+    /// Settings' version line: the installed version beside the newest
+    /// release, compared with this Settings read so a CLI that updated itself
+    /// since the release check never shows as behind.
+    pub(in crate::ui) fn version_line(
+        version: &str,
+        method: &str,
+        release: Option<&CliRelease>,
+    ) -> (String, chrome::Tone) {
+        let base = format!("Version {version} · installed via {method}.");
+        let channel = release.map(|r| r.channel.as_str()).unwrap_or("latest");
+        match release.and_then(|r| r.latest.as_deref()) {
+            Some(latest) if bins::newer(version, latest) => (
+                format!(
+                    "{base} {latest} is available on the {channel} channel; sessions already running keep {version} until they restart."
+                ),
+                chrome::Tone::Warning,
+            ),
+            Some(_) => (format!("{base} Up to date."), chrome::Tone::Info),
+            None => (base, chrome::Tone::Info),
+        }
+    }
+
     /// The Update button for a provider CLI row.
     pub(in crate::ui) fn render_provider_cli_update_button(
         &self,
@@ -384,9 +488,10 @@ impl Workspace {
                 row.and_then(|r| r.version.clone()),
                 row.and_then(|r| r.version_error.clone()),
             ) {
-                (Some(version), _) => Some((
-                    format!("Version {version} · installed via {method}."),
-                    chrome::Tone::Info,
+                (Some(version), _) => Some(Self::version_line(
+                    &version,
+                    &method,
+                    self.cli_release(provider),
                 )),
                 (None, Some(error)) => Some((
                     format!("Couldn't read the version: {error}"),

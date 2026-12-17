@@ -194,6 +194,8 @@ pub(in crate::ui) struct Extras {
     pub question_focused: std::cell::Cell<Option<usize>>,
     /// Background update checks (started by the app, never by tests).
     pub _update_timer: Option<Task<()>>,
+    /// Background provider CLI release checks (started with the above).
+    pub _cli_release_timer: Option<Task<()>>,
     /// The download request already handed to the installer helper.
     pub update_handoff: u64,
     /// A downloaded, verified installer and its version, until handed off.
@@ -428,6 +430,7 @@ impl Extras {
             option_focus: Vec::new(),
             question_focused: Default::default(),
             _update_timer: None,
+            _cli_release_timer: None,
             update_handoff: 0,
             update_installer: None,
             update_handing_off: false,
