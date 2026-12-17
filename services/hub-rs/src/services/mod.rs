@@ -307,6 +307,11 @@ impl Services {
                 sessions::terminals::home(&host),
             )
         });
+        if let (Some(terminals), Some(directory), Some(config)) =
+            (&terminals, configured.as_ref(), config.as_ref())
+        {
+            terminals.enable_sign_in(directory.clone(), config.clone());
+        }
         let roster = sessions::roster::Sources {
             layout: layout.clone(),
             upstream_layout: upstream_layout.clone(),

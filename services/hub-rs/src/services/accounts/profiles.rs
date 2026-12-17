@@ -117,10 +117,16 @@ impl Profile {
 pub struct Profiles {
     path: PathBuf,
     lock: Mutex<()>,
+    /// Where `~` in a `configDir` points: the hub's home.
+    home: PathBuf,
 }
 impl Profiles {
     pub fn new(directory: PathBuf) -> Self {
+        Self::with_home(directory, user_home())
+    }
+    pub fn with_home(directory: PathBuf, home: PathBuf) -> Self {
         Self {
+            home,
             path: directory.join("claude-profiles.json"),
             lock: Mutex::new(()),
         }
@@ -218,6 +224,12 @@ impl Profiles {
                 token_env_var: init.token_env_var.unwrap_or_default(),
             };
             profile.normalize();
+            // Link before the row is stored: a profile that asked to share
+            // and could not is not added half-made.
+            if init.share_assets == Some(true) {
+                let source = default_claude_root(profiles, &self.home);
+                share_claude_assets(&profile, &source, &self.home)?;
+            }
             profiles.push(profile.clone());
             self.save(profiles)?;
             Ok(profile)
@@ -313,7 +325,7 @@ struct AddProfile {
     #[serde(deserialize_with = "lenient")]
     init: Option<ProfileInit>,
 }
-/// `init { provider?, preset?, weight?, tokenEnvVar? }` of a new profile.
+/// `init { provider?, preset?, weight?, tokenEnvVar?, shareAssets? }` of a new profile.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct ProfileInit {
@@ -325,6 +337,11 @@ struct ProfileInit {
     weight: Option<f64>,
     #[serde(deserialize_with = "lenient")]
     token_env_var: Option<String>,
+    /// Claude only: link the default profile's skills, agents, commands,
+    /// plugins, memory, settings and project history into the new profile's
+    /// `configDir`, so only the login differs (see [`share_claude_assets`]).
+    #[serde(deserialize_with = "lenient")]
+    share_assets: Option<bool>,
 }
 /// `profiles.update { id, updates }`.
 #[derive(Deserialize, Default)]
@@ -375,23 +392,146 @@ fn parse_strings(value: &Value) -> Result<Vec<String>> {
     }
     serde_json::from_value(value.clone()).map_err(Into::into)
 }
+/// The user's home from the environment, for stores built without a host.
+fn user_home() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+/// A profile's `configDir` with a leading `~` resolved against `home`, or
+/// `None` when the profile names none (it uses the provider's own default).
+pub fn config_root(profile: &Profile, home: &Path) -> Option<PathBuf> {
+    let directory = profile.config_dir.trim();
+    if directory.is_empty() {
+        None
+    } else if let Some(rest) = directory.strip_prefix('~') {
+        Some(home.join(rest.trim_start_matches(['/', '\\'])))
+    } else {
+        Some(PathBuf::from(directory))
+    }
+}
+/// The Claude config root the default profile uses: its own `configDir`,
+/// else the hub's `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+fn default_claude_root(profiles: &[Profile], home: &Path) -> PathBuf {
+    profiles
+        .iter()
+        .find(|p| p.is_default && p.provider.is_empty())
+        .and_then(|p| config_root(p, home))
+        .or_else(|| {
+            std::env::var_os("CLAUDE_CONFIG_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| home.join(".claude"))
+}
+/// What a shared profile links back to the default root, and whether each
+/// is a directory. The login (`.credentials.json`) and the per-account state
+/// (`.claude.json`) are deliberately absent: they are what makes the profile
+/// a different account.
+pub const SHARED_CLAUDE_ITEMS: &[(&str, bool)] = &[
+    ("CLAUDE.md", false),
+    ("settings.json", false),
+    ("skills", true),
+    ("agents", true),
+    ("commands", true),
+    ("plugins", true),
+    ("projects", true),
+];
+/// Make `profile`'s config root a second login over the same assets as
+/// `source`: every [`SHARED_CLAUDE_ITEMS`] entry becomes a symlink into
+/// `source` (created there first if missing). Nothing is moved or replaced:
+/// an item the profile already holds as a real file or directory refuses the
+/// whole call before anything is linked, and a link already pointing at
+/// `source` is kept. Transcripts stay attributed per account because usage
+/// accounting keys on the path as spelled, not the resolved one.
+pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Result<()> {
+    if !profile.provider.is_empty() {
+        bail!("only Claude profiles can share assets with the default profile");
+    }
+    let Some(target) = config_root(profile, home) else {
+        bail!("a shared profile needs its own configDir (the login lives there)");
+    };
+    if !target.is_absolute() {
+        bail!("configDir must be absolute or start with ~ to share assets");
+    }
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    if same(&target, source) {
+        bail!("this configDir is the default profile's own; choose another directory");
+    }
+    let mut pending = Vec::new();
+    for (name, _) in SHARED_CLAUDE_ITEMS {
+        let link = target.join(name);
+        let wanted = source.join(name);
+        match std::fs::symlink_metadata(&link) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => pending.push(*name),
+            Err(error) => return Err(error.into()),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if std::fs::read_link(&link)? != wanted {
+                    bail!(
+                        "{} already links elsewhere; remove it or keep this profile separate",
+                        link.display()
+                    );
+                }
+            }
+            Ok(_) => bail!(
+                "{} already exists in this profile; move it aside or keep this profile separate",
+                link.display()
+            ),
+        }
+    }
+    std::fs::create_dir_all(&target)?;
+    for (name, directory) in SHARED_CLAUDE_ITEMS {
+        if !pending.contains(name) {
+            continue;
+        }
+        let wanted = source.join(name);
+        if std::fs::symlink_metadata(&wanted).is_err() {
+            if *directory {
+                std::fs::create_dir_all(&wanted)?;
+            } else {
+                std::fs::create_dir_all(source)?;
+                let seed: &[u8] = if *name == "settings.json" {
+                    b"{}\n"
+                } else {
+                    b""
+                };
+                std::fs::write(&wanted, seed)?;
+            }
+        }
+        link_to(&wanted, &target.join(name), *directory)?;
+    }
+    Ok(())
+}
+#[cfg(unix)]
+fn link_to(original: &Path, link: &Path, _directory: bool) -> Result<()> {
+    std::os::unix::fs::symlink(original, link).map_err(Into::into)
+}
+#[cfg(windows)]
+fn link_to(original: &Path, link: &Path, directory: bool) -> Result<()> {
+    let made = if directory {
+        std::os::windows::fs::symlink_dir(original, link)
+    } else {
+        std::os::windows::fs::symlink_file(original, link)
+    };
+    made.map_err(|error| {
+        anyhow!(
+            "could not link {} ({error}); Windows needs Developer Mode for symlinks",
+            link.display()
+        )
+    })
+}
 pub fn environment(profile: &Profile, home: &Path) -> BTreeEnv {
     let mut env = BTreeEnv::new();
-    let directory = profile.config_dir.trim();
-    if !directory.is_empty() {
+    if let Some(directory) = config_root(profile, home) {
         let key = match profile.provider.as_str() {
             "codex" => "CODEX_HOME",
             "copilot" => "COPILOT_HOME",
             _ => "CLAUDE_CONFIG_DIR",
         };
-        let directory = if let Some(rest) = directory.strip_prefix('~') {
-            home.join(rest.trim_start_matches(['/', '\\']))
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            directory.into()
-        };
-        env.insert(key.into(), directory);
+        env.insert(key.into(), directory.to_string_lossy().into_owned());
     }
     if profile.provider == "copilot"
         && !profile.token_env_var.is_empty()
@@ -424,8 +564,8 @@ fn route<P, R>(
         async move { tokio::task::spawn_blocking(move || handler(&profiles, params)).await? }
     });
 }
-pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf) {
-    let profiles = Arc::new(Profiles::new(directory));
+pub(crate) fn install(registrar: &mut Registrar, directory: PathBuf, home: PathBuf) {
+    let profiles = Arc::new(Profiles::with_home(directory, home));
     route(
         registrar,
         methods::PROFILES_LIST,
@@ -478,5 +618,80 @@ mod managed_tests {
                 .provider,
             ""
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn shared_profile_links_assets_but_keeps_its_own_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let default_root = home.join(".claude");
+        std::fs::create_dir_all(default_root.join("skills")).unwrap();
+        std::fs::write(default_root.join("CLAUDE.md"), "remember").unwrap();
+        let profiles = Profiles::with_home(dir.path().join("config"), home.clone());
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        let added = profiles
+            .call(
+                "profiles.add",
+                json!({"name":"Work","configDir":"~/.claude-work","init":{"shareAssets":true}}),
+            )
+            .unwrap();
+        assert!(added.get("shareAssets").is_none());
+        let work = home.join(".claude-work");
+        for (name, _) in SHARED_CLAUDE_ITEMS {
+            assert_eq!(
+                std::fs::read_link(work.join(name)).unwrap(),
+                default_root.join(name),
+                "{name}"
+            );
+        }
+        // Missing shared items are created in the default root, not the profile.
+        assert!(default_root.join("projects").is_dir());
+        assert_eq!(
+            std::fs::read_to_string(work.join("CLAUDE.md")).unwrap(),
+            "remember"
+        );
+        assert!(!work.join(".credentials.json").exists());
+        assert!(!work.join(".claude.json").exists());
+        // Re-linking the same directory is idempotent.
+        profiles
+            .call(
+                "profiles.add",
+                json!({"name":"Again","configDir":work,"init":{"shareAssets":true}}),
+            )
+            .unwrap();
+
+        // A real directory in the way refuses before anything is linked or stored.
+        let busy = home.join(".claude-busy");
+        std::fs::create_dir_all(busy.join("skills")).unwrap();
+        let count = profiles.list().len();
+        let error = profiles
+            .call(
+                "profiles.add",
+                json!({"name":"Busy","configDir":busy,"init":{"shareAssets":true}}),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert!(std::fs::symlink_metadata(busy.join("CLAUDE.md")).is_err());
+        assert_eq!(profiles.list().len(), count);
+
+        // The default root itself, no configDir, and non-Claude profiles are refused.
+        for params in [
+            json!({"name":"Self","configDir":"~/.claude","init":{"shareAssets":true}}),
+            json!({"name":"None","init":{"shareAssets":true}}),
+            json!({"name":"Codex","configDir":"~/.codex-w","init":{"provider":"codex","shareAssets":true}}),
+        ] {
+            assert!(
+                profiles.call("profiles.add", params.clone()).is_err(),
+                "{params}"
+            );
+        }
+        // Separate (the default) links nothing.
+        profiles
+            .call(
+                "profiles.add",
+                json!({"name":"Solo","configDir":"~/.claude-solo"}),
+            )
+            .unwrap();
+        assert!(!home.join(".claude-solo").exists());
     }
 }

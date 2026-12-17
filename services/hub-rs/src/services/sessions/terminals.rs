@@ -36,14 +36,24 @@ pub struct OpenTerminal {
     pub label: Value,
     pub parent_session_id: Value,
 }
-/// `terminals.create { shell?, cwd?, cols?, rows? }`.
+/// `terminals.create { shell?, cwd?, cols?, rows?, profileId? }`. With
+/// `profileId` the terminal runs that profile's provider CLI to sign in
+/// (`claude`, or `codex login`) under the profile's config root instead of
+/// a login shell; `shell` must then be empty.
 #[derive(Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CreateTerminal {
     pub shell: Value,
     pub cwd: Value,
     pub cols: Value,
     pub rows: Value,
+    pub profile_id: Value,
+}
+/// What a profile sign-in terminal needs: the profile store and the config
+/// that names the provider binaries. Absent on a hub without a config dir.
+struct SignIn {
+    profiles: crate::services::accounts::profiles::Profiles,
+    config: Arc<crate::services::shell::config::Config>,
 }
 /// `{ sessionId }` for attach, keepalive and detach.
 #[derive(Deserialize, Default)]
@@ -80,6 +90,7 @@ pub struct Terminals {
     uncertain_shells: std::sync::Mutex<BTreeSet<String>>,
     sweep_stop: watch::Sender<bool>,
     sweeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    sign_in: std::sync::OnceLock<SignIn>,
 }
 fn id(session: &Option<SessionId>) -> Result<&str> {
     let id = session.as_ref().map_or("", SessionId::as_str);
@@ -354,6 +365,7 @@ impl Terminals {
             uncertain_shells: std::sync::Mutex::new(BTreeSet::new()),
             sweep_stop: stop,
             sweeper: Mutex::new(None),
+            sign_in: std::sync::OnceLock::new(),
         });
         let weak = Arc::downgrade(&service);
         let task = tokio::spawn(async move {
@@ -395,6 +407,44 @@ impl Terminals {
         }
     }
     /// Host launch attribution only; intersect with authoritative engine liveness.
+    /// Let `terminals.create { profileId }` open sign-in terminals, reading
+    /// profiles from `directory` (the hub's config dir).
+    pub fn enable_sign_in(
+        &self,
+        directory: PathBuf,
+        config: Arc<crate::services::shell::config::Config>,
+    ) {
+        let profiles =
+            crate::services::accounts::profiles::Profiles::with_home(directory, self.home.clone());
+        let _ = self.sign_in.set(SignIn { profiles, config });
+    }
+    /// The argv and environment of a sign-in terminal for `profile_id`.
+    fn sign_in_command(&self, profile_id: &str) -> Result<(Vec<String>, BTreeMap<String, String>)> {
+        let sign_in = self.sign_in.get().ok_or_else(|| {
+            anyhow!("this hub cannot open sign-in terminals (no config directory)")
+        })?;
+        let profile = sign_in
+            .profiles
+            .get(profile_id)
+            .ok_or_else(|| anyhow!("profile {profile_id:?} not found"))?;
+        let config = sign_in.config.get();
+        let argv = match profile.provider.as_str() {
+            "" => vec![crate::services::launch::models::resolve_spawn_binary(
+                "claude", &config,
+            )],
+            "codex" => vec![
+                crate::services::launch::models::resolve_spawn_binary("codex", &config),
+                "login".into(),
+            ],
+            other => bail!("sign in to {other} profiles with that CLI's own login"),
+        };
+        let env = crate::services::accounts::profiles::environment(&profile, &self.home);
+        // The config root must exist before the CLI writes its login there.
+        if let Some(root) = crate::services::accounts::profiles::config_root(&profile, &self.home) {
+            std::fs::create_dir_all(&root)?;
+        }
+        Ok((argv, env))
+    }
     pub fn owned_shell_ids(&self) -> BTreeSet<String> {
         self.shells.lock().unwrap().clone()
     }
@@ -480,7 +530,17 @@ impl Terminals {
     }
     /// `terminals.create`: spawn a plain shell session in the engine.
     pub async fn create(&self, params: CreateTerminal) -> Result<Value> {
-        let shell = resolve_shell(typed(&params.shell, "shell")?)?;
+        let profile_id = typed(&params.profile_id, "profileId")?.trim();
+        let (argv, env) = if profile_id.is_empty() {
+            (
+                vec![resolve_shell(typed(&params.shell, "shell")?)?],
+                BTreeMap::new(),
+            )
+        } else if !typed(&params.shell, "shell")?.trim().is_empty() {
+            bail!("terminals.create takes a shell or a profileId, not both")
+        } else {
+            self.sign_in_command(profile_id)?
+        };
         let cwd = normalize_cwd(typed(&params.cwd, "cwd")?, &self.home);
         let cols = dimension(&params.cols, "cols", Some(120))?;
         let rows = dimension(&params.rows, "rows", Some(32))?;
@@ -498,7 +558,7 @@ impl Terminals {
                 method: "POST".into(),
                 path: "/sessions/spawn".into(),
                 payload: Some(
-                    json!({"session_id":session,"argv":[shell],"cwd":cwd,"cols":cols,"rows":rows}),
+                    json!({"session_id":session,"argv":argv,"cwd":cwd,"cols":cols,"rows":rows,"env":env}),
                 ),
             })
             .await;

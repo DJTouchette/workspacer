@@ -70,7 +70,10 @@ impl ControllerLoop {
         match command {
             T::Adopt(known) => {
                 for (agent, id) in known {
-                    if self.shells.contains_key(&agent) || id.is_empty() {
+                    if self.shells.contains_key(&agent)
+                        || id.is_empty()
+                        || crate::sessions::terminal::sign_in_profile(&agent).is_some()
+                    {
                         continue;
                     }
                     self.shell_generation += 1;
@@ -200,26 +203,33 @@ impl ControllerLoop {
                     self.flush_resize(&agent);
                 }
             }
+            T::Close { agent } => {
+                if let Some(shell) = self.shells.remove(&agent)
+                    && let Some(id) = shell.id
+                {
+                    self.kill_shell(id);
+                }
+                if self
+                    .view
+                    .sessions
+                    .terminals
+                    .remove(agent.as_str())
+                    .is_some()
+                {
+                    self.dirty = true;
+                }
+                self.subscribe().await;
+            }
             T::Restart {
                 agent,
                 cwd,
                 cols,
                 rows,
             } => {
+                if let Some(id) = self.shells.get_mut(&agent).and_then(|s| s.id.take()) {
+                    self.kill_shell(id);
+                }
                 if let Some(shell) = self.shells.get_mut(&agent) {
-                    if let Some(id) = shell.id.take() {
-                        self.view.sessions.terminal_feed.forget(&id);
-                        self.retired_shells.insert(id.clone());
-                        let backend = self.backend.clone();
-                        tokio::spawn(async move {
-                            let _ = backend
-                                .call(
-                                    methods::SESSIONS_SIGNAL,
-                                    json!({"sessionId":id,"signal":"SIGKILL"}),
-                                )
-                                .await;
-                        });
-                    }
                     shell.cwd = cwd;
                     shell.size = (cols, rows);
                     shell.wanted = true;
@@ -240,6 +250,22 @@ impl ControllerLoop {
                 self.subscribe().await;
             }
         }
+    }
+
+    /// End a shell's process on the hub (it and its foreground job) and stop
+    /// listening to it.
+    fn kill_shell(&mut self, id: String) {
+        self.view.sessions.terminal_feed.forget(&id);
+        self.retired_shells.insert(id.clone());
+        let backend = self.backend.clone();
+        tokio::spawn(async move {
+            let _ = backend
+                .call(
+                    methods::SESSIONS_SIGNAL,
+                    json!({"sessionId":id,"signal":"SIGKILL"}),
+                )
+                .await;
+        });
     }
 
     pub(crate) fn create_shell(&mut self, agent: &str) {
@@ -265,6 +291,14 @@ impl ControllerLoop {
         self.set_terminal(agent, |t| t.cwd = shown);
         let backend = self.backend.clone();
         let (epoch, agent) = (self.epoch, agent.to_owned());
+        if let Some(profile) = crate::sessions::terminal::sign_in_profile(&agent) {
+            let params = crate::sessions::terminal::sign_in_params(profile, cols, rows);
+            self.push_in_flight(Box::pin(async move {
+                let result = backend.call(methods::TERMINALS_CREATE, params).await;
+                Completion::Terminal(epoch, agent, generation, ShellStep::Created(result))
+            }));
+            return;
+        }
         self.push_in_flight(Box::pin(async move {
             // The shared default shell, read fresh: a change in Settings (here
             // or on desktop) applies to the next shell; running ones keep theirs.
@@ -472,6 +506,15 @@ impl ControllerLoop {
             .get(&agent)
             .is_none_or(|s| s.generation != generation)
         {
+            // A sign-in terminal closed while its CLI was starting: end the
+            // process that was started for nobody.
+            if !self.shells.contains_key(&agent)
+                && crate::sessions::terminal::sign_in_profile(&agent).is_some()
+                && let ShellStep::Created(Ok(value)) = &step
+                && let Some(id) = crate::wire::dto::session::named_session(value)
+            {
+                self.kill_shell(id.into_string());
+            }
             return;
         }
         match step {

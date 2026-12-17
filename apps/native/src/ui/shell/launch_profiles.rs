@@ -40,6 +40,17 @@ pub(in crate::ui) struct ProfilePane {
     debug: bool,
     /// Why the last save was refused here, before reaching the hub.
     error: String,
+    /// The "New profile" form: open, its fields, and whether the new
+    /// profile shares the default profile's assets (the default answer).
+    pub(in crate::ui) adding: bool,
+    pub(in crate::ui) new_name: Entity<InputState>,
+    new_dir: Entity<InputState>,
+    pub(in crate::ui) share: bool,
+    /// The name of a profile just asked for, whose sign-in window opens
+    /// once the hub lists it.
+    sign_in_after_add: Option<String>,
+    /// Why the sign-in window did not open.
+    pub sign_in_error: String,
     _watch: Vec<Subscription>,
 }
 
@@ -57,6 +68,8 @@ impl ProfilePane {
         let allowed_tools = line("e.g. Bash(git *) Edit");
         let disallowed_tools = line("e.g. Bash(rm *) WebFetch");
         let search = line("Search flags, settings and environment variables…");
+        let new_name = line("Work");
+        let new_dir = line("~/.claude-work");
         let mut block = |placeholder: &'static str, rows: usize| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -73,7 +86,11 @@ impl ProfilePane {
                 cx.notify();
             }
         };
-        let _watch = vec![cx.subscribe(&search, notify), cx.subscribe(&env, notify)];
+        let _watch = vec![
+            cx.subscribe(&search, notify),
+            cx.subscribe(&env, notify),
+            cx.subscribe(&new_name, notify),
+        ];
         Self {
             profiles: None,
             receipt: 0,
@@ -96,6 +113,12 @@ impl ProfilePane {
             safe_mode: false,
             debug: false,
             error: String::new(),
+            adding: false,
+            new_name,
+            new_dir,
+            share: true,
+            sign_in_after_add: None,
+            sign_in_error: String::new(),
             _watch,
         }
     }
@@ -166,6 +189,10 @@ impl Workspace {
             .flatten();
         if let Some(added) = added {
             self.extras.profiles.selected = added.id.clone();
+            if let Some(name) = self.extras.profiles.sign_in_after_add.take() {
+                let id = added.id.clone();
+                self.open_sign_in_terminal(&id, &name, window, cx);
+            }
         } else if list.get(&self.extras.profiles.selected).is_none() {
             self.extras.profiles.selected = list
                 .default_profile()
@@ -286,6 +313,61 @@ impl Workspace {
         }
     }
 
+    /// Whether this connection may open a sign-in terminal on the hub.
+    fn sign_in_available(&self) -> bool {
+        self.view.shell.connected
+            && !self.demo
+            && self
+                .view
+                .may_call(wks_native::kernel::methods::TERMINALS_CREATE)
+    }
+
+    /// Show or hide the "New profile" form, cleared for a fresh entry.
+    pub(in crate::ui) fn toggle_new_profile(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = &mut self.extras.profiles;
+        pane.adding = !pane.adding;
+        pane.share = true;
+        for input in [pane.new_name.clone(), pane.new_dir.clone()] {
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Ask the hub for the new profile; its sign-in opens once it is listed.
+    pub(in crate::ui) fn create_profile(&mut self, cx: &mut Context<Self>) {
+        let pane = &self.extras.profiles;
+        let typed = pane.new_name.read(cx).value().trim().to_owned();
+        let name = if typed.is_empty() {
+            "New profile".to_owned()
+        } else {
+            typed
+        };
+        let folder = pane.new_dir.read(cx).value().trim().to_owned();
+        let config_dir = if folder.is_empty() {
+            wks_native::shell::launch_profiles::suggested_config_dir(&name)
+        } else {
+            folder
+        };
+        let share_assets = pane.share;
+        let sign_in = self.sign_in_available();
+        let pane = &mut self.extras.profiles;
+        pane.adding = false;
+        pane.sign_in_error.clear();
+        pane.sign_in_after_add = sign_in.then(|| name.clone());
+        self.change_profiles(
+            ProfileChange::Add {
+                name,
+                config_dir,
+                share_assets,
+            },
+            cx,
+        );
+    }
+
     /// The Environment box with one switch turned on (`1`) or off.
     fn toggle_env(
         &mut self,
@@ -370,6 +452,9 @@ impl Workspace {
         let pane = &self.extras.profiles;
         if !pane.error.is_empty() {
             return Some((pane.error.clone(), chrome::Tone::Error));
+        }
+        if !pane.sign_in_error.is_empty() {
+            return Some((pane.sign_in_error.clone(), chrome::Tone::Error));
         }
         if let Some(state) = self.view.shell.claude_profiles.status() {
             if state.loading {
@@ -460,15 +545,27 @@ impl Workspace {
                 .child(
                     self.button("launch-profile-new", "New profile", writable)
                         .debug_selector(|| "launch-profile-new".into())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.change_profiles(
-                                ProfileChange::Add {
-                                    name: "New profile".into(),
-                                },
-                                cx,
-                            );
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_new_profile(window, cx)),
+                        ),
                 )
+                .when_some(chosen.clone(), |d, chosen| {
+                    let (id, name) = (chosen.id.clone(), chosen.name.clone());
+                    d.child(
+                        self.button(
+                            "launch-profile-sign-in",
+                            "Sign in…",
+                            self.sign_in_available(),
+                        )
+                        .debug_selector(|| "launch-profile-sign-in".into())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.extras.profiles.sign_in_error.clear();
+                                this.open_sign_in_terminal(&id, &name, window, cx)
+                            },
+                        )),
+                    )
+                })
                 .when(chosen.as_ref().is_some_and(|c| !c.is_default), |d| {
                     let id = selected.clone();
                     let remove = selected.clone();
@@ -687,6 +784,99 @@ impl Workspace {
                     )
             }));
 
+        // The "New profile" form: a name, its own folder (the sign-in lives
+        // there) and whether everything else is shared with the default.
+        let new_form = pane.adding.then(|| {
+            let typed = pane.new_name.read(cx).value().trim().to_owned();
+            let suggestion =
+                wks_native::shell::launch_profiles::suggested_config_dir(if typed.is_empty() {
+                    "New profile"
+                } else {
+                    &typed
+                });
+            let about = if pane.share {
+                "Uses the default profile's CLAUDE.md, settings, skills, agents, commands, plugins and project memory. Only the sign-in is separate."
+            } else {
+                "Starts empty: its own settings, skills and memory, set up separately."
+            };
+            chrome::card(p)
+                .debug_selector(|| "launch-profile-new-form".into())
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(pair(
+                    field("Name", "launch-profile-new-name", &pane.new_name),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .min_w(px(220.))
+                        .flex_1()
+                        .child(label("Config folder (its own sign-in lives here)"))
+                        .child(
+                            div()
+                                .debug_selector(|| "launch-profile-new-dir".into())
+                                .flex()
+                                .child(Input::new(&pane.new_dir).flex_1().disabled(!writable)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(format!("Empty: {suggestion}")),
+                        ),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label("Skills, memory and settings"))
+                        .child(self.segmented_enabled(
+                            "launch-profile-share",
+                            vec![
+                                (true, "Same as the default profile".to_owned()),
+                                (false, "Separate".to_owned()),
+                            ],
+                            pane.share,
+                            writable,
+                            |this, share, _, cx| {
+                                this.extras.profiles.share = share;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(scale::CAPTION))
+                                .text_color(rgb(p.muted))
+                                .child(about),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.primary_button(
+                                "launch-profile-create",
+                                "Create and sign in",
+                                writable,
+                            )
+                            .debug_selector(|| "launch-profile-create".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.create_profile(cx))),
+                        )
+                        .child(
+                            self.button("launch-profile-create-cancel", "Cancel", true)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_new_profile(window, cx)
+                                })),
+                        ),
+                )
+        });
+
         let notes: Vec<&'static str> = self
             .profile_draft(cx)
             .map(|o| o.notes())
@@ -699,6 +889,7 @@ impl Workspace {
             .flex_col()
             .gap_3()
             .when_some(picker, |d, picker| d.child(picker))
+            .when_some(new_form, |d, form| d.child(form))
             .when(chosen.is_some(), |d| {
                 d.child(pair(
                     field("Name", "launch-profile-name", &pane.name),

@@ -17,7 +17,11 @@ use crate::{
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     registrar.enter(Context::Accounts);
     if let Some(directory) = services.configured_dir() {
-        profiles::install(registrar, directory);
+        profiles::install(
+            registrar,
+            directory,
+            crate::services::sessions::terminals::home(&services.host),
+        );
     }
     registrar.leave();
 }

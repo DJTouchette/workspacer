@@ -209,3 +209,28 @@ new-session dialog send the default profile's `profileId`; resumes do not, the
 hub restores the original profile itself. The searchable catalog
 (`assets/claude/launch-catalog.json`, ~660 flags/settings/env vars) is research
 from the CLI's own docs and binary; regenerate it when the CLI moves on.
+
+### Second accounts: shared assets and sign-in terminals
+
+"New profile" in that pane asks for a name, its own config folder (empty:
+`~/.claude-<name>`) and **Same as the default profile / Separate**. Same sends
+`profiles.add { init: { shareAssets: true } }`: the hub
+(`accounts/profiles.rs`, `share_claude_assets`) symlinks `CLAUDE.md`,
+`settings.json`, `skills`, `agents`, `commands`, `plugins` and `projects` from
+the default profile's root (its `configDir`, else `CLAUDE_CONFIG_DIR`, else
+`~/.claude`) into the new folder, creating missing ones in the default root.
+`.credentials.json` and `.claude.json` are never linked: they are the account.
+A real file or a link elsewhere in the way refuses the whole add before
+anything is linked or stored; nothing is moved. `shareAssets` is init-only and
+not stored on the row.
+
+"Sign in…" (and "Create and sign in") opens a terminal window keyed
+`sign-in:<profileId>` (`sessions/terminal.rs`, `SIGN_IN_PREFIX`). Its
+`terminals.create { profileId }` runs the profile's provider CLI in a PTY in
+place of a shell — the configured `claude` binary, or `codex login` —
+with the profile's config-root env, in the hub's home; `shell` beside
+`profileId` is refused, Copilot is refused. The key names no session, so the
+window has no Dock button, is never remembered across restarts, and closing it
+(or replacing it with another popped-out terminal) sends `Command::Close`,
+which SIGKILLs the process; a CLI that finishes starting after its window
+closed is killed on arrival.

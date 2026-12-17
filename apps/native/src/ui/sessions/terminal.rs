@@ -810,6 +810,10 @@ impl Workspace {
         // Persist agent → shell for this hub.
         let mut remembered = self.terminal.remembered.clone();
         for (agent, state) in &self.view.sessions.terminals {
+            // A sign-in terminal lives only as long as its window.
+            if term::sign_in_profile(agent.as_str()).is_some() {
+                continue;
+            }
             match (&state.shell, state.status) {
                 (Some(shell), _) => {
                     remembered.insert(agent.to_string(), shell.clone());
@@ -1190,6 +1194,80 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open a window running `profile`'s provider sign-in (`claude`, or
+    /// `codex login`) under that profile's config folder, on the hub's
+    /// machine. One terminal per profile: asking again shows the same one,
+    /// or starts a fresh one when the last sign-in ended.
+    pub(in crate::ui) fn open_sign_in_terminal(
+        &mut self,
+        profile: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = term::sign_in_key(profile);
+        if self.terminal_popped_out(&key)
+            && let Some((handle, _)) = &self.terminal.popout
+        {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+        let ended = self
+            .view
+            .sessions
+            .terminals
+            .get(key.as_str())
+            .is_some_and(|t| !t.running());
+        if ended {
+            self.command(
+                Command::Terminal(term::Command::Close { agent: key.clone() }),
+                cx,
+            );
+        }
+        self.start_terminal(&key, "", cx);
+        let Some(view) = self.terminal.views.get(key.as_str()).cloned() else {
+            return;
+        };
+        // One terminal window at a time: hand the slot over.
+        self.close_terminal_popout(cx);
+        let focused = self.terminal_has_focus(window, cx);
+        if focused {
+            self.focus_editor(window, cx);
+        }
+        let title = format!("Sign in — {name}");
+        let workspace = cx.entity();
+        let main = window.window_handle();
+        cx.defer(move |cx| {
+            let opened = open_terminal_window(workspace.downgrade(), key.clone(), view, title, cx);
+            let _ = main.update(cx, |_, _, cx| {
+                workspace.update(cx, |ws, cx| {
+                    match opened {
+                        Ok(handle) => ws.terminal.popout = Some((handle, key)),
+                        Err(error) => {
+                            ws.extras.profiles.sign_in_error =
+                                format!("Couldn’t open the sign-in window: {error}");
+                            ws.command(Command::Terminal(term::Command::Close { agent: key }), cx);
+                        }
+                    }
+                    cx.notify();
+                })
+            });
+        });
+        cx.notify();
+    }
+
+    /// A terminal that left its window: a sign-in one ends, an agent's shell
+    /// stops streaming unless the panel shows it.
+    fn release_popped_terminal(&mut self, agent: String, cx: &mut Context<Self>) {
+        if term::sign_in_profile(&agent).is_some() {
+            self.terminal.views.remove(&agent);
+            self.command(Command::Terminal(term::Command::Close { agent }), cx);
+        } else if !(self.terminal.open && self.terminal.agent.as_ref().is_some_and(|a| *a == agent))
+        {
+            self.command(Command::Terminal(term::Command::Hide { agent }), cx);
+        }
+    }
+
     /// The terminal window closed: stop streaming unless the panel shows it.
     fn terminal_window_closed(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
         let Some((handle, agent)) = self.terminal.popout.clone() else {
@@ -1199,7 +1277,10 @@ impl Workspace {
             return;
         }
         self.terminal.popout = None;
-        if !(self.terminal.open && self.terminal.agent.as_ref().is_some_and(|a| *a == agent)) {
+        if term::sign_in_profile(&agent).is_some() {
+            self.release_popped_terminal(agent, cx);
+        } else if !(self.terminal.open && self.terminal.agent.as_ref().is_some_and(|a| *a == agent))
+        {
             self.command(Command::Terminal(term::Command::Hide { agent }), cx);
         }
         cx.notify();
@@ -1229,8 +1310,15 @@ impl Workspace {
 
     /// Close a popped-out terminal with its owner (main window closing).
     pub(in crate::ui) fn close_terminal_popout(&mut self, cx: &mut App) {
-        if let Some((handle, _)) = self.terminal.popout.take() {
+        if let Some((handle, agent)) = self.terminal.popout.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
+            // Nothing shows a sign-in terminal but its window: end it too.
+            if term::sign_in_profile(&agent).is_some() {
+                self.terminal.views.remove(&agent);
+                let _ = self
+                    .controller
+                    .command(Command::Terminal(term::Command::Close { agent }));
+            }
         }
     }
 }
@@ -1262,6 +1350,9 @@ impl Render for TerminalWindow {
                 (
                     match t.status {
                         Status::Live => "Running",
+                        Status::Exited if term::sign_in_profile(&self.agent).is_some() => {
+                            "Finished — close this window"
+                        }
                         Status::Exited => "Shell exited — dock it to start a new one",
                         Status::Failed => "Unavailable",
                         Status::Starting | Status::Attaching => "Connecting…",
@@ -1317,33 +1408,36 @@ impl Render for TerminalWindow {
                             .text_color(rgb(p.muted))
                             .child(status),
                     )
-                    .child(
-                        div()
-                            .id("terminal-window-dock")
-                            .debug_selector(|| "terminal-window-dock".into())
-                            .px_2()
-                            .py_1()
-                            .rounded(px(p.control_radius))
-                            .text_size(px(scale::META))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(p.selected)))
-                            .child("Dock under the chat")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let workspace = this.workspace.clone();
-                                cx.defer(move |cx| {
-                                    let Some(workspace) = workspace.upgrade() else {
-                                        return;
-                                    };
-                                    let Some(main) = workspace.read(cx).main_window else {
-                                        return;
-                                    };
-                                    let _ = main.update(cx, |_, window, cx| {
-                                        workspace
-                                            .update(cx, |ws, cx| ws.dock_terminal(id, window, cx))
+                    .when(term::sign_in_profile(&self.agent).is_none(), |d| {
+                        d.child(
+                            div()
+                                .id("terminal-window-dock")
+                                .debug_selector(|| "terminal-window-dock".into())
+                                .px_2()
+                                .py_1()
+                                .rounded(px(p.control_radius))
+                                .text_size(px(scale::META))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.selected)))
+                                .child("Dock under the chat")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let workspace = this.workspace.clone();
+                                    cx.defer(move |cx| {
+                                        let Some(workspace) = workspace.upgrade() else {
+                                            return;
+                                        };
+                                        let Some(main) = workspace.read(cx).main_window else {
+                                            return;
+                                        };
+                                        let _ = main.update(cx, |_, window, cx| {
+                                            workspace.update(cx, |ws, cx| {
+                                                ws.dock_terminal(id, window, cx)
+                                            })
+                                        });
                                     });
-                                });
-                            })),
-                    ),
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()

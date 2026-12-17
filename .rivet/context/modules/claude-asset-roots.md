@@ -67,7 +67,9 @@ A profile can set `CLAUDE_CONFIG_DIR` per spawn without changing either the
 main process or daemon environment. Rust trying both its own override and home
 does not fully recover an arbitrary per-session profile root. TS only reads
 its own process environment. Do not promise session-specific inventory/library
-parity from these fallbacks. Set temporary roots in tests to avoid reading a
+parity from these fallbacks. A profile created with `shareAssets` symlinks the user
+root's assets into its folder, so for those profiles the default root IS the
+right library. Set temporary roots in tests to avoid reading a
 developer's real assets.
 
 Both resolvers define a 200-root discovery limit, but implementation differs:

@@ -538,4 +538,38 @@ mod federation_tests {
         assert_eq!(terminal.status, crate::sessions::terminal::Status::Failed);
         assert!(ctl.shells.is_empty());
     }
+
+    #[tokio::test]
+    async fn a_closed_sign_in_terminal_is_forgotten_and_never_remembered() {
+        use crate::sessions::terminal::{self as term, Command as T};
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = term::sign_in_key("w1");
+        assert_eq!(term::sign_in_profile(&key), Some("w1"));
+        assert_eq!(term::sign_in_profile("sign-in:"), None);
+        assert_eq!(term::sign_in_profile("agent-1"), None);
+        assert_eq!(
+            term::sign_in_params("w1", 100, 30),
+            json!({"profileId":"w1","cols":100,"rows":30})
+        );
+        ctl.terminal(T::Open {
+            agent: key.clone(),
+            cwd: String::new(),
+            cols: 100,
+            rows: 30,
+        })
+        .await;
+        assert!(ctl.shells.contains_key(&key));
+        assert_eq!(
+            ctl.view.sessions.terminals[key.as_str()].status,
+            term::Status::Starting
+        );
+        ctl.terminal(T::Close { agent: key.clone() }).await;
+        assert!(!ctl.shells.contains_key(&key));
+        assert!(!ctl.view.sessions.terminals.contains_key(key.as_str()));
+        // A remembered sign-in shell from an earlier run is not adopted.
+        ctl.terminal(T::Adopt([(key.clone(), "shell-1".to_owned())].into()))
+            .await;
+        assert!(ctl.shells.is_empty());
+    }
 }

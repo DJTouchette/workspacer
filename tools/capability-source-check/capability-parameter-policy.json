@@ -329,6 +329,10 @@
       "shell": {
         "kind": "executable",
         "reason": "argv[0] of a host process, taken from a bus caller. There is no subtree to confine it to that the same caller cannot also fill in with fs.write, so it is an ALLOWLIST of the host's login shells instead: resolveTerminalShell in both providers (cmd/brain/shellallow.go, lib/shellAllowlist.ts)"
+      },
+      "profileId": {
+        "kind": "id",
+        "reason": "selects a row of the hub's own claude-profiles.json; the argv (the configured claude binary, or codex login) and the config-root environment come from that row and the hub config, never from the caller. Exclusive with shell. A caller holding terminals.create can already run a login shell, so a provider CLI under a stored profile adds no reach"
       }
     },
     "terminals.open": {

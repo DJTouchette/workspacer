@@ -79,11 +79,34 @@ impl Profiles {
     }
 }
 
+/// The folder a new profile named `name` gets when none is typed:
+/// `~/.claude-<name>` in lower-case letters, digits and dashes.
+pub fn suggested_config_dir(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    format!(
+        "~/.claude-{}",
+        if slug.is_empty() { "profile" } else { slug }
+    )
+}
+
 /// A change to the hub's profile store; every change answers with the list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProfileChange {
+    /// A new profile in its own `config_dir` (empty: the default folder).
+    /// `share_assets` has the hub link the default profile's skills, memory,
+    /// settings and history into it, so only the sign-in differs.
     Add {
         name: String,
+        config_dir: String,
+        share_assets: bool,
     },
     Update {
         id: String,
@@ -104,7 +127,20 @@ impl ProfileChange {
     pub fn call(&self) -> (&'static str, Value) {
         use crate::kernel::methods;
         match self {
-            Self::Add { name } => (methods::PROFILES_ADD, json!({"name": name})),
+            Self::Add {
+                name,
+                config_dir,
+                share_assets,
+            } => {
+                let mut params = json!({"name": name});
+                if !config_dir.is_empty() {
+                    params["configDir"] = json!(config_dir);
+                }
+                if *share_assets {
+                    params["init"] = json!({"shareAssets": true});
+                }
+                (methods::PROFILES_ADD, params)
+            }
             Self::Update {
                 id,
                 name,
@@ -702,6 +738,33 @@ mod tests {
         let (method, params) = ProfileChange::SetDefault { id: "a".into() }.call();
         assert_eq!(method, crate::kernel::methods::PROFILES_UPDATE);
         assert_eq!(params["updates"]["isDefault"], true);
+    }
+
+    #[test]
+    fn new_profiles_name_their_folder_and_ask_to_share_only_when_chosen() {
+        assert_eq!(
+            suggested_config_dir(" Work Account! "),
+            "~/.claude-work-account"
+        );
+        assert_eq!(suggested_config_dir("??"), "~/.claude-profile");
+        let shared = ProfileChange::Add {
+            name: "Work".into(),
+            config_dir: "~/.claude-work".into(),
+            share_assets: true,
+        };
+        let (method, params) = shared.call();
+        assert_eq!(method, crate::kernel::methods::PROFILES_ADD);
+        assert_eq!(
+            params,
+            json!({"name":"Work","configDir":"~/.claude-work","init":{"shareAssets":true}})
+        );
+        let (_, separate) = ProfileChange::Add {
+            name: "Solo".into(),
+            config_dir: String::new(),
+            share_assets: false,
+        }
+        .call();
+        assert_eq!(separate, json!({"name":"Solo"}));
     }
 
     #[test]

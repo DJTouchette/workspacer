@@ -170,6 +170,31 @@ pub enum Command {
     },
     /// Shells remembered from an earlier run of this client on this hub.
     Adopt(BTreeMap<String, String>),
+    /// End the terminal's process and forget it (a sign-in terminal's window
+    /// closed: nothing should keep running behind it).
+    Close {
+        agent: String,
+    },
+}
+
+/// The terminal key of a profile's sign-in terminal. It names no session:
+/// the hub runs the profile's provider CLI (`terminals.create { profileId }`)
+/// in place of a shell, and the window is never docked under a chat.
+pub const SIGN_IN_PREFIX: &str = "sign-in:";
+
+pub fn sign_in_key(profile_id: &str) -> String {
+    format!("{SIGN_IN_PREFIX}{profile_id}")
+}
+
+/// The profile a sign-in terminal key names; `None` for an agent's shell.
+pub fn sign_in_profile(key: &str) -> Option<&str> {
+    key.strip_prefix(SIGN_IN_PREFIX).filter(|id| !id.is_empty())
+}
+
+/// `terminals.create` for a profile's sign-in terminal: the hub picks the
+/// argv and the folder (its home); the caller only sizes it.
+pub fn sign_in_params(profile_id: &str, cols: u16, rows: u16) -> serde_json::Value {
+    serde_json::json!({"profileId": profile_id, "cols": cols, "rows": rows})
 }
 
 /// Where this client remembers each agent's shell on one hub, so a restart

@@ -49,6 +49,7 @@ mod session_controls;
 mod session_list;
 mod session_menu;
 mod session_refs;
+mod sign_in;
 mod switching;
 mod tables;
 mod task_list;
