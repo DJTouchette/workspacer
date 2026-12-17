@@ -102,7 +102,10 @@ async fn profile_sign_in_terminal_runs_the_provider_under_the_profile_root() {
         .await
         .unwrap();
     let id = spawned["sessionId"].as_str().unwrap().to_owned();
-    assert_eq!(spawned["profileId"], "work", "the hub says it ran the sign-in");
+    assert_eq!(
+        spawned["profileId"], "work",
+        "the hub says it ran the sign-in"
+    );
     let mut events = client.events();
     client
         .topics([format!("pty.bytes.{id}")].into())
