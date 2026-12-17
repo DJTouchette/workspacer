@@ -122,7 +122,7 @@ pub(super) async fn get_search(
 /// not hold, up to [`MAX_SESSIONS`].
 async fn candidates(store: &SessionStore, db: &Db) -> Vec<Candidate> {
     let mut live = store.list();
-    live.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    live.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     let db = db.clone();
     let history = tokio::task::spawn_blocking(move || {
         let mut rows = Vec::new();

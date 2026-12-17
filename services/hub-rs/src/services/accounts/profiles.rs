@@ -512,6 +512,25 @@ impl Shared {
 }
 /// [`share_claude_assets`] with the link maker given, so the fallback for a
 /// refused file link is testable on every platform.
+/// `p` canonicalized through its deepest existing ancestor, with the
+/// missing remainder appended as written.
+fn resolve_existing_prefix(p: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut at = p;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return missing.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_owned());
+                at = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
 fn share_with(
     profile: &Profile,
     source: &Path,
@@ -530,9 +549,10 @@ fn share_with(
     // Junctions need an absolute target, and a relative one would be read
     // from the profile's folder rather than the hub's.
     let source = std::path::absolute(source)?;
-    // Compared resolved where they exist (a symlinked tmp or home), as
-    // written where they do not yet.
-    let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // Compared resolved (a symlinked tmp or home, Windows' \\?\ spelling):
+    // a folder that does not exist yet resolves through its deepest
+    // existing ancestor, so it still compares with one that does.
+    let resolved = |p: &Path| resolve_existing_prefix(p);
     let (at_root, from_root) = (resolved(&target), resolved(&source));
     if at_root == from_root {
         bail!("this configDir is the default profile's own; choose another directory");
