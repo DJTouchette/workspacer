@@ -39,10 +39,14 @@ async fn profile_sign_in_terminal_runs_the_provider_under_the_profile_root() {
     let config = dir.path().join("config");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&config).unwrap();
-    let fake = dir.path().join("fake-claude");
+    // Named `claude`, as the real one is: claudemon treats that name as an
+    // agent session (launch hooks on argv, task-tool env) unless the spawn
+    // is plain, which a sign-in must be.
+    std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+    let fake = dir.path().join("bin").join("claude");
     std::fs::write(
         &fake,
-        "#!/bin/sh\nprintf 'ROOT=%s ARGS=%s END\\n' \"$CLAUDE_CONFIG_DIR\" \"$*\"\nsleep 5\n",
+        "#!/bin/sh\nprintf 'ROOT=%s TODO=%s ARGS=%s END\\n' \"$CLAUDE_CONFIG_DIR\" \"$CLAUDE_CODE_ENABLE_TODO_TOOLS\" \"$*\"\nsleep 5\n",
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -98,6 +102,7 @@ async fn profile_sign_in_terminal_runs_the_provider_under_the_profile_root() {
         .await
         .unwrap();
     let id = spawned["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(spawned["profileId"], "work", "the hub says it ran the sign-in");
     let mut events = client.events();
     client
         .topics([format!("pty.bytes.{id}")].into())
@@ -111,7 +116,7 @@ async fn profile_sign_in_terminal_runs_the_provider_under_the_profile_root() {
     let text = String::from_utf8_lossy(&output);
     let root = home.join(".claude-work");
     assert!(
-        text.contains(&format!("ROOT={} ARGS= END", root.display())),
+        text.contains(&format!("ROOT={} TODO= ARGS= END", root.display())),
         "{text}"
     );
     assert!(

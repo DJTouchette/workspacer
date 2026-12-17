@@ -226,15 +226,25 @@ impl Profiles {
             profile.normalize();
             // Link before the row is stored: a profile that asked to share
             // and could not is not added half-made.
-            let unshared = if init.share_assets == Some(true) {
+            let shared = if init.share_assets == Some(true) {
                 let source = default_claude_root(profiles, &self.home);
-                share_claude_assets(&profile, &source, &self.home)?
+                Some(share_claude_assets(&profile, &source, &self.home)?)
             } else {
-                Vec::new()
+                None
             };
             profiles.push(profile.clone());
-            self.save(profiles)?;
-            Ok(AddedProfile { profile, unshared })
+            if let Err(error) = self.save(profiles) {
+                // Not stored, so nothing may stay linked in its name.
+                if let Some(shared) = &shared {
+                    shared.undo();
+                }
+                return Err(error);
+            }
+            Ok(AddedProfile {
+                profile,
+                shared: shared.is_some(),
+                copied: shared.map(|s| s.copied).unwrap_or_default(),
+            })
         })
     }
     /// `profiles.update`.
@@ -312,15 +322,19 @@ impl Profiles {
         }
     }
 }
-/// The `profiles.add` answer: the stored row, plus `unshared`, the shared
-/// files this platform would not let the hub link (Windows without Developer
-/// Mode), when there are any. They stay the profile's own.
+/// The `profiles.add` answer: the stored row, plus, for an add that asked
+/// to share, `shared: true` (so a client can tell this hub from an older one
+/// that ignored `init.shareAssets`) and `copied`, the shared files this
+/// platform would not let the hub link (Windows without Developer Mode) and
+/// that were copied instead.
 #[derive(Serialize)]
 struct AddedProfile {
     #[serde(flatten)]
     profile: Profile,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    shared: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    unshared: Vec<String>,
+    copied: Vec<String>,
 }
 /// `profiles.add { name, configDir?, extraArgs?, mcpItemIds?, init? }`.
 #[derive(Deserialize, Default)]
@@ -457,12 +471,44 @@ pub const SHARED_CLAUDE_ITEMS: &[(&str, bool)] = &[
 /// pointing at `source` is kept. Transcripts stay attributed per account
 /// because usage accounting keys on the path as spelled, not the resolved one.
 ///
-/// Answers the files it had to leave unshared: Windows makes directory
-/// junctions for anyone but file symlinks only for an elevated process or
-/// with Developer Mode on (see [`link_to`]), and the profile then keeps its
-/// own copy of those files rather than failing the add.
-pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Result<Vec<String>> {
+/// Answers what it made, so a caller that then fails can [`Shared::undo`]
+/// it. Windows makes directory junctions for anyone but file symlinks only
+/// for an elevated process or with Developer Mode on (see [`link_to`]); a
+/// file it refuses is COPIED instead (`Shared::copied`), so the profile
+/// starts with the same settings and memory but does not follow later edits.
+pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Result<Shared> {
     share_with(profile, source, home, link_to)
+}
+/// What [`share_claude_assets`] made in a profile's folder.
+#[derive(Debug, Default)]
+pub struct Shared {
+    /// Shared files copied rather than linked.
+    pub copied: Vec<String>,
+    /// Every link or copy made, and whether it is a directory link.
+    made: Vec<(PathBuf, bool)>,
+    /// The profile folder, when this call created it.
+    made_root: Option<PathBuf>,
+}
+impl Shared {
+    /// Remove what was made, leaving the folder as it was found. Only links
+    /// and copies this call created are touched; their targets never are.
+    pub fn undo(&self) {
+        for (path, directory) in self.made.iter().rev() {
+            // A junction is removed as a directory; a symlink to one, and a
+            // copied file, as a file. Neither reaches into the target.
+            let removed = if *directory && cfg!(windows) {
+                std::fs::remove_dir(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            if let Err(error) = removed {
+                eprintln!("could not undo {}: {error}", path.display());
+            }
+        }
+        if let Some(root) = &self.made_root {
+            let _ = std::fs::remove_dir(root);
+        }
+    }
 }
 /// [`share_claude_assets`] with the link maker given, so the fallback for a
 /// refused file link is testable on every platform.
@@ -471,7 +517,7 @@ fn share_with(
     source: &Path,
     home: &Path,
     link: impl Fn(&Path, &Path, bool) -> std::io::Result<()>,
-) -> Result<Vec<String>> {
+) -> Result<Shared> {
     if !profile.provider.is_empty() {
         bail!("only Claude profiles can share assets with the default profile");
     }
@@ -484,13 +530,21 @@ fn share_with(
     // Junctions need an absolute target, and a relative one would be read
     // from the profile's folder rather than the hub's.
     let source = std::path::absolute(source)?;
-    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    };
-    if same(&target, &source) {
+    // Compared resolved where they exist (a symlinked tmp or home), as
+    // written where they do not yet.
+    let resolved = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (at_root, from_root) = (resolved(&target), resolved(&source));
+    if at_root == from_root {
         bail!("this configDir is the default profile's own; choose another directory");
     }
+    // One inside the other would link a folder into itself.
+    if at_root.starts_with(&from_root) || from_root.starts_with(&at_root) {
+        bail!(
+            "this configDir and the default profile's folder ({}) are nested; choose a folder outside it",
+            source.display()
+        );
+    }
+    let same = |a: &Path, b: &Path| resolved(a) == resolved(b);
     let mut pending = Vec::new();
     for (name, _) in SHARED_CLAUDE_ITEMS {
         let at = target.join(name);
@@ -514,40 +568,56 @@ fn share_with(
             ),
         }
     }
-    std::fs::create_dir_all(&target)?;
-    let mut unshared = Vec::new();
+    // Every shared item exists in the default folder, so a kept link is
+    // never left dangling.
     for (name, directory) in SHARED_CLAUDE_ITEMS {
-        if !pending.contains(name) {
+        let wanted = source.join(name);
+        if std::fs::symlink_metadata(&wanted).is_ok() {
             continue;
         }
-        let wanted = source.join(name);
-        if std::fs::symlink_metadata(&wanted).is_err() {
-            if *directory {
-                std::fs::create_dir_all(&wanted)?;
+        if *directory {
+            std::fs::create_dir_all(&wanted)?;
+        } else {
+            std::fs::create_dir_all(&source)?;
+            let seed: &[u8] = if *name == "settings.json" {
+                b"{}\n"
             } else {
-                std::fs::create_dir_all(&source)?;
-                let seed: &[u8] = if *name == "settings.json" {
-                    b"{}\n"
-                } else {
-                    b""
-                };
-                std::fs::write(&wanted, seed)?;
-            }
-        }
-        match link(&wanted, &target.join(name), *directory) {
-            Ok(()) => {}
-            Err(error) if !*directory && error.kind() == std::io::ErrorKind::Unsupported => {
-                unshared.push((*name).to_owned());
-            }
-            Err(error) => {
-                return Err(anyhow!(
-                    "could not link {}: {error}",
-                    target.join(name).display()
-                ));
-            }
+                b""
+            };
+            std::fs::write(&wanted, seed)?;
         }
     }
-    Ok(unshared)
+    let mut shared = Shared {
+        made_root: (!target.exists()).then(|| target.clone()),
+        ..Shared::default()
+    };
+    let made = (|| -> Result<()> {
+        std::fs::create_dir_all(&target)?;
+        for (name, directory) in SHARED_CLAUDE_ITEMS {
+            if !pending.contains(name) {
+                continue;
+            }
+            let (wanted, at) = (source.join(name), target.join(name));
+            match link(&wanted, &at, *directory) {
+                Ok(()) => shared.made.push((at, *directory)),
+                Err(error) if !*directory && error.kind() == std::io::ErrorKind::Unsupported => {
+                    std::fs::copy(&wanted, &at)
+                        .map_err(|error| anyhow!("could not copy {}: {error}", at.display()))?;
+                    shared.made.push((at, false));
+                    shared.copied.push((*name).to_owned());
+                }
+                Err(error) => bail!("could not link {}: {error}", at.display()),
+            }
+        }
+        Ok(())
+    })();
+    match made {
+        Ok(()) => Ok(shared),
+        Err(error) => {
+            shared.undo();
+            Err(error)
+        }
+    }
 }
 /// A link at `link` to `original`. An `Unsupported` error means "this
 /// process may not make that kind of link here", which only a file may
@@ -693,17 +763,21 @@ mod managed_tests {
             )
             .unwrap();
         assert!(added.get("shareAssets").is_none());
-        // Windows without Developer Mode may leave the two files unshared,
-        // and says so; every directory is linked everywhere.
-        let unshared: Vec<String> =
-            serde_json::from_value(added.get("unshared").cloned().unwrap_or(json!([]))).unwrap();
+        assert_eq!(added["shared"], true, "the hub says it shared");
+        // Windows without Developer Mode copies the two files instead, and
+        // says so; every directory is linked everywhere.
+        let copied: Vec<String> =
+            serde_json::from_value(added.get("copied").cloned().unwrap_or(json!([]))).unwrap();
         if !cfg!(windows) {
-            assert!(unshared.is_empty(), "only Windows leaves files unshared");
+            assert!(copied.is_empty(), "only Windows copies files");
         }
         let work = home.join(".claude-work");
         for (name, directory) in SHARED_CLAUDE_ITEMS {
-            if !directory && unshared.iter().any(|u| u == name) {
-                assert!(std::fs::symlink_metadata(work.join(name)).is_err());
+            if !directory && copied.iter().any(|u| u == name) {
+                assert_eq!(
+                    std::fs::read(work.join(name)).unwrap(),
+                    std::fs::read(default_root.join(name)).unwrap()
+                );
                 continue;
             }
             assert!(
@@ -713,21 +787,22 @@ mod managed_tests {
         }
         // Missing shared items are created in the default root, not the profile.
         assert!(default_root.join("projects").is_dir());
-        if unshared.is_empty() {
-            assert_eq!(
-                std::fs::read_to_string(work.join("CLAUDE.md")).unwrap(),
-                "remember"
-            );
-        }
+        assert_eq!(
+            std::fs::read_to_string(work.join("CLAUDE.md")).unwrap(),
+            "remember"
+        );
         assert!(!work.join(".credentials.json").exists());
         assert!(!work.join(".claude.json").exists());
-        // Re-linking the same directory is idempotent.
-        profiles
-            .call(
-                "profiles.add",
-                json!({"name":"Again","configDir":work,"init":{"shareAssets":true}}),
-            )
-            .unwrap();
+        // Re-linking the same directory is idempotent (a copy is a real file
+        // and is refused like any other).
+        if copied.is_empty() {
+            profiles
+                .call(
+                    "profiles.add",
+                    json!({"name":"Again","configDir":work,"init":{"shareAssets":true}}),
+                )
+                .unwrap();
+        }
 
         // A real directory in the way refuses before anything is linked or stored.
         let busy = home.join(".claude-busy");
@@ -748,6 +823,9 @@ mod managed_tests {
             json!({"name":"Self","configDir":"~/.claude","init":{"shareAssets":true}}),
             json!({"name":"None","init":{"shareAssets":true}}),
             json!({"name":"Codex","configDir":"~/.codex-w","init":{"provider":"codex","shareAssets":true}}),
+            // Nested either way would link a folder into itself.
+            json!({"name":"Inside","configDir":"~/.claude/skills/x","init":{"shareAssets":true}}),
+            json!({"name":"Around","configDir":"~","init":{"shareAssets":true}}),
         ] {
             assert!(
                 profiles.call("profiles.add", params.clone()).is_err(),
@@ -765,10 +843,12 @@ mod managed_tests {
     }
 
     #[test]
-    fn a_refused_file_link_leaves_that_file_unshared_but_any_other_failure_stops() {
+    fn a_refused_file_link_is_copied_and_any_other_failure_undoes_everything() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let source = home.join(".claude");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("settings.json"), "{\"model\":\"opus\"}").unwrap();
         let profile = |dir: &str| Profile {
             config_dir: dir.into(),
             ..Profile::default()
@@ -784,30 +864,52 @@ mod managed_tests {
                 ))
             }
         };
-        let work = profile("~/.claude-work");
-        let unshared = share_with(&work, &source, &home, refuse_files).unwrap();
-        assert_eq!(unshared, ["CLAUDE.md", "settings.json"]);
+        let shared = share_with(&profile("~/.claude-work"), &source, &home, refuse_files).unwrap();
+        assert_eq!(shared.copied, ["CLAUDE.md", "settings.json"]);
         let root = home.join(".claude-work");
         for (name, directory) in SHARED_CLAUDE_ITEMS {
             if *directory {
                 assert!(links_to(&root.join(name), &source.join(name)), "{name}");
             } else {
-                assert!(
-                    std::fs::symlink_metadata(root.join(name)).is_err(),
-                    "{name}"
-                );
+                let meta = std::fs::symlink_metadata(root.join(name)).unwrap();
+                assert!(meta.is_file(), "{name} is a copy");
             }
         }
-        // Running again keeps the links and still reports the two files.
         assert_eq!(
-            share_with(&work, &source, &home, refuse_files).unwrap(),
-            ["CLAUDE.md", "settings.json"]
+            std::fs::read_to_string(root.join("settings.json")).unwrap(),
+            "{\"model\":\"opus\"}"
         );
+        // Undo removes the links and copies, never what they point at.
+        shared.undo();
+        assert!(!root.exists(), "the folder this call made is gone");
+        assert!(source.join("skills").is_dir());
+        assert!(source.join("settings.json").is_file());
+
+        // A failure part-way leaves nothing behind: files linked, then a
+        // directory refused.
+        let late = |original: &Path, at: &Path, directory: bool| {
+            if directory && at.ends_with("plugins") {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                link_to(original, at, directory)
+            }
+        };
+        let busy = home.join(".claude-late");
+        std::fs::create_dir_all(&busy).unwrap();
+        std::fs::write(busy.join(".credentials.json"), "login").unwrap();
+        assert!(share_with(&profile("~/.claude-late"), &source, &home, late).is_err());
+        let left: Vec<_> = std::fs::read_dir(&busy)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, [".credentials.json"], "only what was there before");
+
         // A directory that cannot be linked, or any other file error, fails.
         let broken = |_: &Path, _: &Path, _: bool| {
             Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no"))
         };
         assert!(share_with(&profile("~/.claude-other"), &source, &home, broken).is_err());
+        assert!(!home.join(".claude-other").exists());
         let denied = |original: &Path, at: &Path, directory: bool| {
             if directory {
                 link_to(original, at, true)
@@ -816,5 +918,25 @@ mod managed_tests {
             }
         };
         assert!(share_with(&profile("~/.claude-third"), &source, &home, denied).is_err());
+        assert!(!home.join(".claude-third").exists());
+    }
+
+    #[test]
+    fn a_kept_link_never_dangles() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let source = home.join(".claude");
+        let root = home.join(".claude-work");
+        std::fs::create_dir_all(&root).unwrap();
+        // A link made before the default folder had its skills. (Where the
+        // platform cannot link to a missing folder, it is simply made fresh.)
+        let _ = link_to(&source.join("skills"), &root.join("skills"), true);
+        let profile = Profile {
+            config_dir: "~/.claude-work".into(),
+            ..Profile::default()
+        };
+        share_with(&profile, &source, &home, link_to).unwrap();
+        assert!(source.join("skills").is_dir());
+        assert!(root.join("skills").is_dir(), "the kept link now resolves");
     }
 }

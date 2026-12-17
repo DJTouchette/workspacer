@@ -83,6 +83,11 @@ pub struct SpawnPayload {
     pub model_identity: Option<String>,
     #[serde(default)]
     pub context_window: Option<u64>,
+    /// Run argv as an ordinary terminal program even when it is `claude`: no
+    /// launch hooks, no history restore, no injected env. The hub's profile
+    /// sign-in terminal sets it — a person signing in, not an agent to watch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain: bool,
 }
 
 /// The value of a `--model` flag in a spawn's argv, in either spelling
@@ -232,7 +237,7 @@ pub async fn handle(
     let effective_context_window =
         context_window_for_spawn(payload.context_window, prior_context_window);
     set_context_window_in_argv(&mut payload.argv, input_provider, effective_context_window);
-    if is_claude_argv(&payload.argv, payload.rollout_provider.as_deref()) {
+    if !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref()) {
         if let Some(source) = resume_from_argv(&payload.argv) {
             restore_history_transcript(&db, &source).await;
         }
@@ -331,12 +336,16 @@ pub fn start_native_pty(
     // ~/.claude/projects; tell the transcript reader about that root so its
     // containment check doesn't refuse our own child's file.
     crate::session::transcript::allow_spawn_env(&payload.env);
-    let env = pty_child_env(
-        &payload.argv,
-        payload.rollout_provider.as_deref(),
-        &payload.env,
-        std::env::var_os(crate::providers::claude_stream::TODO_TOOLS_ENV),
-    );
+    let env = if payload.plain {
+        payload.env.clone()
+    } else {
+        pty_child_env(
+            &payload.argv,
+            payload.rollout_provider.as_deref(),
+            &payload.env,
+            std::env::var_os(crate::providers::claude_stream::TODO_TOOLS_ENV),
+        )
+    };
 
     // Under an agent shim when shims are on, so the terminal agent can
     // outlive this engine (see `reattach_native_pty`).

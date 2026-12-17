@@ -3,7 +3,7 @@
 //! that window.
 use super::*;
 use wks_native::sessions::terminal::Command as Term;
-use wks_native::shell::launch_profiles::{Profile, ProfileChange, Profiles};
+use wks_native::shell::launch_profiles::{Profile, ProfileChange, Profiles, ShareOutcome};
 
 fn profiles(ids: &[&str]) -> Option<Arc<Profiles>> {
     Some(Arc::new(Profiles(
@@ -15,7 +15,7 @@ fn profiles(ids: &[&str]) -> Option<Arc<Profiles>> {
                 ..Default::default()
             })
             .collect(),
-        Vec::new(),
+        ShareOutcome::default(),
     )))
 }
 
@@ -58,7 +58,7 @@ fn a_new_profile_shares_by_default_and_opens_its_sign_in_terminal(cx: &mut TestA
         workspace.update(cx, |this, cx| {
             // As a Windows hub without Developer Mode answers.
             let mut listed = (*profiles(&["default", "w1"]).unwrap()).clone();
-            listed.1 = vec!["CLAUDE.md".into(), "settings.json".into()];
+            listed.1.copied = vec!["CLAUDE.md".into(), "settings.json".into()];
             this.adopt_profiles(Some(Arc::new(listed)), window, cx)
         })
     });
@@ -86,8 +86,8 @@ fn a_new_profile_shares_by_default_and_opens_its_sign_in_terminal(cx: &mut TestA
                 this.extras
                     .profiles
                     .share_note
-                    .starts_with("Shared everything but CLAUDE.md and settings.json"),
-                "the unshared files are named"
+                    .starts_with("CLAUDE.md and settings.json were copied, not linked"),
+                "the copied files are named"
             );
         })
     });
@@ -106,5 +106,54 @@ fn a_new_profile_shares_by_default_and_opens_its_sign_in_terminal(cx: &mut TestA
         )),
         "expected command not sent ({} sent)",
         sent.len()
+    );
+}
+
+/// A sign-in waits only for the profile this window asked for: a failed add
+/// clears it, and another client's new profile never opens one here.
+#[gpui::test]
+fn only_the_requested_profile_opens_a_sign_in(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let opened = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        let mut any = false;
+        while let Ok(command) = commands.try_effect() {
+            any |= matches!(command, Command::Terminal(Term::Open { .. }));
+        }
+        any
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.extras.profiles.profiles = profiles(&["default"]);
+            this.toggle_new_profile(window, cx);
+            let name = this.extras.profiles.new_name.clone();
+            name.update(cx, |input, cx| input.set_value("Work", window, cx));
+            this.create_profile(cx);
+            // The hub refused it.
+            this.profiles_change_failed();
+            // Later another client adds a "Work" of its own.
+            this.adopt_profiles(profiles(&["default", "w1"]), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert!(!opened(&mut commands), "a failed add opens nothing later");
+
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.profiles.profiles = profiles(&["default"]);
+            this.toggle_new_profile(window, cx);
+            let name = this.extras.profiles.new_name.clone();
+            name.update(cx, |input, cx| input.set_value("Laptop", window, cx));
+            this.create_profile(cx);
+            // Pending "Laptop", but the new row that appears is "Work".
+            this.adopt_profiles(profiles(&["default", "w2"]), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        !opened(&mut commands),
+        "another profile's add opens nothing"
     );
 }

@@ -215,32 +215,44 @@ from the CLI's own docs and binary; regenerate it when the CLI moves on.
 "New profile" in that pane asks for a name, its own config folder (empty:
 `~/.claude-<name>`) and **Same as the default profile / Separate**. Same sends
 `profiles.add { init: { shareAssets: true } }`: the hub
-(`accounts/profiles.rs`, `share_claude_assets`) symlinks `CLAUDE.md`,
+(`accounts/profiles.rs`, `share_claude_assets`) links `CLAUDE.md`,
 `settings.json`, `skills`, `agents`, `commands`, `plugins` and `projects` from
 the default profile's root (its `configDir`, else `CLAUDE_CONFIG_DIR`, else
-`~/.claude`) into the new folder, creating missing ones in the default root.
-`.credentials.json` and `.claude.json` are never linked: they are the account.
-A real file or a link elsewhere in the way refuses the whole add before
-anything is linked or stored; nothing is moved. `shareAssets` is init-only and
-not stored on the row.
+`~/.claude`) into the new folder, creating missing ones in the default root
+first (so a kept link never dangles). `.credentials.json` and `.claude.json`
+are never linked: they are the account. A real file or a link elsewhere in the
+way, or folders nested either way, refuse the whole add before anything is
+made; nothing is moved. A failure part-way, or a failed save of the row,
+undoes every link and copy made (`Shared::undo`). `shareAssets` is init-only
+and not stored; the reply carries `shared: true` so a client can tell an older
+hub that silently made a separate profile.
 
 On Windows the directories become junctions (no privilege needed). The two
 files can only be symlinks, which Windows allows an elevated process or with
-Developer Mode on; otherwise `ERROR_PRIVILEGE_NOT_HELD` leaves that file
-unshared (the profile keeps its own) and the add answers
-`unshared: ["CLAUDE.md", "settings.json"]`. Any other link failure still
-refuses the add. Hard links are deliberately not used: the CLI and editors
-save these files by replacing them, which splits a hard link silently. Native
-carries `unshared` with the list it re-reads (`Profiles.1`) and shows a
-warning naming the files and the Developer Mode fix.
+Developer Mode on; otherwise (`ERROR_PRIVILEGE_NOT_HELD`) the file is COPIED
+and the reply lists it in `copied`. Hard links are deliberately not used: the
+CLI and editors save these files by replacing them, which splits a hard link
+silently. Native carries `shared`/`copied` with the list it re-reads
+(`Profiles.1`, `ShareOutcome`) and shows a warning.
 
 "Sign in…" (and "Create and sign in") opens a terminal window keyed
 `sign-in:<profileId>` (`sessions/terminal.rs`, `SIGN_IN_PREFIX`). Its
 `terminals.create { profileId }` runs the profile's provider CLI in a PTY in
-place of a shell — the configured `claude` binary, or `codex login` —
-with the profile's config-root env, in the hub's home; `shell` beside
-`profileId` is refused, Copilot is refused. The key names no session, so the
-window has no Dock button, is never remembered across restarts, and closing it
-(or replacing it with another popped-out terminal) sends `Command::Close`,
-which SIGKILLs the process; a CLI that finishes starting after its window
-closed is killed on arrival.
+place of a shell — the configured `claude` binary, or `codex login` — with
+the profile's config-root env, in the hub's home. The spawn is `plain`
+(claudemon `SpawnPayload::plain`): a binary named `claude` otherwise gets
+launch hooks on its argv and the task-tool env, as an agent would. `shell`
+beside `profileId`, Copilot, and a relative `configDir` are refused. The reply
+echoes `profileId`; a native client ends a shell from a hub that does not
+(older hubs ignore the field and start a login shell).
+
+Lifetime: the key names no session, so the window has no Dock button and is
+never remembered across restarts. Closing it (or replacing it with another
+pop-out) sends `Command::Close`, which SIGKILLs the process. A CLI whose
+create answers after its request was replaced — window closed, or closed and
+opened again — is killed on arrival (any terminal, not only sign-ins). The hub
+also ends any sign-in terminal that has had no viewer for 45 s
+(`SIGN_IN_GRACE`), which covers a client that crashed or quit before its kill
+arrived. Asking "Sign in…" again while a finished sign-in's window is open
+restarts it there.
+

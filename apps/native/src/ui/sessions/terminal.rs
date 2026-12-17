@@ -1207,8 +1207,34 @@ impl Workspace {
     ) {
         let key = term::sign_in_key(profile);
         if self.terminal_popped_out(&key)
-            && let Some((handle, _)) = &self.terminal.popout
+            && let Some((handle, _)) = self.terminal.popout.clone()
         {
+            // Its window is still open on a sign-in that finished (or
+            // failed): asking again starts a fresh one there.
+            let finished = self
+                .view
+                .sessions
+                .terminals
+                .get(key.as_str())
+                .is_some_and(|t| !t.running());
+            if finished {
+                let (cols, rows) = self
+                    .terminal
+                    .views
+                    .get(key.as_str())
+                    .map(|v| v.read(cx).sent)
+                    .filter(|s| s.0 > 0)
+                    .unwrap_or((term::DEFAULT_COLS, term::DEFAULT_ROWS));
+                self.command(
+                    Command::Terminal(term::Command::Restart {
+                        agent: key.clone(),
+                        cwd: String::new(),
+                        cols,
+                        rows,
+                    }),
+                    cx,
+                );
+            }
             let _ = handle.update(cx, |_, window, _| window.activate_window());
             return;
         }

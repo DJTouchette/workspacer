@@ -872,6 +872,8 @@ impl Workspace {
             // A failed write leaves the last verified list, never the guess.
             if state.error.is_none() {
                 self.adopt_profiles(profiles.value.clone(), window, cx);
+            } else {
+                self.profiles_change_failed();
             }
         }
         let titles = &next.sessions.titles;

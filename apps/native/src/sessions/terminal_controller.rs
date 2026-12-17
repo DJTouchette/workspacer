@@ -506,12 +506,12 @@ impl ControllerLoop {
             .get(&agent)
             .is_none_or(|s| s.generation != generation)
         {
-            // A sign-in terminal closed while its CLI was starting: end the
-            // process that was started for nobody.
-            if !self.shells.contains_key(&agent)
-                && crate::sessions::terminal::sign_in_profile(&agent).is_some()
-                && let ShellStep::Created(Ok(value)) = &step
+            // A shell that started for a request since replaced (its window
+            // closed, or closed and opened again, or the terminal restarted):
+            // nobody will ever attach to it, so end it.
+            if let ShellStep::Created(Ok(value)) = &step
                 && let Some(id) = crate::wire::dto::session::named_session(value)
+                && self.shells.get(&agent).and_then(|s| s.id.as_deref()) != Some(id.as_str())
             {
                 self.kill_shell(id.into_string());
             }
@@ -519,6 +519,20 @@ impl ControllerLoop {
         }
         match step {
             ShellStep::Created(result) => {
+                // A hub older than sign-in terminals ignores profileId and
+                // starts a login shell; it is ended, not shown as a sign-in.
+                let sign_in = crate::sessions::terminal::sign_in_profile(&agent).map(str::to_owned);
+                let result = result.and_then(|v| match &sign_in {
+                    Some(profile) if v["profileId"] != profile.as_str() => {
+                        if let Some(id) = crate::wire::dto::session::named_session(&v) {
+                            self.kill_shell(id.into_string());
+                        }
+                        Err(anyhow!(
+                            "this hub cannot open sign-in terminals; update Workspacer on the hub's machine."
+                        ))
+                    }
+                    _ => Ok(v),
+                });
                 let id = result.and_then(|v| {
                     crate::wire::dto::session::named_session(&v)
                         .map(SessionId::into_string)

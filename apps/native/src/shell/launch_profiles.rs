@@ -37,10 +37,28 @@ pub struct Profile {
     pub is_default: bool,
 }
 
-/// The hub's Claude profiles, default first, and the shared files the last
-/// add had to leave unshared (Windows without Developer Mode).
+/// The hub's Claude profiles, default first, and how the add this list
+/// answers went when it asked to share the default profile's assets.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Profiles(pub Vec<Profile>, pub Vec<String>);
+pub struct Profiles(pub Vec<Profile>, pub ShareOutcome);
+
+/// How a shared add went: the files copied rather than linked (Windows
+/// without Developer Mode), or a hub that does not share at all (older than
+/// `init.shareAssets`, which it then ignores and makes a separate profile).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShareOutcome {
+    pub copied: Vec<String>,
+    pub not_shared: bool,
+}
+
+/// The `shareOutcome` a `profiles.add` reply implies, for a request that
+/// asked to share.
+pub fn share_outcome(reply: &Value) -> Value {
+    json!({
+        "copied": reply.get("copied").cloned().unwrap_or_else(|| json!([])),
+        "notShared": reply.get("shared") != Some(&Value::Bool(true)),
+    })
+}
 
 impl Profiles {
     /// Claude rows of a `profiles.list` answer (an array, or `{profiles}`);
@@ -67,14 +85,16 @@ impl Profiles {
             })
             .collect();
         profiles.sort_by_key(|p| !p.is_default);
-        let unshared = reply["unshared"]
+        let outcome = reply.get("shareOutcome").unwrap_or(&Value::Null);
+        let copied = outcome["copied"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        Some(Self(profiles, unshared))
+        let not_shared = outcome["notShared"] == true;
+        Some(Self(profiles, ShareOutcome { copied, not_shared }))
     }
 
     /// The profile new Claude launches use: the hub's default one.
@@ -743,11 +763,17 @@ mod tests {
         assert_eq!(profiles.default_profile().unwrap().id, "default");
         assert_eq!(profiles.get("a").unwrap().extra_args, ["--model", "opus"]);
         assert!(Profiles::parse(&json!("nope")).is_none());
-        assert!(profiles.1.is_empty());
+        assert_eq!(profiles.1, ShareOutcome::default());
+        let copied = share_outcome(&json!({"id":"w","shared":true,"copied":["CLAUDE.md"]}));
         let after_add =
-            Profiles::parse(&json!({"profiles": reply, "unshared": ["CLAUDE.md"]})).unwrap();
+            Profiles::parse(&json!({"profiles": reply, "shareOutcome": copied})).unwrap();
         assert_eq!(after_add.0.len(), 2);
-        assert_eq!(after_add.1, ["CLAUDE.md"]);
+        assert_eq!(after_add.1.copied, ["CLAUDE.md"]);
+        assert!(!after_add.1.not_shared);
+        // An older hub answers the row alone: it made a separate profile.
+        assert_eq!(share_outcome(&json!({"id":"w"}))["notShared"], true);
+        // Not an object (a relay's odd answer) reads as not shared, never a panic.
+        assert_eq!(share_outcome(&json!(true))["notShared"], true);
         let (method, params) = ProfileChange::SetDefault { id: "a".into() }.call();
         assert_eq!(method, crate::kernel::methods::PROFILES_UPDATE);
         assert_eq!(params["updates"]["isDefault"], true);

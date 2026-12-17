@@ -19,6 +19,10 @@ use std::{
 use tokio::sync::{Mutex, broadcast, watch};
 use workspacer_kernel::{SessionId, methods};
 const LEASE: Duration = Duration::from_secs(20);
+/// How long a sign-in terminal may go without a viewer before the hub ends
+/// it. A sign-in is for a person at a window: a client that crashed, lost the
+/// hub or quit before its kill arrived must not leave the CLI running.
+const SIGN_IN_GRACE: Duration = Duration::from_secs(45);
 const FRAME: Duration = Duration::from_millis(16);
 const FLUSH: usize = 64 * 1024;
 struct Forwarder {
@@ -91,6 +95,30 @@ pub struct Terminals {
     sweep_stop: watch::Sender<bool>,
     sweeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     sign_in: std::sync::OnceLock<SignIn>,
+    /// Sign-in terminals still running, and when each last had a viewer.
+    sign_ins: std::sync::Mutex<BTreeMap<String, Instant>>,
+}
+/// The sign-in terminals to end: those no viewer has held for `grace`.
+/// Watched ones are marked seen `now`.
+fn unwatched_sign_ins(
+    sign_ins: &mut BTreeMap<String, Instant>,
+    watched: &BTreeSet<String>,
+    now: Instant,
+    grace: Duration,
+) -> Vec<String> {
+    let mut stale = Vec::new();
+    sign_ins.retain(|id, seen| {
+        if watched.contains(id) {
+            *seen = now;
+            true
+        } else if now.saturating_duration_since(*seen) >= grace {
+            stale.push(id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    stale
 }
 fn id(session: &Option<SessionId>) -> Result<&str> {
     let id = session.as_ref().map_or("", SessionId::as_str);
@@ -366,6 +394,7 @@ impl Terminals {
             sweep_stop: stop,
             sweeper: Mutex::new(None),
             sign_in: std::sync::OnceLock::new(),
+            sign_ins: std::sync::Mutex::new(BTreeMap::new()),
         });
         let weak = Arc::downgrade(&service);
         let task = tokio::spawn(async move {
@@ -389,8 +418,28 @@ impl Terminals {
         }
     }
     async fn expire(&self, now: Instant) {
-        let mut forwarders = self.forwarders.lock().await;
-        Self::expire_entries(&mut forwarders, now).await;
+        let watched: BTreeSet<String> = {
+            let mut forwarders = self.forwarders.lock().await;
+            Self::expire_entries(&mut forwarders, now).await;
+            forwarders.keys().cloned().collect()
+        };
+        let stale = unwatched_sign_ins(
+            &mut self.sign_ins.lock().unwrap(),
+            &watched,
+            now,
+            SIGN_IN_GRACE,
+        );
+        for id in stale {
+            // An already-ended CLI answers an error; there is nothing left to do.
+            let _ = self
+                .engine
+                .request(Command::Request {
+                    method: "POST".into(),
+                    path: format!("/sessions/{id}/signal"),
+                    payload: Some(json!({"signal":"SIGKILL"})),
+                })
+                .await;
+        }
     }
     async fn expire_entries(forwarders: &mut BTreeMap<String, Forwarder>, now: Instant) {
         let ids: Vec<_> = forwarders
@@ -406,7 +455,6 @@ impl Terminals {
             }
         }
     }
-    /// Host launch attribution only; intersect with authoritative engine liveness.
     /// Let `terminals.create { profileId }` open sign-in terminals, reading
     /// profiles from `directory` (the hub's config dir).
     pub fn enable_sign_in(
@@ -438,13 +486,19 @@ impl Terminals {
             ],
             other => bail!("sign in to {other} profiles with that CLI's own login"),
         };
-        let env = crate::services::accounts::profiles::environment(&profile, &self.home);
         // The config root must exist before the CLI writes its login there.
+        // A relative one would be made from the hub's folder but read from
+        // the terminal's, so it is refused rather than guessed.
         if let Some(root) = crate::services::accounts::profiles::config_root(&profile, &self.home) {
+            if !root.is_absolute() {
+                bail!("this profile's configDir must be absolute or start with ~ to sign in");
+            }
             std::fs::create_dir_all(&root)?;
         }
+        let env = crate::services::accounts::profiles::environment(&profile, &self.home);
         Ok((argv, env))
     }
+    /// Host launch attribution only; intersect with authoritative engine liveness.
     pub fn owned_shell_ids(&self) -> BTreeSet<String> {
         self.shells.lock().unwrap().clone()
     }
@@ -531,7 +585,8 @@ impl Terminals {
     /// `terminals.create`: spawn a plain shell session in the engine.
     pub async fn create(&self, params: CreateTerminal) -> Result<Value> {
         let profile_id = typed(&params.profile_id, "profileId")?.trim();
-        let (argv, env) = if profile_id.is_empty() {
+        let sign_in = !profile_id.is_empty();
+        let (argv, env) = if !sign_in {
             (
                 vec![resolve_shell(typed(&params.shell, "shell")?)?],
                 BTreeMap::new(),
@@ -558,7 +613,7 @@ impl Terminals {
                 method: "POST".into(),
                 path: "/sessions/spawn".into(),
                 payload: Some(
-                    json!({"session_id":session,"argv":argv,"cwd":cwd,"cols":cols,"rows":rows,"env":env}),
+                    json!({"session_id":session,"argv":argv,"cwd":cwd,"cols":cols,"rows":rows,"env":env,"plain":sign_in}),
                 ),
             })
             .await;
@@ -581,6 +636,15 @@ impl Terminals {
             );
         }
         self.uncertain_shells.lock().unwrap().remove(&session);
+        if sign_in {
+            self.sign_ins
+                .lock()
+                .unwrap()
+                .insert(session.clone(), Instant::now());
+            // Echoed so a client can tell this hub ran the sign-in rather than
+            // an older one that ignored profileId and opened a shell.
+            return Ok(json!({"sessionId":session,"profileId":profile_id}));
+        }
         Ok(json!({"sessionId":session}))
     }
     /// `sessions.attachTerminal`: lease the session's output to this caller.
@@ -1077,5 +1141,30 @@ mod tests {
         assert_eq!(resolve_shell("/bin/sh").unwrap(), "/bin/sh");
         assert!(dimension(&json!(-1), "cols", None).is_err());
         assert_eq!(dimension(&Value::Null, "cols", Some(120)).unwrap(), 120);
+    }
+
+    #[test]
+    fn a_sign_in_terminal_without_a_viewer_is_ended_after_the_grace() {
+        let start = Instant::now();
+        let grace = Duration::from_secs(45);
+        let mut sign_ins: BTreeMap<String, Instant> =
+            [("watched".into(), start), ("left".into(), start)].into();
+        let watched: BTreeSet<String> = ["watched".into()].into();
+        // Inside the grace nothing ends; a viewer keeps refreshing its own.
+        assert!(unwatched_sign_ins(&mut sign_ins, &watched, start + grace / 2, grace).is_empty());
+        assert_eq!(
+            unwatched_sign_ins(&mut sign_ins, &watched, start + grace, grace),
+            ["left"]
+        );
+        assert_eq!(sign_ins.len(), 1);
+        // The watched one is ended a grace after its viewer goes.
+        let gone = BTreeSet::new();
+        let later = start + grace + grace / 2;
+        assert!(unwatched_sign_ins(&mut sign_ins, &gone, later, grace).is_empty());
+        assert_eq!(
+            unwatched_sign_ins(&mut sign_ins, &gone, start + grace / 2 + grace * 2, grace),
+            ["watched"]
+        );
+        assert!(sign_ins.is_empty());
     }
 }

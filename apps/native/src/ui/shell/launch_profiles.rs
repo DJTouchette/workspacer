@@ -10,8 +10,8 @@ use gpui_component::{Disableable, switch::Switch};
 use std::sync::Arc;
 use wks_native::requests::ShellRequest;
 use wks_native::shell::launch_profiles::{
-    AGENT_TEAMS_ENV, CODE_MODE_ENV, LaunchOptions, Profile, ProfileChange, Profiles, catalog,
-    env_lines, parse_arg_lines, parse_env_lines,
+    AGENT_TEAMS_ENV, CODE_MODE_ENV, LaunchOptions, Profile, ProfileChange, Profiles, ShareOutcome,
+    catalog, env_lines, parse_arg_lines, parse_env_lines,
 };
 
 /// The pane's state: the hub's list as last read, the profile shown, and its
@@ -135,23 +135,29 @@ impl ProfilePane {
     }
 }
 
-/// Why some of a shared profile's files are its own: the hub's OS (Windows
-/// without Developer Mode) would not link them. Empty when all were linked.
-fn unshared_note(unshared: &[String]) -> String {
-    match unshared {
+/// What to say about a shared add that did not fully share: files copied
+/// rather than linked (Windows without Developer Mode), or a hub too old to
+/// share at all. Empty when everything was linked.
+fn share_note(outcome: &ShareOutcome) -> String {
+    if outcome.not_shared {
+        return "This hub doesn't share folders yet, so the profile was made separate. Update Workspacer on the hub's machine, then create it again to share.".into();
+    }
+    match outcome.copied.as_slice() {
         [] => String::new(),
-        names => format!(
-            "Shared everything but {}: Windows only lets apps link files with Developer Mode on \
-             (Settings → System → For developers). The folders are shared; this profile keeps its own {}. \
-             Turn on Developer Mode and create the profile again to share {} too.",
-            names.join(" and "),
-            if names.len() == 1 {
-                "copy of that file"
+        names => {
+            let (verb, them) = if names.len() == 1 {
+                ("was", "it")
             } else {
-                "copies of those files"
-            },
-            if names.len() == 1 { "it" } else { "them" },
-        ),
+                ("were", "them")
+            };
+            format!(
+                "{} {verb} copied, not linked: Windows only lets apps link files with Developer Mode on \
+                 (Settings → System → For developers). The profile starts with the same contents, but \
+                 later edits to the default profile's won't reach {them}. Folders are shared as usual. \
+                 Turn on Developer Mode and create the profile again to link {them}.",
+                names.join(" and "),
+            )
+        }
     }
 }
 
@@ -213,8 +219,11 @@ impl Workspace {
             .flatten();
         if let Some(added) = added {
             self.extras.profiles.selected = added.id.clone();
-            self.extras.profiles.share_note = unshared_note(&list.1);
-            if let Some(name) = self.extras.profiles.sign_in_after_add.take() {
+            self.extras.profiles.share_note = share_note(&list.1);
+            // Only the profile this window asked for: another client's add
+            // showing up in the same list opens nothing here.
+            let pending = self.extras.profiles.sign_in_after_add.take();
+            if let Some(name) = pending.filter(|name| *name == added.name) {
                 let id = added.id.clone();
                 self.open_sign_in_terminal(&id, &name, window, cx);
             }
@@ -336,6 +345,11 @@ impl Workspace {
                 cx.notify();
             }
         }
+    }
+
+    /// The hub refused a profile change: no sign-in is waiting on it.
+    pub(in crate::ui) fn profiles_change_failed(&mut self) {
+        self.extras.profiles.sign_in_after_add = None;
     }
 
     /// Whether this connection may open a sign-in terminal on the hub.
@@ -1002,15 +1016,27 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_dirs, unshared_note};
+    use super::{ShareOutcome, share_note, split_dirs};
 
     #[test]
-    fn unshared_files_are_named_with_the_fix() {
-        assert_eq!(unshared_note(&[]), "");
-        let note = unshared_note(&["CLAUDE.md".into(), "settings.json".into()]);
-        assert!(note.starts_with("Shared everything but CLAUDE.md and settings.json"));
-        assert!(note.contains("Developer Mode"));
-        assert!(unshared_note(&["CLAUDE.md".into()]).contains("copy of that file"));
+    fn a_partial_share_names_the_files_and_the_fix() {
+        assert_eq!(share_note(&ShareOutcome::default()), "");
+        let both = share_note(&ShareOutcome {
+            copied: vec!["CLAUDE.md".into(), "settings.json".into()],
+            not_shared: false,
+        });
+        assert!(both.starts_with("CLAUDE.md and settings.json were copied, not linked"));
+        assert!(both.contains("Developer Mode") && both.ends_with("to link them."));
+        let one = share_note(&ShareOutcome {
+            copied: vec!["CLAUDE.md".into()],
+            not_shared: false,
+        });
+        assert!(one.starts_with("CLAUDE.md was copied") && one.ends_with("to link it."));
+        let older = share_note(&ShareOutcome {
+            copied: vec![],
+            not_shared: true,
+        });
+        assert!(older.contains("made separate"));
     }
 
     #[test]

@@ -572,4 +572,57 @@ mod federation_tests {
             .await;
         assert!(ctl.shells.is_empty());
     }
+
+    /// A sign-in CLI that started after its window was closed, or closed and
+    /// opened again, is ended; so is the shell an older hub starts in place
+    /// of a sign-in it does not know.
+    #[tokio::test]
+    async fn a_sign_in_nobody_will_watch_is_ended() {
+        use crate::sessions::terminal::{self as term, Command as T};
+        use crate::sessions::terminal_controller::ShellStep;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let key = term::sign_in_key("w1");
+        let open = |key: &str| T::Open {
+            agent: key.to_owned(),
+            cwd: String::new(),
+            cols: 80,
+            rows: 24,
+        };
+        ctl.terminal(open(&key)).await;
+        let first = ctl.shells[&key].generation;
+        ctl.terminal(T::Close { agent: key.clone() }).await;
+        ctl.terminal(open(&key)).await;
+        assert_ne!(ctl.shells[&key].generation, first);
+        ctl.terminal_done(
+            key.clone(),
+            first,
+            ShellStep::Created(Ok(json!({"sessionId":"s1","profileId":"w1"}))),
+        )
+        .await;
+        assert!(ctl.retired_shells.contains("s1"), "the stale CLI is ended");
+        assert_eq!(ctl.shells[&key].id, None, "the new request is untouched");
+
+        let current = ctl.shells[&key].generation;
+        ctl.terminal_done(
+            key.clone(),
+            current,
+            ShellStep::Created(Ok(json!({"sessionId":"s2"}))),
+        )
+        .await;
+        assert!(
+            ctl.retired_shells.contains("s2"),
+            "an older hub's shell is ended"
+        );
+        let state = &ctl.view.sessions.terminals[key.as_str()];
+        assert_eq!(state.status, term::Status::Failed);
+        assert!(
+            state
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("cannot open sign-in")
+        );
+        assert_eq!(ctl.shells[&key].id, None);
+    }
 }

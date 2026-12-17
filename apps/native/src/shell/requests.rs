@@ -153,17 +153,25 @@ impl Request {
                 Ok(crate::shell::hub_settings::hub_settings(&config))
             }
             Self::ClaudeProfiles { change } => {
-                let mut unshared = serde_json::Value::Null;
+                let mut outcome = None;
                 if let Some(change) = change {
                     let (method, params) = change.call();
-                    unshared = backend.call(method, params).await?["unshared"].take();
+                    let reply = backend.call(method, params).await?;
+                    if matches!(
+                        change,
+                        crate::shell::launch_profiles::ProfileChange::Add {
+                            share_assets: true,
+                            ..
+                        }
+                    ) {
+                        outcome = Some(crate::shell::launch_profiles::share_outcome(&reply));
+                    }
                 }
                 let list = backend.call(methods::PROFILES_LIST, json!({})).await?;
-                // What an add could not share rides with the list it answers.
-                Ok(if unshared.is_array() {
-                    json!({"profiles": list, "unshared": unshared})
-                } else {
-                    list
+                // How a shared add went rides with the list it answers.
+                Ok(match outcome {
+                    Some(outcome) => json!({"profiles": list, "shareOutcome": outcome}),
+                    None => list,
                 })
             }
             Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
