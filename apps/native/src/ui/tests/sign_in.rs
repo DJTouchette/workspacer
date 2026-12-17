@@ -15,6 +15,7 @@ fn profiles(ids: &[&str]) -> Option<Arc<Profiles>> {
                 ..Default::default()
             })
             .collect(),
+        Vec::new(),
     )))
 }
 
@@ -55,7 +56,10 @@ fn a_new_profile_shares_by_default_and_opens_its_sign_in_terminal(cx: &mut TestA
     // The hub lists it: its sign-in terminal opens in a window of its own.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.adopt_profiles(profiles(&["default", "w1"]), window, cx)
+            // As a Windows hub without Developer Mode answers.
+            let mut listed = (*profiles(&["default", "w1"]).unwrap()).clone();
+            listed.1 = vec!["CLAUDE.md".into(), "settings.json".into()];
+            this.adopt_profiles(Some(Arc::new(listed)), window, cx)
         })
     });
     visual.run_until_parked();
@@ -78,6 +82,13 @@ fn a_new_profile_shares_by_default_and_opens_its_sign_in_terminal(cx: &mut TestA
                 "the sign-in window opened"
             );
             assert_eq!(this.extras.profiles.selected, "w1");
+            assert!(
+                this.extras
+                    .profiles
+                    .share_note
+                    .starts_with("Shared everything but CLAUDE.md and settings.json"),
+                "the unshared files are named"
+            );
         })
     });
 

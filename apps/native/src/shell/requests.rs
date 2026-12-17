@@ -153,11 +153,18 @@ impl Request {
                 Ok(crate::shell::hub_settings::hub_settings(&config))
             }
             Self::ClaudeProfiles { change } => {
+                let mut unshared = serde_json::Value::Null;
                 if let Some(change) = change {
                     let (method, params) = change.call();
-                    backend.call(method, params).await?;
+                    unshared = backend.call(method, params).await?["unshared"].take();
                 }
-                backend.call(methods::PROFILES_LIST, json!({})).await
+                let list = backend.call(methods::PROFILES_LIST, json!({})).await?;
+                // What an add could not share rides with the list it answers.
+                Ok(if unshared.is_array() {
+                    json!({"profiles": list, "unshared": unshared})
+                } else {
+                    list
+                })
             }
             Self::Diagnose(subject) => backend.diagnose(subject.params()).await,
             Self::Updates => {

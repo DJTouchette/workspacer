@@ -51,6 +51,8 @@ pub(in crate::ui) struct ProfilePane {
     sign_in_after_add: Option<String>,
     /// Why the sign-in window did not open.
     pub sign_in_error: String,
+    /// What the last add could not share, said once it is listed.
+    pub(in crate::ui) share_note: String,
     _watch: Vec<Subscription>,
 }
 
@@ -119,6 +121,7 @@ impl ProfilePane {
             share: true,
             sign_in_after_add: None,
             sign_in_error: String::new(),
+            share_note: String::new(),
             _watch,
         }
     }
@@ -129,6 +132,26 @@ impl ProfilePane {
             .as_ref()?
             .default_profile()
             .map(|p| p.id.clone())
+    }
+}
+
+/// Why some of a shared profile's files are its own: the hub's OS (Windows
+/// without Developer Mode) would not link them. Empty when all were linked.
+fn unshared_note(unshared: &[String]) -> String {
+    match unshared {
+        [] => String::new(),
+        names => format!(
+            "Shared everything but {}: Windows only lets apps link files with Developer Mode on \
+             (Settings → System → For developers). The folders are shared; this profile keeps its own {}. \
+             Turn on Developer Mode and create the profile again to share {} too.",
+            names.join(" and "),
+            if names.len() == 1 {
+                "copy of that file"
+            } else {
+                "copies of those files"
+            },
+            if names.len() == 1 { "it" } else { "them" },
+        ),
     }
 }
 
@@ -157,6 +180,7 @@ impl Workspace {
             return;
         }
         self.extras.profiles.error.clear();
+        self.extras.profiles.share_note.clear();
         self.request(
             ShellRequest::ClaudeProfiles {
                 change: Some(change),
@@ -189,6 +213,7 @@ impl Workspace {
             .flatten();
         if let Some(added) = added {
             self.extras.profiles.selected = added.id.clone();
+            self.extras.profiles.share_note = unshared_note(&list.1);
             if let Some(name) = self.extras.profiles.sign_in_after_add.take() {
                 let id = added.id.clone();
                 self.open_sign_in_terminal(&id, &name, window, cx);
@@ -455,6 +480,9 @@ impl Workspace {
         }
         if !pane.sign_in_error.is_empty() {
             return Some((pane.sign_in_error.clone(), chrome::Tone::Error));
+        }
+        if !pane.share_note.is_empty() && !self.view.loading("claude-profiles") {
+            return Some((pane.share_note.clone(), chrome::Tone::Warning));
         }
         if let Some(state) = self.view.shell.claude_profiles.status() {
             if state.loading {
@@ -974,7 +1002,16 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::split_dirs;
+    use super::{split_dirs, unshared_note};
+
+    #[test]
+    fn unshared_files_are_named_with_the_fix() {
+        assert_eq!(unshared_note(&[]), "");
+        let note = unshared_note(&["CLAUDE.md".into(), "settings.json".into()]);
+        assert!(note.starts_with("Shared everything but CLAUDE.md and settings.json"));
+        assert!(note.contains("Developer Mode"));
+        assert!(unshared_note(&["CLAUDE.md".into()]).contains("copy of that file"));
+    }
 
     #[test]
     fn directories_split_on_commas_and_lines() {

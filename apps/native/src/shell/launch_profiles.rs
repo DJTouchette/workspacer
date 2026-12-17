@@ -37,9 +37,10 @@ pub struct Profile {
     pub is_default: bool,
 }
 
-/// The hub's Claude profiles, default first.
+/// The hub's Claude profiles, default first, and the shared files the last
+/// add had to leave unshared (Windows without Developer Mode).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Profiles(pub Vec<Profile>);
+pub struct Profiles(pub Vec<Profile>, pub Vec<String>);
 
 impl Profiles {
     /// Claude rows of a `profiles.list` answer (an array, or `{profiles}`);
@@ -66,7 +67,14 @@ impl Profiles {
             })
             .collect();
         profiles.sort_by_key(|p| !p.is_default);
-        Some(Self(profiles))
+        let unshared = reply["unshared"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        Some(Self(profiles, unshared))
     }
 
     /// The profile new Claude launches use: the hub's default one.
@@ -735,6 +743,11 @@ mod tests {
         assert_eq!(profiles.default_profile().unwrap().id, "default");
         assert_eq!(profiles.get("a").unwrap().extra_args, ["--model", "opus"]);
         assert!(Profiles::parse(&json!("nope")).is_none());
+        assert!(profiles.1.is_empty());
+        let after_add =
+            Profiles::parse(&json!({"profiles": reply, "unshared": ["CLAUDE.md"]})).unwrap();
+        assert_eq!(after_add.0.len(), 2);
+        assert_eq!(after_add.1, ["CLAUDE.md"]);
         let (method, params) = ProfileChange::SetDefault { id: "a".into() }.call();
         assert_eq!(method, crate::kernel::methods::PROFILES_UPDATE);
         assert_eq!(params["updates"]["isDefault"], true);

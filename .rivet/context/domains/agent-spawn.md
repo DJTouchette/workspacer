@@ -224,6 +224,16 @@ A real file or a link elsewhere in the way refuses the whole add before
 anything is linked or stored; nothing is moved. `shareAssets` is init-only and
 not stored on the row.
 
+On Windows the directories become junctions (no privilege needed). The two
+files can only be symlinks, which Windows allows an elevated process or with
+Developer Mode on; otherwise `ERROR_PRIVILEGE_NOT_HELD` leaves that file
+unshared (the profile keeps its own) and the add answers
+`unshared: ["CLAUDE.md", "settings.json"]`. Any other link failure still
+refuses the add. Hard links are deliberately not used: the CLI and editors
+save these files by replacing them, which splits a hard link silently. Native
+carries `unshared` with the list it re-reads (`Profiles.1`) and shows a
+warning naming the files and the Developer Mode fix.
+
 "Sign in…" (and "Create and sign in") opens a terminal window keyed
 `sign-in:<profileId>` (`sessions/terminal.rs`, `SIGN_IN_PREFIX`). Its
 `terminals.create { profileId }` runs the profile's provider CLI in a PTY in

@@ -200,7 +200,7 @@ impl Profiles {
         change(&mut profiles)
     }
     /// `profiles.add`.
-    fn add(&self, params: AddProfile) -> Result<Profile> {
+    fn add(&self, params: AddProfile) -> Result<AddedProfile> {
         self.edit(|profiles| {
             let name = params
                 .name
@@ -226,13 +226,15 @@ impl Profiles {
             profile.normalize();
             // Link before the row is stored: a profile that asked to share
             // and could not is not added half-made.
-            if init.share_assets == Some(true) {
+            let unshared = if init.share_assets == Some(true) {
                 let source = default_claude_root(profiles, &self.home);
-                share_claude_assets(&profile, &source, &self.home)?;
-            }
+                share_claude_assets(&profile, &source, &self.home)?
+            } else {
+                Vec::new()
+            };
             profiles.push(profile.clone());
             self.save(profiles)?;
-            Ok(profile)
+            Ok(AddedProfile { profile, unshared })
         })
     }
     /// `profiles.update`.
@@ -309,6 +311,16 @@ impl Profiles {
             self.list().into_iter().find(|p| p.id == id)
         }
     }
+}
+/// The `profiles.add` answer: the stored row, plus `unshared`, the shared
+/// files this platform would not let the hub link (Windows without Developer
+/// Mode), when there are any. They stay the profile's own.
+#[derive(Serialize)]
+struct AddedProfile {
+    #[serde(flatten)]
+    profile: Profile,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unshared: Vec<String>,
 }
 /// `profiles.add { name, configDir?, extraArgs?, mcpItemIds?, init? }`.
 #[derive(Deserialize, Default)]
@@ -438,13 +450,28 @@ pub const SHARED_CLAUDE_ITEMS: &[(&str, bool)] = &[
     ("projects", true),
 ];
 /// Make `profile`'s config root a second login over the same assets as
-/// `source`: every [`SHARED_CLAUDE_ITEMS`] entry becomes a symlink into
-/// `source` (created there first if missing). Nothing is moved or replaced:
-/// an item the profile already holds as a real file or directory refuses the
-/// whole call before anything is linked, and a link already pointing at
-/// `source` is kept. Transcripts stay attributed per account because usage
-/// accounting keys on the path as spelled, not the resolved one.
-pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Result<()> {
+/// `source`: every [`SHARED_CLAUDE_ITEMS`] entry becomes a link into `source`
+/// (created there first if missing). Nothing is moved or replaced: an item the
+/// profile already holds as a real file or directory, or a link to somewhere
+/// else, refuses the whole call before anything is linked, and a link already
+/// pointing at `source` is kept. Transcripts stay attributed per account
+/// because usage accounting keys on the path as spelled, not the resolved one.
+///
+/// Answers the files it had to leave unshared: Windows makes directory
+/// junctions for anyone but file symlinks only for an elevated process or
+/// with Developer Mode on (see [`link_to`]), and the profile then keeps its
+/// own copy of those files rather than failing the add.
+pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Result<Vec<String>> {
+    share_with(profile, source, home, link_to)
+}
+/// [`share_claude_assets`] with the link maker given, so the fallback for a
+/// refused file link is testable on every platform.
+fn share_with(
+    profile: &Profile,
+    source: &Path,
+    home: &Path,
+    link: impl Fn(&Path, &Path, bool) -> std::io::Result<()>,
+) -> Result<Vec<String>> {
     if !profile.provider.is_empty() {
         bail!("only Claude profiles can share assets with the default profile");
     }
@@ -454,35 +481,41 @@ pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Res
     if !target.is_absolute() {
         bail!("configDir must be absolute or start with ~ to share assets");
     }
+    // Junctions need an absolute target, and a relative one would be read
+    // from the profile's folder rather than the hub's.
+    let source = std::path::absolute(source)?;
     let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     };
-    if same(&target, source) {
+    if same(&target, &source) {
         bail!("this configDir is the default profile's own; choose another directory");
     }
     let mut pending = Vec::new();
     for (name, _) in SHARED_CLAUDE_ITEMS {
-        let link = target.join(name);
+        let at = target.join(name);
         let wanted = source.join(name);
-        match std::fs::symlink_metadata(&link) {
+        match std::fs::symlink_metadata(&at) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => pending.push(*name),
             Err(error) => return Err(error.into()),
+            // A symlink or a junction: keep it only if it already leads to
+            // the shared item (a junction reads back in a different spelling).
             Ok(meta) if meta.file_type().is_symlink() => {
-                if std::fs::read_link(&link)? != wanted {
+                if std::fs::read_link(&at)? != wanted && !same(&at, &wanted) {
                     bail!(
                         "{} already links elsewhere; remove it or keep this profile separate",
-                        link.display()
+                        at.display()
                     );
                 }
             }
             Ok(_) => bail!(
                 "{} already exists in this profile; move it aside or keep this profile separate",
-                link.display()
+                at.display()
             ),
         }
     }
     std::fs::create_dir_all(&target)?;
+    let mut unshared = Vec::new();
     for (name, directory) in SHARED_CLAUDE_ITEMS {
         if !pending.contains(name) {
             continue;
@@ -492,7 +525,7 @@ pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Res
             if *directory {
                 std::fs::create_dir_all(&wanted)?;
             } else {
-                std::fs::create_dir_all(source)?;
+                std::fs::create_dir_all(&source)?;
                 let seed: &[u8] = if *name == "settings.json" {
                     b"{}\n"
                 } else {
@@ -501,26 +534,46 @@ pub fn share_claude_assets(profile: &Profile, source: &Path, home: &Path) -> Res
                 std::fs::write(&wanted, seed)?;
             }
         }
-        link_to(&wanted, &target.join(name), *directory)?;
+        match link(&wanted, &target.join(name), *directory) {
+            Ok(()) => {}
+            Err(error) if !*directory && error.kind() == std::io::ErrorKind::Unsupported => {
+                unshared.push((*name).to_owned());
+            }
+            Err(error) => {
+                return Err(anyhow!(
+                    "could not link {}: {error}",
+                    target.join(name).display()
+                ));
+            }
+        }
     }
-    Ok(())
+    Ok(unshared)
 }
+/// A link at `link` to `original`. An `Unsupported` error means "this
+/// process may not make that kind of link here", which only a file may
+/// answer (see [`share_with`]).
 #[cfg(unix)]
-fn link_to(original: &Path, link: &Path, _directory: bool) -> Result<()> {
-    std::os::unix::fs::symlink(original, link).map_err(Into::into)
+fn link_to(original: &Path, link: &Path, _directory: bool) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(original, link)
 }
+/// Windows: a directory becomes a junction, which needs no privilege. A file
+/// can only be a symlink, which needs `SeCreateSymbolicLinkPrivilege`
+/// (elevated) or Developer Mode; without either the OS answers
+/// ERROR_PRIVILEGE_NOT_HELD, reported as `Unsupported`. A hard link is no
+/// substitute: editors and the CLI save these files by replacing them, which
+/// silently splits a hard link from its original.
 #[cfg(windows)]
-fn link_to(original: &Path, link: &Path, directory: bool) -> Result<()> {
-    let made = if directory {
-        std::os::windows::fs::symlink_dir(original, link)
-    } else {
-        std::os::windows::fs::symlink_file(original, link)
-    };
-    made.map_err(|error| {
-        anyhow!(
-            "could not link {} ({error}); Windows needs Developer Mode for symlinks",
-            link.display()
-        )
+fn link_to(original: &Path, link: &Path, directory: bool) -> std::io::Result<()> {
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    if directory {
+        return junction::create(original, link);
+    }
+    std::os::windows::fs::symlink_file(original, link).map_err(|error| {
+        if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
+            std::io::Error::new(std::io::ErrorKind::Unsupported, error)
+        } else {
+            error
+        }
     })
 }
 pub fn environment(profile: &Profile, home: &Path) -> BTreeEnv {
@@ -619,7 +672,11 @@ mod managed_tests {
             ""
         );
     }
-    #[cfg(unix)]
+    /// Whether `at` is a link (symlink or junction) that leads to `wanted`.
+    fn links_to(at: &Path, wanted: &Path) -> bool {
+        std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink())
+            && std::fs::canonicalize(at).unwrap() == std::fs::canonicalize(wanted).unwrap()
+    }
     #[test]
     fn shared_profile_links_assets_but_keeps_its_own_login() {
         let dir = tempfile::tempdir().unwrap();
@@ -636,20 +693,32 @@ mod managed_tests {
             )
             .unwrap();
         assert!(added.get("shareAssets").is_none());
+        // Windows without Developer Mode may leave the two files unshared,
+        // and says so; every directory is linked everywhere.
+        let unshared: Vec<String> =
+            serde_json::from_value(added.get("unshared").cloned().unwrap_or(json!([]))).unwrap();
+        if !cfg!(windows) {
+            assert!(unshared.is_empty(), "only Windows leaves files unshared");
+        }
         let work = home.join(".claude-work");
-        for (name, _) in SHARED_CLAUDE_ITEMS {
-            assert_eq!(
-                std::fs::read_link(work.join(name)).unwrap(),
-                default_root.join(name),
+        for (name, directory) in SHARED_CLAUDE_ITEMS {
+            if !directory && unshared.iter().any(|u| u == name) {
+                assert!(std::fs::symlink_metadata(work.join(name)).is_err());
+                continue;
+            }
+            assert!(
+                links_to(&work.join(name), &default_root.join(name)),
                 "{name}"
             );
         }
         // Missing shared items are created in the default root, not the profile.
         assert!(default_root.join("projects").is_dir());
-        assert_eq!(
-            std::fs::read_to_string(work.join("CLAUDE.md")).unwrap(),
-            "remember"
-        );
+        if unshared.is_empty() {
+            assert_eq!(
+                std::fs::read_to_string(work.join("CLAUDE.md")).unwrap(),
+                "remember"
+            );
+        }
         assert!(!work.join(".credentials.json").exists());
         assert!(!work.join(".claude.json").exists());
         // Re-linking the same directory is idempotent.
@@ -693,5 +762,59 @@ mod managed_tests {
             )
             .unwrap();
         assert!(!home.join(".claude-solo").exists());
+    }
+
+    #[test]
+    fn a_refused_file_link_leaves_that_file_unshared_but_any_other_failure_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let source = home.join(".claude");
+        let profile = |dir: &str| Profile {
+            config_dir: dir.into(),
+            ..Profile::default()
+        };
+        // As Windows answers a file symlink without the privilege.
+        let refuse_files = |original: &Path, at: &Path, directory: bool| {
+            if directory {
+                link_to(original, at, true)
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "no privilege",
+                ))
+            }
+        };
+        let work = profile("~/.claude-work");
+        let unshared = share_with(&work, &source, &home, refuse_files).unwrap();
+        assert_eq!(unshared, ["CLAUDE.md", "settings.json"]);
+        let root = home.join(".claude-work");
+        for (name, directory) in SHARED_CLAUDE_ITEMS {
+            if *directory {
+                assert!(links_to(&root.join(name), &source.join(name)), "{name}");
+            } else {
+                assert!(
+                    std::fs::symlink_metadata(root.join(name)).is_err(),
+                    "{name}"
+                );
+            }
+        }
+        // Running again keeps the links and still reports the two files.
+        assert_eq!(
+            share_with(&work, &source, &home, refuse_files).unwrap(),
+            ["CLAUDE.md", "settings.json"]
+        );
+        // A directory that cannot be linked, or any other file error, fails.
+        let broken = |_: &Path, _: &Path, _: bool| {
+            Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no"))
+        };
+        assert!(share_with(&profile("~/.claude-other"), &source, &home, broken).is_err());
+        let denied = |original: &Path, at: &Path, directory: bool| {
+            if directory {
+                link_to(original, at, true)
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            }
+        };
+        assert!(share_with(&profile("~/.claude-third"), &source, &home, denied).is_err());
     }
 }
