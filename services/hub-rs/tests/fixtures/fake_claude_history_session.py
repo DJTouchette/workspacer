@@ -16,10 +16,15 @@ root = Path(os.environ["WKS_HISTORY_FIXTURE"])
 args = sys.argv[1:]
 session = args[args.index("--session-id") + 1]
 logfile = root / ("received-" + session + ".jsonl")
-(root / ("argv-" + session + ".json")).write_text(json.dumps({
+# Written whole, then renamed into place: the test waits for the file to
+# exist and reads it at once, so it must never see it half-written.
+argv_file = root / ("argv-" + session + ".json")
+partial = argv_file.with_name(argv_file.name + "." + str(os.getpid()) + ".part")
+partial.write_text(json.dumps({
     "argv": args,
     "checkpointing": os.environ.get("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"),
 }))
+os.replace(partial, argv_file)
 
 
 def record(value):
