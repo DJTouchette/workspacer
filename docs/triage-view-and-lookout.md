@@ -224,6 +224,44 @@ hub-scheduled **consolidation** turn (optional, uses the Lookout's own
 Provider) folds old notes into fewer ones. It writes superseding notes, so it
 is reversible.
 
+## Model tiers
+
+| Job | Done by | Why |
+|---|---|---|
+| Conversation, judgment, managing | The Lookout Session, a frontier model by default (`agents.lookout.model`) | Runs only when opened or messaged. |
+| Retrieval | The hub, no model | Ranking by recency, lineage and project is deterministic, instant and free. The Lookout pulls through tools. |
+| **Turn summaries** | A cheap model (`agents.lookout.summaryModel`), through the hub's one-shot provider utility path | Mechanical compression of known inputs. |
+| Note consolidation | The cheap model, occasionally | Writes superseding notes, so it is reversible. |
+
+## Staying current while the Lookout is off
+
+The Lookout does not need to stay current; the hub does, and it always runs.
+
+- **Event log.** The digest is a persisted, time-bounded log (about 7 days)
+  that survives a hub restart. It replaces the in-memory ring buffer. It
+  records finishes, failures, Pending requests, resurfacing and triage changes.
+- **Turn summaries.** At each turn end the hub gives the cheap model:
+  - the Session's final message,
+  - the Turn checkpoint's file list,
+  - its Plan steps.
+
+  The model writes a two-to-three-line summary, cached per `(sessionId, turn)`.
+  Turns with no change are skipped, and an hourly cap bounds the cost. The same
+  summaries feed row previews, `/m` and notification text.
+- **Catch-up on open.** The first turn after opening gets "since you last
+  looked", grouped by lineage and built from summaries rather than raw events.
+  After a long gap it gets counts plus the top items, and drills down with
+  tools.
+- **Peers.** A hub that was asleep catches up on Peers through `lookout.ask` or
+  their shared state.
+
+**Other Sessions are not asked to write notes.** That would cost tokens in every
+Session, depend on each Provider following an instruction, and produce
+self-reported text. The hub observes facts passively instead. The optional
+signals that already exist (`report_progress`, `briefs.append`) feed
+summaries as quoted evidence. **Summaries are facts written by the hub; notes
+are judgments written only by the Lookout.**
+
 ## Settings
 
 - Native `Settings.sidebar_view: SidebarView { Status, Triage }`, defaulting to
@@ -231,7 +269,7 @@ is reversible.
   `segmented()` picker. `native-settings.json` is not covered by
   `contracts/config-lock.json`.
 - Hub `config.yaml`: `agents.lookout.{enabled, provider, model,
-  proactiveAfterMinutes}`. **This file is under the config lock**, so the keys
+  summaryProvider, summaryModel, proactiveAfterMinutes}`. **This file is under the config lock**, so the keys
   go through `services/hub-rs/src/services/shell/config.rs`, and the lock
   contract must keep accepting what an installed Electron 0.170.0 writes.
 - The Lookout row only appears in the Triage view.
@@ -244,7 +282,8 @@ is reversible.
    `session_sections()`, row time, Pin/Later/Done in the row and session menu,
    Later presets.
 3. `/m` and the TUI read the same state (TUI pins migrate to hub pins).
-4. Lookout role: launch metadata, keep-alive, digest ring buffer, row/dot.
+4. Lookout role: launch metadata, keep-alive, persisted event log, turn
+   summaries, row/dot.
    Status-view tags for Later/Done.
 5. Lookout notes: store, the three facade tools, native-memory-off launch
    flags per Provider, recycle-on-threshold.
@@ -262,6 +301,7 @@ is reversible.
 - **The Status view stays a live board.** It hides and re-sorts nothing and
   ignores pins, but shows a muted tag on rows that are Later or Done
   ("Later · 9:00", "Done"), so switching views never looks like lost triage.
+- **Names: Lookout and Triage.**
 - **One Lookout per hub.** Nodes roll up into their hub's Lookout. Lookouts on
   Peer hubs converse through `lookout.ask`, routed over federation
   (`hub:<peer>/lookout.ask`): a question goes into the peer Lookout's
@@ -275,5 +315,4 @@ is reversible.
 
 ## Open questions
 
-- Names: Lookout + Triage is the working pair. Alternatives considered:
-  Captain + Deck, Tower + Queue, Steward + Desk, Bridge + Watch.
+- None blocking step 1.
