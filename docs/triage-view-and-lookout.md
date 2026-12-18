@@ -335,6 +335,19 @@ are judgments written only by the Lookout.**
     note.
   - The asked hub pays for the turn, under its own Lookout settings.
 
+## Known gaps in the first build
+
+- Only native restores Done when the user sends a message. `/m` and the TUI
+  do not yet call `sessionTriage.restore` on send, and do not render triage.
+- A Peer's Sessions cannot be triaged from this hub (see Federation above).
+- Moving a pin while a filter hides other pins puts the hidden pins after
+  the visible ones.
+- A queued pin move waits for its reply; if a reconnect swallows that reply
+  without the window seeing the disconnect, later moves wait until the next
+  disconnect.
+- `sessionTriage.later` refuses an `until` more than 400 days ahead; null
+  means "until brought back".
+
 ## Open questions
 
 - None blocking step 1.

@@ -59,6 +59,9 @@ const MAX_DEPTH: usize = 32;
 /// How long a `resurfaced` stamp is kept: clients use it only to sort what
 /// came back recently.
 pub const RESURFACED_KEEP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The furthest ahead a Later may be set; past that, Later "until brought
+/// back" (null) says what is meant.
+pub const MAX_LATER_AHEAD_MS: i64 = 400 * 24 * 60 * 60 * 1000;
 /// Largest `order` or `version` read from disk, so `+ 1` cannot overflow.
 const MAX_COUNTER: i64 = 1 << 52;
 
@@ -463,6 +466,11 @@ impl SessionTriage {
             {
                 bail!("sessionTriage.later: `until` must be in the future");
             }
+            if let Some(until) = params.until
+                && until - now > MAX_LATER_AHEAD_MS
+            {
+                bail!("sessionTriage.later: `until` is too far ahead; send null for until brought back");
+            }
             let entry = json!({"until": params.until, "at": now});
             let same = doc
                 .map("later")
@@ -734,6 +742,11 @@ mod tests {
         let v = version(&t);
         t.restore(target("a")).unwrap();
         assert_eq!(version(&t), v);
+        // A time centuries ahead is refused; null says "until brought back".
+        assert!(
+            t.later(parse(json!({"sessionId": "a", "until": i64::MAX})).unwrap())
+                .is_err()
+        );
         // A past time is refused.
         assert!(
             t.later(parse(json!({"sessionId": "a", "until": 1})).unwrap())

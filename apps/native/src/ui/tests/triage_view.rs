@@ -294,7 +294,7 @@ fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: Vie
 }
 
 #[gpui::test]
-fn writing_to_a_set_aside_lineage_brings_its_root_back(cx: &mut TestAppContext) {
+fn writing_to_a_done_lineage_brings_its_root_back(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = roster();
     view.sessions.selected = Some("c".into());
@@ -326,9 +326,19 @@ fn writing_to_a_set_aside_lineage_brings_its_root_back(cx: &mut TestAppContext) 
             session: "b".into()
         }]
     );
+    // Later stays Later: writing is not bringing it back.
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 2,
+        "later": {"b": {"until": null, "at": 1}},
+    })));
+    show(&workspace, &mut visual, view.clone());
+    visual.simulate_keystrokes("ctrl-l");
+    visual.simulate_input("keep going");
+    visual.simulate_keystrokes("ctrl-enter");
+    assert!(changes(&mut commands).is_empty());
     // A lineage not set aside: only the message goes.
     view.sessions
-        .set_triage(triage(serde_json::json!({"version": 2})));
+        .set_triage(triage(serde_json::json!({"version": 3})));
     show(&workspace, &mut visual, view);
     visual.simulate_keystrokes("ctrl-l");
     visual.simulate_input("more");
@@ -444,6 +454,36 @@ fn a_failed_change_says_why_but_a_lost_race_only_re_reads(cx: &mut TestAppContex
         assert_eq!(
             this.extras.notice,
             "Could not mark the session done: the hub is busy"
+        )
+    });
+}
+
+#[gpui::test]
+fn a_new_window_does_not_replay_earlier_failures(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    view.sessions.triage_receipts.push_back(receipt(
+        7,
+        TriageChange::Done {
+            session: "b".into(),
+        },
+        Some("the hub is busy"),
+    ));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| assert!(this.extras.notice.is_empty()));
+    // A failure after the window opened is still said.
+    view.sessions.triage_receipts.push_back(receipt(
+        8,
+        TriageChange::Pin {
+            session: "a".into(),
+        },
+        Some("at most 1000 sessions can be pinned"),
+    ));
+    show(&workspace, &mut visual, view);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras.notice,
+            "Could not pin the session: at most 1000 sessions can be pinned"
         )
     });
 }

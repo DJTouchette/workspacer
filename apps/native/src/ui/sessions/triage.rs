@@ -9,6 +9,8 @@ use wks_native::shell::navigation::{SessionSection, SidebarView};
 
 /// How often an open Triage view redraws for its rows' ages.
 const AGE_TICK_MS: i64 = 60_000;
+/// The longest single wait of the redraw clock.
+const MAX_CLOCK_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The Triage view's window-local state.
 pub(in crate::ui) struct TriageUi {
@@ -21,8 +23,9 @@ pub(in crate::ui) struct TriageUi {
     /// compare-and-swap.
     moves: std::collections::VecDeque<(String, i32)>,
     move_sent: bool,
-    /// The newest settled change already handled.
-    receipt_seen: u64,
+    /// The newest settled change already handled; `None` until the first
+    /// view, which skips what settled before this window existed.
+    receipt_seen: Option<u64>,
     /// The next redraw: the soonest Later wake, or the age tick.
     pub(in crate::ui) clock: Option<(i64, gpui::Task<()>)>,
 }
@@ -34,7 +37,7 @@ impl Default for TriageUi {
             done_shown: super::sidebar::DONE_PAGE,
             moves: Default::default(),
             move_sent: false,
-            receipt_seen: 0,
+            receipt_seen: None,
             clock: None,
         }
     }
@@ -70,16 +73,21 @@ impl Workspace {
             self.triage.moves.clear();
             self.triage.move_sent = false;
         }
-        let settled: Vec<_> = self
-            .view
-            .sessions
-            .triage_receipts
+        let receipts = &self.view.sessions.triage_receipts;
+        let Some(seen) = self.triage.receipt_seen else {
+            // A new window: earlier failures belong to the windows that
+            // made them.
+            self.triage.receipt_seen = Some(receipts.iter().map(|r| r.number).max().unwrap_or(0));
+            self.arm_triage_clock(cx);
+            return;
+        };
+        let settled: Vec<_> = receipts
             .iter()
-            .filter(|r| r.number > self.triage.receipt_seen)
+            .filter(|r| r.number > seen)
             .cloned()
             .collect();
         for receipt in settled {
-            self.triage.receipt_seen = receipt.number;
+            self.triage.receipt_seen = Some(receipt.number);
             if let Some(error) = &receipt.error
                 && !wks_native::sessions::requests::triage_conflict(error)
             {
@@ -126,7 +134,10 @@ impl Workspace {
         {
             return;
         }
-        let wait = std::time::Duration::from_millis((next - now) as u64);
+        // Capped: a far-off Later from another client would overflow some
+        // platforms' timers into firing at once. Waking early just re-arms.
+        let wait =
+            std::time::Duration::from_millis((next - now).clamp(0, MAX_CLOCK_WAIT_MS) as u64);
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
@@ -138,8 +149,9 @@ impl Workspace {
         self.triage.clock = Some((next, task));
     }
 
-    /// The user wrote to `session`: a lineage they set aside or marked done
-    /// comes back (the hub itself does so only when it needs them).
+    /// The user wrote to `session`: a lineage they marked done comes back (the
+    /// hub itself does so only when it needs them). Later stays: "keep going,
+    /// I'll look tomorrow" is a reason to write, not to bring it back.
     pub(in crate::ui) fn user_sent_to(&mut self, session: &str, cx: &mut Context<Self>) {
         if wks_native::topology::federation::host_of(session).is_some() {
             return;
@@ -153,12 +165,7 @@ impl Workspace {
         let set_aside: Vec<String> = std::iter::once(ix)
             .chain(wks_native::shell::navigation::ancestors(sessions, ix))
             .map(|ix| sessions[ix].id.to_string())
-            .filter(|id| {
-                matches!(
-                    self.triage_state(id),
-                    Some(Triage::Later(_) | Triage::Done(_))
-                )
-            })
+            .filter(|id| matches!(self.triage_state(id), Some(Triage::Done(_))))
             .collect();
         for session in set_aside {
             self.change_triage(TriageChange::Restore { session }, cx);
