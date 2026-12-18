@@ -1,0 +1,258 @@
+# Triage view and the Lookout (proposal)
+
+> Status: **draft for discussion**, nothing implemented. Names in **bold** are
+> proposed additions to the glossary
+> (`.rivet/context/paradigms/ubiquitous-language.md`).
+
+## Why
+
+The sidebar today is a live status board: **Needs you / Working / Inactive**,
+decided entirely by what each Session is doing. That is good at "what is
+happening right now" and poor at "what have I dealt with". Everything read
+but not archived piles into Inactive, and the only way to get a Session out of
+sight is Archive, which ends the agent.
+
+The **Triage view** is a second sidebar presentation, behind a setting, where
+*the user's own decisions* move rows as well as the agents' state. It also
+gives an always-present companion Session, the **Lookout**, a home at the top
+of the list.
+
+## Vocabulary
+
+| Term | Meaning | Notes |
+|---|---|---|
+| **Sidebar view** | Native setting `sidebar_view: Status \| Triage`. Device-local preference; the state it renders is hub-shared. | `Status` is today's sidebar, unchanged. |
+| **Triage view** | The sidebar presentation described here. | |
+| **Pin** | Keep a lineage at the top, in an order you choose. | Already the TUI's word (harpoon pins); this makes it hub-shared. |
+| **Later** | Hide a lineage until a time ("Later: tomorrow 9:00"), or until you bring it back. | Verb: *Do later*. |
+| **Done** | Hide a lineage from the main list **without ending it**. The agent stays alive. | Verb: *Mark done*. Archive still exists and still ends the Session. |
+| **Resurface** | A Later or Done lineage coming back by itself because it needs you. Also what moves a row to the top. | `resurfacedAt` is the sort key. |
+| **Lookout** | The always-present companion Session: watches the fleet, answers "what's going on", acts when asked. | A role on a Session, like Fleet Manager, but lighter. See below. |
+| **Lookout notes** | The Lookout's durable, provider-neutral memory. | See *Memory*. |
+
+## Triage view
+
+Sections, top to bottom (empty ones omitted):
+
+1. **Lookout**: one fixed row (or a dot in the collapsed rail).
+2. **Pinned**: in manual order.
+3. **Needs you**: a pending Approval/Question/Elicitation, or an unseen
+   finished turn (the existing `sessionSeen` mark). Sorted by `resurfacedAt`,
+   newest first.
+4. **Working**: unchanged from the status view.
+5. **Idle**: seen, not working, not Done. Sorted by `resurfacedAt`.
+6. **Later**: sorted by wake time; shows "until …". Collapsed by default.
+7. **Done**: collapsed, paged (10, then 25 more).
+
+**Lineages stay grouped.** Every triage fact is keyed on the **lineage root**,
+and a lineage takes its most urgent member's section, exactly as
+`SessionSection` already does. Marking a root Done covers its children. A child
+that needs you resurfaces the whole lineage.
+
+**`resurfacedAt`** is the latest of: spawn, an unseen finish (`sessionSeen`),
+a new Pending request, leaving Later or Done. The status view sorts Needs you
+by creation time; this is the main behavioural difference.
+
+**Rows** gain a relative time (`4m`, `2h`, `Tue`) taken from `resurfacedAt`.
+Everything else on the row is unchanged.
+
+### Resurfacing rules
+
+- **Later**: comes back at its time. It comes back early only for something
+  that happened *after* it was deferred: a new Pending request, a failure, or a
+  message from another client. A normal finish does not wake it, so a
+  long-running Session can be left alone.
+- **Done**: comes back on a new Pending request, a failure, or a new unseen
+  finish after `doneAt`. If the user sends it a message, it comes back too.
+- Archive, which ends the Session, wins over all of these.
+
+### Hub state: `sessionTriage`
+
+This is shared **view state**, modelled on `sessionSeen`, `sessionArchive` and
+`sessionOpen`. It never starts, stops or changes a Session.
+
+```jsonc
+{
+  "version": 42,
+  "pinned": { "<rootId>": { "order": "a0V", "at": 1765000000000 } },
+  "later":  { "<rootId>": { "until": 1765100000000, "at": 1765000000000 } },
+  "done":   { "<rootId>": { "at": 1765000000000 } }
+}
+```
+
+- Methods: `sessionTriage.get`, `.pin`, `.unpin`, `.reorder`, `.later`, `.done`,
+  `.restore`. Event: `sessionTriage.changed` (the whole document, as
+  `sessionSeen` does). Added through `hub-vocabulary.json` and the kernel
+  vocabulary test.
+- **The hub owns resurfacing.** It sees Pending requests, failures and turn
+  ends, so it clears `later`/`done` entries itself and publishes. Every client
+  (native, `/m`, TUI) then agrees without each one re-implementing the rules.
+  The client only computes `resurfacedAt` for sorting.
+- Every mutation takes `ifVersion` (compare-and-swap) so two clients can't
+  silently overwrite each other's pin order. A conflict returns the current
+  document.
+- Bounded like `sessionSeen` (10k entries; oldest Done drops first). Entries
+  for archived or vanished roots are pruned.
+- Federation: per hub. A peer's Sessions are triaged on the hub that shows
+  them, keyed `hub:<peer>/<id>`, the same as archive.
+
+## The Lookout
+
+The Fleet Manager was a system: doctrine that pushes delegation, wakes on
+every finish, succession journals, briefs to maintain. The Lookout is the
+opposite end: **an agent that is just there**. You click it and ask "what's
+going on?", "what did the auth refactor end up doing?", "start two sessions to
+try X and Y", and it can answer because it is always watching.
+
+### What it is
+
+- A normal Session with a role flag (`role: "lookout"` in launch metadata),
+  spawned on demand and **kept** by the hub. At most one per hub.
+- Rendered as the fixed top row / a status dot in the rail: idle (grey),
+  noticing something (accent), something needs you (warning). The dot is the
+  hub's summary of the fleet, not the agent's state, so it costs no tokens.
+- Provider is configurable (`agents.lookout.provider/model`) and can be
+  **any** Provider the facade supports. Defaults to a cheap model.
+- It uses the ordinary facade tools (list sessions, read conversation, send
+  message, spawn) under the user's normal permissions. No extra authority.
+
+### Not systematized: lazy wakes
+
+The expensive part of the Fleet Manager was waking it on every event. The
+Lookout does not get woken per event. Instead:
+
+- The hub keeps a bounded **digest** of fleet events since the Lookout last
+  took a turn: finishes, resurfaces, failures, pending requests, Done/Later
+  changes. This is a cheap ring buffer derived from data the hub already
+  publishes.
+- When you open the Lookout or message it, the digest is prepended to that
+  turn ("Since you last looked: …"). Opening the Lookout is the wake.
+- An **optional** proactive wake handles only things that are stuck, e.g. a
+  Pending request older than N minutes. It goes through the existing
+  `notify_when` / threshold path. It is off by default.
+
+So an unwatched Lookout costs zero tokens.
+
+### Disposable conversations, durable role
+
+The Lookout's *conversation* will hit context limits, get compacted, or be
+moved to another Provider. The *role* must survive all of that. So:
+
+- The hub records `lookout: { currentSessionId, sinceVersion }`. When the
+  Session is unusable, hits a context threshold, or the user switches
+  Provider, the hub spawns a fresh Session. It boots from **Lookout notes**
+  plus the current fleet snapshot. There is no transcript replay, and the
+  manager-replacement journal is not used: the Lookout owns no Workers, so
+  there is no ownership to transfer.
+- Sessions the Lookout spawns are ordinary Sessions owned by the user, not by
+  the Lookout. Recycling the Lookout never orphans anything.
+
+## Memory: provider-neutral and safe with several writers
+
+The Lookout is the first feature where **memory outlives the Provider**, so
+the rules matter more than the store.
+
+### 1. The hub owns memory, not the Provider
+
+Claude has auto-memory and `CLAUDE.md`, Codex has `memories`, and other
+Providers have their own. None of them follow a Session across a Handoff, and
+each would split the truth. Lookout notes live in the hub
+(`<data>/lookout/notes.json`). They are read and written only through facade
+tools, which every supported Provider already reaches:
+
+- `lookout_recall({ topic?, project? })`: a bounded digest, sized for the
+  smallest supported Context window.
+- `lookout_note({ kind, key?, text, supersedes? })`: add or replace one note.
+- `lookout_forget({ id })`
+
+The Lookout is launched with Provider-native memory **off** where the Provider
+CLI allows it (Claude's auto-memory, Codex's `features.memories`, which
+the hub's provider utility calls already disable in
+`services/hub-rs/src/services/shell/provider_utilities/codex.rs`). That leaves one source of truth.
+
+### 2. Never copy what the hub already knows
+
+Memory is for what the hub *can't* derive. Fleet state, triage state,
+`sessionSeen`, dispatch history and conversations are always queried live,
+never noted. That keeps notes from going stale when another client or harness
+changes the facts underneath them.
+
+### 3. Three layers with different owners
+
+| Layer | Written by | Lifetime | Example |
+|---|---|---|---|
+| **Digest** | Hub only, derived from events | Ring buffer, since last turn | "auth-refactor finished, 3 files" |
+| **Notes** | The Lookout, through `lookout_note` | Until superseded or forgotten | "User wants Codex for test-writing" |
+| **Briefs** | Existing `.workspacer/brief.md`, through `briefs.*` | Per project, user-editable | Now / Direction / Recently |
+
+Project-specific knowledge goes in the project's brief, which already has an
+advisory lock, outside-write detection and archiving. Notes hold only
+cross-project and user-level material.
+
+### 4. Safe with several writers and harnesses
+
+Several things can write at once: the Lookout on one Provider, its successor on
+another after a switch, a second client's Lookout on a Peer hub, and the user
+editing by hand.
+
+- **Single writer process.** Only the hub writes the notes file (atomic write
+  plus `version`). Agents never edit it directly.
+- **Append-only operations.** Each note is
+  `{id, kind, key, text, at, by: {sessionId, provider, model}, supersedes}`.
+  A replacement is a new note that supersedes an old one, never an in-place
+  edit. Two writers racing on the same `key` leave both visible to `recall`,
+  marked as a conflict, instead of last-writer-wins.
+- **Provenance on every note.** If one Provider or model writes junk, its notes
+  can be found and dropped (`lookout_forget` by session/provider), and the UI
+  can show who wrote what.
+- **Caller-scoped writes.** As with `report_progress`, the hub takes the writer
+  from the session credential. Only the current Lookout Session can write user-
+  and preference-level notes. Other Sessions cannot write Lookout notes at all;
+  they write their project's brief.
+- **Untrusted content stays labelled.** Text that came from a Worker's output is
+  stored as quoted evidence, never as an instruction. `recall` renders it
+  fenced, the way wake text already separates facts from prose.
+- **Per hub under federation.** A Peer's Lookout can read another hub's notes
+  over federation but writes only its own.
+
+### 5. Budgeted recall
+
+`recall` returns a fixed-size digest: newest and most-referenced notes first,
+then superseded notes collapsed. This keeps a small-context model usable as the
+Lookout and keeps the cost per turn flat as notes grow. A periodic,
+hub-scheduled **consolidation** turn (optional, uses the Lookout's own
+Provider) folds old notes into fewer ones. It writes superseding notes, so it
+is reversible.
+
+## Settings
+
+- Native `Settings.sidebar_view: SidebarView { Status, Triage }`, defaulting to
+  `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
+  `segmented()` picker. `native-settings.json` is not covered by
+  `contracts/config-lock.json`.
+- Hub `config.yaml`: `agents.lookout.{enabled, provider, model,
+  proactiveAfterMinutes}`. **This file is under the config lock**, so the keys
+  go through `services/hub-rs/src/services/shell/config.rs`, and the lock
+  contract must keep accepting what an installed Electron 0.170.0 writes.
+- The Lookout row only appears in the Triage view.
+
+## Build order
+
+1. `sessionTriage` hub service, vocabulary and tests (resurfacing rules,
+   compare-and-swap, pruning, restart).
+2. Native Triage view: setting, `triage_sections()` beside
+   `session_sections()`, row time, Pin/Later/Done in the row and session menu,
+   Later presets.
+3. `/m` and the TUI read the same state (TUI pins migrate to hub pins).
+4. Lookout role: launch metadata, keep-alive, digest ring buffer, row/dot.
+5. Lookout notes: store, the three facade tools, native-memory-off launch
+   flags per Provider, recycle-on-threshold.
+6. Optional: proactive stuck wake, consolidation.
+
+## Open questions
+
+- Should Done/Later also be offered in the Status view (as filters), or only
+  in Triage?
+- Is the Lookout allowed to **Mark done / Do later** on your behalf ("tidy my
+  list"), or is it read-and-spawn only?
+- One Lookout per hub, or per Host when Peers are linked?
