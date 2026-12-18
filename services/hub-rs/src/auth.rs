@@ -393,6 +393,79 @@ pub fn revoke(path: &Path, reference: &str) -> Result<Record> {
     })
 }
 
+/// The token-store key that says which linked hub holds a credential this
+/// hub minted: `{"name": <this hub's link name>, "credential": <the
+/// fingerprint of the credential that link presents>}`. Written only by the
+/// owner (`workspacer token bind-peer`, or `token create --peer`), never by
+/// a caller.
+pub const PEER_LINK: &str = "peerLink";
+
+/// A credential's [`PEER_LINK`] binding: the hub that holds it is the one
+/// this hub reaches through the link presenting `credential` (named `name`
+/// when it was bound).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerLink {
+    pub name: String,
+    pub credential: String,
+}
+
+impl Record {
+    /// The owner's binding of this credential to one of this hub's links.
+    pub fn peer_link(&self) -> Option<PeerLink> {
+        let link = self.metadata.get(PEER_LINK)?;
+        let name = link["name"].as_str()?.trim();
+        let credential = link["credential"].as_str()?.trim();
+        (!name.is_empty() && credential.len() == 64).then(|| PeerLink {
+            name: name.to_owned(),
+            credential: credential.to_owned(),
+        })
+    }
+}
+
+/// Bind (or, with `None`, unbind) the credential `reference` names (a full
+/// token, or a token or id prefix as `revoke` takes) to the linked hub that
+/// holds it. A paired device's session is never a Peer's credential.
+pub fn bind_peer(path: &Path, reference: &str, link: Option<PeerLink>) -> Result<Record> {
+    let reference = reference.trim();
+    if reference.len() < 8 {
+        bail!(
+            "token reference too short (give the full token or id, or at least 8 leading characters)"
+        );
+    }
+    update_records(path, |records| {
+        let matching: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                (!r.token.is_empty() && r.token.starts_with(reference))
+                    || r.id().starts_with(reference)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let index = match matching.as_slice() {
+            [index] => *index,
+            [] => bail!("no matching token"),
+            _ => bail!("prefix matches more than one token"),
+        };
+        let record = &mut records[index];
+        if record.is_session() || !record.parent.is_empty() {
+            bail!("a paired device's credential cannot be bound to a linked hub");
+        }
+        match link {
+            Some(link) => {
+                record.metadata.insert(
+                    PEER_LINK.into(),
+                    serde_json::json!({"name": link.name, "credential": link.credential}),
+                );
+            }
+            None => {
+                record.metadata.remove(PEER_LINK);
+            }
+        }
+        Ok(record.clone())
+    })
+}
+
 pub fn fingerprint(token: &str) -> String {
     if token.is_empty() {
         return String::new();

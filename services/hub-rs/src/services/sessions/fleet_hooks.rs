@@ -46,9 +46,10 @@ pub(crate) trait LookoutObserver: Send + Sync {
     /// A row read at startup: remembered, never logged.
     fn learn(&self, row: &Value);
     /// A triage change to `id` (in the lineage of `root`): `resurfaced` when
-    /// the hub brought it back, otherwise the `action` (`pin`, `later`,
-    /// `done`, `restore`) of `by_session` (the caller's session when one was
-    /// asserted, `None` for the user).
+    /// the hub brought it back, otherwise the `action` (`pin`, `unpin`,
+    /// `later`, `done`, `restore`) of `by_session` (the Lookout's session
+    /// when it made the change through `lookout.triage`, `None` for the
+    /// user), with the `reason` it gave.
     fn triaged(
         &self,
         id: &str,
@@ -56,6 +57,7 @@ pub(crate) trait LookoutObserver: Send + Sync {
         action: &str,
         resurfaced: bool,
         by_session: Option<&str>,
+        reason: Option<&str>,
     );
     /// Sessions hidden (archived) or forgotten.
     fn forget(&self, ids: &[String]);

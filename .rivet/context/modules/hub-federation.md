@@ -91,6 +91,23 @@ answer carries `applyError` ("restart to apply"). Peers configured outside the
 file (options, a paired worker) are listed under `others` and cannot be
 removed here.
 
+## Incoming peer credentials
+
+Links are outbound and pairing is not mutual: the credential a Peer presents
+here is one this hub minted for it (`workspacer token create`), not the one
+this hub's link to that Peer presents (which that Peer minted). Neither hub
+has a stable id the other learns, so nothing on the wire says which link
+reaches the hub behind an incoming credential. The owner says so instead:
+`workspacer token bind-peer <id> <link>` (or `token create --peer <link>`)
+stores `peerLink: {name, credential}` on the token record, where
+`credential` is the fingerprint of the credential that link presents (read
+from `peers.json` and its token file at bind time). The Lookout's sender
+naming (`Lookout::sender`) resolves an incoming fingerprint to its record,
+then to whichever configured link presents the bound credential, so a
+renamed link still matches and a different machine later given the old name
+does not. Nothing a caller sends takes part; a Peer can only ever be named by
+its own credential's binding. `token list` shows the binding.
+
 ## Qualified RPCs
 
 `hub:<peer>/<method>` identifies the destination. The router checks the bare

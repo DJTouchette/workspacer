@@ -82,6 +82,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LOOKOUT_RECALL,
     methods::LOOKOUT_STATUS,
     methods::LOOKOUT_TELL,
+    methods::LOOKOUT_TRIAGE,
     methods::LIBRARY_LIST,
     methods::LIBRARY_REMOVE,
     methods::LIBRARY_SAVE,
@@ -419,6 +420,8 @@ pub mod methods {
     pub const LOOKOUT_STATUS: &str = "lookout.status";
     /// `lookout.tell`
     pub const LOOKOUT_TELL: &str = "lookout.tell";
+    /// `lookout.triage`
+    pub const LOOKOUT_TRIAGE: &str = "lookout.triage";
     /// `library.list`
     pub const LIBRARY_LIST: &str = "library.list";
     /// `library.remove`

@@ -244,7 +244,8 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
     };
     let mut options = Options::default()
         .handler("sessions.sendMessage", echo)
-        .handler("lookout.note", echo);
+        .handler("lookout.note", echo)
+        .handler("lookout.triage", echo);
     options.control_plane_only = true;
     options.token = "owner".into();
     options.scoped_tokens = Some(tokens);
@@ -309,6 +310,13 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
     )
     .await;
     assert_eq!(noted["callerSessionId"], "worker-1", "{noted}");
+    let triaged = tool(
+        session.token.clone(),
+        "triage_lineage",
+        json!({"action": "done", "sessionId": "s1"}),
+    )
+    .await;
+    assert_eq!(triaged["callerSessionId"], "worker-1", "{triaged}");
     // A credential with no session stamps none.
     let sent = tool(
         phone.token.clone(),
@@ -326,7 +334,7 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
             .await
             .unwrap(),
     );
-    for method in ["sessions.sendMessage", "lookout.note"] {
+    for method in ["sessions.sendMessage", "lookout.note", "lookout.triage"] {
         let echoed = direct
             .call(method, json!({"callerSessionId": "lookout-1"}))
             .await
@@ -344,5 +352,160 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
         .unwrap();
     assert_eq!(echoed["callerSessionId"], "lookout-1");
     host.close();
+    shutdown(hub).await;
+}
+
+/// The Lookout tidies triage for the user through `lookout.triage`: each
+/// change applies to the lineage root, is published like any other, and is
+/// logged as the Lookout's own (with its reason, never unread). Nobody else
+/// may call it, an operator credential forging the Lookout's id included.
+#[tokio::test]
+async fn the_lookout_triages_lineages_through_the_bus() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("hub")).unwrap();
+    std::fs::write(
+        dir.path().join("hub").join("lookout.json"),
+        json!({"sessionId": "lookout-1", "provider": "claude", "openedAt": 1, "lastSeq": 0})
+            .to_string(),
+    )
+    .unwrap();
+    let hub = Hub::start(options(dir.path())).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let client = Client::connect(&handle).await.unwrap();
+    let mut events = client.events();
+    client
+        .topics(["sessionTriage.changed".into()].into())
+        .await
+        .unwrap();
+    // A root with a worker under it.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            for (id, parent) in [("root", None), ("worker", Some("root"))] {
+                handle
+                    .publish_wait(snapshot(row(id, parent, "input")))
+                    .await
+                    .unwrap();
+            }
+            let briefing = client.call("lookout.briefing", json!({})).await.unwrap();
+            if briefing["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["sessionId"] == "worker" && e["rootId"] == "root")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let status = client.call("lookout.status", json!({})).await.unwrap();
+    let unread = status["unread"].as_i64().unwrap();
+
+    // Not the Lookout: another session, no session, and an operator
+    // credential naming the Lookout (its claim is dropped by the bus).
+    for claim in [json!("worker"), Value::Null] {
+        let refused = client
+            .call(
+                "lookout.triage",
+                json!({"action": "pin", "sessionId": "root", "callerSessionId": claim}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("only the current Lookout"),
+            "{refused:#}"
+        );
+    }
+    let operator = auth::mint(&dir.path().join("tokens.json"), Scope::Operator, "phone").unwrap();
+    let forger = Client::from_connection(
+        handle
+            .connect_authenticated(operator.token.clone(), false)
+            .await
+            .unwrap(),
+    );
+    let refused = forger
+        .call(
+            "lookout.triage",
+            json!({"action": "done", "sessionId": "root", "callerSessionId": "lookout-1"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("only the current Lookout"),
+        "{refused:#}"
+    );
+    forger.close();
+    // Its own session is not triaged.
+    let refused = client
+        .call(
+            "lookout.triage",
+            json!({"action": "done", "sessionId": "lookout-1", "callerSessionId": "lookout-1"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("own session"),
+        "{refused:#}"
+    );
+
+    let until = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    for (action, until) in [
+        ("pin", Value::Null),
+        ("unpin", Value::Null),
+        ("later", json!(until)),
+        ("done", Value::Null),
+        ("restore", Value::Null),
+    ] {
+        let mut params = json!({
+            "action": action,
+            "sessionId": "worker",
+            "reason": "You asked me to tidy the finished work.",
+            "callerSessionId": "lookout-1",
+        });
+        if !until.is_null() {
+            params["until"] = until.clone();
+        }
+        let result = client.call("lookout.triage", params).await.unwrap();
+        assert_eq!(result["rootId"], "root", "{action}: {result}");
+        assert_eq!(result["changed"], true, "{action}: {result}");
+        let changed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event.topic == "sessionTriage.changed" {
+                    return event.data.unwrap();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(changed["version"], result["version"], "{action}");
+        match action {
+            "pin" => assert!(changed["pinned"]["root"].is_object()),
+            "unpin" => assert!(changed["pinned"].get("root").is_none()),
+            "later" => assert_eq!(changed["later"]["root"]["until"], until),
+            "done" => assert!(changed["done"]["root"].is_object()),
+            _ => assert!(changed["resurfaced"]["root"].is_i64()),
+        }
+        assert!(changed["pinned"].get("worker").is_none());
+    }
+    // Logged as the Lookout's, with its reason, and none of it unread.
+    let briefing = client.call("lookout.briefing", json!({})).await.unwrap();
+    let mine: Vec<&Value> = briefing["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "triaged")
+        .collect();
+    assert_eq!(mine.len(), 5, "{briefing:#}");
+    for event in mine {
+        assert_eq!(event["by"], "lookout");
+        assert_eq!(event["reason"], "You asked me to tidy the finished work.");
+    }
+    let status = client.call("lookout.status", json!({})).await.unwrap();
+    assert_eq!(status["unread"].as_i64().unwrap(), unread);
+    client.close();
     shutdown(hub).await;
 }

@@ -215,8 +215,26 @@ pub enum TokenCommand {
         label: String,
         #[arg(long,hide=true,num_args=0..=1,default_missing_value="true",require_equals=true,value_parser=compat::boolean)]
         full_access: Option<bool>,
+        /// The hub this credential is for, by the name of this hub's own link
+        /// to it (`peers.json`): see `token bind-peer`.
+        #[arg(long)]
+        peer: Option<String>,
     },
     List,
+    /// Say which linked hub holds a credential this hub minted: the hub this
+    /// hub reaches through the link named `peer` in `peers.json`. Messages
+    /// that Peer's Lookout sends here can then be answered on that link.
+    /// Without `peer`, the binding is removed.
+    BindPeer {
+        /// The credential: full token, token prefix, or id prefix (`token list`).
+        #[arg(allow_hyphen_values = true)]
+        reference: String,
+        /// The name of this hub's link to the hub that holds it.
+        peer: Option<String>,
+        /// The peers file (default: `peers.json` in the config directory).
+        #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+        peers_file: Option<PathBuf>,
+    },
     /// Mint a single-use pairing code (ten minutes) for a phone or browser.
     Pair {
         #[arg(long, default_value = "triage")]

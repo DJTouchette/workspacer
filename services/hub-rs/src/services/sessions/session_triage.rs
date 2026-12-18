@@ -94,6 +94,15 @@ pub struct Reorder {
     pub if_version: Option<i64>,
 }
 
+/// Who made a change: the user (the default), or a session acting for them
+/// (the Lookout, through `lookout.triage`) with the reason it gave. Told to
+/// the Lookout's event log; the document itself records no author.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct By<'a> {
+    pub session: Option<&'a str>,
+    pub reason: Option<&'a str>,
+}
+
 const MAPS: [&str; 4] = ["pinned", "later", "done", "resurfaced"];
 
 fn now_ms() -> i64 {
@@ -410,14 +419,14 @@ impl SessionTriage {
             .unwrap_or_else(|| id.to_owned())
     }
 
-    /// The user's `action` on `id` was accepted when the version moved.
-    fn tell_lookout(&self, id: &str, action: &str, before: i64, result: &Result<Value>) {
+    /// `by`'s `action` on `id` was accepted when the version moved.
+    fn tell_lookout(&self, id: &str, action: &str, before: i64, result: &Result<Value>, by: By) {
         let moved = result
             .as_ref()
             .is_ok_and(|doc| doc["version"].as_i64().unwrap_or(0) != before);
         let lookout = self.lookout.lock().unwrap().clone();
         if moved && let Some(lookout) = lookout {
-            lookout.triaged(id, &self.root(id), action, false, None);
+            lookout.triaged(id, &self.root(id), action, false, by.session, by.reason);
         }
     }
 
@@ -432,6 +441,10 @@ impl SessionTriage {
     }
 
     pub fn pin(&self, params: Target) -> Result<Value> {
+        self.pin_by(params, By::default())
+    }
+
+    pub fn pin_by(&self, params: Target, by: By) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "pin")?;
         let before = self.version_now();
         let result = self.change(params.if_version, |doc, now| {
@@ -451,15 +464,26 @@ impl SessionTriage {
                 .insert(id.clone(), json!({"order": next, "at": now}));
             Ok(true)
         });
-        self.tell_lookout(&id, "pin", before, &result);
+        self.tell_lookout(&id, "pin", before, &result, by);
         result
     }
 
     pub fn unpin(&self, params: Target) -> Result<Value> {
+        self.unpin_by(params, By::default())
+    }
+
+    /// The user's unpin is not news to the Lookout (it was never logged);
+    /// the Lookout's own is, so the user can see what it moved.
+    pub fn unpin_by(&self, params: Target, by: By) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "unpin")?;
-        self.change(params.if_version, |doc, _| {
+        let before = self.version_now();
+        let result = self.change(params.if_version, |doc, _| {
             Ok(doc.map("pinned").remove(&id).is_some())
-        })
+        });
+        if by.session.is_some() {
+            self.tell_lookout(&id, "unpin", before, &result, by);
+        }
+        result
     }
 
     /// The new pinned order. Ids that are not pinned are ignored; pinned ids
@@ -501,6 +525,10 @@ impl SessionTriage {
     }
 
     pub fn later(&self, params: Later) -> Result<Value> {
+        self.later_by(params, By::default())
+    }
+
+    pub fn later_by(&self, params: Later, by: By) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "later")?;
         let before = self.version_now();
         let result = self.change(params.if_version, |doc, now| {
@@ -527,11 +555,15 @@ impl SessionTriage {
             cap_newest(doc.map("later"), MAX_ENTRIES, entry_at);
             Ok(true)
         });
-        self.tell_lookout(&id, "later", before, &result);
+        self.tell_lookout(&id, "later", before, &result, by);
         result
     }
 
     pub fn done(&self, params: Target) -> Result<Value> {
+        self.done_by(params, By::default())
+    }
+
+    pub fn done_by(&self, params: Target, by: By) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "done")?;
         let before = self.version_now();
         let result = self.change(params.if_version, |doc, now| {
@@ -543,17 +575,21 @@ impl SessionTriage {
             cap_newest(doc.map("done"), MAX_ENTRIES, entry_at);
             Ok(true)
         });
-        self.tell_lookout(&id, "done", before, &result);
+        self.tell_lookout(&id, "done", before, &result, by);
         result
     }
 
     pub fn restore(&self, params: Target) -> Result<Value> {
+        self.restore_by(params, By::default())
+    }
+
+    pub fn restore_by(&self, params: Target, by: By) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "restore")?;
         let before = self.version_now();
         let result = self.change(params.if_version, |doc, now| {
             Ok(doc.bring_back(&id, true, now, i64::MAX))
         });
-        self.tell_lookout(&id, "restore", before, &result);
+        self.tell_lookout(&id, "restore", before, &result, by);
         result
     }
 
@@ -650,7 +686,7 @@ impl SessionTriage {
                 let lookout = self.lookout.lock().unwrap().clone();
                 if changed && let Some(lookout) = lookout {
                     for id in &cleared {
-                        lookout.triaged(id, &self.root(id), "resurfaced", true, None);
+                        lookout.triaged(id, &self.root(id), "resurfaced", true, None, None);
                     }
                 }
                 changed

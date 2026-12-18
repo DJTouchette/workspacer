@@ -1721,6 +1721,46 @@
       "name": "tell_peer_lookout"
     },
     {
+      "description": "Tidy the user's Triage view for them: pin or unpin a lineage, set it aside until a time (later), mark it Done (hidden from the main list; the agents keep running) or restore it. Give any session in the lineage; the change applies to its root, as all triage does. Use it only when the user asked you to or has told you that you may, never on a lineage that waits on the user (Done and later are refused there), and always tell the user what you moved and why; they can undo it from the row. Each change carries your reason and shows in lookout_briefing as yours. Sessions on a Peer hub and your own session cannot be triaged. At most 60 changes an hour. Only the current Lookout session may call this.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "description": "pin, unpin, later, done or restore",
+            "enum": [
+              "pin",
+              "unpin",
+              "later",
+              "done",
+              "restore"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why, in a sentence the user will read (at most 200 characters)",
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "Any session of the lineage on this hub (the sessionId of a list_agents row)",
+            "type": "string"
+          },
+          "until": {
+            "description": "For later only: when it comes back, in epoch milliseconds; null or omitted means until the user brings it back",
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "sessionId"
+        ],
+        "type": "object"
+      },
+      "name": "triage_lineage"
+    },
+    {
       "description": "Atomically resolve all independent intents in an owned request with expectedRevision CAS. Creates visible pinned tasks without workers; followUp links concrete task IDs. Questions/status/ack use none or question; corrections use update and existing taskId. Retry the same intent keys; conflicts return current state. A single pasted PR URL is attached to a single work task atomically. Ambiguous URLs require explicit references mapping; use generic named references for unknown providers. Preserve existing PR unless replacement was explicitly requested. No execution/publish authority is granted.",
       "inputSchema": {
         "additionalProperties": false,

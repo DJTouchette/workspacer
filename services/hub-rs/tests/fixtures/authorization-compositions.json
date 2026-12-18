@@ -101,6 +101,7 @@
     "lookout.note",
     "lookout.open",
     "lookout.tell",
+    "lookout.triage",
     "sessionTriage.done",
     "sessionTriage.later",
     "sessionTriage.pin",

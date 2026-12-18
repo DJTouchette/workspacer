@@ -73,6 +73,7 @@
     "lookout.recall",
     "lookout.status",
     "lookout.tell",
+    "lookout.triage",
     "library.list",
     "library.remove",
     "library.save",

@@ -227,7 +227,12 @@ mod tests {
         let kept = json!({"callerSessionId":"lookout-1","CallerSessionID":"x","text":"t"});
         let mut peer = Identity::host("peer");
         peer.federated = true;
-        for method in ["lookout.note", "lookout.tell", "sessions.sendMessage"] {
+        for method in [
+            "lookout.note",
+            "lookout.tell",
+            "lookout.triage",
+            "sessions.sendMessage",
+        ] {
             // The hub's own connection and the facade's delegated one keep it.
             assert_eq!(
                 sanitize(&Identity::host("host"), method, claim.clone()).unwrap(),

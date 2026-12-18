@@ -1,5 +1,5 @@
-//! The Lookout's rate limits: Peer tells per caller token, and the hourly
-//! budget of turn summaries.
+//! The Lookout's rate limits: Peer tells per caller token, the hourly
+//! budget of turn summaries and the Lookout's own triage changes.
 use std::collections::{BTreeMap, VecDeque};
 
 pub const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -7,6 +7,8 @@ pub const HOUR_MS: i64 = 60 * 60 * 1000;
 pub const TELLS_PER_HOUR: usize = 20;
 /// Turn summaries the hub writes per hour.
 pub const SUMMARIES_PER_HOUR: usize = 60;
+/// Triage changes the Lookout may make per hour (`lookout.triage`).
+pub const TRIAGES_PER_HOUR: usize = 60;
 /// Caller tokens whose tells are tracked; past it the quietest go first.
 const MAX_CALLERS: usize = 1_000;
 

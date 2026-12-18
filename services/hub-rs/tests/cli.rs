@@ -1685,3 +1685,85 @@ fn wks_hub_refuses_plain_http_off_loopback_unless_allowed() {
     assert!(stderr.contains("refusing to serve plain HTTP"), "{stderr}");
     assert!(stderr.contains("--allow-insecure-remote"), "{stderr}");
 }
+#[tokio::test]
+async fn token_bind_peer_records_the_links_credential_and_list_shows_it() {
+    let root = tempfile::tempdir().unwrap();
+    let tokens = root.path().join("tokens.json");
+    let peers = root.path().join("peers.json");
+    std::fs::write(root.path().join("desk.token"), "desk-out\n").unwrap();
+    std::fs::write(
+        &peers,
+        json!([{"name": "desk", "url": "ws://desk.test/bus", "tokenFile": "desk.token"}])
+            .to_string(),
+    )
+    .unwrap();
+    let run = |words: Vec<&str>| {
+        let mut argv = vec!["workspacer-rust", "token"];
+        argv.extend(words);
+        argv.extend(["--tokens-file", tokens.to_str().unwrap()]);
+        CommandLine::try_parse_from(argv).unwrap()
+    };
+    let (mut out, mut err) = (vec![], vec![]);
+    // A link that does not exist mints nothing.
+    let missing = run(vec![
+        "create",
+        "--scope",
+        "operator",
+        "--label",
+        "for desk",
+        "--peer",
+        "nope",
+        "--config-dir",
+        root.path().to_str().unwrap(),
+    ]);
+    assert!(execute(&missing, &mut out, &mut err).await.is_err());
+    assert!(auth::load(&tokens).unwrap().is_empty());
+    let record = auth::mint(&tokens, Scope::Operator, "for desk").unwrap();
+    let id: String = record.id().chars().take(12).collect();
+    let bind = run(vec![
+        "bind-peer",
+        &id,
+        "desk",
+        "--peers-file",
+        peers.to_str().unwrap(),
+    ]);
+    execute(&bind, &mut out, &mut err).await.unwrap();
+    assert!(
+        String::from_utf8(out.clone())
+            .unwrap()
+            .contains("links to as desk")
+    );
+    let bound = auth::load(&tokens).unwrap()[0].peer_link().unwrap();
+    assert_eq!(bound.name, "desk");
+    assert_eq!(bound.credential, auth::fingerprint("desk-out"));
+    out.clear();
+    execute(&run(vec!["list", "--json"]), &mut out, &mut err)
+        .await
+        .unwrap();
+    let listed: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(listed[0]["peer"], "desk");
+    // An unknown link is refused; no link name unbinds.
+    let unknown = run(vec![
+        "bind-peer",
+        &id,
+        "lab",
+        "--peers-file",
+        peers.to_str().unwrap(),
+    ]);
+    assert!(execute(&unknown, &mut out, &mut err).await.is_err());
+    execute(&run(vec!["bind-peer", &id]), &mut out, &mut err)
+        .await
+        .unwrap();
+    assert!(auth::load(&tokens).unwrap()[0].peer_link().is_none());
+    // A paired device's session is never a Peer's credential.
+    let (_, session) = auth::mint_session(&tokens, Scope::Triage, &record.id()).unwrap();
+    let session_id: String = session.id().chars().take(12).collect();
+    let refused = run(vec![
+        "bind-peer",
+        &session_id,
+        "desk",
+        "--peers-file",
+        peers.to_str().unwrap(),
+    ]);
+    assert!(execute(&refused, &mut out, &mut err).await.is_err());
+}

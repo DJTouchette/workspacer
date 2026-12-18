@@ -232,6 +232,7 @@ fn method(name: &str) -> Option<&'static str> {
         "lookout_forget" => "lookout.forget",
         "ask_peer_lookout" => "lookout.ask",
         "tell_peer_lookout" => "lookout.tell",
+        "triage_lineage" => "lookout.triage",
         "set_model" => "sessions.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",

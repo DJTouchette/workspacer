@@ -328,6 +328,7 @@ impl Services {
         if let (Some(sets), Some(lookout)) = (&view_sets, &lookout) {
             sets.open.set_lookout(lookout.clone());
             sets.triage.set_lookout(lookout.clone());
+            lookout.attach_triage(sets.triage.clone());
         }
         let terminals = host.engine.clone().map(|engine| {
             sessions::terminals::Terminals::new(

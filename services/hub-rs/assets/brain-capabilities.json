@@ -23,6 +23,7 @@
     "lookout.recall",
     "lookout.status",
     "lookout.tell",
+    "lookout.triage",
     "machine.power",
     "machine.stop",
     "nodes.list",

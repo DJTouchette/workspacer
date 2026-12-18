@@ -95,6 +95,8 @@ dedicated rename PRs listed in §7 of the plan.
 | **Digest** | The "Since you last looked:" text the Hub prefixes to the user's message to the Lookout, one line per lineage. | `recap` |
 | **Lookout note** | A fact, preference, decision or watch the Lookout keeps in the Hub (`lookout-notes.json`), append-only with supersede and forget. Never the Provider's own memory. | `memory` for this |
 | **Peer tell** / **Peer ask** | One Hub's Lookout messaging (`lookout.tell`) or questioning (`lookout.ask`, model-free) a Peer's Lookout, one hop, rate-limited. | `chat`, `relay` for this |
+| **Lookout triage** | A pin, unpin, Later, Done or restore the Lookout makes for the user (`lookout.triage`, tool `triage_lineage`), on a lineage root, with a reason; logged `by: "lookout"`. | `auto-triage` |
+| **Peer binding** | The owner's record (`peerLink` on a token record, `workspacer token bind-peer`) that a credential this Hub minted is held by the Hub one of its links reaches, matched by that link's credential. | `pairing` for this |
 
 ### Workspace and topology
 

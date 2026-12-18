@@ -224,6 +224,34 @@ impl Routes {
             })
             .map(|link| link.peer.name.clone())
     }
+    /// Links to `peers` that never connect (tests that name Peers).
+    #[cfg(test)]
+    pub(crate) fn unconnected(peers: Vec<Peer>) -> Self {
+        let links = peers
+            .into_iter()
+            .map(|peer| {
+                Arc::new(Link {
+                    state: Mutex::new(State {
+                        info: PeerInfo {
+                            name: peer.name.clone(),
+                            connected: false,
+                            power_paused: false,
+                            last_seen: 0,
+                            dispatch: peer.dispatch,
+                            error: None,
+                        },
+                        client: None,
+                        stopped: true,
+                    }),
+                    resume: tokio::sync::watch::channel(0).0,
+                    peer,
+                })
+            })
+            .collect();
+        Self {
+            links: Arc::new(Mutex::new(links)),
+        }
+    }
     /// Whether a peer of this name is configured.
     pub fn has_peer(&self, name: &str) -> bool {
         self.links

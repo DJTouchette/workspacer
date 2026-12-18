@@ -1715,6 +1715,29 @@
         }
       }
     },
+    "triage_lineage": {
+      "type": "triageLineageIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "action": {
+            "kind": "string"
+          },
+          "reason": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "sessionId": {
+            "kind": "string"
+          },
+          "until": {
+            "kind": "number",
+            "omit": "nil",
+            "pointer": true
+          }
+        }
+      }
+    },
     "report_progress": {
       "type": "reportProgressIn",
       "rule": {

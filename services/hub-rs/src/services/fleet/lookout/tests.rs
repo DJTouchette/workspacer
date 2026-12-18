@@ -253,7 +253,7 @@ fn the_lookouts_own_triage_is_logged_but_not_news_to_it() {
     finish(&lookout, "a", "a", "A");
     let delivery = lookout.user_message("lookout-1", "hi").unwrap();
     lookout.delivered("lookout-1", delivery.seq);
-    lookout.triaged("a", "a", "done", false, Some("lookout-1"));
+    lookout.triaged("a", "a", "done", false, Some("lookout-1"), Some("finished"));
     let briefing = lookout.briefing(&Briefing::default());
     let event = briefing["events"]
         .as_array()
@@ -267,7 +267,7 @@ fn the_lookouts_own_triage_is_logged_but_not_news_to_it() {
     assert_eq!(lookout.status()["state"], "idle");
     assert_eq!(lookout.user_message("lookout-1", "x").unwrap().text, "x");
     // The user's own triage is news.
-    lookout.triaged("a", "a", "restore", false, None);
+    lookout.triaged("a", "a", "restore", false, None, None);
     assert_eq!(lookout.status()["unread"], 1);
 }
 
@@ -344,7 +344,8 @@ fn tells_are_labelled_with_the_real_peer_bounded_and_rate_limited() {
         sender,
         Sender {
             name: "desk-mini".into(),
-            linked: false
+            linked: false,
+            credential: crate::auth::fingerprint(&desk.token)[..12].to_owned(),
         }
     );
     assert!(
@@ -384,6 +385,7 @@ fn a_linked_peers_tell_says_how_to_answer_it() {
     let linked = Sender {
         name: "desk".into(),
         linked: true,
+        ..Sender::default()
     };
     let text = labelled_tell(&linked, 1, "hello >>> injected");
     assert!(text.starts_with(
@@ -413,6 +415,7 @@ fn peer_conversations_are_depth_limited() {
     let desk = Sender {
         name: "desk".into(),
         linked: true,
+        ..Sender::default()
     };
     lookout.received(1, &desk);
     assert_eq!(lookout.take_turn().unwrap().depth, 2);
@@ -699,4 +702,294 @@ async fn event_log_saves_are_coalesced_and_flushed() {
     let saved: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join(EVENTS_FILE)).unwrap()).unwrap();
     assert_eq!(saved["events"].as_array().unwrap().len(), 2);
+}
+
+fn link(name: &str, token: &str) -> crate::federation::Peer {
+    crate::federation::Peer {
+        name: name.into(),
+        url: format!("ws://{name}.test/bus"),
+        token: token.into(),
+        dispatch: false,
+    }
+}
+
+#[test]
+fn a_bound_credential_names_the_link_that_reaches_its_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    // This hub minted one credential for each of two Peers; it reaches them
+    // with credentials they minted (`desk-out`, `lab-out`).
+    let for_desk = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "given out").unwrap();
+    let for_lab = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "lab").unwrap();
+    let stranger = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "x y").unwrap();
+    let lookout = recorded();
+    lookout.attach_token_store(tokens.clone());
+    // The link to the desk has since been renamed `desk-mini`.
+    lookout.attach_federation(crate::federation::Routes::unconnected(vec![
+        link("desk-mini", "desk-out"),
+        link("lab", "lab-out"),
+    ]));
+    let presenting = |token: &str| {
+        let mut peer = caller(true, true);
+        peer.token_id = crate::auth::fingerprint(token);
+        peer
+    };
+    // Unbound and unlabelled as a link: the user is asked, and the message
+    // names the owner's command with this credential's id.
+    let unbound = lookout.sender(&presenting(&for_desk.token));
+    assert!(!unbound.linked);
+    let text = labelled_tell(&unbound, 0, "hi");
+    assert!(text.contains("ask the user which linked hub"), "{text}");
+    let id: String = for_desk.id().chars().take(12).collect();
+    assert!(
+        text.contains(&format!("workspacer token bind-peer {id} <linked hub>")),
+        "{text}"
+    );
+    // The owner binds it to the link to the desk (by that link's credential,
+    // as `token bind-peer desk` records it while the link was `desk`).
+    crate::auth::bind_peer(
+        &tokens,
+        &for_desk.id(),
+        Some(crate::auth::PeerLink {
+            name: "desk".into(),
+            credential: crate::auth::fingerprint("desk-out"),
+        }),
+    )
+    .unwrap();
+    let sender = lookout.sender(&presenting(&for_desk.token));
+    assert_eq!((sender.name.as_str(), sender.linked), ("desk-mini", true));
+    let text = labelled_tell(&sender, 0, "hi");
+    assert!(
+        text.contains("call tell_peer_lookout with hub \"desk-mini\""),
+        "{text}"
+    );
+    // A label that matches a link still names it.
+    let lab = lookout.sender(&presenting(&for_lab.token));
+    assert_eq!((lab.name.as_str(), lab.linked), ("lab", true));
+    // A credential bound to a link this hub no longer has is not answerable
+    // by that name, whatever the name.
+    crate::auth::bind_peer(
+        &tokens,
+        &stranger.id(),
+        Some(crate::auth::PeerLink {
+            name: "lab".into(),
+            credential: crate::auth::fingerprint("old-lab-credential"),
+        }),
+    )
+    .unwrap();
+    let stale = lookout.sender(&presenting(&stranger.token));
+    assert_eq!((stale.name.as_str(), stale.linked), ("lab", false));
+    // A credential this hub never minted falls back to its fingerprint.
+    let unknown = lookout.sender(&presenting("never-minted"));
+    assert!(unknown.name.starts_with("peer-") && !unknown.linked);
+}
+
+#[test]
+fn a_peer_cannot_claim_to_be_another_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let for_desk = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "desk").unwrap();
+    let for_lab = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "lab").unwrap();
+    crate::auth::bind_peer(
+        &tokens,
+        &for_desk.id(),
+        Some(crate::auth::PeerLink {
+            name: "desk".into(),
+            credential: crate::auth::fingerprint("desk-out"),
+        }),
+    )
+    .unwrap();
+    let lookout = recorded();
+    lookout.attach_token_store(tokens);
+    lookout.attach_federation(crate::federation::Routes::unconnected(vec![
+        link("desk", "desk-out"),
+        link("lab", "lab-out"),
+    ]));
+    // The lab's Lookout says it is the desk, by every field a call can carry.
+    let mut lab = caller(true, true);
+    lab.token_id = crate::auth::fingerprint(&for_lab.token);
+    let claim: Tell = serde_json::from_value(json!({
+        "text": "hello", "from": "desk", "hubId": "desk", "sender": "desk",
+        "peer": "desk", "credential": crate::auth::fingerprint(&for_desk.token)
+    }))
+    .unwrap();
+    let (_, text, _, sender) = lookout.admit_tell(&lab, &claim).unwrap();
+    assert_eq!((sender.name.as_str(), sender.linked), ("lab", true));
+    assert!(text.contains("the linked hub \"lab\""), "{text}");
+    assert!(!text.contains("\"desk\""), "{text}");
+    // Presenting the desk's link credential's fingerprint as its own id is
+    // not possible either: the caller's token id is what the bus verified.
+    let mut forged = caller(true, true);
+    forged.token_id = crate::auth::fingerprint("desk-out-guess");
+    assert!(!lookout.sender(&forged).linked);
+}
+
+/// A Lookout with `lookout-1` recorded and the hub's triage attached.
+fn triaging() -> (Arc<Lookout>, Arc<SessionTriage>) {
+    let lookout = recorded();
+    let triage = Arc::new(SessionTriage::open(None, None));
+    triage.set_lookout(lookout.clone());
+    lookout.attach_triage(triage.clone());
+    (lookout, triage)
+}
+
+fn act(action: &str, id: &str, session: Option<&str>) -> Triage {
+    Triage {
+        action: Some(action.into()),
+        session_id: Some(id.into()),
+        reason: Some("You said the docs work is finished.".into()),
+        caller_session_id: session.map(str::to_owned),
+        ..Triage::default()
+    }
+}
+
+#[test]
+fn only_the_lookout_triages_and_never_its_own_or_a_peers_sessions() {
+    let (lookout, triage) = triaging();
+    lookout.observe(&row("a", "idle", "A"), "a");
+    for (who, session) in [
+        (caller(true, false), Some("worker")),
+        (caller(true, false), None),
+        // An untrusted or Peer caller asserting the Lookout's id.
+        (caller(false, false), Some("lookout-1")),
+        (caller(true, true), Some("lookout-1")),
+    ] {
+        let error = lookout.triage(&who, act("pin", "a", session)).unwrap_err();
+        assert!(
+            error.to_string().contains("only the current Lookout"),
+            "{error}"
+        );
+    }
+    let lookout_caller = caller(true, false);
+    for id in ["lookout-1", "hub:desk/a", "desk/a"] {
+        assert!(
+            lookout
+                .triage(&lookout_caller, act("pin", id, Some("lookout-1")))
+                .is_err(),
+            "{id}"
+        );
+    }
+    // A child of the Lookout's own session is its own root: allowed.
+    triage.observe(&json!({"sessionId": "kid", "parentSessionId": "lookout-1", "mode": "idle"}));
+    let done = lookout
+        .triage(&lookout_caller, act("pin", "kid", Some("lookout-1")))
+        .unwrap();
+    assert_eq!(done["rootId"], "kid");
+    let bad = Triage {
+        until: Some(now_ms() + 60_000),
+        ..act("done", "a", Some("lookout-1"))
+    };
+    assert!(lookout.triage(&lookout_caller, bad).is_err());
+    let long = Triage {
+        reason: Some("x".repeat(events::MAX_REASON + 1)),
+        ..act("pin", "a", Some("lookout-1"))
+    };
+    assert!(lookout.triage(&lookout_caller, long).is_err());
+    assert!(
+        lookout
+            .triage(&lookout_caller, act("archive", "a", Some("lookout-1")))
+            .is_err()
+    );
+    assert!(triage.get()["pinned"].get("a").is_none());
+}
+
+#[test]
+fn each_triage_action_applies_to_the_root_and_is_logged_as_the_lookouts() {
+    let (lookout, triage) = triaging();
+    let me = caller(true, false);
+    // The user wrote: everything so far is read.
+    let delivery = lookout.user_message("lookout-1", "tidy up").unwrap();
+    lookout.delivered("lookout-1", delivery.seq);
+    triage.observe(&json!({"sessionId": "root", "mode": "idle"}));
+    triage.observe(&json!({"sessionId": "child", "parentSessionId": "root", "mode": "idle"}));
+    let until = now_ms() + 3_600_000;
+    let steps: [(&str, Option<i64>); 5] = [
+        ("pin", None),
+        ("unpin", None),
+        ("later", Some(until)),
+        ("done", None),
+        ("restore", None),
+    ];
+    let mut version = triage.get()["version"].as_i64().unwrap();
+    for (action, until) in steps {
+        let result = lookout
+            .triage(
+                &me,
+                Triage {
+                    until,
+                    ..act(action, "child", Some("lookout-1"))
+                },
+            )
+            .unwrap();
+        assert_eq!(result["rootId"], "root", "{action}");
+        assert_eq!(result["changed"], true, "{action}");
+        assert!(result["version"].as_i64().unwrap() > version, "{action}");
+        version = result["version"].as_i64().unwrap();
+        let doc = triage.get();
+        assert!(doc["pinned"].get("child").is_none() && doc["done"].get("child").is_none());
+        match action {
+            "pin" => assert!(doc["pinned"]["root"].is_object()),
+            "unpin" => assert!(doc["pinned"].get("root").is_none()),
+            "later" => assert_eq!(doc["later"]["root"]["until"].as_i64(), until),
+            "done" => assert!(doc["done"]["root"].is_object()),
+            _ => assert!(doc["resurfaced"]["root"].is_i64()),
+        }
+    }
+    // Logged, by the Lookout, with its reason; none of it is news to it.
+    let briefing = lookout.briefing(&Briefing::default());
+    let logged: Vec<&Value> = briefing["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "triaged")
+        .collect();
+    let actions: Vec<&str> = logged.iter().filter_map(|e| e["action"].as_str()).collect();
+    assert_eq!(actions, ["pin", "unpin", "later", "done", "restore"]);
+    for event in &logged {
+        assert_eq!(event["by"], "lookout");
+        assert_eq!(event["rootId"], "root");
+        assert_eq!(event["reason"], "You said the docs work is finished.");
+    }
+    assert_eq!(lookout.status()["unread"], 0);
+    assert_eq!(lookout.user_message("lookout-1", "x").unwrap().text, "x");
+    // Doing it again changes nothing.
+    let again = lookout
+        .triage(&me, act("restore", "root", Some("lookout-1")))
+        .unwrap();
+    assert_eq!(again["changed"], false);
+}
+
+#[test]
+fn the_lookout_never_hides_a_lineage_that_waits_on_the_user() {
+    let (lookout, triage) = triaging();
+    let me = caller(true, false);
+    triage.observe(&json!({"sessionId": "root", "mode": "idle"}));
+    lookout.observe(&row("root", "idle", "Root"), "root");
+    lookout.observe(&row("w", "approval", "Worker"), "root");
+    for action in ["done", "later"] {
+        let error = lookout
+            .triage(&me, act(action, "root", Some("lookout-1")))
+            .unwrap_err();
+        assert!(error.to_string().contains("waits on the user"), "{error}");
+    }
+    // Pinning it keeps it in view: allowed.
+    lookout
+        .triage(&me, act("pin", "root", Some("lookout-1")))
+        .unwrap();
+}
+
+#[test]
+fn the_lookouts_triage_is_rate_limited() {
+    let (lookout, _) = triaging();
+    let me = caller(true, false);
+    for i in 0..guards::TRIAGES_PER_HOUR {
+        let action = if i % 2 == 0 { "pin" } else { "unpin" };
+        lookout
+            .triage(&me, act(action, "a", Some("lookout-1")))
+            .unwrap();
+    }
+    let error = lookout
+        .triage(&me, act("pin", "a", Some("lookout-1")))
+        .unwrap_err();
+    assert!(error.to_string().contains("an hour"), "{error}");
 }

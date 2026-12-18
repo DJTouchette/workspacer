@@ -3,13 +3,16 @@
 //!
 //! Persisted as `lookout-events.json`:
 //! `{version, seq, events: [{seq, at, kind, sessionId, rootId, label?,
-//! project?, action?, by?}], summaries: {rootId: {text, at, members, seq}}}`.
+//! project?, action?, by?, reason?}], summaries: {rootId: {text, at, members,
+//! seq}}}`.
 //! Every event names its lineage root (`rootId`, the session itself for a
 //! root), and summaries are per lineage: one text about the root and the
 //! members that finished, stored once under the root (events reference the
 //! root; readers join). A summary is current while its `seq` is at least the
 //! lineage's newest `finished` event; an older one is shown only as earlier.
-//! `by: "lookout"` marks what the Lookout did itself: logged, never unread.
+//! `by: "lookout"` marks what the Lookout did itself: logged, never unread;
+//! `reason` is what the Lookout said it did that for (at most
+//! [`MAX_REASON`] characters).
 //! `seq` is monotonic and survives a restart (and the expiry of every
 //! event). Events and summaries are kept [`KEEP_MS`]; events at most
 //! [`MAX_EVENTS`], summaries at most [`MAX_SUMMARIES`], the oldest going
@@ -28,6 +31,8 @@ pub const MAX_SUMMARIES: usize = 2_000;
 /// Longest label, project or summary kept on an event, in characters.
 const MAX_LABEL: usize = 200;
 const MAX_PROJECT: usize = 500;
+/// Longest reason the Lookout gives for a triage change, in characters.
+pub const MAX_REASON: usize = 200;
 pub const MAX_SUMMARY: usize = 1_000;
 /// Members a lineage summary names at most.
 const MAX_SUMMARY_MEMBERS: usize = 32;
@@ -85,11 +90,14 @@ pub struct Facts {
     pub root_id: String,
     pub label: Option<String>,
     pub project: Option<String>,
-    /// For `triaged`: what the user did (`pin`, `later`, `done`, `restore`).
+    /// For `triaged`: what was done (`pin`, `unpin`, `later`, `done`,
+    /// `restore`).
     pub action: Option<String>,
     /// `Some("lookout")` when the Lookout did it itself: logged, but never
     /// unread and never in its digest.
     pub by: Option<String>,
+    /// Why the Lookout did it, in its own words (only with `by`).
+    pub reason: Option<String>,
 }
 
 /// The `by` of what the Lookout did itself.
@@ -144,6 +152,10 @@ impl EventLog {
                 }
                 if by_lookout(event) {
                     kept["by"] = json!(BY_LOOKOUT);
+                    if let Some(reason) = event["reason"].as_str().filter(|t| !t.trim().is_empty())
+                    {
+                        kept["reason"] = json!(clip(reason, MAX_REASON));
+                    }
                 }
                 Some(kept)
             })
@@ -226,6 +238,9 @@ impl EventLog {
         }
         if facts.by.as_deref() == Some(BY_LOOKOUT) {
             event["by"] = json!(BY_LOOKOUT);
+            if let Some(reason) = facts.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+                event["reason"] = json!(clip(reason, MAX_REASON));
+            }
         }
         self.events.push(event);
         self.prune(now);
@@ -641,6 +656,7 @@ mod tests {
             root_id: "a".into(),
             action: Some("done".into()),
             by: Some(BY_LOOKOUT.into()),
+            reason: Some("The user said the docs lineage is finished.".into()),
             ..Default::default()
         };
         log.append(DAY, Kind::Triaged, "a", &mine);
@@ -648,6 +664,10 @@ mod tests {
         let reloaded = EventLog::load(&log.to_value(), DAY);
         let (events, _) = reloaded.since(0, 10);
         assert_eq!(events[1]["by"], "lookout");
+        assert_eq!(
+            events[1]["reason"],
+            "The user said the docs lineage is finished."
+        );
         assert_eq!(reloaded.unread(0), 1);
     }
 

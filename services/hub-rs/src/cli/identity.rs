@@ -82,6 +82,35 @@ pub fn load_or_create_host_token_after(
     file.persist(path).map_err(|e| e.error)?;
     Ok(token)
 }
+/// The binding to this hub's link named `name`: the fingerprint of the
+/// credential that link presents, so a renamed link still matches and a
+/// different machine later given the same name does not.
+fn peer_link(
+    args: &CommandLine,
+    peers_file: Option<std::path::PathBuf>,
+    name: &str,
+) -> Result<auth::PeerLink> {
+    let name = name.trim();
+    let file = match peers_file {
+        Some(file) => file,
+        None => args.directory()?.join("peers.json"),
+    };
+    let peers = crate::federation::load_peers(&file)?;
+    let peer = peers.iter().find(|peer| peer.name == name).ok_or_else(|| {
+        anyhow::anyhow!(
+            "no linked hub named {name} in {} (bind a credential to one of this hub's own links)",
+            file.display()
+        )
+    })?;
+    if peer.token.trim().is_empty() {
+        anyhow::bail!("the link {name} has no credential to match");
+    }
+    Ok(auth::PeerLink {
+        name: name.to_owned(),
+        credential: auth::fingerprint(&peer.token),
+    })
+}
+
 pub(super) fn token(
     args: &CommandLine,
     command: &TokenCommand,
@@ -97,19 +126,51 @@ pub(super) fn token(
                 &json!({"path":directory.join("remote-token"),"prefix":token.chars().take(8).collect::<String>()}),
             )?;
         }
-        TokenCommand::Create { scope, label, .. } => {
-            let record = auth::mint(&path, Scope::parse(scope)?, label)?;
+        TokenCommand::Create {
+            scope, label, peer, ..
+        } => {
+            let scope = Scope::parse(scope)?;
+            // Resolved first: a link that does not exist mints nothing.
+            let link = peer
+                .as_deref()
+                .map(|peer| peer_link(args, None, peer))
+                .transpose()?;
+            let mut record = auth::mint(&path, scope, label)?;
+            if link.is_some() {
+                record = auth::bind_peer(&path, &record.id(), link)?;
+            }
             if args.json {
                 print_json(out, &serde_json::to_value(record)?)?
             } else {
                 writeln!(out, "{}", record.token)?
             }
         }
+        TokenCommand::BindPeer {
+            reference,
+            peer,
+            peers_file,
+        } => {
+            let link = peer
+                .as_deref()
+                .filter(|peer| !peer.trim().is_empty())
+                .map(|peer| peer_link(args, peers_file.clone(), peer))
+                .transpose()?;
+            let record = auth::bind_peer(&path, reference, link.clone())?;
+            let id: String = record.id().chars().take(12).collect();
+            match &link {
+                Some(link) => writeln!(
+                    out,
+                    "{id} is held by the hub this hub links to as {}",
+                    link.name
+                )?,
+                None => writeln!(out, "{id} is no longer bound to a linked hub")?,
+            }
+        }
         TokenCommand::List => {
             let now = chrono::Utc::now();
             // A paired-device session stores only a hash, so its id (a
             // prefix of that hash) is what `token revoke` takes for it.
-            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority})).collect();
+            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority,"peer":record.peer_link().map(|link|link.name)})).collect();
             if args.json {
                 print_json(out, &json!(rows))?
             } else {
