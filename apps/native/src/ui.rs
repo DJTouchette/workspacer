@@ -689,10 +689,9 @@ pub struct Workspace {
     /// Which [`sidebar_list`](Self::sidebar_list) rows are headings, as last
     /// measured; a change re-measures the list.
     sidebar_shape: std::cell::RefCell<Vec<bool>>,
-    /// Triage view: this window's opened Later/Done sections (both start
-    /// collapsed), and how many Done lineages it lists.
-    triage_open: std::collections::BTreeSet<wks_native::shell::navigation::SessionSection>,
-    triage_done_shown: usize,
+    /// The Triage view's window state: open sections, the Done page,
+    /// queued pin moves, settled changes seen and the redraw clock.
+    triage: sessions::triage::TriageUi,
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
@@ -1093,8 +1092,7 @@ impl Workspace {
             sidebar_scroll: gpui::UniformListScrollHandle::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             sidebar_shape: Default::default(),
-            triage_open: Default::default(),
-            triage_done_shown: sessions::sidebar::DONE_PAGE,
+            triage: Default::default(),
             seen_sent: None,
             projects_scroll: gpui::UniformListScrollHandle::new(),
             _focus_watch: focus_watch,
@@ -1599,6 +1597,7 @@ impl Workspace {
         }
         self.sync_projects(&view);
         self.view = view;
+        self.sync_triage(cx);
         self.open_pending_details(window, cx);
         self.sync_earlier(cx);
         self.sync_linked(window, cx);
@@ -1795,6 +1794,7 @@ impl Workspace {
                 let text = self.attachment_text_with(id.as_str(), &draft, &[]);
                 self.drafts.insert(id.to_string(), draft);
                 self.resume_with(&session, text, cx);
+                self.user_sent_to(id.as_str(), cx);
             }
             return;
         }
@@ -1837,6 +1837,8 @@ impl Workspace {
             .insert(id.to_string(), attachments);
         self.refs.sent.insert(id.to_string(), picked_refs);
         self.act(action, cx);
+        // Writing to a lineage set aside or marked done brings it back.
+        self.user_sent_to(id.as_str(), cx);
     }
 
     /// Enter in the composer when Enter sends. An IME composition keeps the

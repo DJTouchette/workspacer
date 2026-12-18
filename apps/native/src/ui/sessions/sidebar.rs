@@ -297,6 +297,12 @@ impl Workspace {
         rows
     }
 
+    /// How many sessions the sidebar lists, collapsed Later/Done included
+    /// (in the Status view, every row shown).
+    pub(in crate::ui) fn listed_count(&self, cx: &App) -> usize {
+        self.listed_sections(cx).iter().map(|s| s.count).sum()
+    }
+
     /// The lineage root of a listed session (itself when it is a root, or
     /// when it is not listed).
     pub(in crate::ui) fn lineage_root(&self, session: &str, cx: &App) -> String {
@@ -442,8 +448,8 @@ impl Workspace {
             .child(section.label())
             .child(div().text_color(rgb(p.disabled)).child(count.to_string()))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.triage_open.remove(&section) {
-                    this.triage_open.insert(section);
+                if !this.triage.open.remove(&section) {
+                    this.triage.open.insert(section);
                 }
                 cx.notify();
             })),
@@ -462,7 +468,7 @@ impl Workspace {
                 .hover(move |d| d.text_color(rgb(p.text)))
                 .child(format!("Show more · {remaining}"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.triage_done_shown += DONE_MORE;
+                    this.triage.done_shown += DONE_MORE;
                     cx.notify();
                 })),
         )
@@ -1317,9 +1323,9 @@ impl Workspace {
                             .iter()
                             .filter(|s| !self.archived(s.id.as_str()) && !self.session_cleared(s))
                             .count();
-                        format!("{} / {total}", self.visible_sessions(cx).len())
+                        format!("{} / {total}", self.listed_count(cx))
                     } else {
-                        self.visible_sessions(cx).len().to_string()
+                        self.listed_count(cx).to_string()
                     }),
             )
             .children(self.render_host_filter(cx))

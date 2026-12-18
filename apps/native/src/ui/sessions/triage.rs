@@ -5,9 +5,177 @@ use super::sidebar::RowTime;
 use super::*;
 use wks_native::sessions::requests::TriageChange;
 use wks_native::sessions::sets::Triage;
-use wks_native::shell::navigation::SidebarView;
+use wks_native::shell::navigation::{SessionSection, SidebarView};
+
+/// How often an open Triage view redraws for its rows' ages.
+const AGE_TICK_MS: i64 = 60_000;
+
+/// The Triage view's window-local state.
+pub(in crate::ui) struct TriageUi {
+    /// Later/Done sections opened here (both start collapsed).
+    pub open: std::collections::BTreeSet<SessionSection>,
+    /// How many Done lineages are listed.
+    pub done_shown: usize,
+    /// Pin moves asked for while one was on its way: each is computed from
+    /// the document the one before it leaves, so none is lost to its own
+    /// compare-and-swap.
+    moves: std::collections::VecDeque<(String, i32)>,
+    move_sent: bool,
+    /// The newest settled change already handled.
+    receipt_seen: u64,
+    /// The next redraw: the soonest Later wake, or the age tick.
+    pub(in crate::ui) clock: Option<(i64, gpui::Task<()>)>,
+}
+
+impl Default for TriageUi {
+    fn default() -> Self {
+        Self {
+            open: Default::default(),
+            done_shown: super::sidebar::DONE_PAGE,
+            moves: Default::default(),
+            move_sent: false,
+            receipt_seen: 0,
+            clock: None,
+        }
+    }
+}
+
+impl TriageUi {
+    /// Back to the first page and closed sections (a new view or hub).
+    pub(in crate::ui) fn reset_listing(&mut self) {
+        self.open.clear();
+        self.done_shown = super::sidebar::DONE_PAGE;
+    }
+}
+
+/// "Could not … : why", for a failed change.
+fn failure(change: &TriageChange, error: &str) -> String {
+    let what = match change {
+        TriageChange::Pin { .. } => "pin the session",
+        TriageChange::Unpin { .. } => "unpin the session",
+        TriageChange::Reorder { .. } => "move the pin",
+        TriageChange::Later { .. } => "set the session aside",
+        TriageChange::Done { .. } => "mark the session done",
+        TriageChange::Restore { .. } => "bring the session back",
+    };
+    format!("Could not {what}: {error}")
+}
 
 impl Workspace {
+    /// After each view: say why a change failed (a lost compare-and-swap
+    /// only re-reads the document), send the next queued pin move, and arm
+    /// the redraw clock.
+    pub(in crate::ui) fn sync_triage(&mut self, cx: &mut Context<Self>) {
+        if !self.view.shell.connected {
+            self.triage.moves.clear();
+            self.triage.move_sent = false;
+        }
+        let settled: Vec<_> = self
+            .view
+            .sessions
+            .triage_receipts
+            .iter()
+            .filter(|r| r.number > self.triage.receipt_seen)
+            .cloned()
+            .collect();
+        for receipt in settled {
+            self.triage.receipt_seen = receipt.number;
+            if let Some(error) = &receipt.error
+                && !wks_native::sessions::requests::triage_conflict(error)
+            {
+                self.extras.notice = failure(&receipt.change, error);
+            }
+            if matches!(receipt.change, TriageChange::Reorder { .. }) {
+                self.triage.move_sent = false;
+                // Another client moved pins first: what it did stands.
+                if receipt.error.is_some() {
+                    self.triage.moves.clear();
+                }
+            }
+        }
+        if !self.triage.move_sent
+            && let Some((root, step)) = self.triage.moves.pop_front()
+        {
+            self.move_pin(&root, step, cx);
+        }
+        self.arm_triage_clock(cx);
+    }
+
+    /// Redraw when the soonest Later comes back, and (in the Triage view)
+    /// each minute for the rows' ages.
+    fn arm_triage_clock(&mut self, cx: &mut Context<Self>) {
+        let now = wks_native::conversation::timing::now_ms();
+        let triage_view = self.settings.sidebar_view == SidebarView::Triage;
+        let wake = self.view.sessions.triage_set().and_then(|set| {
+            set.later
+                .values()
+                .filter_map(|later| later.until)
+                .filter(|until| *until > now)
+                .min()
+        });
+        let tick = triage_view.then_some(now + AGE_TICK_MS);
+        let Some(next) = wake.into_iter().chain(tick).min() else {
+            self.triage.clock = None;
+            return;
+        };
+        if self
+            .triage
+            .clock
+            .as_ref()
+            .is_some_and(|(at, _)| *at > now && *at <= next)
+        {
+            return;
+        }
+        let wait = std::time::Duration::from_millis((next - now) as u64);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.triage.clock = None;
+                this.arm_triage_clock(cx);
+                cx.notify();
+            });
+        });
+        self.triage.clock = Some((next, task));
+    }
+
+    /// The user wrote to `session`: a lineage they set aside or marked done
+    /// comes back (the hub itself does so only when it needs them).
+    pub(in crate::ui) fn user_sent_to(&mut self, session: &str, cx: &mut Context<Self>) {
+        if wks_native::topology::federation::host_of(session).is_some() {
+            return;
+        }
+        let sessions = &self.view.sessions.roster;
+        let Some(ix) = sessions.iter().position(|s| s.id == session) else {
+            return;
+        };
+        // The root is the top-most listed ancestor; check the whole chain so
+        // a filter hiding an ancestor never leaves its mark in place.
+        let set_aside: Vec<String> = std::iter::once(ix)
+            .chain(wks_native::shell::navigation::ancestors(sessions, ix))
+            .map(|ix| sessions[ix].id.to_string())
+            .filter(|id| {
+                matches!(
+                    self.triage_state(id),
+                    Some(Triage::Later(_) | Triage::Done(_))
+                )
+            })
+            .collect();
+        for session in set_aside {
+            self.change_triage(TriageChange::Restore { session }, cx);
+        }
+    }
+
+    /// The pinned roots as the Triage view lists them (after filters).
+    pub(in crate::ui) fn listed_pins(&self, cx: &App) -> Vec<String> {
+        self.listed_sections(cx)
+            .into_iter()
+            .filter(|listed| listed.section == SessionSection::Pinned)
+            .flat_map(|listed| listed.rows)
+            .filter(|row| row.depth == 0)
+            .map(|row| self.view.sessions.roster[row.index].id.to_string())
+            .collect()
+    }
+
     /// Send one triage change; the hub answers the whole document.
     pub(in crate::ui) fn change_triage(&mut self, change: TriageChange, cx: &mut Context<Self>) {
         if self.demo || !self.view.shell.connected {
@@ -75,13 +243,19 @@ impl Workspace {
         (label, None, can_done)
     }
 
-    /// Move a pinned root one place up (`-1`) or down (`1`), sending the
-    /// whole new order with the version it was computed from.
+    /// Move a listed pinned root one place up (`-1`) or down (`1`) among
+    /// the pins listed, sending that order with the version it was computed
+    /// from; the hub keeps pins not named (hidden by a filter) after them.
+    /// A move asked for while one is on its way waits for it.
     pub(in crate::ui) fn move_pin(&mut self, root: &str, step: i32, cx: &mut Context<Self>) {
-        let Some(set) = self.view.sessions.triage_set() else {
+        if self.triage.move_sent {
+            self.triage.moves.push_back((root.to_owned(), step));
+            return;
+        }
+        let Some(version) = self.view.sessions.triage_set().map(|set| set.version) else {
             return;
         };
-        let mut order = set.pin_order();
+        let mut order = self.listed_pins(cx);
         let Some(at) = order.iter().position(|id| id == root) else {
             return;
         };
@@ -90,10 +264,13 @@ impl Workspace {
             return;
         }
         order.swap(at, to as usize);
-        let version = set.version;
+        if self.demo || !self.view.shell.connected {
+            return;
+        }
+        self.triage.move_sent = true;
         self.change_triage(
             TriageChange::Reorder {
-                sessions: order.into_iter().map(|id| id.to_string()).collect(),
+                sessions: order,
                 if_version: Some(version),
             },
             cx,

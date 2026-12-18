@@ -161,7 +161,13 @@ impl Workspace {
     }
 
     pub(in crate::ui) fn queue_op(&mut self, op: Op, cx: &mut Context<Self>) {
+        let sent = matches!(op, Op::Add(_) | Op::SendNow(_));
         self.act(Action::Queue(op), cx);
+        // A message the user queues or sends on brings a set-aside lineage
+        // back, as one sent from the composer does.
+        if sent && let Some(session) = self.view.sessions.selected.clone() {
+            self.user_sent_to(session.as_str(), cx);
+        }
     }
 
     /// The selected session's edit.

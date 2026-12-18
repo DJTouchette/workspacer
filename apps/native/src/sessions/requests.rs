@@ -16,7 +16,7 @@ use crate::sessions::checkpoints::{
 };
 use crate::sessions::history::HistoryList;
 use crate::sessions::history::{HISTORY_PAGE, history_page};
-use crate::sessions::state::{ArchiveReceipt, SessionsState};
+use crate::sessions::state::{ArchiveReceipt, SessionsState, TriageReceipt};
 use crate::sessions::titles::{TitleChange, title_settings};
 use crate::wire::backend::Backend;
 
@@ -339,9 +339,9 @@ impl Policy for Request {
         )
     }
 
-    /// Every archive change settles its own receipt.
+    /// Every archive and triage change settles its own receipt.
     fn settles_out_of_order(&self) -> bool {
-        matches!(self, Self::SetArchive { .. })
+        matches!(self, Self::SetArchive { .. } | Self::ChangeTriage { .. })
     }
 }
 
@@ -703,6 +703,16 @@ pub fn apply(
             state.archive_receipts.pop_front();
         }
     }
+    if let Request::ChangeTriage { change } = request {
+        state.triage_receipts.push_back(TriageReceipt {
+            number: settled.number,
+            change: change.clone(),
+            error: settled.error.map(str::to_owned),
+        });
+        if state.triage_receipts.len() > 64 {
+            state.triage_receipts.pop_front();
+        }
+    }
     if !settled.ok() {
         // Another client changed the document first: read it again.
         if let Request::ChangeTriage { .. } = request
@@ -813,6 +823,59 @@ mod tests {
         assert!(triage_conflict(
             "hub error: sessionTriage: version conflict (have 8)"
         ));
+        assert!(request_settles_out_of_order());
+    }
+
+    fn request_settles_out_of_order() -> bool {
+        Request::ChangeTriage {
+            change: TriageChange::Done {
+                session: "a".into(),
+            },
+        }
+        .settles_out_of_order()
+    }
+
+    #[test]
+    fn a_lost_compare_and_swap_reads_the_document_again_and_leaves_a_receipt() {
+        let mut state = SessionsState::default();
+        let change = TriageChange::Reorder {
+            sessions: vec!["a".into()],
+            if_version: Some(3),
+        };
+        let request = Request::ChangeTriage {
+            change: change.clone(),
+        };
+        let conflict = Settled {
+            number: 4,
+            reply: &Value::Null,
+            error: Some("sessionTriage: version conflict (expected 3, current 4)"),
+        };
+        assert!(matches!(
+            apply(&request, &conflict, &mut state),
+            Some(FollowUp::TriageStale)
+        ));
+        let other = Settled {
+            number: 5,
+            reply: &Value::Null,
+            error: Some("sessionTriage.reorder: invalid sessionId"),
+        };
+        assert!(apply(&request, &other, &mut state).is_none());
+        let ok = Settled {
+            number: 6,
+            reply: &json!({"version": 5, "pinned": {"a": {"order": 0, "at": 1}}}),
+            error: None,
+        };
+        assert!(apply(&request, &ok, &mut state).is_none());
+        assert_eq!(state.triage_set().unwrap().version, 5);
+        let receipts: Vec<_> = state
+            .triage_receipts
+            .iter()
+            .map(|r| (r.number, r.change == change, r.error.is_some()))
+            .collect();
+        assert_eq!(
+            receipts,
+            [(4, true, true), (5, true, true), (6, true, false)]
+        );
     }
 
     #[test]

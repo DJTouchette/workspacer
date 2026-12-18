@@ -106,8 +106,8 @@ impl Item {
             Self::FilterProject => IconName::Search,
             Self::CopyFolder | Self::CopyId => IconName::Copy,
             Self::ShowFolder => IconName::FolderOpen,
-            Self::Pin => IconName::ArrowUp,
-            Self::Unpin => IconName::Minus,
+            Self::Pin => IconName::Star,
+            Self::Unpin => IconName::StarOff,
             Self::MoveUp => IconName::ChevronUp,
             Self::MoveDown => IconName::ChevronDown,
             Self::Later(_) => IconName::Calendar,
@@ -151,8 +151,9 @@ pub(in crate::ui) enum TriageFacts {
         last: bool,
         later: bool,
         done: bool,
-        /// "This evening" is still ahead.
-        evening: bool,
+        /// Which Do later choices are offered now, in
+        /// [`LaterPreset::ALL`]'s order (a time past or skipped is not).
+        presets: [bool; 5],
     },
 }
 
@@ -214,7 +215,7 @@ pub(in crate::ui) fn items(f: Facts) -> Vec<Item> {
             last,
             later,
             done,
-            evening,
+            presets,
         } => {
             if pinned {
                 rows.push(Item::Unpin);
@@ -234,8 +235,9 @@ pub(in crate::ui) fn items(f: Facts) -> Vec<Item> {
                 rows.extend(
                     LaterPreset::ALL
                         .into_iter()
-                        .filter(|preset| *preset != LaterPreset::Evening || evening)
-                        .map(Item::Later),
+                        .zip(presets)
+                        .filter(|(_, offered)| *offered)
+                        .map(|(preset, _)| Item::Later(preset)),
                 );
             }
             if !done {
@@ -274,9 +276,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn session_menu_facts(&self, session: &Session, root: &str) -> Facts {
+    fn session_menu_facts(&self, session: &Session, root: &str, cx: &App) -> Facts {
         let remote = wks_native::topology::federation::host_of(session.id.as_str()).is_some();
-        let triage = self.menu_triage_facts(root, remote);
+        let triage = self.menu_triage_facts(root, remote, cx);
         let cwd = session.cwd.as_str();
         Facts {
             connected: self.view.shell.connected,
@@ -295,7 +297,7 @@ impl Workspace {
         }
     }
 
-    fn menu_triage_facts(&self, root: &str, remote: bool) -> TriageFacts {
+    fn menu_triage_facts(&self, root: &str, remote: bool, cx: &App) -> TriageFacts {
         use wks_native::sessions::sets::Triage;
         if remote || !self.triage_available() {
             return TriageFacts::Off;
@@ -307,14 +309,17 @@ impl Workspace {
             };
         }
         let set = self.view.sessions.triage_set();
-        let order = set.map(|set| set.pin_order()).unwrap_or_default();
+        // Moves are among the pins listed: a pin a filter hides keeps its
+        // place after them.
+        let order = self.listed_pins(cx);
+        let now = chrono::Local::now();
         TriageFacts::Triage {
             pinned: set.is_some_and(|set| set.pinned.contains_key(root)),
-            first: order.first().is_some_and(|id| id == root),
-            last: order.last().is_some_and(|id| id == root),
+            first: order.first().is_none_or(|id| id == root),
+            last: order.last().is_none_or(|id| id == root),
             later: matches!(state, Some(Triage::Later(_))),
             done: matches!(state, Some(Triage::Done(_))),
-            evening: LaterPreset::Evening.until(&chrono::Local::now()).is_some(),
+            presets: LaterPreset::ALL.map(|preset| preset.until(&now).is_some()),
         }
     }
 
@@ -328,7 +333,7 @@ impl Workspace {
             .iter()
             .find(|s| s.id == menu.session)?;
         let p = self.palette();
-        let rows = items(self.session_menu_facts(session, menu.root.as_str()));
+        let rows = items(self.session_menu_facts(session, menu.root.as_str(), cx));
         let title = self.session_title(session);
         let workspace = cx.entity().downgrade();
         let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -431,7 +436,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if !items(self.session_menu_facts(&session, root.as_str())).contains(&item) {
+        if !items(self.session_menu_facts(&session, root.as_str(), cx)).contains(&item) {
             cx.notify();
             return;
         }
@@ -611,14 +616,14 @@ mod tests {
 
     #[test]
     fn triage_rows_follow_the_lineages_state() {
-        let triage = |pinned, first, last, later, done, evening| Facts {
+        let triage = |pinned, first, last, later, done, evening: bool| Facts {
             triage: TriageFacts::Triage {
                 pinned,
                 first,
                 last,
                 later,
                 done,
-                evening,
+                presets: [true, evening, true, true, true],
             },
             ..live()
         };

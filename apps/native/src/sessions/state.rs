@@ -105,6 +105,10 @@ pub struct SessionsState {
     pub triage_read: Slot<Done, SessionsRequest>,
     /// One `sessionTriage` change (pin, unpin, reorder, later, done, restore).
     pub triage_change: Slot<Done, SessionsRequest>,
+    /// Last 64 settled triage changes, failures included: several can be in
+    /// flight at once, and each answer (its error above all) must reach the
+    /// window, not only the newest one's.
+    pub triage_receipts: VecDeque<TriageReceipt>,
     /// `sessionOpen.snoozeCleanup`.
     pub snooze: Slot<Done, SessionsRequest>,
     /// `sessionArchive.setMany` undoing a cleanup.
@@ -358,6 +362,14 @@ pub struct PendingMessage {
     /// The uuid the hub stamped on it (`messageUuid`, Claude stream).
     pub uuid: Option<String>,
     pub before: Option<crate::conversation::reading::Anchor>,
+}
+
+/// A settled triage change.
+#[derive(Clone, Debug)]
+pub struct TriageReceipt {
+    pub number: u64,
+    pub change: crate::sessions::requests::TriageChange,
+    pub error: Option<String>,
 }
 
 /// A completed archive/restore, including failures, so the UI can settle the

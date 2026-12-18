@@ -44,12 +44,23 @@ impl WindowLayout {
 /// How the sidebar presents sessions. Status is a live board of what each
 /// session is doing; Triage adds the user's own pins and Later/Done marks
 /// (hub-shared state, `sessionTriage`). The choice itself is this device's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SidebarView {
     #[default]
     Status,
     Triage,
+}
+/// Any value but `"triage"` reads as Status, so a value this build does not
+/// know never fails loading the whole settings file.
+impl<'de> Deserialize<'de> for SidebarView {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            Some("triage") => Self::Triage,
+            _ => Self::Status,
+        })
+    }
 }
 impl SidebarView {
     pub const ALL: [Self; 2] = [Self::Status, Self::Triage];
@@ -893,7 +904,8 @@ pub struct TriageLineage {
 
 /// The Triage view's sections, top to bottom, each with its lineages:
 /// Pinned (in the user's order), Needs you and Idle (most recently
-/// resurfaced first), Working (newest made first, as the Status view),
+/// resurfaced first: the latest spawn, activity or finish of any member, an
+/// unseen finish or pending request, or a return from Later/Done), Working (newest made first, as the Status view),
 /// Later (soonest back first, "until I bring it back" last) and Done (most
 /// recently done first). A lineage stays together: the root's triage state
 /// decides first (Later, then Done, then Pinned), otherwise its most urgent
@@ -925,7 +937,15 @@ pub fn triage_sections(
         let id = sessions[root].id.as_str();
         let resurfaced = rows
             .iter()
-            .flat_map(|&(ix, _)| [session_created(&sessions[ix]), surfaced(ix)])
+            .flat_map(|&(ix, _)| {
+                let session = &sessions[ix];
+                [
+                    session_created(session),
+                    session_activity(session),
+                    session.telemetry.completed_at_ms,
+                    surfaced(ix),
+                ]
+            })
             .chain([triage.resurfaced(id, now)])
             .flatten()
             .max();
@@ -1486,6 +1506,31 @@ mod sidebar_tests {
         assert_eq!(ids, ["old", "surfaced"]);
     }
     #[test]
+    fn a_lineage_read_after_it_finished_stays_near_the_top_by_its_activity() {
+        // Made a week ago, finished and read a minute ago: above a session
+        // made yesterday that has been quiet since.
+        let sessions = vec![
+            timed("yesterday", "", "input", 900, 900),
+            timed("old-root", "", "input", 1, 1),
+            timed("busy-child", "old-root", "stopped", 2, 990),
+        ];
+        let set = triage(serde_json::json!({"version": 1}));
+        assert_eq!(
+            triaged(&sessions, &set, 1000),
+            vec![(
+                SessionSection::Idle,
+                vec!["old-root", "busy-child", "yesterday"]
+            )]
+        );
+        let all = [0, 1, 2];
+        let sections = triage_sections(&sessions, &all, |_| false, |_| None, &set, 1000);
+        assert_eq!(
+            sections[0].1[0].resurfaced,
+            Some(990),
+            "its age is its activity"
+        );
+    }
+    #[test]
     fn the_sidebar_view_defaults_to_status_and_saves_by_name() {
         assert_eq!(Settings::default().sidebar_view, SidebarView::Status);
         let read: Settings = serde_json::from_str(r#"{"sidebar_view":"triage"}"#).unwrap();
@@ -1494,6 +1539,15 @@ mod sidebar_tests {
             serde_json::to_value(&read).unwrap()["sidebar_view"],
             "triage"
         );
+        // A value from a newer build (or a typo) falls back to Status rather
+        // than failing to load the whole settings file.
+        for unknown in [r#""inbox""#, "3", "null", r#"{"x":1}"#] {
+            let read: Settings =
+                serde_json::from_str(&format!(r#"{{"sidebar_view":{unknown},"text_size":17}}"#))
+                    .unwrap();
+            assert_eq!(read.sidebar_view, SidebarView::Status, "{unknown}");
+            assert_eq!(read.text_size, 17);
+        }
     }
     #[test]
     fn width_defaults_and_limits_leave_room_for_content() {

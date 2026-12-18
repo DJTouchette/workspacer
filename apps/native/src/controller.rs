@@ -889,8 +889,14 @@ impl ControllerLoop {
                 self.request(SessionsRequest::OpenSessions);
                 // And the finished-turn marks another client may have cleared.
                 self.request(SessionsRequest::Unseen);
-                // And the pins and Later/Done marks (the Triage view's).
-                self.request(SessionsRequest::Triage);
+                // And the pins and Later/Done marks (the Triage view's). A hub
+                // without them shows none: never another hub's, held from
+                // before this connection.
+                if self.view.may_call(methods::SESSION_TRIAGE_GET) {
+                    self.request(SessionsRequest::Triage);
+                } else {
+                    self.view.sessions.set_triage(None);
+                }
                 // The tracker's status names the projects whose ticket keys
                 // link in chat, before the Tickets page or `#` menu opens.
                 // Once it has answered, a reconnect keeps that answer (the

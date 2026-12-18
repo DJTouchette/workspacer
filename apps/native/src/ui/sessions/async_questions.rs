@@ -262,7 +262,11 @@ impl Workspace {
         let text = aq::reply_text(&row.item_id, &answers);
         self.async_questions.errors.remove(key);
         self.async_questions.submitting = Some((key.to_owned(), text.clone(), answers));
+        let session = self.view.sessions.selected.clone();
         self.act(Action::Send(text), cx);
+        if let Some(session) = session {
+            self.user_sent_to(session.as_str(), cx);
+        }
     }
 
     /// A `Questions` row: the questions with option buttons and a typed

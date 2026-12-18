@@ -1320,15 +1320,34 @@ fn change_triage(doc: &mut Value, method: &str, params: &Value) {
             pinned.remove(&id);
         }
         methods::SESSION_TRIAGE_REORDER => {
-            for (order, id) in params["sessionIds"]
+            // As the hub: ids not pinned are ignored, and pins the list
+            // leaves out keep their order after the named ones.
+            let mut before: Vec<(String, Value)> = pinned
+                .iter()
+                .map(|(id, pin)| (id.clone(), pin.clone()))
+                .collect();
+            before.sort_by_key(|(_, pin)| pin["order"].as_i64().unwrap_or(i64::MAX));
+            let mut order: Vec<String> = Vec::new();
+            for id in params["sessionIds"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .enumerate()
             {
-                let at = pinned.get(id).map_or(json!(now), |pin| pin["at"].clone());
-                pinned.insert(id.to_owned(), json!({"order": order, "at": at}));
+                if pinned.contains_key(id) && !order.iter().any(|o| o == id) {
+                    order.push(id.to_owned());
+                }
+            }
+            order.extend(
+                before
+                    .iter()
+                    .map(|(id, _)| id.clone())
+                    .filter(|id| !order.contains(id))
+                    .collect::<Vec<_>>(),
+            );
+            for (at, id) in order.iter().enumerate() {
+                let pinned_at = pinned[id]["at"].clone();
+                pinned.insert(id.clone(), json!({"order": at, "at": pinned_at}));
             }
         }
         methods::SESSION_TRIAGE_LATER => {

@@ -80,7 +80,8 @@ pub enum LaterPreset {
     Evening,
     /// 09:00 tomorrow.
     Tomorrow,
-    /// 09:00 next Monday.
+    /// 09:00 next Monday: the Monday after today, so on a Sunday it is
+    /// tomorrow and on a Monday a week ahead.
     NextWeek,
     /// Until brought back by hand.
     Open,
@@ -106,7 +107,8 @@ impl LaterPreset {
     }
 
     /// The `until` to send (ms; `Some(None)` for until brought back), or
-    /// `None` when this choice is not offered now.
+    /// `None` when this choice is not offered now: its time has passed, or
+    /// the local clock skips it (a daylight-saving gap).
     pub fn until<Tz: TimeZone>(self, now: &DateTime<Tz>) -> Option<Option<i64>> {
         let at = |days: i64, hour: u32| {
             let day = now.date_naive() + Duration::days(days);
@@ -211,6 +213,16 @@ mod tests {
         assert_eq!(LaterPreset::Open.until(&now), Some(None));
         let late = at("2026-12-17T19:00:00+02:00");
         assert_eq!(LaterPreset::Evening.until(&late), None);
+        // On a Sunday, next week starts tomorrow.
+        let sunday = Utc.with_ymd_and_hms(2026, 12, 20, 22, 0, 0).unwrap();
+        assert_eq!(
+            LaterPreset::NextWeek.until(&sunday),
+            Some(Some(
+                Utc.with_ymd_and_hms(2026, 12, 21, 9, 0, 0)
+                    .unwrap()
+                    .timestamp_millis()
+            ))
+        );
         // On a Monday, next week is the Monday after.
         let monday = Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
         assert_eq!(

@@ -108,13 +108,14 @@ fn the_triage_view_lists_the_hubs_document_with_later_and_done_collapsed(cx: &mu
             listed,
             vec![
                 (SessionSection::Pinned, 1, 1, None),
-                (SessionSection::Later, 1, 0, Some(true)),
+                // a is open, so it stays listed though Later is collapsed.
+                (SessionSection::Later, 1, 1, Some(true)),
                 // b keeps its child c.
                 (SessionSection::Done, 2, 0, Some(true)),
             ]
         );
-        // Collapsed rows are not listed, so keys never land on them.
-        assert_eq!(this.visible_sessions(cx), vec![3]);
+        // Other collapsed rows are not listed, so keys never land on them.
+        assert_eq!(this.visible_sessions(cx), vec![3, 0]);
     });
     // Line 1 of a Later root names its time once opened.
     click(&mut visual, "sidebar-section-toggle-later");
@@ -165,14 +166,16 @@ fn done_pages_ten_lineages_then_twenty_five_more(cx: &mut TestAppContext) {
     click(&mut visual, "sidebar-section-toggle-done");
     workspace.read_with(&visual, |this, cx| {
         let done = &this.listed_sections(cx)[0];
-        assert_eq!((done.count, done.rows.len(), done.more), (40, 10, 30));
+        // The first page, and the open s0 (done first, so listed last).
+        assert_eq!((done.count, done.rows.len(), done.more), (40, 11, 29));
         // Most recently done first.
         assert_eq!(this.view.sessions.roster[done.rows[0].index].id, "s39");
+        assert_eq!(this.view.sessions.roster[done.rows[10].index].id, "s0");
     });
     click(&mut visual, "sidebar-show-more");
     workspace.read_with(&visual, |this, cx| {
         let done = &this.listed_sections(cx)[0];
-        assert_eq!((done.rows.len(), done.more), (35, 5));
+        assert_eq!((done.rows.len(), done.more), (36, 4));
     });
 }
 
@@ -269,4 +272,240 @@ fn right_click(visual: &mut VisualTestContext, selector: &'static str) {
         gpui::Modifiers::default(),
     );
     visual.run_until_parked();
+}
+
+fn receipt(
+    number: u64,
+    change: TriageChange,
+    error: Option<&str>,
+) -> wks_native::sessions::state::TriageReceipt {
+    wks_native::sessions::state::TriageReceipt {
+        number,
+        change,
+        error: error.map(str::to_owned),
+    }
+}
+
+fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn writing_to_a_set_aside_lineage_brings_its_root_back(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = roster();
+    view.sessions.selected = Some("c".into());
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 1,
+        "done": {"b": {"at": 1}},
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let _ = effects(&mut commands);
+    visual.simulate_keystrokes("ctrl-l");
+    visual.simulate_input("carry on");
+    visual.simulate_keystrokes("ctrl-enter");
+    let sent = effects(&mut commands);
+    assert!(
+        matches!(&sent[0], Command::Act { session, action: Action::Send(text) } if session == "c" && text == "carry on")
+    );
+    let restored: Vec<_> = sent
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(wks_native::requests::ContextRequest::Sessions(
+                SessionsRequest::ChangeTriage { change },
+            )) => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        restored,
+        [TriageChange::Restore {
+            session: "b".into()
+        }]
+    );
+    // A lineage not set aside: only the message goes.
+    view.sessions
+        .set_triage(triage(serde_json::json!({"version": 2})));
+    show(&workspace, &mut visual, view);
+    visual.simulate_keystrokes("ctrl-l");
+    visual.simulate_input("more");
+    visual.simulate_keystrokes("ctrl-enter");
+    assert!(changes(&mut commands).is_empty());
+}
+
+#[gpui::test]
+fn the_open_lineage_stays_listed_in_a_collapsed_section(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    view.sessions.selected = Some("c".into());
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 1,
+        "done": {"b": {"at": 1}},
+        "later": {"a": {"until": null, "at": 1}},
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    workspace.read_with(&visual, |this, cx| {
+        // d is idle; b's lineage (holding the open c) stays under Done.
+        assert_eq!(this.visible_sessions(cx), vec![3, 1, 2]);
+        let done = this
+            .listed_sections(cx)
+            .into_iter()
+            .find(|s| s.section == SessionSection::Done)
+            .unwrap();
+        assert_eq!(
+            (done.collapsed, done.count, done.rows.len()),
+            (Some(true), 2, 2)
+        );
+        assert_eq!(this.listed_count(cx), 4, "the header counts collapsed rows");
+    });
+    view.sessions.selected = Some("a".into());
+    show(&workspace, &mut visual, view);
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.visible_sessions(cx), vec![3, 0]);
+    });
+}
+
+#[gpui::test]
+fn pins_move_among_those_listed_and_quick_moves_wait_their_turn(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = roster();
+    // "hidden" is pinned but not listed (gone, or filtered out).
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 5,
+        "pinned": {
+            "a": {"order": 0, "at": 1},
+            "hidden": {"order": 1, "at": 1},
+            "d": {"order": 2, "at": 1},
+            "b": {"order": 3, "at": 1},
+        },
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let _ = effects(&mut commands);
+    // Rows: a, d, b (pinned), c (b's child).
+    right_click(&mut visual, "sidebar-session-1");
+    assert!(visual.debug_bounds("session-menu-move-up").is_some());
+    click(&mut visual, "session-menu-move-down");
+    let first = TriageChange::Reorder {
+        sessions: vec!["a".into(), "b".into(), "d".into()],
+        if_version: Some(5),
+    };
+    assert_eq!(changes(&mut commands), std::slice::from_ref(&first));
+    // b (still listed third) moved up before the hub answered: held, then
+    // computed from the answer, where b is second.
+    right_click(&mut visual, "sidebar-session-2");
+    click(&mut visual, "session-menu-move-up");
+    assert!(changes(&mut commands).is_empty(), "waits for the first");
+    // The answer lands: the held move is computed from it.
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 6,
+        "pinned": {
+            "a": {"order": 0, "at": 1},
+            "b": {"order": 1, "at": 1},
+            "d": {"order": 2, "at": 1},
+            "hidden": {"order": 3, "at": 1},
+        },
+    })));
+    view.sessions
+        .triage_receipts
+        .push_back(receipt(1, first, None));
+    show(&workspace, &mut visual, view);
+    assert_eq!(
+        changes(&mut commands),
+        [TriageChange::Reorder {
+            sessions: vec!["b".into(), "a".into(), "d".into()],
+            if_version: Some(6),
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_failed_change_says_why_but_a_lost_race_only_re_reads(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let done = TriageChange::Done {
+        session: "b".into(),
+    };
+    view.sessions.triage_receipts.push_back(receipt(
+        1,
+        done.clone(),
+        Some("sessionTriage: version conflict (expected 1, current 2)"),
+    ));
+    show(&workspace, &mut visual, view.clone());
+    workspace.read_with(&visual, |this, _| assert!(this.extras.notice.is_empty()));
+    view.sessions
+        .triage_receipts
+        .push_back(receipt(2, done, Some("the hub is busy")));
+    show(&workspace, &mut visual, view);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras.notice,
+            "Could not mark the session done: the hub is busy"
+        )
+    });
+}
+
+#[gpui::test]
+fn the_triage_view_redraws_for_its_ages_and_at_the_next_wake(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let now = wks_native::conversation::timing::now_ms();
+    let mut view = roster();
+    live(&workspace, &mut visual, view.clone(), SidebarView::Status);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.triage.clock.is_none(), "nothing to redraw for")
+    });
+    // A Later tag in the Status view: redraw when it comes back.
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 1,
+        "later": {"a": {"until": now + 5_000, "at": 1}},
+    })));
+    show(&workspace, &mut visual, view.clone());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.triage.clock.as_ref().map(|c| c.0), Some(now + 5_000))
+    });
+    // The Triage view also ticks for ages.
+    view.sessions
+        .set_triage(triage(serde_json::json!({"version": 2})));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| {
+        let at = this.triage.clock.as_ref().map(|c| c.0).unwrap();
+        assert!(at > now && at <= now + 61_000, "{at}");
+    });
+}
+
+#[gpui::test]
+fn another_machines_session_offers_no_triage(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: "hub:box/x".into(),
+        label: "Remote".into(),
+        mode: Some("input".into()),
+        ..Default::default()
+    });
+    view.sessions
+        .set_triage(triage(serde_json::json!({"version": 1})));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    let ix = workspace.read_with(&visual, |this, cx| {
+        this.visible_sessions(cx)
+            .iter()
+            .position(|&ix| this.view.sessions.roster[ix].id == "hub:box/x")
+            .unwrap()
+    });
+    assert!(ix < 5);
+    let selector: &'static str = Box::leak(format!("sidebar-session-{ix}").into_boxed_str());
+    let done: &'static str = Box::leak(format!("sidebar-done-{ix}").into_boxed_str());
+    assert!(visual.debug_bounds(done).is_none());
+    right_click(&mut visual, selector);
+    assert!(visual.debug_bounds("session-menu").is_some());
+    for item in [
+        "session-menu-pin",
+        "session-menu-done",
+        "session-menu-later-open",
+    ] {
+        assert!(visual.debug_bounds(item).is_none(), "{item}");
+    }
 }

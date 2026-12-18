@@ -141,6 +141,38 @@ mod republish_tests {
         assert!(ctl.dirty && ctl.view.sessions.terminals["a"].error.is_none());
     }
 
+    /// A triage change that lost its compare-and-swap reads the document
+    /// again; any other failure does not.
+    #[tokio::test]
+    async fn a_triage_conflict_re_reads_the_document() {
+        use crate::sessions::requests::TriageChange;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let epoch = ctl.epoch;
+        let completion = |error: &str| {
+            Completion::Request(
+                epoch,
+                7,
+                ContextRequest::Sessions(SessionsRequest::ChangeTriage {
+                    change: TriageChange::Done {
+                        session: "a".into(),
+                    },
+                }),
+                Err(anyhow::anyhow!(error.to_owned())),
+            )
+        };
+        ctl.complete(completion("sessionTriage.done: invalid sessionId"))
+            .await;
+        assert!(!ctl.view.loading("session-triage"));
+        assert_eq!(ctl.view.sessions.triage_receipts.len(), 1);
+        ctl.complete(completion(
+            "sessionTriage: version conflict (expected 1, current 2)",
+        ))
+        .await;
+        assert!(ctl.view.loading("session-triage"), "re-read");
+        assert_eq!(ctl.view.sessions.triage_receipts.len(), 2);
+    }
+
     /// A hub's alias-version guess lasts as long as that hub's connection:
     /// leaving it or reconnecting forgets it, and a late seed from a hub
     /// already left teaches nothing.

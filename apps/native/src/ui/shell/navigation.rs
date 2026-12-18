@@ -40,6 +40,9 @@ impl Workspace {
         self.permission = settings.default_access(&self.provider);
         self.settings = settings;
         self.settings_path = path;
+        if self.project_scope != scope {
+            self.triage.reset_listing();
+        }
         self.project_scope = scope;
         set_zoom(self.settings.interface_scale as f32 / 100.);
         self.fonts.sync(&self.settings, window, cx);
@@ -224,22 +227,42 @@ impl Workspace {
             triage,
             now,
         );
+        // The open session's lineage is always listed, even in a collapsed
+        // Later/Done section or past Done's page, so its highlight, ↑/↓ and
+        // reveal never lose it.
+        let open_id = self
+            .navigation_selected
+            .as_ref()
+            .or(self.view.sessions.selected.as_ref());
+        let holds_open = |lineage: &wks_native::shell::navigation::TriageLineage| {
+            open_id.is_some_and(|id| lineage.rows.iter().any(|&(ix, _)| sessions[ix].id == *id))
+        };
         sections
             .into_iter()
             .map(|(section, lineages)| {
                 let count = lineages.iter().map(|l| l.rows.len()).sum();
+                let count_lineages = lineages.len();
                 let collapsible = matches!(section, SessionSection::Later | SessionSection::Done);
-                let open = !collapsible || self.triage_open.contains(&section);
+                let open = !collapsible || self.triage.open.contains(&section);
                 let page = if section == SessionSection::Done {
-                    self.triage_done_shown
+                    self.triage.done_shown
                 } else {
                     usize::MAX
                 };
                 let shown = if open { lineages.len().min(page) } else { 0 };
-                let more = if open { lineages.len() - shown } else { 0 };
-                let rows = lineages
+                let listed: Vec<_> = lineages
                     .into_iter()
-                    .take(shown)
+                    .enumerate()
+                    .filter(|(at, lineage)| *at < shown || holds_open(lineage))
+                    .map(|(_, lineage)| lineage)
+                    .collect();
+                let more = if open {
+                    count_lineages - listed.len()
+                } else {
+                    0
+                };
+                let rows = listed
+                    .into_iter()
                     .flat_map(|lineage| {
                         let root = lineage.rows[0].0;
                         let time = match lineage.later {

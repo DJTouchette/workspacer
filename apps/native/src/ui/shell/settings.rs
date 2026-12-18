@@ -497,6 +497,9 @@ impl Workspace {
                     .collect(),
                 self.settings.sidebar_view,
                 |this, view, window, cx| {
+                    if this.settings.sidebar_view != view {
+                        this.triage.reset_listing();
+                    }
                     this.settings.sidebar_view = view;
                     this.save_settings(cx);
                     window.refresh();
