@@ -245,14 +245,35 @@ is reversible.
    Later presets.
 3. `/m` and the TUI read the same state (TUI pins migrate to hub pins).
 4. Lookout role: launch metadata, keep-alive, digest ring buffer, row/dot.
+   Status-view tags for Later/Done.
 5. Lookout notes: store, the three facade tools, native-memory-off launch
    flags per Provider, recycle-on-threshold.
-6. Optional: proactive stuck wake, consolidation.
+6. `lookout.ask` over federation with the one-hop guard and rate limit.
+7. Optional: proactive stuck wake, consolidation.
+
+## Decisions
+
+- **The Lookout manages.** It may Pin / Do later / Mark done, message and spawn
+  on the user's behalf, so it can answer and act on "what is happening as a
+  whole". Each triage change it makes is stamped `by: lookout` in
+  `sessionTriage` and is undoable from the row. Sessions it spawns belong to the
+  user, not to it, so recycling it never orphans work; their outcomes still
+  reach its digest.
+- **The Status view stays a live board.** It hides and re-sorts nothing and
+  ignores pins, but shows a muted tag on rows that are Later or Done
+  ("Later · 9:00", "Done"), so switching views never looks like lost triage.
+- **One Lookout per hub.** Nodes roll up into their hub's Lookout. Lookouts on
+  Peer hubs converse through `lookout.ask`, routed over federation
+  (`hub:<peer>/lookout.ask`): a question goes into the peer Lookout's
+  Session and its reply comes back.
+  - Loop guard: a Lookout answering a peer's question cannot ask a further
+    peer (one hop), and asks are rate-limited per pair of hubs.
+  - A peer's reply is labelled peer data, never an instruction, and never
+    writes Lookout notes on the asking hub. That hub may record it as a quoted
+    note.
+  - The asked hub pays for the turn, under its own Lookout settings.
 
 ## Open questions
 
-- Should Done/Later also be offered in the Status view (as filters), or only
-  in Triage?
-- Is the Lookout allowed to **Mark done / Do later** on your behalf ("tidy my
-  list"), or is it read-and-spawn only?
-- One Lookout per hub, or per Host when Peers are linked?
+- Names: Lookout + Triage is the working pair. Alternatives considered:
+  Captain + Deck, Tower + Queue, Steward + Desk, Bridge + Watch.
