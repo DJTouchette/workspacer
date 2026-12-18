@@ -188,9 +188,8 @@ tools, which every supported Provider already reaches:
 - `lookout_forget({ id })`
 
 The Lookout is launched with Provider-native memory **off** where the Provider
-CLI allows it (Claude's auto-memory, Codex's `features.memories`, which
-the hub's provider utility calls already disable in
-`services/hub-rs/src/services/shell/provider_utilities/codex.rs`). That leaves one source of truth.
+CLI allows it (Claude's auto-memory, Codex's `features.memories`, passed
+as `-c features.memories=false` at launch). That leaves one source of truth.
 
 ### 2. Never copy what the hub already knows
 
@@ -290,10 +289,12 @@ are judgments written only by the Lookout.**
   `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
   `segmented()` picker. `native-settings.json` is not covered by
   `contracts/config-lock.json`.
-- Hub `config.yaml`: `agents.lookout.{enabled, provider, model,
-  summaryProvider, summaryModel, proactiveAfterMinutes}`. **This file is under the config lock**, so the keys
-  go through `services/hub-rs/src/services/shell/config.rs`, and the lock
-  contract must keep accepting what an installed Electron 0.170.0 writes.
+- Hub `config.yaml`: `agents.lookout.{provider, model,
+  summaryProvider, summaryModel}`. On or off is not a key: the Lookout is on
+  while one is recorded. **This file is under the config lock**, so the keys
+  go through `services/hub-rs/src/services/shell/config.rs` (defaults in
+  `assets/config-defaults.json`). The lock contract only pins the lock file
+  protocol, so new keys do not change it.
 - The Lookout row only appears in the Triage view.
 
 ## Build order
@@ -334,6 +335,64 @@ are judgments written only by the Lookout.**
     writes Lookout notes on the asking hub. That hub may record it as a quoted
     note.
   - The asked hub pays for the turn, under its own Lookout settings.
+
+## Lookout wire contract (v1)
+
+Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
+
+| Method | Tier | Params | Returns |
+|---|---|---|---|
+| `lookout.status` | view | — | `{sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
+| `lookout.open` | operator | `{provider?, model?}` | `{sessionId, started}`: resumes the recorded Lookout, or spawns one |
+| `lookout.close` | operator | — | `{closed}`: ends it and stops turn summaries |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], summaries:{sessionId:{text, turn, at}}}` |
+| `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
+| `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only |
+| `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
+| `lookout.ask` | operator | `{question?}` | this hub's briefing plus matching notes, for a Peer's Lookout |
+| `lookout.tell` | operator | `{text, from?}` | `{delivered}`: a Peer's Lookout messages this one |
+
+- `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
+  `needsYou` (a Pending request somewhere). It is computed by the hub from the
+  roster and event log, so the dot costs no tokens.
+- **Event log.** Persisted as `lookout-events.json`, kept 7 days and capped at
+  2,000 entries. Each entry is
+  `{seq, at, kind, sessionId, rootId?, label?, project?, summary?}`.
+  `kind` is one of `finished`, `needsYou`, `resurfaced`, `triaged`, `spawned`
+  or `ended`. The Lookout's own Session is never logged.
+- **Digest on open.** When the user sends a message to the Lookout Session,
+  the hub prefixes it with "Since you last looked:", built from events after
+  the Lookout's last delivered `seq`.
+- **Turn summaries.** Made only while a Lookout is recorded. They run on the
+  summary model at most one at a time and 60 per hour, and are stored on the
+  `finished` event.
+- **Facade tools:**
+  - `lookout_briefing`, `lookout_recall`, `lookout_note`, `lookout_forget`
+  - `ask_peer_lookout {hub, question?}`
+  - `tell_peer_lookout {hub, text}`
+
+  They are ambient like every other tool. The handlers refuse callers that
+  are not the current Lookout.
+- **Peer conversation.** `lookout.ask` is synchronous and model-free, so it
+  fits the 25 s federation budget. `lookout.tell` delivers a labelled message
+  into the Peer's Lookout, so a conversation is a series of tells. Two guards
+  stop a loop:
+  - A Lookout may send one tell per tell it received, until the user writes
+    to it.
+  - Each Peer token gets at most 20 tells an hour.
+
+  Text from a Peer is labelled as Peer data in the delivered message.
+- **Spawning.** The role is an internal launch flag (`lookout`), never a wire
+  spawn key. Sessions the Lookout spawns get no `parentSessionId`: they
+  belong to the user.
+- **Provider memory off.** Claude is launched with
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, Codex with
+  `-c features.memories=false`. Pi cannot be the Lookout (no MCP), but can
+  be the summary provider.
+- **Config.** `agents.lookout.{provider, model, summaryProvider,
+  summaryModel}`, all null by default. Null means: the manager provider and
+  model for the Lookout, and the auto-title target for summaries. Whether
+  the feature is on is "a Lookout is recorded", not a config key.
 
 ## Known gaps in the first build
 
