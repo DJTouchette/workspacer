@@ -256,6 +256,16 @@ pub fn parse(name: &str, raw: &str, output: Option<&str>) -> ToolPreview {
             let content = field(&input, &["content", "Content", "text", "file_text"]);
             preview.block(path, language(path), content);
         }
+        // Codex Persistent mode waiting between checks (no tokens spent).
+        "sleep" => {
+            preview.title = "Resting".into();
+            if let Some(ms) = input.get("durationMs").and_then(Value::as_i64) {
+                preview.target = format!(
+                    "Waited up to {}",
+                    crate::conversation::timing::duration_label(ms)
+                );
+            }
+        }
         "apply_patch" | "patch" => {
             preview.title = "Edit files".into();
             preview.file_edit = true;

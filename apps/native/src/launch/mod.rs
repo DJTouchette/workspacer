@@ -190,6 +190,11 @@ pub fn effort_levels(
     }
 }
 
+/// Codex's Persistent mode, as the reasoning-effort value that turns it on
+/// (`ReasoningEffort::Persistent`). Offered only where the model catalog
+/// lists it.
+pub const PERSISTENT_EFFORT: &str = "persistent";
+
 pub fn effort_label(id: &str) -> String {
     match id {
         "none" => "None".into(),
@@ -200,6 +205,9 @@ pub fn effort_label(id: &str) -> String {
         "xhigh" => "Extra high".into(),
         "max" => "Max".into(),
         "ultra" => "Ultra".into(),
+        // Codex Persistent mode rides the effort slot: the model keeps
+        // working toward the goal (checking, resting, resuming) in one turn.
+        PERSISTENT_EFFORT => "∞ Persistent".into(),
         other => other.to_owned(),
     }
 }

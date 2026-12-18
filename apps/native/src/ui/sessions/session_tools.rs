@@ -1314,8 +1314,34 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        if let Some(resting) = session.resting_label(timing::now_ms()) {
+            chips.push(
+                chip("title-resting", resting.into(), p.accent)
+                    .tooltip(|window, cx| {
+                        Tooltip::new(
+                            "Persistent mode is waiting between checks and spends no tokens; \
+                             new input wakes it",
+                        )
+                        .build(window, cx)
+                    })
+                    .into_any_element(),
+            );
+        }
         if narrow {
             return chips;
+        }
+        if session.persistent() {
+            chips.push(
+                chip("title-persistent", "∞ Persistent".into(), p.accent)
+                    .tooltip(|window, cx| {
+                        Tooltip::new(
+                            "Codex keeps working toward the goal without waiting for another \
+                             prompt; /persistent turns it off",
+                        )
+                        .build(window, cx)
+                    })
+                    .into_any_element(),
+            );
         }
         if session.in_plan_mode() {
             chips.push(

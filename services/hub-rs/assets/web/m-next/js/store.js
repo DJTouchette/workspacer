@@ -310,6 +310,12 @@ export const isWorking = (s) => {
   if (hubDown(s)) return false;
   return isLive(s) && !isBlocked(s) && (WORKING.has(s.ambientState) || WORKING.has(s.mode));
 };
+/** Ms left while a working Codex Persistent-mode turn rests between checks
+ *  (its `sleep` tool, no tokens spent); 0 when it is not resting. */
+export const restingLeft = (s) => {
+  const until = s && (s.restingUntil ?? s.resting_until);
+  return isWorking(s) && typeof until === 'number' ? Math.max(0, until - Date.now()) : 0;
+};
 /** Stopped by the host closing rather than ended: resumable from the composer. */
 export const isPaused = (s) =>
   !!s && !isLive(s) && kept.has(s.sessionId) && !ended.has(s.sessionId) &&

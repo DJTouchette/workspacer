@@ -375,6 +375,47 @@ pub(super) fn translate_item(method: &str, item: &Value, out: &mut Vec<AgentUpda
         }
         return;
     }
+    // `ThreadItem::Sleep {id, durationMs}`: Persistent mode's interruptible
+    // `sleep` tool (the desktop app's "Resting" — waiting between checks,
+    // spending no tokens). Started = resting until now + duration, completed
+    // = awake. It also lands as a `sleep` tool card so the transcript shows
+    // the wait; new input for the turn ends it early, which `item/completed`
+    // reports like a timeout.
+    if ty == "sleep" {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let duration_ms = item
+            .get("durationMs")
+            .or_else(|| item.get("duration_ms"))
+            .and_then(Value::as_u64);
+        match method {
+            "item/started" => {
+                out.push(AgentUpdate::Resting(Some(duration_ms.unwrap_or(0))));
+                if !id.is_empty() {
+                    out.push(AgentUpdate::ToolUse {
+                        id,
+                        name: "sleep".into(),
+                        input: json!({ "durationMs": duration_ms }),
+                    });
+                }
+            }
+            "item/completed" => {
+                out.push(AgentUpdate::Resting(None));
+                if !id.is_empty() {
+                    out.push(AgentUpdate::ToolResult {
+                        tool_use_id: id,
+                        content: "Rested".into(),
+                        is_error: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
     if ty == "collabAgentToolCall" {
         out.extend(
             subagents_from_collab_item(item)
@@ -994,6 +1035,38 @@ mod tests {
             &json!({"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[]}})
         )
         .is_empty());
+    }
+
+    #[test]
+    fn sleep_item_rests_and_lands_as_a_sleep_card() {
+        assert_eq!(
+            translate(
+                "item/started",
+                &json!({"item":{"type":"sleep","id":"s1","durationMs":120000}})
+            ),
+            vec![
+                AgentUpdate::Resting(Some(120_000)),
+                AgentUpdate::ToolUse {
+                    id: "s1".into(),
+                    name: "sleep".into(),
+                    input: json!({ "durationMs": 120000 }),
+                },
+            ]
+        );
+        assert_eq!(
+            translate(
+                "item/completed",
+                &json!({"item":{"type":"sleep","id":"s1","durationMs":120000}})
+            ),
+            vec![
+                AgentUpdate::Resting(None),
+                AgentUpdate::ToolResult {
+                    tool_use_id: "s1".into(),
+                    content: "Rested".into(),
+                    is_error: false,
+                },
+            ]
+        );
     }
 
     #[test]

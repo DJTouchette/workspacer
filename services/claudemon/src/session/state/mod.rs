@@ -239,6 +239,12 @@ pub struct SessionState {
     pub last_compact_at: Option<i64>,
     #[serde(default)]
     pub compaction_count: u64,
+    /// Unix ms the agent is resting until: set while a managed turn sits in a
+    /// timed wait (Codex Persistent mode's `sleep` tool, "Resting" in the
+    /// desktop app), cleared when it wakes or the turn ends. The session is
+    /// still mid-turn and spends no tokens meanwhile.
+    #[serde(default)]
+    pub resting_until: Option<i64>,
     /// Live background tasks visible on the WIRE — any type: async subagents,
     /// `run_in_background` shells (a dev server, a poll loop), workflows. Fed
     /// by the stream driver's `background_tasks_changed` frames
@@ -384,6 +390,7 @@ impl SessionState {
             plan: None,
             subagents: Vec::new(),
             compacting: false,
+            resting_until: None,
             last_compact_at: None,
             compaction_count: 0,
             background_tasks: 0,

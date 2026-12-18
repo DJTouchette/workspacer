@@ -134,7 +134,7 @@ export async function setEffort(id, effort) {
       ? await call(qualify(id, 'sessions.setEffort'), { sessionId: id, effort })
       : await call(qualify(id, 'sessions.setModel'), { sessionId: id, effort });
     if (r && r.ok === false) { notice(r.error || 'Effort change refused', 'error'); return; }
-    notice('Effort: ' + effort, 'success');
+    notice('Effort: ' + effortLabel(effort), 'success');
   } catch (e) { switchFailed(e); }
 }
 export async function setAccess(id, mode) {
@@ -160,6 +160,30 @@ export const accessLabel = (mode) =>
   [...CLAUDE_MODES, ...MANAGED_MODES].find((m) => m.id === mode)?.label || ({ auto: 'Auto', dontAsk: "Don't ask" })[mode] || 'Ask to approve';
 export const effortsFor = (provider) =>
   provider === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : provider === 'codex' ? ['low', 'medium', 'high', 'xhigh'] : [];
+const EFFORT_LABELS = {
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High',
+  xhigh: 'Extra high', max: 'Max', ultra: 'Ultra',
+  // Codex Persistent mode: the model keeps working toward the goal
+  // (checking, resting, resuming) without another prompt.
+  persistent: '∞ Persistent',
+};
+/** An effort id as people read it ('' for none). */
+export const effortLabel = (id) => EFFORT_LABELS[id] || (id ? id.charAt(0).toUpperCase() + id.slice(1) : '');
+/** A live managed session's levels from its model's catalog row (Codex's
+ *  `persistent` among them), else the fixed ladder. */
+export async function liveEffortsFor(s) {
+  const provider = providerOf(s);
+  const fallback = effortsFor(provider);
+  if (provider === 'claude') return fallback;
+  try {
+    const list = await call(qualify(s.sessionId, 'launch.models'), { provider, cwd: s.cwd });
+    const rows = Array.isArray(list) ? list : [];
+    const current = (s.settings && s.settings.model) || '';
+    const row = rows.find((m) => m && m.id === current) || rows.find((m) => m && m.default);
+    if (row && Array.isArray(row.effortLevels) && row.effortLevels.length) return row.effortLevels;
+  } catch { /* keep the fixed ladder */ }
+  return fallback;
+}
 
 /** Pair-aware Claude catalog value (legacy `[1m]` marker ↔ canonical id + window). */
 export function claudeModelWire(model, contextWindow) {

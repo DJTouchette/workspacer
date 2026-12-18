@@ -54,7 +54,7 @@ export function openMenu(s, { go }) {
       </div>
       <div class="group menu">
         ${live && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
-        ${live && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(effortOf(cur) ? effortOf(cur).charAt(0).toUpperCase() + effortOf(cur).slice(1) : 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
+        ${live && op && act.effortsFor(provider).length ? `<button class="mi" data-effort>${ic('zap')}Effort<span class="v">${esc(act.effortLabel(effortOf(cur)) || 'Default')} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${live && op ? `<button class="mi" data-access>${ic('shield-check')}Access<span class="v">${esc(act.accessLabel(permissionOf(cur)))} ${ic('chevron-right', 's14')}</span></button>` : ''}
         ${handoffOk ? `<button class="mi" data-handoff>${ic('reply')}Continue with ${esc(providerName(other))}…<span class="v">${ic('chevron-right', 's14')}</span></button>
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
@@ -83,7 +83,8 @@ export function openMenu(s, { go }) {
     if (b.hasAttribute('data-model-pick')) { close(); openModelPicker(cur); return; }
     if (b.hasAttribute('data-effort')) {
       close();
-      const v = await pick('Effort', act.effortsFor(providerOf(cur)).map((x) => ({ value: x, label: x.charAt(0).toUpperCase() + x.slice(1), on: effortOf(cur) === x })));
+      const levels = await act.liveEffortsFor(cur);
+      const v = await pick('Effort', levels.map((x) => ({ value: x, label: act.effortLabel(x), on: effortOf(cur) === x })));
       if (v) act.setEffort(id, v);
       return;
     }

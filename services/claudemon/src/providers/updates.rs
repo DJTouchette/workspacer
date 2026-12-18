@@ -75,6 +75,11 @@ pub enum AgentUpdate {
         post_tokens: Option<u64>,
         legacy: bool,
     },
+    /// The agent entered (`Some(duration_ms)`) or left (`None`) a timed wait
+    /// inside its turn — Codex Persistent mode's `sleep` tool, which the
+    /// desktop app shows as "Resting". The row's `resting_until` (unix ms)
+    /// is set from it; a turn end clears it too.
+    Resting(Option<u64>),
     /// A tool invocation.
     ToolUse {
         id: String,
@@ -404,6 +409,9 @@ fn apply_updates_current(
     let mut subagents = Vec::new();
     // The batch's last compaction fact; a boundary implies "finished".
     let mut compaction: Option<Compaction> = None;
+    // The batch's last resting fact: `Some(None)` clears, `Some(Some(t))`
+    // rests until unix-ms `t`.
+    let mut resting: Option<Option<i64>> = None;
 
     for update in &updates {
         match update {
@@ -421,6 +429,9 @@ fn apply_updates_current(
                 if compaction.is_none() {
                     compaction = Some(Compaction::Flag(false));
                 }
+                // Nor does anything rest past its turn: an interrupted sleep
+                // may never report its completed item.
+                resting = Some(None);
             }
             AgentUpdate::Busy => {
                 // A parked approval/question is a PAUSE: the agent is blocked
@@ -616,6 +627,14 @@ fn apply_updates_current(
                     }
                 }
             }
+            AgentUpdate::Resting(duration_ms) => {
+                resting = Some(duration_ms.map(|ms| {
+                    let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+                    i64::try_from(now)
+                        .unwrap_or(i64::MAX)
+                        .saturating_add(i64::try_from(ms).unwrap_or(i64::MAX))
+                }));
+            }
             AgentUpdate::Compacting(on) => {
                 // A finish never undoes this batch's boundary (which already
                 // means finished, and also counts the compaction).
@@ -664,6 +683,9 @@ fn apply_updates_current(
         Some(Compaction::Flag(on)) => store.set_compacting(session_id, on),
         Some(Compaction::Boundary) => store.note_compaction(session_id),
         None => {}
+    }
+    if let Some(until) = resting {
+        store.set_resting_until(session_id, until);
     }
     if let Some(plan) = plan {
         store.set_plan(conv, session_id, plan);

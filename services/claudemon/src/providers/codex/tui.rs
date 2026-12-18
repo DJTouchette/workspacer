@@ -213,12 +213,16 @@ pub(super) fn handle_message_inner(
                 return; // a stale answer: a newer ask is outstanding
             }
             match value.get("result") {
-                Some(result) => store.set_slash_commands(
-                    session_id,
-                    crate::session::slash_commands::from_codex_skills(result),
-                ),
-                None => tracing::debug!(session = %session_id, error = ?value.get("error"),
-                    "codex skills/list failed — no skills in the composer menu"),
+                Some(result) => {
+                    let mut commands = crate::session::slash_commands::from_codex_skills(result);
+                    commands.insert(0, super::persistent::slash_command());
+                    store.set_slash_commands(session_id, commands);
+                }
+                None => {
+                    tracing::debug!(session = %session_id, error = ?value.get("error"),
+                        "codex skills/list failed — no skills in the composer menu");
+                    store.set_slash_commands(session_id, vec![super::persistent::slash_command()]);
+                }
             }
             return;
         }

@@ -102,6 +102,8 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("thread_name", "threadName"),
         ("windows_sandbox", "windowsSandbox"),
         ("collaboration_mode", "collaborationMode"),
+        // Persistent mode resting between checks (unix ms).
+        ("resting_until", "restingUntil"),
     ] {
         if let Some(value) = snapshot.get(from).filter(|v| !v.is_null()).cloned() {
             snapshot[to] = value;

@@ -432,6 +432,8 @@ pub(super) async fn run_session(
     // yet (there's no thread to update), but the HTTP call already returned 200 —
     // stash it here and apply it the instant we subscribe rather than dropping it.
     let mut pending_switch: Option<crate::session::ModelSwitch> = None;
+    // `/persistent`: what to restore when Persistent mode is turned off.
+    let mut persistent = super::persistent::Toggle::new(effort.as_deref());
     // The running turn (which `turn/interrupt` and `turn/steer` must name),
     // our requests in flight, and messages waiting for a turn to take them.
     let mut input = TurnInput::default();
@@ -611,6 +613,7 @@ pub(super) async fn run_session(
             },
             switch = mrx.recv() => match switch {
                 Some(sw) => {
+                    persistent.observe(sw.effort.as_deref());
                     // Settings live on the thread; partial params leave the
                     // rest untouched. Confirmation arrives as the
                     // `thread/settings/updated` notification (handled in
@@ -649,6 +652,45 @@ pub(super) async fn run_session(
                 break if status.is_ok() { DriverExit::ChildExited } else { DriverExit::ChildWaitFailed };
             }
         }
+        // `/persistent` never reaches codex as text (the app-server has no
+        // slash commands): it is an effort switch — see `persistent`.
+        // `/persistent <prompt>` turns the mode on and sends the prompt.
+        let incoming = match incoming {
+            Some(prompt) => match super::persistent::parse(&prompt.text) {
+                Some(command) => {
+                    let current = acc.effort.clone().or_else(|| effort.clone());
+                    let outcome = persistent.resolve(&command, current.as_deref());
+                    if let Some(level) = outcome.effort {
+                        let sw = crate::session::ModelSwitch {
+                            model: None,
+                            effort: Some(level),
+                        };
+                        match &thread_id {
+                            Some(tid) if subscribed => {
+                                send_model_switch(&out_tx, &mut req_id, tid, &sw, &mut input);
+                            }
+                            _ => merge_pending_switch(&mut pending_switch, sw),
+                        }
+                    }
+                    apply_updates(
+                        store,
+                        conv,
+                        session_id,
+                        vec![AgentUpdate::Notice(outcome.notice)],
+                        &mut cur_mode,
+                        &mut acc,
+                    );
+                    match command {
+                        super::persistent::Command::EnableThen(text) => {
+                            Some(ManagedPrompt { text, ..prompt })
+                        }
+                        super::persistent::Command::Toggle => None,
+                    }
+                }
+                None => Some(prompt),
+            },
+            None => None,
+        };
         // A user message, from either send channel. Echo it verbatim, but
         // prepend the role instructions (once) to what's actually sent.
         if let Some(ManagedPrompt {
