@@ -10,14 +10,17 @@
 //! The hub owns resurfacing, so clients agree without re-implementing it. It
 //! watches the same local rows `sessionSeen` does (never a Peer's, which its
 //! own hub triages) and clears:
-//! - Later and Done for the whole ancestry, when a session waits on a request
-//!   the user has not seen: a new approval or question, including one that
-//!   replaces another without a turn in between. A request already pending
-//!   when the hub first sees the session counts only for entries made before
-//!   this hub run started (it may have arrived while the hub was down);
-//! - Done for that session only, when it starts a new turn after finishing,
-//!   unless the hub itself wakes it (a wake target: its turns come from its
-//!   workers, not from the user).
+//! Later and Done for the whole ancestry, when a session waits on a request
+//! the user has not seen: a new approval or question, including one that
+//! replaces another without a turn in between, or a new session whose first
+//! row already waits. A request already pending in a row read at startup
+//! counts only for entries made before this hub run started (it may have
+//! arrived while the hub was down).
+//!
+//! New turns never bring Done back here: most turns are driven by the hub or
+//! by other agents (wakes, the message queue, jobs, orchestrators). A client
+//! that sends the user's own message to a Done lineage calls
+//! `sessionTriage.restore`.
 //!
 //! A normal finish does not end Later, so a long-running session can be left
 //! alone until its time. Later's time itself is not enforced here: a `later`
@@ -269,6 +272,8 @@ struct Seen {
 struct Observed {
     sessions: BTreeMap<String, Seen>,
     parents: BTreeMap<String, String>,
+    /// Ids read at startup ([`SessionTriage::learn`]) and not observed since.
+    startup: std::collections::BTreeSet<String>,
 }
 
 impl Observed {
@@ -333,21 +338,18 @@ enum Wake {
     /// Waits on a request the user has not seen: clear Later and Done for the
     /// whole ancestry.
     NeedsUser,
-    /// Already waiting when this hub run first saw it: as `NeedsUser`, but
-    /// only for entries set before this run started.
+    /// Already waiting in a row read at startup: as `NeedsUser`, but only for
+    /// entries set before this run started.
     WaitingAtStart,
-    /// A new turn started after a finished one: clear the session's own Done.
-    NewTurn,
 }
 
-fn wake(before: Option<&Seen>, now: &Seen, wake_target: bool) -> Option<Wake> {
+fn wake(before: Option<&Seen>, now: &Seen, read_at_startup: bool) -> Option<Wake> {
     match (before.map(|seen| (seen.phase, seen.request)), now.phase) {
-        (None, Phase::Blocked) => Some(Wake::WaitingAtStart),
+        (None, Phase::Blocked) if read_at_startup => Some(Wake::WaitingAtStart),
         (Some((Phase::Blocked, request)), Phase::Blocked) => {
             (request != now.request).then_some(Wake::NeedsUser)
         }
-        (Some(_), Phase::Blocked) => Some(Wake::NeedsUser),
-        (Some((Phase::Done, _)), Phase::Working) if !wake_target => Some(Wake::NewTurn),
+        (_, Phase::Blocked) => Some(Wake::NeedsUser),
         _ => None,
     }
 }
@@ -516,35 +518,26 @@ impl SessionTriage {
         }
     }
 
-    /// Remember a row's parent and state without resurfacing anything: rows
-    /// read at startup, so a later change in them reads as a transition and
-    /// an ended middle session still links its children to their root.
+    /// Remember a row read at startup without resurfacing anything: its parent,
+    /// so an ended middle session still links its children to their root, and
+    /// that it was there at startup (see [`Wake::WaitingAtStart`]).
     pub fn learn(&self, row: &Value) {
         let Some(id) = row_id(row) else {
             return;
         };
         let mut observed = self.observed.lock().unwrap();
         observed.record_parent(id, row);
-        if let Some(phase) = phase(row) {
-            let request = (phase == Phase::Blocked).then(|| request_key(row));
-            if observed.sessions.len() >= MAX_TRACKED && !observed.sessions.contains_key(id) {
-                observed.sessions.clear();
-            }
-            observed
-                .sessions
-                .entry(id.to_owned())
-                .or_insert(Seen { phase, request });
+        if observed.startup.len() < MAX_TRACKED {
+            observed.startup.insert(id.to_owned());
         }
     }
 
     /// Fold one observed local session row in: a session that newly needs the
-    /// user brings its ancestry back, one that starts a new turn after
-    /// finishing brings itself back. Returns whether the document changed.
+    /// user brings its ancestry back. Returns whether the document changed.
     pub fn observe(&self, row: &Value) -> bool {
         let Some(id) = row_id(row) else {
             return false;
         };
-        let wake_target = crate::services::sessions::row::SessionRow::new(row).is_wake_target();
         let (wake, chain, before) = {
             let mut observed = self.observed.lock().unwrap();
             observed.record_parent(id, row);
@@ -558,17 +551,13 @@ impl SessionTriage {
             if observed.sessions.len() >= MAX_TRACKED && !observed.sessions.contains_key(id) {
                 observed.sessions.clear();
             }
+            let read_at_startup = observed.startup.remove(id);
             let before = observed.sessions.insert(id.to_owned(), now.clone());
-            let Some(wake) = wake(before.as_ref(), &now, wake_target) else {
+            let Some(wake) = wake(before.as_ref(), &now, read_at_startup) else {
                 return false;
             };
-            let chain = match wake {
-                Wake::NewTurn => vec![id.to_owned()],
-                Wake::NeedsUser | Wake::WaitingAtStart => observed.ancestry(id),
-            };
-            (wake, chain, before)
+            (wake, observed.ancestry(id), (before, read_at_startup))
         };
-        let later = wake != Wake::NewTurn;
         let set_before = match wake {
             Wake::WaitingAtStart => self.started,
             _ => i64::MAX,
@@ -583,14 +572,14 @@ impl SessionTriage {
                         .is_some_and(|e| entry_at(e) < set_before)
                 })
             };
-            if !(held("done") || (later && held("later"))) {
+            if !(held("done") || held("later")) {
                 return false;
             }
         }
         match self.apply(None, |doc, now| {
             let mut changed = false;
             for id in &chain {
-                changed |= doc.bring_back(id, later, now, set_before);
+                changed |= doc.bring_back(id, true, now, set_before);
             }
             Ok(changed)
         }) {
@@ -598,10 +587,14 @@ impl SessionTriage {
             Err(error) => {
                 // Not saved: forget this sighting so the next row retries it.
                 let mut observed = self.observed.lock().unwrap();
+                let (before, read_at_startup) = before;
                 match before {
                     Some(before) => observed.sessions.insert(id.to_owned(), before),
                     None => observed.sessions.remove(id),
                 };
+                if read_at_startup {
+                    observed.startup.insert(id.to_owned());
+                }
                 eprintln!("session triage: could not resurface a session: {error}");
                 false
             }
@@ -643,8 +636,9 @@ impl SessionTriage {
         if !edit(&mut doc, now)? {
             return Ok((document.clone(), false));
         }
-        doc.expire(now);
+        // Prune first: an expiry stamps `until`, however old, for sorting.
         doc.prune_resurfaced(now);
+        doc.expire(now);
         next["version"] = json!(version.saturating_add(1));
         if let Some(path) = &self.path {
             crate::services::platform::atomic_json(path, &next, false)?;
@@ -803,15 +797,14 @@ mod tests {
             .unwrap();
         assert!(!t.observe(&row("b", "input")));
         assert!(t.get()["later"]["b"].is_object());
-        // ...nor does a new turn: only Done reacts to that.
+        // ...nor does a new turn, and neither does it end Done: turns are
+        // mostly hub- or agent-driven, and a client restores on a user send.
         assert!(!t.observe(&row("b", "responding")));
         assert!(t.get()["later"]["b"].is_object());
-        // Done comes back when a new turn starts after a finished one.
         t.observe(&row("c", "input"));
         t.done(target("c")).unwrap();
-        assert!(!t.observe(&row("c", "input")));
-        assert!(t.observe(&row("c", "responding")));
-        assert!(t.get()["done"].get("c").is_none());
+        assert!(!t.observe(&row("c", "responding")));
+        assert!(t.get()["done"]["c"].is_object());
         // And when it newly needs the user.
         t.observe(&row("d", "responding"));
         t.done(target("d")).unwrap();
@@ -887,26 +880,17 @@ mod tests {
     }
 
     #[test]
-    fn done_ignores_hub_driven_turns_and_children_starting_work() {
+    fn a_new_session_already_waiting_wakes_its_root() {
         let t = SessionTriage::open(None, None);
-        // A manager woken by its workers stays Done.
-        let manager = |mode: &str| json!({"sessionId": "m", "mode": mode, "isWakeTarget": true});
-        t.observe(&manager("input"));
-        t.done(target("m")).unwrap();
-        assert!(!t.observe(&manager("responding")));
-        assert!(t.get()["done"]["m"].is_object());
-        // A worker starting a turn does not bring its root back...
         t.observe(&row("root", "input"));
-        t.observe(&child("w", "root", "input"));
-        t.done(target("root")).unwrap();
-        assert!(!t.observe(&child("w", "root", "responding")));
-        assert!(t.get()["done"]["root"].is_object());
-        // ...but a worker that needs the user does.
+        t.later(parse(json!({"sessionId": "root", "until": null})).unwrap())
+            .unwrap();
+        // Spawned after the Later, its first row with a phase is a request.
         assert!(t.observe(&json!({
             "sessionId": "w", "parentSessionId": "root", "mode": "approval",
             "pendingApproval": {"toolName": "Bash", "requestId": "r1"}
         })));
-        assert!(t.get()["done"].get("root").is_none());
+        assert!(t.get()["later"].get("root").is_none());
     }
 
     #[test]
@@ -917,12 +901,18 @@ mod tests {
             doc["later"]["old"] = json!({"until": null, "at": t.started - 1});
         }
         t.done(target("new")).unwrap();
-        // First sight of both already blocked: only the entry from before
-        // this run comes back.
+        // Startup reads both rows (learn), then observes them, as prime does.
+        for id in ["old", "new"] {
+            t.learn(&blocked(id));
+        }
         assert!(t.observe(&blocked("old")));
         assert!(!t.observe(&blocked("new")));
         let doc = t.get();
         assert!(doc["later"].get("old").is_none() && doc["done"]["new"].is_object());
+        // Seen once, the same request again is not new.
+        t.later(parse(json!({"sessionId": "old", "until": null})).unwrap())
+            .unwrap();
+        assert!(!t.observe(&blocked("old")));
     }
 
     #[test]
@@ -931,8 +921,9 @@ mod tests {
         t.done(target("root")).unwrap();
         t.learn(&child("mid", "root", "stopped"));
         t.learn(&child("leaf", "mid", "input"));
-        // Learning never resurfaces, and first-seen state is not a transition.
+        // Learning never resurfaces.
         assert!(t.get()["done"]["root"].is_object());
+        assert!(!t.observe(&child("leaf", "mid", "input")));
         assert!(t.observe(&json!({
             "sessionId": "leaf", "parentSessionId": "mid", "mode": "question",
             "pendingQuestions": [{"question": "ok?"}]

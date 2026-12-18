@@ -63,16 +63,20 @@ Everything else on the row is unchanged.
   that replaces another with no turn in between, but not the request that was
   already pending when it was set aside ("ask me later"). A normal finish does
   not wake it, so a long-running Session can be left alone.
-- **Done**: comes back on the same Pending-request rule. It also comes back
-  when the root itself starts a new turn after finishing (someone sent it
-  work), unless it is a wake target, whose turns come from its workers.
-  Workers starting turns do not bring their root back.
-- **After a restart**, a request already pending when the hub first sees a
-  Session brings back only entries set before that hub run started.
+- **Done**: comes back on the same Pending-request rule, and when the user
+  sends a message into the lineage: the client calls `sessionTriage.restore`
+  as it sends. The hub does not infer it from a new turn, because most turns
+  are driven by the hub or other agents (wakes, the message queue, jobs,
+  orchestrators, paired workers).
+- **New sessions**: a session whose first row already waits on a request
+  counts as new (a worker that asks straight away).
+- **After a restart**, a request already pending in a row read at startup
+  brings back only entries set before that hub run started.
 - **Not yet**: a failure is not a trigger, because rows carry no reliable
   failure edge.
-- Archiving, closing or forgetting a Session drops its triage entries, so an
-  invisible pin never counts against the cap.
+- Archiving (including the cleanup prompt) or forgetting a Session drops its
+  triage entries, so an invisible pin never counts against the cap. Undoing
+  an archive does not put them back.
 
 ### Hub state: `sessionTriage`
 

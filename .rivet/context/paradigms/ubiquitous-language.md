@@ -64,6 +64,11 @@ dedicated rename PRs listed in §7 of the plan.
 | **Subagent** | A *provider-native* sub-agent inside one Session (Claude Task, Codex collab). Has an `AgentId` inside its Session. | `child` |
 | **Child session** | A *Hub* Session spawned by another Session (`parentSessionId`). | `worker` (except under Fleet), `owner`/`caller` session spellings |
 | **Handoff** | Continue a Session with another Provider. | `updates::Handoff` (rename to `InstallerHelper`) |
+| **Sidebar view** | Native setting: **Status** (sections by what each Session is doing) or **Triage** (the user's own Pin, Later and Done decide where a lineage sits). | `inbox` for the view |
+| **Pin** | Keep a lineage root at the top of the Triage view in the user's order (`sessionTriage.pin`). Hub-shared. | |
+| **Later** | Hide a lineage root from the Triage view until a time, or until brought back (`sessionTriage.later`). Verb in UI: *Do later*. | `snooze` |
+| **Done** | Move a lineage root to the Triage view's Done section **without ending it** (`sessionTriage.done`). Not Archive. Verb in UI: *Mark done*. | `settle`, `complete`, archive for this |
+| **Resurface** | A Later or Done lineage coming back by itself because it needs the user (the hub decides), or by *Bring back*. | `wake` (that is a Fleet Manager wake) |
 | **Compaction** | The provider summarising a conversation out of its context. | |
 | **Context window** | Token capacity of a model and its current fill. | bare `window` |
 

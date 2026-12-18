@@ -272,6 +272,30 @@ approval does. The hub keeps that as shared view state too, in
   conversation seen when its window is focused, once per finished turn.
   Web and the CLI do not read the marks yet.
 
+### 8. Pinned, Later and Done (`sessionTriage`)
+
+The native **Triage view** (Settings → Appearance → Sidebar view) lets the
+user decide where a lineage sits. The hub keeps that as shared view state in
+`session-triage.json`:
+`{version, pinned: {id: {order, at}}, later: {id: {until, at}}, done: {id: {at}}, resurfaced: {id: at}}`,
+keyed by lineage root. See `docs/triage-view-and-lookout.md` for the design.
+
+- **Set by any client.** `sessionTriage.pin`, `.unpin`, `.reorder`, `.later`,
+  `.done` and `.restore` are in the triage tier; `sessionTriage.get` is in the
+  view tier. Every change publishes the whole document as
+  `sessionTriage.changed`. `ifVersion` refuses a stale writer.
+- **Done is not Archive.** A Done session keeps running and is still listed;
+  it moves to the bottom of the Triage view.
+- **Resurfaced by the hub only** (`services/hub-rs/src/services/sessions/session_triage.rs`),
+  from the same observed local rows as `sessionSeen` (paired workers'
+  proxy rows included): a request the user has not seen brings back the
+  lineage's Later and Done. A client restores Done when the user sends a
+  message into the lineage. Peer rows never touch it.
+- **Dropped with the session.** Archive, cleanup and forget remove a session's
+  triage entries; undoing an archive does not restore them.
+- **Rendering.** Only native reads it. The Status view shows a muted
+  Later/Done tag and is otherwise unchanged.
+
 ### Clients in scope
 
 Every surface renders the same roster, Paused/Ended/Starting, Hide = archive

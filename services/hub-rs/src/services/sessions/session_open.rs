@@ -59,6 +59,9 @@ use workspacer_kernel::{SessionId, methods};
 /// then the oldest overall.
 pub const MAX_OPEN: usize = 10_000;
 /// `sessions.kept` answered at most this many ids (newest first).
+/// The `hub` a paired worker's local proxy rows carry
+/// (`topology::remote_dispatch::paired`): local sessions, not a Peer's.
+const PAIRED_HUB: &str = "@paired";
 const MAX_KEPT: usize = 200;
 const MAX_ID_BYTES: usize = 256;
 /// Bound on the in-memory "seen live this run" set.
@@ -809,7 +812,9 @@ impl SessionOpen {
                         if event.topic == "sessions.snapshot" && let Some(row) = event.data {
                             let open = self.clone();
                             let shells = shells();
-                            let peer = !event.hub.is_empty();
+                            // A Peer's republished row; not a paired worker's
+                            // proxy, which is this hub's own child session.
+                            let peer = !event.hub.is_empty() && event.hub != PAIRED_HUB;
                             tokio::task::spawn_blocking(move || open.observe_from(&row, &shells, peer)).await?;
                         }
                     }

@@ -140,6 +140,32 @@ async fn triage_is_shared_resurfaces_lineages_and_persists() {
     event.hub = "laptop".into();
     event.data.as_mut().unwrap()["pendingApproval"] = json!({"toolName":"Bash"});
     handle.publish_wait(event).await.unwrap();
+    // A paired worker's proxy rows ("@paired") are this hub's own children:
+    // one asking for approval brings its Done root back.
+    client
+        .call("sessionTriage.done", json!({"sessionId":"owner"}))
+        .await
+        .unwrap();
+    for mode in ["responding", "approval"] {
+        let mut event = snapshot(row("proxy", Some("owner"), mode));
+        event.hub = "@paired".into();
+        if mode == "approval" {
+            event.data.as_mut().unwrap()["pendingApproval"] =
+                json!({"toolName":"Bash","requestId":"p1"});
+        }
+        handle.publish_wait(event).await.unwrap();
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let doc = client.call("sessionTriage.get", json!({})).await.unwrap();
+            if doc["done"].get("owner").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the paired worker's approval brought its owner back");
     // Archiving drops a session's triage.
     client
         .call("sessionTriage.pin", json!({"sessionId":"gone"}))
