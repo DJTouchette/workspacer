@@ -73,6 +73,15 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAUNCH_SPAWN,
     methods::LAYOUT_GET,
     methods::LAYOUT_SET,
+    methods::LOOKOUT_ASK,
+    methods::LOOKOUT_BRIEFING,
+    methods::LOOKOUT_CLOSE,
+    methods::LOOKOUT_FORGET,
+    methods::LOOKOUT_NOTE,
+    methods::LOOKOUT_OPEN,
+    methods::LOOKOUT_RECALL,
+    methods::LOOKOUT_STATUS,
+    methods::LOOKOUT_TELL,
     methods::LIBRARY_LIST,
     methods::LIBRARY_REMOVE,
     methods::LIBRARY_SAVE,
@@ -250,6 +259,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
+    "lookout.changed",
     "sessionTriage.changed",
     "sessions.conversation.*",
     "sessions.snapshot",
@@ -391,6 +401,24 @@ pub mod methods {
     pub const LAYOUT_GET: &str = "layout.get";
     /// `layout.set`
     pub const LAYOUT_SET: &str = "layout.set";
+    /// `lookout.ask`
+    pub const LOOKOUT_ASK: &str = "lookout.ask";
+    /// `lookout.briefing`
+    pub const LOOKOUT_BRIEFING: &str = "lookout.briefing";
+    /// `lookout.close`
+    pub const LOOKOUT_CLOSE: &str = "lookout.close";
+    /// `lookout.forget`
+    pub const LOOKOUT_FORGET: &str = "lookout.forget";
+    /// `lookout.note`
+    pub const LOOKOUT_NOTE: &str = "lookout.note";
+    /// `lookout.open`
+    pub const LOOKOUT_OPEN: &str = "lookout.open";
+    /// `lookout.recall`
+    pub const LOOKOUT_RECALL: &str = "lookout.recall";
+    /// `lookout.status`
+    pub const LOOKOUT_STATUS: &str = "lookout.status";
+    /// `lookout.tell`
+    pub const LOOKOUT_TELL: &str = "lookout.tell";
     /// `library.list`
     pub const LIBRARY_LIST: &str = "library.list";
     /// `library.remove`
@@ -740,6 +768,8 @@ pub mod events {
     pub const SESSION_OPEN_CHANGED: &str = "sessionOpen.changed";
     /// `sessionSeen.changed`
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
+    /// `lookout.changed`
+    pub const LOOKOUT_CHANGED: &str = "lookout.changed";
     /// `sessionTriage.changed`
     pub const SESSION_TRIAGE_CHANGED: &str = "sessionTriage.changed";
     /// `sessions.conversation.*`

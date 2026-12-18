@@ -74,6 +74,7 @@ pub const OWNERS: &[(&str, Context)] = &[
     ("fleet", Fleet),
     ("workflows", Fleet),
     ("briefs", Fleet),
+    ("lookout", Fleet),
     ("jobs", Scheduling),
     ("queue", Scheduling),
     ("workQueue", Scheduling),
