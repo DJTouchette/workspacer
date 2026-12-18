@@ -719,6 +719,9 @@ impl ControllerLoop {
         if let Some(slot) = self.view.slot_mut(key) {
             slot.begin(number, request.clone(), keep);
         }
+        if let ContextRequest::Sessions(SessionsRequest::Lookout) = &request {
+            self.view.sessions.lookout_read_sent();
+        }
         let backend = self.backend.clone();
         let epoch = self.epoch;
         self.push_in_flight(Box::pin(async move {
@@ -865,6 +868,7 @@ impl ControllerLoop {
         match event {
             Event::Connected => {
                 self.epoch += 1;
+                self.view.shell.connection = self.epoch;
                 // Only this hub's own seed (fetched below) names the aliases.
                 crate::launch::model_catalog::forget_alias_guesses();
                 self.connected_at = Instant::now();

@@ -153,6 +153,23 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .row .l2 .mdl { color: var(--wks-text); }
 .row .l2 .st { margin-left: auto; font-weight: 500; flex-shrink: 0; padding-left: 6px; }
 .row .cold { display: inline-flex; align-items: center; gap: 3px; color: var(--wks-accent); font-size: var(--wks-caption); font-weight: 600; }
+.row .when { font-size: var(--wks-caption); color: var(--wks-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+/* Triage view: swipe actions, folding sections, the Lookout row */
+.rowwrap .acts.many button { width: 64px; }
+.rowwrap .acts .tpin { background: var(--wks-selected); color: var(--wks-text); }
+.rowwrap .acts .tlater { background: var(--wks-surface); color: var(--wks-text); border-left: 1px solid var(--wks-border); }
+.rowwrap .acts .tdone { background: var(--wks-success); color: var(--wks-base); }
+.secthead.fold { width: 100%; min-height: var(--tap); align-items: center; padding-top: 6px; padding-bottom: 0; }
+.secthead.fold .ic { color: var(--wks-disabled); }
+.list .more { display: block; margin: 2px 16px 6px; min-height: var(--tap); width: calc(100% - 32px); border-radius: var(--wks-control-radius); font-size: var(--wks-meta); font-weight: 500; color: var(--wks-accent); }
+.lookout { display: flex; align-items: center; gap: 12px; width: calc(100% - 16px); margin: 0 8px 4px; padding: 10px 14px; min-height: 52px; border-radius: var(--wks-control-radius); background: var(--wks-surface); border: 1px solid var(--wks-border); text-align: left; }
+.lookout:active { background: var(--wks-selected); }
+.lookout .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: var(--wks-meta); color: var(--wks-muted); }
+.lookout .tx b { font-size: 15px; font-weight: 600; color: var(--wks-text); }
+.ldot { width: var(--wks-status-dot); height: var(--wks-status-dot); border-radius: 50%; flex-shrink: 0; background: var(--wks-muted); }
+.ldot.off { background: transparent; border: 1.5px solid var(--wks-muted); }
+.ldot.noticing { background: var(--wks-accent); }
+.ldot.needsYou { background: var(--wks-warning); }
 .usage { margin: 12px 16px 0; padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; }
 .usage .u { display: flex; align-items: center; gap: 8px; font-size: var(--wks-meta); }
 .usage .u .nm { flex: 1; display: flex; align-items: center; gap: 6px; font-weight: 500; min-width: 0; white-space: nowrap; overflow: hidden; }

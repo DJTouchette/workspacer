@@ -2054,19 +2054,36 @@ impl Workspace {
             return;
         }
         let rows = self.visible_sessions(cx);
-        if rows.is_empty() {
+        // In the Triage view the Lookout row is the first stop, above the
+        // first listed session.
+        let lookout = usize::from(self.lookout_key_stop(cx));
+        let stops = rows.len() + lookout;
+        if stops == 0 {
             return;
         }
         let selected = self
             .navigation_selected
             .as_ref()
             .or(self.view.sessions.selected.as_ref());
-        let current = rows
-            .iter()
-            .position(|&ix| Some(&self.view.sessions.roster[ix].id) == selected);
-        let index = current
-            .map(|ix| (ix as isize + step).rem_euclid(rows.len() as isize) as usize)
-            .unwrap_or(if step < 0 { rows.len() - 1 } else { 0 });
+        let current = if lookout == 1 && self.lookout_active() {
+            Some(0)
+        } else {
+            rows.iter()
+                .position(|&ix| Some(&self.view.sessions.roster[ix].id) == selected)
+                .map(|ix| ix + lookout)
+        };
+        let stop = current
+            .map(|ix| (ix as isize + step).rem_euclid(stops as isize) as usize)
+            .unwrap_or(if step < 0 {
+                stops - 1
+            } else {
+                lookout.min(stops - 1)
+            });
+        if stop < lookout {
+            self.click_lookout(cx);
+            return;
+        }
+        let index = stop - lookout;
         self.reveal_sidebar_session(index, cx);
         self.command(
             Command::Select(self.view.sessions.roster[rows[index]].id.clone()),

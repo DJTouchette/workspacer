@@ -196,10 +196,16 @@ impl Workspace {
                 Effect::PreviousAgent => self.move_selection(-1, cx),
                 Effect::NextAgent => self.move_selection(1, cx),
                 Effect::NextAttention => {
+                    // The Lookout's own Session is behind its row in the
+                    // Triage view: its questions come first.
                     let ids: Vec<_> = self
-                        .visible_sessions(cx)
+                        .lookout_needing_answer(cx)
                         .into_iter()
-                        .map(|i| &self.view.sessions.roster[i])
+                        .chain(
+                            self.visible_sessions(cx)
+                                .into_iter()
+                                .map(|i| &self.view.sessions.roster[i]),
+                        )
                         .collect();
                     let start = ids
                         .iter()

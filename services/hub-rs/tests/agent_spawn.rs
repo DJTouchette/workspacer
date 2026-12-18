@@ -1135,3 +1135,52 @@ async fn reserved_spawn_spellings_do_not_grant_caller_workflow_or_project_author
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
     fixture.coordinator.close().await;
 }
+#[tokio::test]
+async fn no_launch_is_a_child_of_the_lookout() {
+    use workspacer_hub::services::launch::agent_spawn::unparent_from_lookout;
+    let mut params =
+        json!({"parentSessionId":"lookout-1","dispatchOwnerSessionId":"lookout-1","cwd":"/x"});
+    assert!(unparent_from_lookout(&mut params, "lookout-1"));
+    assert_eq!(params, json!({"cwd":"/x"}));
+    let mut other = json!({"parentSessionId":"manager"});
+    assert!(!unparent_from_lookout(&mut other, "lookout-1"));
+    assert!(!unparent_from_lookout(&mut other, ""));
+
+    let fixture = Fixture::new();
+    fixture
+        .coordinator
+        .set_lookout_session(Arc::new(|| Some("lookout-1".to_owned())));
+    // spawn_agent from the Lookout: the facade stamps it as the parent.
+    fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","parentSessionId":"lookout-1","message":"task"}))
+        .await
+        .unwrap();
+    // dispatch_workflow_step from the Lookout names it as parent and owner;
+    // the step then has no manager and is refused before any launch.
+    let mut step = fixture.workflow_params();
+    step["parentSessionId"] = json!("lookout-1");
+    step["dispatchOwnerSessionId"] = json!("lookout-1");
+    let _ = fixture.coordinator.spawn_sanitized(step).await;
+    // Anyone else's children keep their parent.
+    fixture
+        .coordinator
+        .spawn_sanitized(
+            json!({"cwd":fixture.project,"provider":"codex","parentSessionId":"manager"}),
+        )
+        .await
+        .unwrap();
+    let plans = fixture.fake.plans.lock().unwrap();
+    assert!(plans.len() >= 2);
+    assert!(
+        plans
+            .iter()
+            .all(|plan| plan.metadata["parentSessionId"] != "lookout-1"),
+        "a launch kept the Lookout as its parent"
+    );
+    assert!(
+        plans
+            .iter()
+            .any(|plan| plan.metadata["parentSessionId"] == "manager")
+    );
+}

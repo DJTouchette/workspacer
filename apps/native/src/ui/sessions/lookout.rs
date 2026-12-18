@@ -5,11 +5,12 @@
 //! session row is not listed again below it. The Status view shows none of
 //! this.
 use super::*;
-use gpui::{AnyElement, MouseButton, Pixels, Point};
+use gpui::{AnyElement, MouseButton, Pixels, Point, Task};
 use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::SessionId;
 use wks_native::requests::SessionsRequest;
-use wks_native::sessions::lookout::LookoutState;
+use wks_native::sessions::child_agents::Delegated;
+use wks_native::sessions::lookout::{LookoutState, LookoutStatus};
 use wks_native::shell::navigation::SidebarView;
 
 /// The Lookout row's height: a little under a session row's.
@@ -19,6 +20,10 @@ const DOT: f32 = 8.;
 const RAIL_DOT: f32 = 12.;
 /// The rail's Lookout mark: the size of a session's mark there.
 const RAIL_MARK: f32 = 30.;
+/// How long a start may take before the row stops saying "Starting…".
+const START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// The row's second line while the Lookout's own Session waits on the user.
+const NEEDS_ANSWER: &str = "Needs your answer";
 
 /// The Lookout row's window-local state.
 #[derive(Default)]
@@ -27,32 +32,121 @@ pub(in crate::ui) struct LookoutUi {
     /// until the first view, which skips what settled before this window.
     open_seen: Option<u64>,
     close_seen: Option<u64>,
-    /// A started Lookout to open once its row is listed.
-    pending: Option<SessionId>,
+    /// A start this window asked for, until its Session opens or it is
+    /// given up.
+    pending: Option<Pending>,
     /// The row's right-click menu, where it was opened.
     pub(in crate::ui) menu: Option<Point<Pixels>>,
 }
 
+/// A `lookout.open` this window sent.
+struct Pending {
+    /// What was open when the row was clicked: the started Lookout opens
+    /// only if the user is still there.
+    selection: Option<SessionId>,
+    /// The connection it was asked on.
+    connection: u64,
+    /// The Session the hub answered with, once it has.
+    opened: Option<SessionId>,
+    /// The status held when the answer came, and whether one naming the
+    /// opened Session (and on) was seen since.
+    status_at_answer: Option<LookoutStatus>,
+    seen_on: bool,
+    /// Gives up after [`START_TIMEOUT`]; dropped with the pending start.
+    _timeout: Task<()>,
+}
+
 impl Workspace {
     /// Whether the sidebar shows the Lookout row: the Triage view, on a hub
-    /// that has the Lookout.
-    pub(in crate::ui) fn lookout_shown(&self) -> bool {
-        self.settings.sidebar_view == SidebarView::Triage && self.view.sessions.lookout().is_some()
+    /// that has the Lookout, with no project or host filter, and a search
+    /// (if any) that matches "Lookout".
+    pub(in crate::ui) fn lookout_shown(&self, cx: &App) -> bool {
+        if self.settings.sidebar_view != SidebarView::Triage
+            || self.view.sessions.lookout().is_none()
+            || self.project_filter.is_some()
+            || self.host_filtered()
+        {
+            return false;
+        }
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        query.is_empty() || "lookout".contains(&query)
     }
 
-    /// A `lookout.open` is on its way, or its Session is not listed yet.
+    /// The Lookout row is a keyboard stop only while its Session is live:
+    /// arrowing past an Off or ended Lookout must not start one.
+    pub(in crate::ui) fn lookout_key_stop(&self, cx: &App) -> bool {
+        self.lookout_shown(cx)
+            && self
+                .view
+                .sessions
+                .lookout()
+                .and_then(|status| status.open_session())
+                .is_some_and(|id| self.lookout_live(id))
+    }
+
+    /// The selection a click or a key moves away from.
+    fn lookout_selection(&self) -> Option<SessionId> {
+        self.navigation_selected
+            .as_ref()
+            .or(self.view.sessions.selected.as_ref())
+            .cloned()
+    }
+
+    /// A `lookout.open` is on its way, or its Session is not open yet.
     fn lookout_starting(&self) -> bool {
         self.view.sessions.lookout_open.is_loading() || self.lookout.pending.is_some()
     }
 
+    /// The Lookout's own Session's row, when the roster has it.
+    pub(in crate::ui) fn lookout_session(&self) -> Option<&Session> {
+        let id = self.view.sessions.lookout()?.session_id.as_ref()?;
+        self.view.sessions.roster.iter().find(|s| s.id == *id)
+    }
+
+    /// `id` is listed and has not ended: opening it shows a live Session.
+    fn lookout_live(&self, id: &SessionId) -> bool {
+        self.view
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.id == *id && !s.stopped())
+    }
+
+    /// The Lookout's own Session waits on an approval or an answer.
+    fn lookout_needs_answer(&self) -> bool {
+        self.lookout_session()
+            .is_some_and(|s| !s.stopped() && (s.approval.is_some() || s.questions.is_some()))
+    }
+
+    /// The Lookout's own Session, when it waits on the user and its row
+    /// stands for it in the sidebar (it is listed nowhere else).
+    pub(in crate::ui) fn lookout_needing_answer(&self, cx: &App) -> Option<&Session> {
+        if !self.lookout_shown(cx) || !self.lookout_needs_answer() {
+            return None;
+        }
+        self.lookout_session()
+            .filter(|s| self.view.sessions.hidden_by_lookout(s))
+    }
+
+    /// The dot's state: the Lookout's own question outranks the fleet's.
+    fn lookout_dot_state(&self, status: &LookoutStatus) -> LookoutState {
+        if self.lookout_needs_answer() {
+            LookoutState::NeedsYou
+        } else {
+            status.state
+        }
+    }
+
     /// The Lookout row's second line, while it is shown.
-    pub(in crate::ui) fn lookout_summary(&self) -> Option<String> {
-        if !self.lookout_shown() {
+    pub(in crate::ui) fn lookout_summary(&self, cx: &App) -> Option<String> {
+        if !self.lookout_shown(cx) {
             return None;
         }
         let status = self.view.sessions.lookout()?;
         Some(if self.lookout_starting() {
             "Starting…".into()
+        } else if self.lookout_needs_answer() {
+            NEEDS_ANSWER.into()
         } else if status.state == LookoutState::Off && !self.lookout_can_open() {
             "Off".into()
         } else {
@@ -82,7 +176,7 @@ impl Workspace {
     }
 
     /// The Lookout's Session is the one open in this window.
-    fn lookout_active(&self) -> bool {
+    pub(in crate::ui) fn lookout_active(&self) -> bool {
         let Some(id) = self
             .view
             .sessions
@@ -98,19 +192,47 @@ impl Workspace {
             && (self.navigation_selected.is_some() || self.view.sessions.child.is_none())
     }
 
-    /// The row's (and the rail dot's) click: open the Lookout's Session, or
-    /// start it when it is off.
+    /// The row's (and the rail dot's, and ↑/↓/Home's) click: open the
+    /// Lookout's Session while it is live, or ask the hub to open it
+    /// (`lookout.open` resumes a recorded one that ended, or starts one).
     pub(in crate::ui) fn click_lookout(&mut self, cx: &mut Context<Self>) {
         let Some(status) = self.view.sessions.lookout() else {
             return;
         };
-        if let Some(id) = status.open_session().cloned() {
+        let recorded = status.open_session().cloned();
+        if let Some(id) = recorded.clone()
+            && self.lookout_live(&id)
+        {
             self.open_lookout_session(id, cx);
             return;
         }
-        if self.lookout_starting() || !self.lookout_can_open() {
+        if self.lookout_starting() {
             return;
         }
+        if !self.lookout_can_open() {
+            // Nothing can resume it here: its conversation still reads.
+            if let Some(id) = recorded {
+                self.open_lookout_session(id, cx);
+            }
+            return;
+        }
+        let timeout = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(START_TIMEOUT).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.lookout.pending.take().is_some() {
+                    this.extras.notice = "The Lookout did not start".into();
+                    cx.notify();
+                }
+            });
+        });
+        self.lookout.pending = Some(Pending {
+            selection: self.lookout_selection(),
+            connection: self.view.shell.connection,
+            opened: None,
+            status_at_answer: None,
+            seen_on: false,
+            _timeout: timeout,
+        });
         self.request(
             SessionsRequest::OpenLookout {
                 provider: None,
@@ -128,11 +250,17 @@ impl Workspace {
     }
 
     /// After each view: say why an open or close failed, and open a started
-    /// Lookout once its Session is listed.
+    /// Lookout once its Session is live (if the user is still where they
+    /// clicked).
     pub(in crate::ui) fn sync_lookout(&mut self, cx: &mut Context<Self>) {
-        if !self.view.shell.connected {
-            self.lookout.pending = None;
+        if !self.view.shell.connected || !self.lookout_shown(cx) {
             self.lookout.menu = None;
+        }
+        // A start asked of another connection is never awaited on this one.
+        if self.lookout.pending.as_ref().is_some_and(|pending| {
+            !self.view.shell.connected || pending.connection != self.view.shell.connection
+        }) {
+            self.lookout.pending = None;
         }
         let open = &self.view.sessions.lookout_open;
         match self.lookout.open_seen {
@@ -142,8 +270,13 @@ impl Workspace {
                 self.lookout.open_seen = Some(open.number);
                 if let Some(error) = open.failure() {
                     self.extras.notice = format!("Could not start the Lookout: {error}");
-                } else if let Some(opened) = open.ready() {
-                    self.lookout.pending = Some(opened.session_id.clone());
+                    self.lookout.pending = None;
+                } else if let Some(opened) = open.ready()
+                    && let Some(pending) = self.lookout.pending.as_mut()
+                    && pending.opened.is_none()
+                {
+                    pending.opened = Some(opened.session_id.clone());
+                    pending.status_at_answer = self.view.sessions.lookout().cloned();
                 }
             }
             Some(_) => {}
@@ -159,23 +292,56 @@ impl Workspace {
             }
             Some(_) => {}
         }
-        if let Some(id) = self.lookout.pending.clone()
-            && self.view.sessions.roster.iter().any(|s| s.id == id)
-        {
+        let Some(id) = self
+            .lookout
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.opened.clone())
+        else {
+            return;
+        };
+        if self.lookout_live(&id) {
+            let pending = self.lookout.pending.take();
+            if pending.is_some_and(|pending| pending.selection == self.lookout_selection()) {
+                self.open_lookout_session(id, cx);
+            }
+            return;
+        }
+        // The hub moved on: another Lookout is recorded, or this one went
+        // off after it was on.
+        let status = self.view.sessions.lookout().cloned();
+        let Some(pending) = self.lookout.pending.as_mut() else {
+            return;
+        };
+        let Some(status) = status else {
+            return;
+        };
+        if status.open_session() == Some(&id) {
+            pending.seen_on = true;
+        }
+        let changed = pending.status_at_answer.as_ref() != Some(&status);
+        let elsewhere = status.session_id.as_ref().is_some_and(|named| *named != id);
+        if (changed && elsewhere) || (pending.seen_on && status.state == LookoutState::Off) {
             self.lookout.pending = None;
-            self.open_lookout_session(id, cx);
         }
     }
 
     /// The Triage view's Lookout row, above the session list.
     pub(in crate::ui) fn render_lookout_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let summary = self.lookout_summary()?;
+        let summary = self.lookout_summary(cx)?;
         let status = self.view.sessions.lookout()?;
         let p = self.palette();
         let active = self.lookout_active();
         let starting = self.lookout_starting();
-        let state = status.state;
-        let unreachable = !self.view.shell.connected;
+        let state = self.lookout_dot_state(status);
+        // Its own Session's activity, read the way a session row reads it.
+        let own = self.lookout_session();
+        let working = own.is_some_and(|s| self.shows_working(s));
+        let unseen = !working
+            && self.view.shell.connected
+            && own.is_some_and(|s| {
+                self.finished_unseen(s) && self.delegated(s) != Some(Delegated::Agents)
+            });
         Some(
             div()
                 .h(px(ROW_HEIGHT))
@@ -195,7 +361,6 @@ impl Workspace {
                         .items_center()
                         .gap_3()
                         .when(active, |d| d.bg(rgb(p.selected)))
-                        .when(unreachable, |d| d.text_color(rgb(p.disabled)))
                         .hover(move |style| {
                             style.bg(rgb(if active { p.selected } else { p.surface }))
                         })
@@ -213,14 +378,38 @@ impl Workspace {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .truncate()
-                                        .text_size(px(scale::LABEL))
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(scale::LABEL))
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .child("Lookout"),
+                                        )
+                                        .when(working, |d| {
+                                            d.child(
+                                                div()
+                                                    .debug_selector(|| {
+                                                        "sidebar-lookout-working".into()
+                                                    })
+                                                    .child(brand_spinner(12., p)),
+                                            )
                                         })
-                                        .child("Lookout"),
+                                        .when(unseen, |d| {
+                                            d.child(
+                                                status_dot(p.success).debug_selector(|| {
+                                                    "sidebar-lookout-unseen".into()
+                                                }),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -250,10 +439,11 @@ impl Workspace {
     /// The collapsed rail's Lookout mark: its dot in a ring, the row's
     /// second line as its tooltip.
     pub(in crate::ui) fn render_lookout_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let summary = self.lookout_summary()?;
+        let summary = self.lookout_summary(cx)?;
         let status = self.view.sessions.lookout()?;
         let p = self.palette();
         let active = self.lookout_active();
+        let state = self.lookout_dot_state(status);
         let tip = format!("Lookout · {summary}");
         Some(
             chrome::interactive_control(div().id("sidebar-lookout-rail"), p, true)
@@ -273,7 +463,7 @@ impl Workspace {
                 .child(if self.lookout_starting() {
                     brand_spinner(10., p)
                 } else {
-                    self.lookout_dot(status.state, RAIL_DOT)
+                    self.lookout_dot(state, RAIL_DOT)
                 })
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_mouse_down(
@@ -308,7 +498,7 @@ impl Workspace {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.lookout_closable() {
+        if !self.lookout_closable() || !self.lookout_shown(cx) {
             return;
         }
         self.nav_menu = None;
@@ -328,70 +518,26 @@ impl Workspace {
         self.request(SessionsRequest::CloseLookout, cx);
     }
 
-    /// The Lookout row's right-click menu.
+    /// The Lookout row's right-click menu: the shared menu's surface and row.
     pub(in crate::ui) fn render_lookout_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::session_menu::{menu_closer, menu_layer, menu_row, menu_surface};
         let position = self.lookout.menu?;
-        if !self.lookout_shown() {
+        if !self.lookout_shown(cx) {
             return None;
         }
         let p = self.palette();
-        let workspace = cx.entity().downgrade();
-        let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.lookout.menu = None;
-                cx.notify();
-            });
-        };
-        let list = div()
-            .id("lookout-menu")
-            .debug_selector(|| "lookout-menu".into())
-            .min_w(px(200.))
-            .p_1()
-            .flex()
-            .flex_col()
-            .rounded(px(p.control_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.surface))
-            .shadow(chrome::floating_shadow(p))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
-                chrome::interactive_control(div().id("lookout-menu-close"), p, true)
-                    .debug_selector(|| "lookout-menu-close".into())
-                    .px_2()
-                    .py(px(6.))
-                    .rounded(px(p.control_radius))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .text_size(px(scale::META))
-                    .text_color(rgb(p.error))
-                    .hover(|d| d.bg(rgb(p.selected)))
-                    .child(
-                        Icon::new(IconName::CircleX)
-                            .size(px(icon_size::MD))
-                            .text_color(rgb(p.error)),
-                    )
-                    .child(div().flex_1().child("Close Lookout"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
-            );
-        let layer = div()
-            .id("lookout-menu-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, close.clone())
-            .on_mouse_down(MouseButton::Right, close)
-            .child(
-                gpui::anchored()
-                    .anchor(gpui::Corner::TopLeft)
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list),
-            );
-        Some(gpui::deferred(layer).with_priority(2).into_any_element())
+        let list = menu_surface("lookout-menu", p).child(
+            menu_row(
+                "lookout-menu-close",
+                "lookout-menu-close".into(),
+                IconName::CircleX,
+                "Close Lookout",
+                true,
+                p,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
+        );
+        let close = menu_closer(cx, |this| this.lookout.menu = None);
+        Some(menu_layer("lookout-menu-backdrop", position, list, close))
     }
 }

@@ -226,6 +226,75 @@ mod republish_tests {
         assert!(ctl.view.sessions.lookout().is_none());
     }
 
+    /// A `lookout.status` answer sent before a `lookout.changed` is older
+    /// than the event: it is dropped. A failed read keeps the status unless
+    /// the hub does not offer the method (and no event came since).
+    #[tokio::test]
+    async fn a_stale_or_failed_lookout_read_keeps_the_newer_status() {
+        use crate::sessions::lookout::LookoutState;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        let epoch = ctl.epoch;
+        let send = |ctl: &mut ControllerLoop| {
+            ctl.request(SessionsRequest::Lookout);
+            ctl.view.status("lookout").unwrap().number
+        };
+        let answer = async |ctl: &mut ControllerLoop, number, reply: Result<Value>| {
+            ctl.complete(Completion::Request(
+                epoch,
+                number,
+                ContextRequest::Sessions(SessionsRequest::Lookout),
+                reply,
+            ))
+            .await;
+        };
+        let changed = async |ctl: &mut ControllerLoop, payload: Value| {
+            ctl.event(data(events::LOOKOUT_CHANGED, payload)).await;
+        };
+        let state = |ctl: &ControllerLoop| ctl.view.sessions.lookout().map(|s| s.state);
+
+        // The read goes out, an event overtakes it, then the read answers.
+        let number = send(&mut ctl);
+        changed(
+            &mut ctl,
+            json!({"sessionId":"look","state":"noticing","unread":1}),
+        )
+        .await;
+        answer(
+            &mut ctl,
+            number,
+            Ok(json!({"sessionId":"look","state":"idle"})),
+        )
+        .await;
+        assert_eq!(state(&ctl), Some(LookoutState::Noticing));
+
+        // A passing failure keeps what is held.
+        let number = send(&mut ctl);
+        answer(&mut ctl, number, Err(anyhow::anyhow!("connection reset"))).await;
+        assert_eq!(state(&ctl), Some(LookoutState::Noticing));
+
+        // "Unknown method" after a newer event: the event says it has one.
+        let number = send(&mut ctl);
+        changed(&mut ctl, json!({"sessionId":"look","state":"needsYou"})).await;
+        answer(
+            &mut ctl,
+            number,
+            Err(anyhow::anyhow!("Unknown method: lookout.status")),
+        )
+        .await;
+        assert_eq!(state(&ctl), Some(LookoutState::NeedsYou));
+
+        // A read with nothing newer than it is adopted.
+        let number = send(&mut ctl);
+        answer(
+            &mut ctl,
+            number,
+            Ok(json!({"sessionId":"look","state":"idle"})),
+        )
+        .await;
+        assert_eq!(state(&ctl), Some(LookoutState::Idle));
+    }
+
     /// A hub's alias-version guess lasts as long as that hub's connection:
     /// leaving it or reconnecting forgets it, and a late seed from a hub
     /// already left teaches nothing.

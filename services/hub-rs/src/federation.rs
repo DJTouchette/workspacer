@@ -205,6 +205,33 @@ impl Routes {
             .iter()
             .any(|link| link.peer.name == peer && link.peer.dispatch)
     }
+    /// The configured peer whose link credential has this fingerprint (a
+    /// pairing that uses one credential both ways), if any.
+    pub fn peer_presenting(&self, fingerprint: &str) -> Option<String> {
+        if fingerprint.is_empty() {
+            return None;
+        }
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|link| {
+                !link.peer.token.is_empty()
+                    && crate::auth::credential_eq(
+                        &crate::auth::fingerprint(&link.peer.token),
+                        fingerprint,
+                    )
+            })
+            .map(|link| link.peer.name.clone())
+    }
+    /// Whether a peer of this name is configured.
+    pub fn has_peer(&self, name: &str) -> bool {
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|link| link.peer.name == name)
+    }
     pub fn peers(&self) -> Vec<PeerInfo> {
         self.links
             .lock()

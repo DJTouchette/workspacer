@@ -498,6 +498,358 @@ export function setArchived(id, on) {
     .finally(() => changed());
 }
 
+// ── Triage view (sessionTriage, lookout.status) ───────────────────────────
+// The user's own decisions about lineages: Pin, Later and Done, shared by
+// every client of this hub (docs/triage-view-and-lookout.md). Keyed by
+// lineage root. View state only: it never starts, stops or changes a
+// session. Which presentation the list uses (Status or Triage) is this
+// device's choice; the state it renders is the hub's. A peer's sessions are
+// never triaged from here.
+const SIDEBAR_VIEW_KEY = 'wks.mnext.sidebarView';
+/** 'status' or 'triage': this device's Sidebar view (any other value reads
+ *  as Status, like native). */
+export const sidebarView = () => (localStorage.getItem(SIDEBAR_VIEW_KEY) === 'triage' ? 'triage' : 'status');
+export function setSidebarView(v) {
+  localStorage.setItem(SIDEBAR_VIEW_KEY, v === 'triage' ? 'triage' : 'status');
+  changed();
+}
+/** The Triage view is shown: chosen here, and this hub's document is held. */
+export const triageView = () => sidebarView() === 'triage' && !!triage;
+
+export let triage = null;               // {version, pinned, later, done, resurfaced}
+/** This hub keeps triage (a read succeeded since hello said it may). */
+export let triageSupported = false;
+let triageReadSeq = 0;
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+function applyTriage(doc, force) {
+  if (!doc || typeof doc !== 'object' || typeof doc.version !== 'number') return false;
+  if (!force && triage && triage.version >= doc.version) return false;
+  // Tolerant: a missing or malformed map is an empty one.
+  triage = { version: doc.version, pinned: obj(doc.pinned), later: obj(doc.later), done: obj(doc.done), resurfaced: obj(doc.resurfaced) };
+  triageSupported = true;
+  return true;
+}
+/** Read the document. A reply is applied only over an older version (a
+ *  disconnect drops what is held, so the first read after it always lands),
+ *  and not at all once a later read was asked for. Resolves true once
+ *  applied. */
+export function loadTriage() {
+  if (!can('sessionTriage.get')) { triage = null; triageSupported = false; changed(); return Promise.resolve(false); }
+  const seq = ++triageReadSeq;
+  return call('sessionTriage.get', {})
+    .then((doc) => {
+      if (seq !== triageReadSeq) return false;
+      const applied = applyTriage(doc, false);
+      changed();
+      return applied;
+    })
+    .catch((e) => {
+      if (/unknown method|no provider|not authorized/i.test(errText(e))) { triage = null; triageSupported = false; changed(); }
+      return false;
+    });
+}
+const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+/** `root`'s Later mark unless its time has come: `{until|null, at}`. */
+export function laterOf(root, now = Date.now(), doc = triage) {
+  const l = doc && doc.later[root];
+  if (!l || typeof l !== 'object') return null;
+  const until = finite(l.until);
+  return until === null || until > now ? { until, at: finite(l.at) || 0 } : null;
+}
+/** The mark that decides `root`'s place, by precedence: Later (unexpired) >
+ *  Done > Pinned. `{kind, until?, at, order?}` or null. */
+export function triageOf(root, now = Date.now(), doc = triage) {
+  if (!doc || !root || sessionHub.has(root)) return null;
+  const later = laterOf(root, now, doc);
+  if (later) return { kind: 'later', ...later };
+  const d = doc.done[root];
+  if (d) return { kind: 'done', at: finite(d.at) || 0 };
+  const p = doc.pinned[root];
+  if (p) return { kind: 'pinned', order: Number.isInteger(p.order) ? p.order : null, at: finite(p.at) || 0 };
+  return null;
+}
+/** When `root` last came back: the hub's stamp, or an expired Later's time. */
+function resurfacedStamp(root, now, doc) {
+  const r = finite(doc && doc.resurfaced[root]);
+  const l = doc && doc.later[root];
+  const until = l && finite(l.until);
+  const expired = until !== null && until !== undefined && until <= now ? until : null;
+  return Math.max(r || 0, expired || 0) || null;
+}
+/** `root` is pinned (Pinned can coexist with Later or Done). */
+export const isPinned = (root, doc = triage) => !!(doc && root && Object.prototype.hasOwnProperty.call(doc.pinned, root));
+/** The pinned roots in their order (ties by when pinned, then id). */
+export function pinOrder(doc = triage) {
+  if (!doc) return [];
+  const key = (p) => (Number.isInteger(p && p.order) ? p.order : Number.MAX_SAFE_INTEGER);
+  return Object.keys(doc.pinned).sort((a, b) => {
+    const pa = doc.pinned[a], pb = doc.pinned[b];
+    return key(pa) - key(pb) || ((finite(pa && pa.at) || 0) - (finite(pb && pb.at) || 0)) || (a < b ? -1 : a > b ? 1 : 0);
+  });
+}
+
+/** A time field as epoch ms: a number, or an ISO string; null unknown. */
+const msOf = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : null;
+  const t = Date.parse(v || '');
+  return Number.isFinite(t) ? t : null;
+};
+/** The visible sessions as lineages (native lineages_of): each root, in the
+ *  list's order, with its rows parent first and children newest made first.
+ *  A parent that is not listed leaves its child a root; malformed cycles
+ *  become lineages of their own. */
+export function lineagesOf(list) {
+  const ids = new Map(list.map((s) => [s.sessionId, s]));
+  const kids = new Map(), roots = [];
+  for (const s of list) {
+    const p = parentOf(s);
+    if (p && p !== s.sessionId && ids.has(p)) { if (!kids.has(p)) kids.set(p, []); kids.get(p).push(s); }
+    else roots.push(s);
+  }
+  for (const k of kids.values()) k.sort((a, b) => (msOf(b.startedAt) || 0) - (msOf(a.startedAt) || 0));
+  const seen = new Set(), out = [];
+  for (const root of roots.concat(list)) {
+    const rows = [], stack = [[root, 0]];
+    while (stack.length) {
+      const [s, depth] = stack.pop();
+      if (seen.has(s.sessionId)) continue;
+      seen.add(s.sessionId);
+      rows.push({ s, depth });
+      const k = kids.get(s.sessionId) || [];
+      for (let i = k.length - 1; i >= 0; i--) stack.push([k[i], depth + 1]);
+    }
+    if (rows.length) out.push({ root: root.sessionId, rows });
+  }
+  return out;
+}
+/** A member's own status group (native SessionSection::of, without the
+ *  unseen-finish mark this client does not hold). */
+function memberGroup(s) {
+  if (isLive(s) && !hubDown(s) && isBlocked(s)) return 0;            // needs you
+  if (isLive(s) && !hubDown(s) && (isWorking(s) || s.starting || runningTasks(s) > 0)) return 1; // working
+  return 2;                                                           // idle
+}
+/** Top to bottom, as native's triage_sections. */
+export const TRIAGE_SECTIONS = [
+  { id: 'pinned', label: 'Pinned' },
+  { id: 'needs', label: 'Needs you' },
+  { id: 'working', label: 'Working' },
+  { id: 'idle', label: 'Idle' },
+  { id: 'later', label: 'Later' },
+  { id: 'done', label: 'Done' },
+];
+/** The Triage view's sections, each `{id, label, lineages}`; a lineage is
+ *  `{root, rows: [{s, depth}], resurfaced, mark}`. A lineage stays together:
+ *  the root's mark decides first (Later, then Done, then Pinned), else its
+ *  most urgent member. Pinned in the user's order; Needs you and Idle most
+ *  recently resurfaced first; Working newest made first; Later soonest back
+ *  first ("until brought back" last); Done most recently done first. Ties
+ *  keep the list's order. Empty sections are left out. */
+export function triageSections(list, now = Date.now(), doc = triage) {
+  const pins = new Map(pinOrder(doc).map((id, i) => [id, i]));
+  const keyed = [];
+  for (const lin of lineagesOf(list)) {
+    let resurfaced = resurfacedStamp(lin.root, now, doc) || 0;
+    for (const { s } of lin.rows) {
+      for (const t of [msOf(s.startedAt), msOf(s.lastActivity), msOf(s.completedAt), msOf(s.endedAt)]) {
+        if (t && t > resurfaced) resurfaced = t;
+      }
+    }
+    const mark = triageOf(lin.root, now, doc);
+    let section, key;
+    if (mark && mark.kind === 'later') { section = 'later'; key = mark.until === null ? Infinity : mark.until; }
+    else if (mark && mark.kind === 'done') { section = 'done'; key = -mark.at; }
+    else if (mark && mark.kind === 'pinned') { section = 'pinned'; key = pins.has(lin.root) ? pins.get(lin.root) : Infinity; }
+    else {
+      const g = Math.min(...lin.rows.map((r) => memberGroup(r.s)));
+      section = g === 0 ? 'needs' : g === 1 ? 'working' : 'idle';
+      key = section === 'working' ? -(msOf(lin.rows[0].s.startedAt) || 0) : -resurfaced;
+    }
+    keyed.push({ section, key, lineage: { root: lin.root, rows: lin.rows, resurfaced: resurfaced || null, mark } });
+  }
+  const order = TRIAGE_SECTIONS.map((x) => x.id);
+  keyed.sort((a, b) => (order.indexOf(a.section) - order.indexOf(b.section)) || (a.key === b.key ? 0 : a.key < b.key ? -1 : 1));
+  const out = [];
+  for (const k of keyed) {
+    const last = out[out.length - 1];
+    if (last && last.id === k.section) last.lineages.push(k.lineage);
+    else out.push({ ...TRIAGE_SECTIONS.find((x) => x.id === k.section), lineages: [k.lineage] });
+  }
+  return out;
+}
+
+// Words for time (native sessions/triage.rs).
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+const daysApart = (a, b) => Math.round((dayStart(a) - dayStart(b)) / 86400000);
+const dateLabel = (d) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+/** A row's short age: "now", "4m", "2h", then the weekday within a week
+ *  ("Tue"), then the date ("Mar 3"). */
+export function ageLabel(at, now = Date.now()) {
+  if (!at) return '';
+  const minutes = Math.floor((now - at) / 60000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+  const then = new Date(at);
+  return minutes < 7 * 1440 ? DAYS[then.getDay()] : dateLabel(then);
+}
+/** A Later row's time: "until 9:00" today, "until Tue" within a week, else
+ *  "until Mar 3"; "until brought back" with no time. */
+export function untilLabel(until, now = Date.now()) {
+  if (until === null || until === undefined) return 'until brought back';
+  const then = new Date(until), today = new Date(now);
+  if (daysApart(then, today) === 0) return 'until ' + then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (daysApart(then, today) < 7) return 'until ' + DAYS[then.getDay()];
+  return 'until ' + dateLabel(then);
+}
+/** Do later's choices, as native's LaterPreset; `until` is null for "until
+ *  I bring it back". A choice whose time has passed (this evening, after
+ *  18:00) is not offered. */
+export function laterPresets(now = Date.now()) {
+  const d = new Date(now);
+  const at = (days, hour) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, hour, 0, 0, 0).getTime();
+  const ahead = 7 - ((d.getDay() + 6) % 7);
+  return [
+    { id: 'hour', label: 'In 1 hour', until: now + 3600000 },
+    { id: 'evening', label: 'This evening', until: at(0, 18) },
+    { id: 'tomorrow', label: 'Tomorrow', until: at(1, 9) },
+    { id: 'nextWeek', label: 'Next week', until: at(ahead, 9) },
+    { id: 'open', label: 'Until I bring it back', until: null },
+  ].filter((p) => p.until === null || p.until > now);
+}
+
+/** `id`'s lineage root among the held local sessions (the top-most held
+ *  ancestor), and the chain from `id` up to it. */
+export function ancestry(id) {
+  const chain = [];
+  const seen = new Set();
+  // An archived parent is not listed, so its child is a root of its own.
+  const up = (s) => { const p = parentOf(s); return p && !isArchived(p) ? sessions.get(p) : null; };
+  for (let cur = sessions.get(id); cur && !seen.has(cur.sessionId); cur = up(cur)) {
+    seen.add(cur.sessionId);
+    chain.push(cur.sessionId);
+  }
+  if (!chain.length && id) chain.push(id);
+  return chain;
+}
+export const rootOf = (id) => { const c = ancestry(id); return c[c.length - 1]; };
+/** The pinned roots the Triage view lists, in their order: held, not
+ *  archived, and not the Lookout's own session. */
+export const listedPins = () => {
+  const own = lookoutSession();
+  return pinOrder().filter((x) => sessions.has(x) && !isArchived(x) && x !== own && rootOf(x) === x);
+};
+/** May this connection change triage on `id`: this hub's own session, a hub
+ *  that keeps triage, and the method in this token's tier. */
+export const canTriage = (id, method = 'sessionTriage.done') =>
+  !!triage && !!id && !sessionHub.has(id) && bus.connected && can(method);
+
+const conflict = (e) => /sessionTriage: version conflict/.test(errText(e));
+/** Send one change. `build(doc)` makes its params from the document held
+ *  (null: nothing to do any more); `ifVersion` is that document's version. A
+ *  lost compare-and-swap re-reads the document and tries once more, built
+ *  again from what it now says. Resolves to an error text, or ''. */
+export async function triageChange(method, build) {
+  const full = 'sessionTriage.' + method;
+  if (!triage || !can(full)) return 'this hub does not keep triage';
+  for (let attempt = 0; ; attempt++) {
+    const params = build(triage);
+    if (!params) return '';
+    params.ifVersion = triage.version;
+    try {
+      const doc = await call(full, params);
+      if (applyTriage(doc, false)) changed();
+      return '';
+    } catch (e) {
+      if (attempt === 0 && conflict(e)) {
+        // Read again (not a stale-guarded read: this must see the newest).
+        try { const doc = await call('sessionTriage.get', {}); applyTriage(doc, false); changed(); }
+        catch (err) { return errText(err); }
+        if (!triage) return errText(e);
+        continue;
+      }
+      return errText(e);
+    }
+  }
+}
+export const pinRoot = (root) => triageChange('pin', () => ({ sessionId: root }));
+export const unpinRoot = (root) => triageChange('unpin', () => ({ sessionId: root }));
+export const doneRoot = (root) => triageChange('done', () => ({ sessionId: root }));
+export const restoreRoot = (root) => triageChange('restore', () => ({ sessionId: root }));
+export const laterRoot = (root, until) => triageChange('later', () => ({ sessionId: root, until: until ?? null }));
+let moves = Promise.resolve('');
+/** Move a pinned root one place up (-1) or down (1) among the pins `listed`
+ *  (a predicate: which pinned roots the list shows); the hub keeps the pins
+ *  not named after them. Moves run one after another, each computed from
+ *  the document the one before it left. */
+export function movePin(root, step, listed = () => true) {
+  const run = () => triageChange('reorder', (doc) => {
+    const order = pinOrder(doc).filter(listed);
+    const at = order.indexOf(root), to = at + step;
+    if (at < 0 || to < 0 || to >= order.length) return null;
+    [order[at], order[to]] = [order[to], order[at]];
+    return { sessionIds: order };
+  });
+  moves = moves.then(run, run);
+  return moves;
+}
+/** The user sent a message into `id`: a lineage they marked Done comes back
+ *  (native user_sent_to). Later stays: writing to a session set aside is
+ *  not a reason to bring it back. The session and every held ancestor are
+ *  checked, so a filter hiding an ancestor never leaves its mark in place. */
+export async function restoreOnSend(id) {
+  if (!id || sessionHub.has(id) || !triage || !can('sessionTriage.restore')) return '';
+  const now = Date.now();
+  const marked = ancestry(id).filter((x) => { const m = triageOf(x, now); return m && m.kind === 'done'; });
+  let err = '';
+  for (const x of marked) err = (await restoreRoot(x)) || err;
+  return err;
+}
+
+// The Lookout: one always-present companion session per hub. The phone shows
+// its status and opens its chat; it never starts one (lookout.open is not in
+// a phone's tier).
+export let lookout = null;              // {state, sessionId?, unread, counts}
+let lookoutReadSeq = 0, lookoutEventSinceRead = false;
+function applyLookout(st) {
+  if (!st || typeof st !== 'object' || typeof st.state !== 'string') return false;
+  lookout = st;
+  return true;
+}
+export function loadLookout() {
+  if (!can('lookout.status')) { lookout = null; changed(); return Promise.resolve(false); }
+  const seq = ++lookoutReadSeq;
+  lookoutEventSinceRead = false;
+  return call('lookout.status', {})
+    .then((st) => {
+      if (seq !== lookoutReadSeq || lookoutEventSinceRead) return false;
+      const ok = applyLookout(st);
+      changed();
+      return ok;
+    })
+    .catch(() => false);
+}
+/** The Lookout's own session while one is recorded (hidden from the
+ *  Triage view's sections: its row stands for it). */
+export const lookoutSession = () => (lookout && lookout.state !== 'off' && typeof lookout.sessionId === 'string' && lookout.sessionId) || '';
+/** The Lookout row: its dot tone and second line. */
+export function lookoutRow() {
+  if (!lookout) return null;
+  const id = lookoutSession();
+  const own = id && sessions.get(id);
+  if (own && isLive(own) && isBlocked(own)) return { id, state: 'needsYou', text: 'Needs your answer' };
+  const counts = obj(lookout.counts);
+  const n = (v) => Math.max(0, Number(v) || 0);
+  switch (lookout.state) {
+    case 'idle': return { id, state: 'idle', text: 'Nothing new' };
+    case 'noticing': return { id, state: 'noticing', text: `${n(lookout.unread)} new` };
+    case 'needsYou': return { id, state: 'needsYou', text: `${n(counts.needsYou)} need you` };
+    default: return { id: '', state: 'off', text: 'Off' };
+  }
+}
+
 // ── config, recents, nodes, usage, jobs ───────────────────────────────────
 export let cfg = null;
 export let recents = [];
@@ -940,9 +1292,16 @@ onBus('hello', () => {
   loadNodes();
   loadUsage(true);
   loadJobs();
+  loadTriage();
+  loadLookout();
   changed();
 });
-onBus('state', () => changed());
+onBus('state', (on) => {
+  // Disconnected: nothing held says what the hub's triage is now (the next
+  // hello reads it again).
+  if (!on) { triage = null; lookout = null; triageReadSeq++; lookoutReadSeq++; }
+  changed();
+});
 onBus('event', (ev) => {
   lastEventAt = Date.now();
   const t = ev.type || '';
@@ -968,6 +1327,11 @@ onBus('event', (ev) => {
   } else if (t === 'sessionOpen.changed' && !peer) {
     openEventSinceRead = true;
     if (applyOpen(ev.data, false)) changed();
+  } else if (t === 'sessionTriage.changed' && !peer) {
+    if (applyTriage(ev.data, false)) changed();
+  } else if (t === 'lookout.changed' && !peer) {
+    lookoutEventSinceRead = true;
+    if (applyLookout(ev.data)) changed();
   } else if (t === 'sessionArchive.changed' && !peer) {
     archiveEventSinceRead = true;
     if (applyArchive(ev.data, false)) changed();

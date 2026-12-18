@@ -629,7 +629,16 @@ async fn the_lookout_role_is_a_top_level_row_flag_and_survives_a_restart() {
     let fake = Arc::new(Fake::default());
     let journal = dir.path().join("launch.json");
     let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
-    let mut plan = plan(dir.path());
+    // The Lookout runs only on the stream transport.
+    let mut plan = spawn_plan::resolve(
+        &json!({"cwd":dir.path(),"transport":"stream","label":"Lookout"}),
+        &json!({}),
+        None,
+        dir.path(),
+        "child",
+        false,
+    )
+    .unwrap();
     spawn_plan::lookout_role(&mut plan).unwrap();
     service.launch(plan).await.unwrap();
     let row = service.enrich(json!({"sessionId":"child","mode":"input"}));

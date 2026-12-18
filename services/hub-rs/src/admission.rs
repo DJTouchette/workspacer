@@ -39,9 +39,15 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         map.insert("originKey".into(), json!(identity.token_id));
         return Ok(params);
     }
-    // The Lookout's tools name their caller the way report_progress does:
-    // the facade stamps it from the session credential, and nobody else may.
-    if method.starts_with("lookout.") && (!identity.trusted() || identity.federated) {
+    // The Lookout's tools, and an agent's sendMessage, name their caller's
+    // session: the facade stamps it from the session credential, and only
+    // an identity that may assert a session (the hub's own connections and
+    // the facade's delegated one) keeps it. An operator credential (a
+    // paired device, a hand-minted token) is trusted but asserts nothing:
+    // the Lookout's id is public in lookout.status.
+    if (method.starts_with("lookout.") || method == "sessions.sendMessage")
+        && !identity.may_assert_session()
+    {
         if let Some(map) = params.as_object_mut() {
             map.retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));
         }
@@ -214,6 +220,39 @@ mod tests {
         assert_eq!(p["remoteOrigin"]["ownerKey"], peer.token_id);
         assert!(p.get("dispatchOwnerSessionId").is_none());
         assert!(p["remoteOrigin"].get("ownerkey").is_none());
+    }
+    #[test]
+    fn only_a_session_asserting_identity_names_the_lookout_or_an_agent_sender() {
+        let claim = json!({"callerSessionId":"lookout-1","CallerSessionID":"x","text":"t"});
+        let kept = json!({"callerSessionId":"lookout-1","CallerSessionID":"x","text":"t"});
+        let mut peer = Identity::host("peer");
+        peer.federated = true;
+        for method in ["lookout.note", "lookout.tell", "sessions.sendMessage"] {
+            // The hub's own connection and the facade's delegated one keep it.
+            assert_eq!(
+                sanitize(&Identity::host("host"), method, claim.clone()).unwrap(),
+                kept,
+                "{method}"
+            );
+            assert_eq!(
+                sanitize(&scoped("operator", true), method, claim.clone()).unwrap(),
+                kept,
+                "{method}"
+            );
+            // A trusted operator credential (a paired device, a minted
+            // token), a lower tier and a Peer lose it.
+            for identity in [
+                scoped("operator", false),
+                scoped("triage", false),
+                peer.clone(),
+            ] {
+                assert_eq!(
+                    sanitize(&identity, method, claim.clone()).unwrap(),
+                    json!({"text":"t"}),
+                    "{method}"
+                );
+            }
+        }
     }
     #[test]
     fn progress_and_replay_use_verified_identity() {

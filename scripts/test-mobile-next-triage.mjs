@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+// /m-next's Triage view (docs/triage-view-and-lookout.md) against a scripted
+// hub over a fake socket and a controlled clock:
+//   - the shared document (`sessionTriage.get`) is read only where the token
+//     may, `sessionTriage.changed` replaces it, an older version (a stale
+//     reply or event, or a peer's) never does, and a disconnect drops it
+//   - sections match native's triage_sections: lineages stay grouped under
+//     their root, the root's mark decides first (Later > Done > Pinned), an
+//     expired Later is no mark, pins keep the user's order
+//   - writes carry `ifVersion`; a lost compare-and-swap re-reads and tries
+//     once more, built again from the fresh document
+//   - sending into a lineage marked Done brings it back; Later stays
+//   - the Lookout row's states, and its own session hidden from the
+//     sections in the Triage view only
+//   - the Status view renders exactly what it rendered without triage
+process.env.TZ = 'UTC';
+import path from 'node:path';
+import { mock } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const JS = path.join(ROOT, 'services/hub-rs/assets/web/m-next/js');
+// Thursday 2026-12-17 15:00 UTC.
+const NOW = Date.UTC(2026, 11, 17, 15, 0, 0);
+mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOW });
+
+// ── the scripted hub ──────────────────────────────────────────────────────
+const calls = [];
+const replies = new Map();     // method -> (params) => result (throw = error)
+const reply = (method, fn) => replies.set(method, fn);
+let socket = null;
+let helloMethods = [];
+class FakeSocket {
+  static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
+  constructor() {
+    this.readyState = 0;
+    socket = this;
+    setTimeout(() => {
+      this.readyState = 1;
+      this.onopen && this.onopen();
+      this.frame({ op: 'hello', scope: 'triage', methods: helloMethods });
+    }, 0);
+  }
+  frame(f) { this.onmessage && this.onmessage({ data: JSON.stringify(f) }); }
+  send(text) {
+    const f = JSON.parse(text);
+    if (f.op === 'subscribe') { this.topics = f.topics; setTimeout(() => this.frame({ op: 'subscribed', topics: f.topics }), 0); return; }
+    if (f.op !== 'call') return;
+    calls.push({ method: f.method, params: f.params });
+    const fn = replies.get(f.method);
+    let out;
+    try { out = { op: 'result', id: f.id, result: fn ? fn(f.params) : null }; }
+    catch (e) { out = { op: 'error', id: f.id, error: e.message }; }
+    setTimeout(() => this.frame(out), 0);
+  }
+  close() { this.readyState = 3; }
+}
+const handlers = new Map();
+const target = () => ({
+  addEventListener(type, fn) { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push(fn); },
+});
+const store = new Map();
+globalThis.WebSocket = FakeSocket;
+globalThis.location = { search: '', hash: '', protocol: 'https:', host: 'hub.example', hostname: 'hub.example', pathname: '/m-next/' };
+globalThis.history = { replaceState() {} };
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+globalThis.document = Object.assign(target(), { visibilityState: 'visible', getElementById: () => null, createElement: () => ({}) });
+globalThis.window = target();
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 16);
+
+const settle = async (ms = 50) => {
+  for (let left = ms; left > 0; left -= 10) {
+    mock.timers.tick(Math.min(10, left));
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  }
+};
+const callsOf = (method) => calls.filter((c) => c.method === method);
+const failures = [];
+let checks = 0;
+const check = (name, ok, detail = '') => { checks++; if (!ok) failures.push(name + (detail ? ': ' + detail : '')); };
+const event = (type, data, hub) => socket.frame({ op: 'event', event: hub ? { type, data, hub } : { type, data } });
+
+// The hub's triage document, with its compare-and-swap.
+const empty = () => ({ version: 1, pinned: {}, later: {}, done: {}, resurfaced: {} });
+let doc = empty();
+const copy = () => JSON.parse(JSON.stringify(doc));
+const mutate = (p, fn) => {
+  if (p.ifVersion !== undefined && p.ifVersion !== doc.version) {
+    throw new Error(`sessionTriage: version conflict (expected ${p.ifVersion}, current ${doc.version})`);
+  }
+  fn(p);
+  doc.version++;
+  return copy();
+};
+reply('sessionTriage.get', () => copy());
+reply('sessionTriage.pin', (p) => mutate(p, () => { doc.pinned[p.sessionId] = { order: Object.keys(doc.pinned).length, at: Date.now() }; }));
+reply('sessionTriage.unpin', (p) => mutate(p, () => { delete doc.pinned[p.sessionId]; }));
+reply('sessionTriage.done', (p) => mutate(p, () => { doc.done[p.sessionId] = { at: Date.now() }; }));
+reply('sessionTriage.later', (p) => mutate(p, () => { doc.later[p.sessionId] = { until: p.until, at: Date.now() }; }));
+reply('sessionTriage.restore', (p) => mutate(p, () => { delete doc.done[p.sessionId]; delete doc.later[p.sessionId]; doc.resurfaced[p.sessionId] = Date.now(); }));
+reply('sessionTriage.reorder', (p) => mutate(p, () => { p.sessionIds.forEach((id, i) => { if (doc.pinned[id]) doc.pinned[id].order = i; }); }));
+let lookout = { state: 'off', unread: 0, counts: { needsYou: 0, working: 0 } };
+reply('lookout.status', () => JSON.parse(JSON.stringify(lookout)));
+reply('federation.peers', () => []);
+reply('sessions.sendMessage', () => ({ ok: true }));
+const t = (minAgo) => NOW - minAgo * 60000;
+const iso = (minAgo) => new Date(t(minAgo)).toISOString();
+let fleet = [];
+reply('sessions.snapshots', () => fleet);
+
+const S = await import(pathToFileURL(path.join(JS, 'store.js')).href);
+const { connect } = await import(pathToFileURL(path.join(JS, 'bus.js')).href);
+const act = await import(pathToFileURL(path.join(JS, 'actions.js')).href);
+const view = await import(pathToFileURL(path.join(JS, 'views/sessions.js')).href);
+const reconnect = async () => { socket.onclose && socket.onclose({ code: 1006 }); await settle(10); connect(); await settle(); };
+
+// ── 1. Gated by the token's methods ───────────────────────────────────────
+helloMethods = ['sessions.snapshots', 'federation.peers', 'sessions.sendMessage'];
+localStorage.setItem('wks.mnext.sidebarView', 'triage');
+connect();
+await settle();
+check('no triage read where the token may not', callsOf('sessionTriage.get').length === 0);
+check('no lookout read where the token may not', callsOf('lookout.status').length === 0);
+check('the hub is not taken to keep triage', S.triageSupported === false && S.triage === null);
+check('the Triage view needs the document', S.triageView() === false);
+check('the subscription asks for both events', socket.topics.includes('sessionTriage.changed') && socket.topics.includes('lookout.changed'));
+
+// ── 2. Read on connect; events replace it; stale never wins ───────────────
+helloMethods = [];
+doc.version = 4;
+await reconnect();
+check('the document is read on connect', callsOf('sessionTriage.get').length === 1 && S.triage && S.triage.version === 4);
+check('the lookout status is read on connect', callsOf('lookout.status').length === 1 && S.lookout && S.lookout.state === 'off');
+check('the Triage view is on once the document is held', S.triageView() === true && S.triageSupported === true);
+event('sessionTriage.changed', { version: 6, pinned: { x: { order: 0, at: 1 } }, later: {}, done: {}, resurfaced: {} });
+check('a newer event replaces the document', S.triage.version === 6 && S.isPinned('x'));
+event('sessionTriage.changed', { version: 5, pinned: {}, later: {}, done: {}, resurfaced: {} });
+check('an older event is ignored', S.triage.version === 6 && S.isPinned('x'));
+event('sessionTriage.changed', { version: 99, pinned: {}, later: {}, done: {}, resurfaced: {} }, 'peer');
+check('a peer\'s document never touches this hub\'s', S.triage.version === 6);
+// A read that left before an event lands after it: the event stands.
+doc = { ...empty(), version: 7 };
+const read = S.loadTriage();
+event('sessionTriage.changed', { version: 8, pinned: { y: { order: 0, at: 1 } }, later: {}, done: {}, resurfaced: {} });
+await settle();
+await read;
+check('a read answered after a newer event is not applied', S.triage.version === 8 && S.isPinned('y'));
+// A read that returns an older version than held is not applied either.
+doc = { ...empty(), version: 3 };
+await Promise.all([S.loadTriage(), settle()]);
+check('a stale read never replaces a newer document', S.triage.version === 8);
+// Disconnect drops what is held.
+socket.onclose({ code: 1006 });
+await settle(10);
+check('a disconnect clears the document and the lookout', S.triage === null && S.lookout === null);
+check('and the list falls back to the Status view', S.triageView() === false);
+check('but the hub is still known to keep triage (the setting stays)', S.triageSupported === true);
+doc = { ...empty(), version: 10 };
+connect();
+await settle();
+check('reconnecting reads it again', S.triage && S.triage.version === 10);
+
+// ── 3. Sections ───────────────────────────────────────────────────────────
+{
+  const row = (id, extra = {}) => ({ sessionId: id, provider: 'claude', mode: 'idle', startedAt: iso(120), lastActivity: t(100), ...extra });
+  const list = [
+    row('mgr', { startedAt: iso(300), lastActivity: t(200) }),
+    row('w-old', { parentSessionId: 'mgr', startedAt: iso(250) }),
+    row('w-new', { parent_session_id: 'mgr', startedAt: iso(240), pendingApproval: { tool: 'Bash' } }),
+    row('busy', { mode: 'working', startedAt: iso(30) }),
+    row('busy2', { mode: 'working', startedAt: iso(10) }),
+    row('quiet', { lastActivity: t(50) }),
+    row('quieter', { lastActivity: t(500) }),
+    row('p1'), row('p2'),
+    row('soon'), row('open'), row('expired', { lastActivity: t(400) }),
+    row('d1'), row('d2'),
+    row('both'),
+    row('pindone'),
+  ];
+  const d = {
+    version: 1,
+    pinned: { p1: { order: 1, at: 1 }, p2: { order: 0, at: 2 }, pindone: { order: 2, at: 3 }, 'w-new': { order: 3, at: 4 } },
+    later: { soon: { until: t(-60), at: 1 }, open: { until: null, at: 1 }, expired: { until: t(5), at: 1 }, both: { until: t(-30), at: 1 } },
+    done: { d1: { at: t(90) }, d2: { at: t(20) }, both: { at: t(10) }, pindone: { at: t(10) } },
+    resurfaced: {},
+  };
+  const sections = S.triageSections(list, NOW, d);
+  const shape = sections.map((s) => `${s.id}:${s.lineages.map((l) => l.root).join(',')}`).join(' | ');
+  check('sections in native order with each lineage placed', shape ===
+    'pinned:p2,p1 | needs:mgr | working:busy2,busy | idle:expired,quiet,quieter | later:both,soon,open | done:pindone,d2,d1', shape);
+  const mgr = sections.find((s) => s.id === 'needs').lineages[0];
+  check('a child that needs you brings its whole lineage, root first, children newest first',
+    mgr.rows.map((r) => `${r.s.sessionId}@${r.depth}`).join(',') === 'mgr@0,w-new@1,w-old@1', mgr.rows.map((r) => r.s.sessionId).join(','));
+  check('a mark on a child (not a listed root) is ignored', !sections.find((s) => s.id === 'pinned').lineages.some((l) => l.root === 'w-new'));
+  check('an expired Later is no mark: it is idle, resurfaced at its time', sections.find((s) => s.id === 'idle').lineages[0].root === 'expired' &&
+    sections.find((s) => s.id === 'idle').lineages[0].resurfaced === t(5));
+  const later = sections.find((s) => s.id === 'later').lineages;
+  check('Later carries its time; until brought back is last', later[0].mark.until === t(-30) && later[2].mark.until === null);
+  check('a peer\'s session is never triaged', S.triageSections([{ sessionId: 'peerrow', hub: 'p', mode: 'idle' }], NOW, d)[0].id === 'idle');
+  // Words for time.
+  check('ages shorten with distance', [S.ageLabel(t(0.5)), S.ageLabel(t(4)), S.ageLabel(t(150)), S.ageLabel(Date.UTC(2026, 11, 15, 9)), S.ageLabel(Date.UTC(2026, 2, 3, 9))].join(',') === 'now,4m,2h,Tue,Mar 3');
+  check('Later names the clock today, then the day', S.untilLabel(Date.UTC(2026, 11, 17, 21, 30)).startsWith('until 9:30') &&
+    S.untilLabel(Date.UTC(2026, 11, 22, 9)) === 'until Tue' && S.untilLabel(Date.UTC(2027, 0, 5, 9)) === 'until Jan 5' && S.untilLabel(null) === 'until brought back');
+  const presets = S.laterPresets(NOW);
+  check('Do later presets land on native\'s times', presets.map((p) => p.id).join(',') === 'hour,evening,tomorrow,nextWeek,open' &&
+    presets[1].until === Date.UTC(2026, 11, 17, 18) && presets[2].until === Date.UTC(2026, 11, 18, 9) && presets[3].until === Date.UTC(2026, 11, 21, 9) && presets[4].until === null);
+  check('this evening is not offered once it has passed', !S.laterPresets(Date.UTC(2026, 11, 17, 19)).some((p) => p.id === 'evening'));
+}
+
+// ── 4. Writes: ifVersion, and one retry after a lost compare-and-swap ─────
+fleet = [
+  { sessionId: 'r1', provider: 'claude', mode: 'idle' },
+  { sessionId: 'r2', provider: 'claude', mode: 'idle' },
+  { sessionId: 'r3', provider: 'claude', mode: 'idle' },
+  { sessionId: 'kid', parentSessionId: 'r1', provider: 'claude', mode: 'idle' },
+  { sessionId: 'lk', provider: 'claude', mode: 'idle', lookout: true },
+];
+doc = { ...empty(), version: 20 };
+await reconnect();
+check('the fleet is held', S.sessions.has('r1') && S.sessions.has('kid') && S.triage.version === 20);
+let err = await Promise.all([S.pinRoot('r1'), settle()]).then(([e]) => e);
+check('a pin carries the version it was made against', err === '' && callsOf('sessionTriage.pin').at(-1).params.ifVersion === 20 && S.isPinned('r1'));
+doc.version += 5;  // another client changed the document; no event reached us
+const before = calls.length;
+err = await Promise.all([S.pinRoot('r2'), settle(200)]).then(([e]) => e);
+const seqd = calls.slice(before).map((c) => c.method + (c.params.ifVersion ? '@' + c.params.ifVersion : '')).join(',');
+check('a version conflict re-reads and tries once more', err === '' && seqd === 'sessionTriage.pin@21,sessionTriage.get,sessionTriage.pin@26', seqd);
+check('and the retry lands', S.isPinned('r2') && S.triage.version === 27);
+// A reorder retried is computed again from the fresh document.
+doc.pinned.r3 = { order: 0, at: 1 }; doc.pinned.r1.order = 1; doc.pinned.r2.order = 2; doc.version += 1;
+err = await Promise.all([S.movePin('r2', -1), settle(200)]).then(([e]) => e);
+const reorders = callsOf('sessionTriage.reorder');
+check('a pin move is recomputed from the document that won', err === '' && reorders.length === 2 &&
+  reorders[0].params.sessionIds.join(',') === 'r2,r1' && reorders[1].params.sessionIds.join(',') === 'r3,r2,r1',
+  reorders.map((r) => r.params.sessionIds.join(',')).join(' / '));
+check('and the pins are in the new order', S.pinOrder().join(',') === 'r3,r2,r1');
+// Two lost races in a row: the second is reported, not retried forever.
+const pinReply = replies.get('sessionTriage.pin');
+reply('sessionTriage.pin', (p) => { doc.version++; return pinReply(p); });
+err = await Promise.all([S.pinRoot('kid'), settle(200)]).then(([e]) => e);
+check('a second conflict is reported', /version conflict/.test(err) && callsOf('sessionTriage.pin').filter((c) => c.params.sessionId === 'kid').length === 2, err);
+reply('sessionTriage.pin', pinReply);
+
+// ── 5. Restore on send: Done comes back, Later stays ─────────────────────
+doc = { ...empty(), version: 40, done: { r1: { at: t(10) } }, later: { r2: { until: t(-60), at: t(10) } } };
+await Promise.all([S.loadTriage(), settle()]);
+let n = callsOf('sessionTriage.restore').length;
+await Promise.all([act.send('kid', 'keep going'), settle(200)]);
+const restored = callsOf('sessionTriage.restore').slice(n);
+check('sending into a Done lineage restores its root', restored.length === 1 && restored[0].params.sessionId === 'r1' && !S.triage.done.r1,
+  JSON.stringify(restored.map((c) => c.params)));
+n = callsOf('sessionTriage.restore').length;
+await Promise.all([act.send('r2', 'later is fine'), settle(200)]);
+check('sending into a Later lineage leaves it set aside', callsOf('sessionTriage.restore').length === n && !!S.triage.later.r2);
+await Promise.all([act.send('r3', 'nothing marked'), settle(200)]);
+check('sending into an unmarked lineage writes nothing', callsOf('sessionTriage.restore').length === n);
+
+// ── 6. The Lookout row ────────────────────────────────────────────────────
+check('off: informational only', JSON.stringify(S.lookoutRow()) === JSON.stringify({ id: '', state: 'off', text: 'Off' }));
+event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 1 } });
+check('idle', S.lookoutRow().text === 'Nothing new' && S.lookoutRow().id === 'lk');
+event('lookout.changed', { state: 'noticing', sessionId: 'lk', unread: 3, counts: { needsYou: 0, working: 1 } });
+check('noticing counts unread', S.lookoutRow().text === '3 new' && S.lookoutRow().state === 'noticing');
+event('lookout.changed', { state: 'needsYou', sessionId: 'lk', unread: 3, counts: { needsYou: 2, working: 1 } });
+check('needs you counts the fleet', S.lookoutRow().text === '2 need you' && S.lookoutRow().state === 'needsYou');
+event('lookout.changed', { state: 'off', unread: 0, counts: { needsYou: 0, working: 0 } }, 'peer');
+check('a peer\'s lookout is not this hub\'s', S.lookoutRow().state === 'needsYou');
+S.upsert({ ...S.sessions.get('lk'), pendingQuestions: [{ question: 'Which?' }] });
+check('its own question outranks the fleet\'s', S.lookoutRow().text === 'Needs your answer');
+S.upsert({ ...S.sessions.get('lk'), pendingQuestions: [] });
+event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } });
+
+// ── 7. Rendering: Triage view, and Status view untouched ─────────────────
+function stub() {
+  const kids = new Map();
+  const e = {
+    innerHTML: '', hidden: false, value: '', dataset: {}, style: {}, scrollTop: 0, listeners: {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    addEventListener(type, fn) { (e.listeners[type] ||= []).push(fn); },
+    querySelector(sel) { if (!kids.has(sel)) kids.set(sel, stub()); return kids.get(sel); },
+    querySelectorAll: () => [],
+  };
+  return e;
+}
+const render = async () => {
+  const root = stub();
+  const v = view.mount(root, { go: (h) => { render.went = h; } });
+  await settle(20);
+  v.update();
+  const list = root.querySelector('[data-list]');
+  const html = list.innerHTML;
+  v.destroy();
+  return { html, list, segHidden: root.querySelector('.segrow').hidden, v, root };
+};
+// Click a button the list rendered: a stand-in for the event's target.
+const click = async (list, dataset) => {
+  const button = { dataset, closest: (sel) => (sel === 'button' ? button : null) };
+  for (const fn of list.listeners.click || []) await fn({ target: button });
+};
+fleet = [
+  { sessionId: 'lk', provider: 'claude', mode: 'idle', lookout: true },
+  { sessionId: 'a', provider: 'claude', mode: 'idle', lastActivity: t(5), startedAt: iso(60) },
+  { sessionId: 'a-kid', parentSessionId: 'a', provider: 'claude', mode: 'working', startedAt: iso(30) },
+  { sessionId: 'b', provider: 'claude', mode: 'idle', lastActivity: t(20), startedAt: iso(90) },
+  { sessionId: 'c', provider: 'claude', mode: 'idle', lastActivity: t(30), startedAt: iso(90) },
+];
+doc = { ...empty(), version: 60, pinned: { b: { order: 0, at: 1 } }, done: { c: { at: t(2) } } };
+await reconnect();
+event('lookout.changed', { state: 'noticing', sessionId: 'lk', unread: 2, counts: { needsYou: 0, working: 1 } });
+await settle(20);
+check('the Triage view is shown', S.triageView() === true);
+let tri = await render();
+const at = (s) => tri.html.indexOf(s);
+check('the filter tabs are hidden in the Triage view', tri.segHidden === true);
+check('the Lookout row comes first, with its summary', at('class="lookout"') >= 0 && at('class="lookout"') < at('data-section="pinned"') && tri.html.includes('2 new'));
+check('the Lookout\'s own session is not listed again', !tri.html.includes('data-open="lk"'));
+check('sections in order', at('data-section="pinned"') < at('data-open="b"') && at('data-open="b"') < at('data-section="working"') &&
+  at('data-section="working"') < at('data-open="a"') && at('data-open="a"') < at('data-open="a-kid"') && at('data-open="a-kid"') < at('data-fold="done"'));
+check('a working child keeps its idle root in Working, nested under it', tri.html.includes('class="row d1" data-open="a-kid"'));
+check('Done starts collapsed', at('data-fold="done"') >= 0 && !tri.html.includes('data-open="c"'));
+check('roots offer Pin/Later/Done; a pinned root Unpin', tri.html.includes('data-unpin="b"') && tri.html.includes('data-pin="a"') && tri.html.includes('data-tlater="a"') && tri.html.includes('data-tdone="a"'));
+check('children offer no triage', !tri.html.includes('data-pin="a-kid"') && !tri.html.includes('data-tdone="a-kid"'));
+check('roots show their time', /data-open="a"[\s\S]*?<span class="when">5m<\/span>/.test(tri.html));
+await click(tri.list, { fold: 'done' });
+tri = await render();
+check('opening Done lists it with Bring back', tri.html.includes('data-open="c"') && tri.html.includes('data-trestore="c"'));
+await click(tri.list, { lookout: 'lk' });
+check('tapping the Lookout opens its chat', render.went === '#/s/lk');
+event('lookout.changed', { state: 'off', unread: 0, counts: { needsYou: 0, working: 0 } });
+await settle(20);
+tri = await render();
+check('an off Lookout is a plain row, nothing to tap', tri.html.includes('class="lookout off"') && !tri.html.includes('data-lookout=') && tri.html.includes('>Off<'));
+check('with the Lookout off its session is listed like any other', tri.html.includes('data-open="lk"'));
+event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } });
+// Swipe actions from the list reach the hub.
+n = callsOf('sessionTriage.done').length;
+await Promise.all([click(tri.list, { tdone: 'a' }), settle(100)]);
+check('Done from the row marks the root', callsOf('sessionTriage.done').length === n + 1 && callsOf('sessionTriage.done').at(-1).params.sessionId === 'a' && !!S.triage.done.a);
+
+// The Status view: identical with or without the triage document held.
+localStorage.setItem('wks.mnext.sidebarView', 'status');
+const withTriage = await render();
+check('the Status view shows the filter tabs', withTriage.segHidden === false);
+check('the Status view shows no Lookout row and no sections of its own', !withTriage.html.includes('class="lookout') && !withTriage.html.includes('data-fold') && !withTriage.html.includes('class="when"'));
+check('the Status view lists the Lookout\'s session too', withTriage.html.includes('data-open="lk"'));
+socket.onclose({ code: 1006 });
+await settle(10);
+const without = await render();
+// Only the hub line differs offline; the list itself must not.
+check('the Status view renders the same with and without triage', withTriage.html.replace(/Reconnecting…/g, '') === without.html.replace(/Reconnecting…/g, ''));
+localStorage.setItem('wks.mnext.sidebarView', 'triage');
+const fallback = await render();
+check('Triage chosen but no document held renders the Status view', fallback.html === without.html && fallback.segHidden === false);
+
+mock.timers.reset();
+if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row, Status view unchanged`);
+process.exit(0);

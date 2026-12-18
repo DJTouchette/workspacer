@@ -57,6 +57,11 @@ pub struct SessionsState {
     /// `None` until a read succeeds, for a hub without the Lookout, and
     /// while disconnected: then the Triage view shows no Lookout row.
     lookout: Option<Arc<LookoutStatus>>,
+    /// How many `lookout.changed` events were adopted, ever (monotonic).
+    lookout_events: u64,
+    /// [`Self::lookout_events`] when the newest `lookout.status` read was
+    /// sent: its answer is older than any event adopted since.
+    lookout_read_at: u64,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `roster`.
     pub terminals: BTreeMap<SessionId, terminal::Terminal>,
@@ -216,14 +221,20 @@ impl SessionsState {
         self.lookout.as_deref()
     }
 
-    /// Whether `session` is the Lookout's own Session: the row says so
-    /// (`lookout: true`), or the status names it.
-    pub fn is_lookout(&self, session: &crate::sessions::session::Session) -> bool {
-        session.lookout
-            || self
-                .lookout()
-                .and_then(|status| status.session_id.as_ref())
-                .is_some_and(|id| *id == session.id)
+    /// Whether the Triage view hides `session` behind the Lookout row: only
+    /// the Session the status names while the Lookout is on. Old or closed
+    /// Lookout Sessions, and a linked machine's Lookout, list normally.
+    /// Until the first status arrives (its read on its way), a local row's
+    /// own `lookout` mark stands in, so the row does not flash into the list.
+    pub fn hidden_by_lookout(&self, session: &crate::sessions::session::Session) -> bool {
+        match self.lookout() {
+            Some(status) => status.open_session() == Some(&session.id),
+            None => {
+                self.lookout_read.is_loading()
+                    && session.lookout
+                    && crate::topology::federation::host_of(session.id.as_str()).is_none()
+            }
+        }
     }
 
     /// Replace the held Lookout status outright (a disconnect, a hub
@@ -232,10 +243,40 @@ impl SessionsState {
         self.lookout = status.map(Arc::new);
     }
 
-    /// Adopt a `lookout.status` reply or `lookout.changed` payload (always
-    /// the whole status); anything that is not that shape is ignored.
+    /// Adopt a `lookout.changed` payload (always the whole status); anything
+    /// that is not that shape is ignored. A `lookout.status` answer sent
+    /// before this event no longer applies (see [`Self::lookout_read_sent`]).
     /// Returns whether the held status changed.
     pub fn adopt_lookout_document(&mut self, document: &Value) -> bool {
+        self.lookout_events += 1;
+        self.adopt_lookout(document)
+    }
+
+    /// A `lookout.status` read is on its way: remember which events it
+    /// already knows of.
+    pub fn lookout_read_sent(&mut self) {
+        self.lookout_read_at = self.lookout_events;
+    }
+
+    /// A `lookout.status` answer: adopted unless a `lookout.changed` was
+    /// adopted after the read went out (the event is newer).
+    pub(crate) fn adopt_lookout_read(&mut self, reply: &Value) -> bool {
+        self.lookout_read_at == self.lookout_events && self.adopt_lookout(reply)
+    }
+
+    /// A `lookout.status` read failed. Only a hub that does not offer the
+    /// method, with no event adopted since the read went out, has no
+    /// Lookout; any other failure keeps the status held (the next connect
+    /// or event brings a fresh one).
+    pub(crate) fn lookout_read_failed(&mut self, error: Option<&str>) {
+        if self.lookout_read_at == self.lookout_events
+            && error.is_some_and(crate::topology::hosts::unsupported)
+        {
+            self.set_lookout(None);
+        }
+    }
+
+    fn adopt_lookout(&mut self, document: &Value) -> bool {
         let Some(status) = crate::wire::dto::lookout::status(document) else {
             return false;
         };

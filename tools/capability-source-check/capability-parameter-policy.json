@@ -487,7 +487,7 @@
       },
       "callerSessionId": {
         "kind": "id",
-        "reason": "Facade-stamped caller session identity, never a target: the MCP facade overwrites it from the request token's session label and the hub bus strips it from every untrusted caller. It only tells the hub the message came from an agent (or a hub delivery) rather than the user, so the Lookout's 'Since you last looked' digest is prefixed to the user's own messages only. It selects no recipient and grants nothing."
+        "reason": "Facade-stamped caller session identity, never a target: the MCP facade overwrites it from the request token's session label and sends it over its delegated connection, and the hub bus strips it from every caller that may not assert a session (anything but the hub's own connections and the facade's delegated one; an operator credential such as a paired device included). It only tells the hub the message came from an agent (or a hub delivery) rather than the user, so the Lookout's 'Since you last looked' digest is prefixed to the user's own messages only. It selects no recipient and grants nothing."
       }
     },
     "git.status": {

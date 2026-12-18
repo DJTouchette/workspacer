@@ -765,10 +765,10 @@ pub fn apply(
         }
     }
     if !settled.ok() {
-        // A hub without the Lookout (or a failed read): no row, rather than
-        // a status held from before.
+        // A hub without the Lookout: no row. A passing failure keeps the
+        // status held.
         if let Request::Lookout = request {
-            state.set_lookout(None);
+            state.lookout_read_failed(settled.error);
         }
         // Another client changed the document first: read it again.
         if let Request::ChangeTriage { .. } = request
@@ -794,7 +794,7 @@ pub fn apply(
             state.adopt_triage_document(reply);
         }
         Request::Lookout => {
-            state.adopt_lookout_document(reply);
+            state.adopt_lookout_read(reply);
         }
         // An older page joins the list it was asked for; one asked for a
         // list since replaced (a refresh) is dropped.

@@ -250,6 +250,9 @@ impl Services {
                 Some(session_snapshots.clone()),
             )
         });
+        if let (Some(lookout), Some(tokens)) = (&lookout, &host.scoped_tokens) {
+            lookout.attach_token_store(tokens.clone());
+        }
         let fleet_hooks = Arc::new(fleet::hooks::SessionHooks {
             tasks,
             wakes: wakes.clone(),
@@ -293,6 +296,14 @@ impl Services {
                 )));
                 if let Some(preparation) = launch_preparation.clone() {
                     coordinator.set_launch_integrations(handle.clone(), preparation);
+                }
+                // Sessions the Lookout starts belong to the user: whichever
+                // launcher names it as their parent, the launch drops it.
+                if let Some(lookout) = &lookout {
+                    let lookout = Arc::downgrade(lookout);
+                    coordinator.set_lookout_session(Arc::new(move || {
+                        lookout.upgrade().and_then(|lookout| lookout.session_id())
+                    }));
                 }
                 if remote_execution.is_none()
                     && let Some(engine) = host.engine.clone()

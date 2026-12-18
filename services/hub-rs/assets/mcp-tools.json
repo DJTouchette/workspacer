@@ -1699,7 +1699,7 @@
       "name": "ask_peer_lookout"
     },
     {
-      "description": "Send a message to a Peer hub's Lookout; it arrives labelled as Peer data. A conversation between Lookouts is a series of tells. You may send one tell per tell you received until the user writes to you again (a user's request allows one), and each Peer accepts at most 20 an hour. Only the current Lookout session may call this.",
+      "description": "Send a message to a Peer hub's Lookout; it arrives labelled as Peer data. A conversation between Lookouts is a series of tells. Each time the user writes to you, you may start one conversation (depth 0); each Peer message you receive may be answered once, one deeper, and a conversation stops at depth 4. Each Peer accepts at most 20 tells an hour from one credential. Only the current Lookout session may call this.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

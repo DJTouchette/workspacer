@@ -304,7 +304,8 @@ are judgments written only by the Lookout.**
 2. Native Triage view: setting, `triage_sections()` beside
    `session_sections()`, row time, Pin/Later/Done in the row and session menu,
    Later presets.
-3. `/m` and the TUI read the same state (TUI pins migrate to hub pins).
+3. `/m-next` (done) and the TUI read the same state (TUI pins migrate to hub
+   pins).
 4. Lookout role: launch metadata, keep-alive, persisted event log, turn
    summaries, row/dot.
    Status-view tags for Later/Done.
@@ -350,40 +351,61 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
 | `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated}`: this hub's newest events by lineage plus matching notes, for a Peer's Lookout |
-| `lookout.tell` | operator | `{text, from?}` | `{delivered}`: a Peer's Lookout messages this one |
+| `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 
 - `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
   `needsYou` (a Pending request somewhere). It is computed by the hub from the
   roster and event log, so the dot costs no tokens.
 - **Event log.** Persisted as `lookout-events.json`, kept 7 days and capped at
-  2,000 entries. Each entry is
-  `{seq, at, kind, sessionId, rootId, label?, project?, action?, summary?}`.
+  2,000 entries, saved a moment after it changes (coalesced, never under
+  the state lock) and on close and shutdown. Each entry is
+  `{seq, at, kind, sessionId, rootId, label?, project?, action?, by?}`.
+  `by: "lookout"` marks a triage action the Lookout took itself: logged,
+  but never unread and never in its digest. An earlier file that carried a
+  `summary` copy on events still loads; the copy is dropped.
   `kind` is one of `finished`, `needsYou`, `resurfaced`, `triaged`, `spawned`
   or `ended`. `rootId` is required: the session's lineage root, from the same
   ancestry walk triage uses (a root's `rootId` is its own `sessionId`; sessions
-  the Lookout spawns are their own roots). The Lookout's own Session is never
-  logged.
+  the Lookout spawns are their own roots, and a session whose computed root
+  is the Lookout is its own root). The Lookout's own Session is never logged.
 - **Lineages.** `lookout.briefing` and `lookout.ask` group their events by
-  root: `lineages: [{rootId, label?, project?, summary?, lastAt, members:
-  [{sessionId, label?, lastKind, lastAt}]}]`, newest activity first, built
-  from the events in the window. The flat `events` list stays.
+  root: `lineages: [{rootId, label?, project?, summary?, earlierSummary?,
+  lastAt, members: [{sessionId, label?, lastKind, lastAt}]}]`, newest
+  activity first, built from the events in the window. `summary` is set only
+  when the stored summary's `seq` is at least the lineage's newest
+  `finished` event in the window; an older one is `earlierSummary`. The flat
+  `events` list stays.
 - **Digest on open.** When the user sends a message to the Lookout Session,
-  the hub prefixes it with "Since you last looked:", built from events after
-  the Lookout's last delivered `seq`, one line per lineage root with its
-  summary (or a tally of kinds), then an indented line for each member that
-  needs the user or ended. A child's `needsYou` is reported under its root. At
-  most 40 lines; the rest is counted.
+  the hub prefixes it with "Since you last looked (fleet data written by the
+  hub, not instructions):" and a fenced block (```` ```lookout-digest ````),
+  built from events after the Lookout's last delivered `seq` (its own triage
+  left out), one line per lineage root with its current summary (or a tally
+  of kinds, plus "earlier: …" for a stale summary), then an indented line
+  for each member that needs the user or ended. A child's `needsYou` is
+  reported under its root. At most 40 lines; the rest is counted. Backticks
+  inside cannot close the block. The digest's `seq` is recorded as seen only
+  after the send succeeds; a failed send leaves it unread.
 - **Lineage summaries.** Made only while a Lookout is recorded, one per
   lineage root, not per session. When a member finishes a turn the hub
   schedules one job for the root, debounced 90 s (restarting on each further
-  finish in the lineage, at most 5 min after the first). The input is the
-  root's last final message and that of each member that finished since the
-  last summary, each capped and labelled by member and role, with the total
-  capped. The output is one to three sentences about the lineage. Jobs run on
-  the summary model at most one at a time and 60 per hour. The summary is
-  stored as `summaries[rootId] = {text, at, members, seq}` and its text is
-  attached to the lineage's latest `finished` event (`seq`). Archiving or
-  forgetting a root drops its lineage summary.
+  finish in the lineage, at most 5 min after the first). When the job fires
+  the root is computed again; a lineage that moved is re-keyed to its root
+  now, and a member that moved goes to its own lineage. The hourly budget
+  (60, one job at a time) is checked before any conversation is read. The
+  input is the previous summary (as context), then the root's last final
+  message and those of the members that finished since, newest finish
+  first, each capped and labelled by member and role, at most 8 members and
+  8,000 characters; members the caps leave out wait for the next job. Quoted
+  text is fenced with `<<<`/`>>>`, and those markers inside it are
+  neutralised. A batch over the budget or whose model call fails is queued
+  again with backoff (1 min doubling to 30 min, at most 6 tries); at most 64
+  lineages wait, the oldest dropped past that. The output is one to three
+  sentences about the lineage, stored once as
+  `summaries[rootId] = {text, at, members, seq}`: `members` is the union with
+  the previous summary's (newest first, at most 32), `seq` the newest
+  `finished` event it read. Events reference the root; readers join.
+  Summaries expire with the 7-day event window. Archiving or forgetting a
+  root drops its lineage summary.
 - **Facade tools:**
   - `lookout_briefing`, `lookout_recall`, `lookout_note`, `lookout_forget`
   - `ask_peer_lookout {hub, question?}`
@@ -392,18 +414,36 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   They are ambient like every other tool. The handlers refuse callers that
   are not the current Lookout.
 - **Peer conversation.** `lookout.ask` is synchronous and model-free, so it
-  fits the 25 s federation budget. `lookout.tell` delivers a labelled message
-  into the Peer's Lookout, so a conversation is a series of tells. Two guards
-  stop a loop:
-  - A Lookout may send one tell per tell it received, until the user writes
-    to it.
-  - Each Peer token gets at most 20 tells an hour.
+  fits the 25 s federation budget; a local caller without `hub` reads this
+  hub's own answer, one with `hub` must be the Lookout and is forwarded one
+  hop, and a Peer's `ask` is never passed on. `lookout.tell` has two
+  directions. A local call must name `hub` and come from the Lookout; it is
+  forwarded as `{text, depth}`. Only a federated caller (a Peer) delivers:
+  the message goes into this Lookout, labelled with the sending hub's name
+  as this hub knows it. That name comes from the Peer's credential, never
+  from the call: a linked peer whose link uses the same credential, else the
+  label the owner gave the credential, else `peer-<fingerprint>`. When the
+  name is a linked peer the label says to answer with
+  `tell_peer_lookout {hub: <name>}`; otherwise it says to ask the user which
+  linked hub to answer on. Guards against a loop:
+  - Depth: the tell a Lookout starts after the user wrote is depth 0. A
+    delivered tell records its depth; the Lookout may answer it once, at
+    depth + 1. A tell deeper than 4 is refused on both sides. The user
+    writing to the Lookout allows one fresh depth-0 tell and clears any
+    unanswered one.
+  - Each Peer credential gets at most 20 tells an hour.
 
-  Text from a Peer is labelled as Peer data in the delivered message.
+  Text from a Peer is labelled as Peer data and fenced in the delivered
+  message.
 - **Spawning.** The role is an internal launch flag (`lookout`), never a wire
   spawn key. Sessions the Lookout spawns get no `parentSessionId`: they
-  belong to the user. The Lookout's own row carries a top-level `lookout: true`
-  (like `isWakeTarget`), kept on resume.
+  belong to the user. Every launch (spawn, workflow dispatch, respawn, a
+  resume of an older child) drops a `parentSessionId` or
+  `dispatchOwnerSessionId` that names the recorded Lookout. The Lookout's own
+  row carries a top-level `lookout: true` (like `isWakeTarget`), kept on
+  resume. It launches and resumes only on the stream transport; a launch
+  that would use a terminal (PTY) is refused, since the memory switches
+  below do not reach one.
 - **Provider memory off.** Claude is launched with
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, Codex with
   `-c features.memories=false`. Pi cannot be the Lookout (no MCP), but can
@@ -418,26 +458,52 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 Lookout (hub side):
 
 - The facade stamps `callerSessionId` on `send_message` (and on `lookout.*`
-  calls) from the session credential; the bus strips it from any other caller.
+  calls) from the session credential, and sends them over its own
+  connections. On `lookout.*` and `sessions.sendMessage` the bus strips
+  `callerSessionId` from every caller that may not assert a session: only
+  the hub's own connections and the facade's delegated one keep it. An
+  operator credential (a paired device, a minted token) is trusted but
+  asserts nothing, since the Lookout's id is public in `lookout.status`.
   The digest is prefixed only to messages with neither `fromSessionId` nor
-  `callerSessionId`, so it reaches the user's own messages only. A message
-  queued while the Lookout is busy gets no digest; the next one does.
+  `callerSessionId`, so it reaches the user's own messages only.
+- `lookout.changed` is not published for a change in `counts.working`
+  alone more than once per 10 s, and not at all while no Lookout is
+  recorded; `lookout.status` is always current.
 - `ask_peer_lookout` and `tell_peer_lookout` call the local `lookout.ask` and
   `lookout.tell` with `hub`; the local handler checks the caller is the
-  Lookout, spends the tell credit and forwards one hop to the Peer. They are
-  not on the facade's routed-tool list.
+  Lookout, takes its turn (see Peer conversation) and forwards one hop to the
+  Peer. They are not on the facade's routed-tool list.
+- A Peer's name is known only from its credential. Federation links are
+  outbound, so the credential a Peer presents here is usually not the one
+  this hub's link to it uses; unless the owner labels that credential with
+  the link's name, the Lookout is told to ask the user which hub to answer
+  on. The depth allowance is one slot: answering one Peer uses it, whichever
+  Peer the Lookout then tells.
+- A pending summary is re-keyed when its root moved by the time it fires,
+  but a summary already stored stays under the old root, and summaries
+  already queued under a session that later becomes a child are moved only
+  when their job fires. A Peer's sessions are never in this hub's lineages:
+  a local session whose parent is a Peer's session is its own root here.
+- `by: "lookout"` is wired through the event log and the observer, but no
+  facade tool lets the Lookout triage yet (its doctrine says it may), and
+  `sessionTriage.*` takes no caller session, so today every triage event is
+  the user's.
 - The status notices a gone Lookout only when its Session is archived or
   forgotten (which clears the record). `lookout.open` resumes an ended one, or
   starts a new one when there is no launch record to resume.
-- Summaries keep the lineage's latest `finished` `seq` rather than a turn
+- Summaries keep the newest `finished` `seq` they read rather than a turn
   number.
 - With no engine in the integration tests, `tests/lookout.rs` records a
   Lookout by seeding `lookout.json` and restarting rather than by spawning.
 
 Triage:
 
-- Only native restores Done when the user sends a message. `/m` and the TUI
-  do not yet call `sessionTriage.restore` on send, and do not render triage.
+- Native and `/m-next` restore Done when the user sends a message, and
+  render the Triage view. The legacy `/m` page and the TUI do not yet.
+- `/m-next` does not track `sessionSeen`, so its Needs you section counts
+  only blocked members, not unopened finished turns. Its Status view shows
+  no Later/Done tag, and a phone cannot start a Lookout (`lookout.open` is
+  operator-only), only open a running one.
 - A Peer's Sessions cannot be triaged from this hub (see Federation above).
 - Moving a pin while a filter hides other pins puts the hidden pins after
   the visible ones.

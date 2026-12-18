@@ -417,7 +417,7 @@ impl SessionTriage {
             .is_ok_and(|doc| doc["version"].as_i64().unwrap_or(0) != before);
         let lookout = self.lookout.lock().unwrap().clone();
         if moved && let Some(lookout) = lookout {
-            lookout.triaged(id, &self.root(id), action, false);
+            lookout.triaged(id, &self.root(id), action, false, None);
         }
     }
 
@@ -650,7 +650,7 @@ impl SessionTriage {
                 let lookout = self.lookout.lock().unwrap().clone();
                 if changed && let Some(lookout) = lookout {
                     for id in &cleared {
-                        lookout.triaged(id, &self.root(id), "resurfaced", true);
+                        lookout.triaged(id, &self.root(id), "resurfaced", true, None);
                     }
                 }
                 changed

@@ -441,6 +441,14 @@ fn query<const N: usize>(parts: [Option<String>; N]) -> String {
     }
 }
 
+/// Whether a `sessions.sendMessage` is the user's own: no agent sender and
+/// no caller session. `callerSessionId` survives admission only from the
+/// hub's own connections and the facade's delegated one, which stamp it on
+/// an agent's send and on the hub's deliveries.
+fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str>) -> bool {
+    from_session_id.is_none() && caller_session_id.is_none_or(|caller| caller.trim().is_empty())
+}
+
 /// `sessions.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
 /// `callerSessionId` is stamped by the MCP facade on an agent's send (and by
 /// the hub on its own deliveries): it only says the user did not write it.
@@ -719,34 +727,44 @@ impl Sessions {
         // Uploads only: anything else is refused before a send.
         let images = send::confined_images_off_thread(&params.images).await?;
         // The user's own message to the Lookout carries what happened since
-        // it last looked (see `LookoutObserver::user_message`).
+        // it last looked (see `LookoutObserver::user_message`); what it was
+        // shown is marked read only once the send succeeded.
         let mut text = params.text;
-        let agent = params.from_session_id.is_some()
-            || params
-                .caller_session_id
-                .as_deref()
-                .is_some_and(|caller| !caller.is_empty());
-        if !agent
-            && let Some(lookout) = self.fleet.lookout()
+        let mut delivered = None;
+        if from_user(
+            params.from_session_id.as_ref(),
+            params.caller_session_id.as_deref(),
+        ) && let Some(lookout) = self.fleet.lookout()
             && let Some(written) = text.clone().filter(|t| !t.is_empty())
         {
             let target = id.to_owned();
-            if let Some(prefixed) =
-                tokio::task::spawn_blocking(move || lookout.user_message(&target, &written)).await?
+            let observer = lookout.clone();
+            if let Some(delivery) =
+                tokio::task::spawn_blocking(move || observer.user_message(&target, &written))
+                    .await?
             {
-                text = Some(prefixed);
+                text = Some(delivery.text);
+                delivered = Some((lookout, delivery.seq));
             }
         }
-        self.send_message(
-            id,
-            text.as_deref(),
-            delivery,
-            params.from_session_id.as_ref().map(SessionId::as_str),
-            None,
-            &images,
-        )
-        .await
-        .into_result()
+        let result = self
+            .send_message(
+                id,
+                text.as_deref(),
+                delivery,
+                params.from_session_id.as_ref().map(SessionId::as_str),
+                None,
+                &images,
+            )
+            .await
+            .into_result();
+        if result.is_ok()
+            && let Some((lookout, seq)) = delivered
+        {
+            let target = id.to_owned();
+            tokio::task::spawn_blocking(move || lookout.delivered(&target, seq)).await?;
+        }
+        result
     }
 
     async fn approve(self: Arc<Self>, params: Approve) -> Result<Value> {
@@ -1030,6 +1048,32 @@ mod tests {
 
     fn task(params: Value) -> Task {
         parse(params).unwrap()
+    }
+
+    #[test]
+    fn only_the_users_own_message_gets_the_lookout_digest() {
+        let send = |params: Value| -> SendMessage { parse(params).unwrap() };
+        let gated = |params: Value| {
+            let params = send(params);
+            from_user(
+                params.from_session_id.as_ref(),
+                params.caller_session_id.as_deref(),
+            )
+        };
+        assert!(gated(json!({"sessionId": "lookout-1", "text": "hi"})));
+        assert!(gated(
+            json!({"sessionId": "lookout-1", "text": "hi", "callerSessionId": " "})
+        ));
+        // An agent's send (fromSessionId) and a stamped caller never do.
+        assert!(!gated(
+            json!({"sessionId": "lookout-1", "text": "hi", "fromSessionId": "worker"})
+        ));
+        assert!(!gated(
+            json!({"sessionId": "lookout-1", "text": "hi", "callerSessionId": "worker"})
+        ));
+        assert!(!gated(
+            json!({"sessionId": "lookout-1", "text": "hi", "callerSessionId": "lookout.tell"})
+        ));
     }
 
     #[test]

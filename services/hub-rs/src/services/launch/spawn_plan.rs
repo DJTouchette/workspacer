@@ -549,6 +549,13 @@ pub const LOOKOUT_DOCTRINE: &str = include_str!("../../../assets/lookout-doctrin
 /// the Provider CLI allows it (the hub's Lookout notes are the one memory),
 /// and a `lookout` row key clients use to recognise it.
 pub fn lookout_role(plan: &mut Plan) -> Result<()> {
+    // Only a managed stream launch carries the memory switches below (a
+    // PTY launch would bring the Provider's own memory back).
+    if plan.endpoint != "/sessions/spawn-managed" || plan.request["transport"] == "pty" {
+        bail!(
+            "the Lookout runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
+        );
+    }
     match plan.provider.as_str() {
         "claude" => {
             if !plan.request["env"].is_object() {
@@ -847,5 +854,56 @@ mod codex_experimental_tests {
         assert!(!argv.contains(&"--dangerously-skip-permissions"));
         assert_eq!(pty.metadata["settings"]["permissionMode"], "auto");
         assert!(!pty.full_access);
+    }
+
+    #[test]
+    fn the_lookout_role_turns_provider_memory_off_and_refuses_a_terminal() {
+        use crate::services::launch::spawn_plan::lookout_role;
+        let root = tempfile::tempdir().unwrap();
+        let plan = |provider: &str, transport: &str| {
+            resolve(
+                &json!({"provider": provider, "transport": transport, "cwd": root.path()}),
+                &json!({}),
+                None,
+                root.path(),
+                "lookout-1",
+                false,
+            )
+            .unwrap()
+        };
+        let mut claude = plan("claude", "stream");
+        lookout_role(&mut claude).unwrap();
+        assert_eq!(
+            claude.request["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
+            "1"
+        );
+        assert_eq!(claude.metadata["lookout"], true);
+        assert_eq!(claude.metadata["isWakeTarget"], false);
+        assert!(
+            claude.request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("You are the Lookout")
+        );
+        let mut codex = plan("codex", "stream");
+        lookout_role(&mut codex).unwrap();
+        let extras: Vec<&str> = codex.request["extra_args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            extras
+                .windows(2)
+                .any(|w| w == ["-c", "features.memories=false"])
+        );
+        // A terminal (PTY) launch would bring the Provider's memory back.
+        for provider in ["claude", "codex"] {
+            let mut pty = plan(provider, "pty");
+            let error = lookout_role(&mut pty).unwrap_err().to_string();
+            assert!(error.contains("stream transport"), "{provider}: {error}");
+            assert!(pty.metadata.get("lookout").is_none());
+        }
     }
 }

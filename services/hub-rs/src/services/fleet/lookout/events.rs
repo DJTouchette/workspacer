@@ -3,14 +3,18 @@
 //!
 //! Persisted as `lookout-events.json`:
 //! `{version, seq, events: [{seq, at, kind, sessionId, rootId, label?,
-//! project?, action?, summary?}], summaries: {rootId: {text, at, members,
-//! seq}}}`. Every event names its lineage root (`rootId`, the session itself
-//! for a root), and summaries are per lineage: one text about the root and
-//! the members that finished since the previous one, also stored on the
-//! lineage's latest `finished` event (`seq`). `seq` is monotonic and survives
-//! a restart (and the expiry of every event). Events are kept [`KEEP_MS`] and
-//! at most [`MAX_EVENTS`]; summaries at most [`MAX_SUMMARIES`], the oldest
-//! going first.
+//! project?, action?, by?}], summaries: {rootId: {text, at, members, seq}}}`.
+//! Every event names its lineage root (`rootId`, the session itself for a
+//! root), and summaries are per lineage: one text about the root and the
+//! members that finished, stored once under the root (events reference the
+//! root; readers join). A summary is current while its `seq` is at least the
+//! lineage's newest `finished` event; an older one is shown only as earlier.
+//! `by: "lookout"` marks what the Lookout did itself: logged, never unread.
+//! `seq` is monotonic and survives a restart (and the expiry of every
+//! event). Events and summaries are kept [`KEEP_MS`]; events at most
+//! [`MAX_EVENTS`], summaries at most [`MAX_SUMMARIES`], the oldest going
+//! first. A file written by an earlier build loads: unknown fields (an
+//! event's old `summary` copy) are ignored.
 use crate::services::sessions::session_seen::valid_id;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -83,6 +87,17 @@ pub struct Facts {
     pub project: Option<String>,
     /// For `triaged`: what the user did (`pin`, `later`, `done`, `restore`).
     pub action: Option<String>,
+    /// `Some("lookout")` when the Lookout did it itself: logged, but never
+    /// unread and never in its digest.
+    pub by: Option<String>,
+}
+
+/// The `by` of what the Lookout did itself.
+pub const BY_LOOKOUT: &str = "lookout";
+
+/// Whether `event` is the Lookout's own doing.
+pub fn by_lookout(event: &Value) -> bool {
+    event["by"] == BY_LOOKOUT
 }
 
 pub(crate) fn clip(text: &str, max: usize) -> String {
@@ -121,12 +136,14 @@ impl EventLog {
                 for (key, max) in [
                     ("label", MAX_LABEL),
                     ("project", MAX_PROJECT),
-                    ("summary", MAX_SUMMARY),
                     ("action", 16),
                 ] {
                     if let Some(text) = event[key].as_str().filter(|t| !t.trim().is_empty()) {
                         kept[key] = json!(clip(text, max));
                     }
+                }
+                if by_lookout(event) {
+                    kept["by"] = json!(BY_LOOKOUT);
                 }
                 Some(kept)
             })
@@ -207,15 +224,20 @@ impl EventLog {
                 event[key] = json!(clip(value, max));
             }
         }
+        if facts.by.as_deref() == Some(BY_LOOKOUT) {
+            event["by"] = json!(BY_LOOKOUT);
+        }
         self.events.push(event);
         self.prune(now);
         self.seq
     }
 
-    /// Drop events older than [`KEEP_MS`] and past [`MAX_EVENTS`].
+    /// Drop events and summaries older than [`KEEP_MS`], and past their caps.
     pub fn prune(&mut self, now: i64) {
         self.events
             .retain(|event| now - event["at"].as_i64().unwrap_or(0) < KEEP_MS);
+        self.summaries
+            .retain(|_, summary| now - summary["at"].as_i64().unwrap_or(0) < KEEP_MS);
         if self.events.len() > MAX_EVENTS {
             let excess = self.events.len() - MAX_EVENTS;
             self.events.drain(..excess);
@@ -233,12 +255,13 @@ impl EventLog {
         }
     }
 
-    /// How many events came after `seq`.
+    /// How many events came after `seq`, the Lookout's own left out.
     pub fn unread(&self, seq: i64) -> usize {
         self.events
             .iter()
             .rev()
             .take_while(|event| event["seq"].as_i64().unwrap_or(0) > seq)
+            .filter(|event| !by_lookout(event))
             .count()
     }
 
@@ -270,24 +293,50 @@ impl EventLog {
         out
     }
 
-    /// Store a lineage summary under its root, and on the lineage's latest
-    /// `finished` event (`seq`) when it is still kept.
+    /// The text of `root`'s lineage summary, if one is kept.
+    pub fn summary_text(&self, root: &str) -> Option<String> {
+        self.summaries
+            .get(root)
+            .and_then(|s| s["text"].as_str())
+            .map(str::to_owned)
+    }
+
+    /// Store a lineage summary under its root, covering the lineage's
+    /// `finished` events up to `seq`. Its members are `members` (newest
+    /// first) and then the previous summary's, at most
+    /// [`MAX_SUMMARY_MEMBERS`].
     pub fn set_summary(&mut self, root: &str, text: &str, members: &[String], seq: i64, now: i64) {
         let text = clip(text, MAX_SUMMARY);
         if text.is_empty() || !valid_id(root) {
             return;
         }
-        if let Some(event) = self
-            .events
-            .iter_mut()
-            .find(|event| event["seq"].as_i64() == Some(seq) && event["rootId"] == root)
-        {
-            event["summary"] = json!(text);
+        let previous: Vec<String> = self
+            .summaries
+            .get(root)
+            .and_then(|s| s["members"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut union: Vec<&str> = Vec::new();
+        for member in members.iter().chain(previous.iter()) {
+            if union.len() >= MAX_SUMMARY_MEMBERS {
+                break;
+            }
+            if valid_id(member) && !union.contains(&member.as_str()) {
+                union.push(member);
+            }
         }
-        let members: Vec<&String> = members.iter().take(MAX_SUMMARY_MEMBERS).collect();
+        let seq = seq.max(
+            self.summaries
+                .get(root)
+                .and_then(|s| s["seq"].as_i64())
+                .unwrap_or(0),
+        );
         self.summaries.insert(
             root.to_owned(),
-            json!({"text": text, "at": now, "members": members, "seq": seq}),
+            json!({"text": text, "at": now, "members": union, "seq": seq}),
         );
         self.version += 1;
         self.prune(now);
@@ -306,18 +355,11 @@ impl EventLog {
     }
 
     /// The sessions were archived or forgotten: drop the lineage summaries
-    /// of those that are roots, and the summary text on their events.
+    /// of those that are roots.
     pub fn forget(&mut self, ids: &[String]) -> bool {
         let mut changed = false;
         for id in ids {
             changed |= self.summaries.remove(id).is_some();
-        }
-        let gone = |key: &Value| key.as_str().is_some_and(|id| ids.iter().any(|g| g == id));
-        for event in &mut self.events {
-            let root_gone = gone(&event["rootId"]);
-            if root_gone && let Some(map) = event.as_object_mut() {
-                changed |= map.remove("summary").is_some();
-            }
         }
         if changed {
             self.version += 1;
@@ -336,6 +378,8 @@ impl EventLog {
     ) -> Vec<Value> {
         struct Group<'a> {
             last_at: i64,
+            /// The newest `finished` event's seq.
+            finished: i64,
             label: Option<&'a str>,
             project: Option<&'a str>,
             members: BTreeMap<&'a str, (Option<&'a str>, &'a str, i64)>,
@@ -350,11 +394,15 @@ impl EventLog {
             let at = event["at"].as_i64().unwrap_or(0);
             let group = groups.entry(root).or_insert(Group {
                 last_at: at,
+                finished: 0,
                 label: None,
                 project: None,
                 members: BTreeMap::new(),
             });
             group.last_at = group.last_at.max(at);
+            if kind == Kind::Finished.wire() {
+                group.finished = group.finished.max(event["seq"].as_i64().unwrap_or(0));
+            }
             let label = event["label"].as_str();
             if id == root {
                 group.label = label.or(group.label);
@@ -397,8 +445,17 @@ impl EventLog {
                 if let Some(project) = group.project.map(str::to_owned).or(fallback_project) {
                     lineage["project"] = json!(project);
                 }
-                if let Some(text) = self.summaries.get(root).and_then(|s| s["text"].as_str()) {
-                    lineage["summary"] = json!(text);
+                // A summary that predates the lineage's newest finish no
+                // longer describes it: shown only as earlier.
+                if let Some(summary) = self.summaries.get(root)
+                    && let Some(text) = summary["text"].as_str()
+                {
+                    let key = if summary["seq"].as_i64().unwrap_or(0) >= group.finished {
+                        "summary"
+                    } else {
+                        "earlierSummary"
+                    };
+                    lineage[key] = json!(text);
                 }
                 lineage
             })
@@ -488,34 +545,121 @@ mod tests {
     }
 
     #[test]
-    fn a_lineage_summary_lands_on_its_latest_finish_and_goes_with_its_root() {
+    fn a_lineage_summary_is_kept_once_under_its_root_and_goes_with_it() {
         let mut log = EventLog::default();
         log.append(DAY, Kind::Finished, "w1", &under("r"));
         let latest = log.append(DAY + 1, Kind::Finished, "w2", &under("r"));
         log.set_summary(
             "r",
             "  Root is refactoring auth; both workers finished.  ",
-            &["w1".into(), "w2".into()],
+            &["w2".into(), "w1".into()],
             latest,
             DAY + 2,
         );
         let (events, _) = log.since(0, 10);
-        assert!(events[0].get("summary").is_none());
+        // Events reference the root; the text is stored once.
+        assert!(events.iter().all(|e| e.get("summary").is_none()));
+        let summaries = log.summaries_for(&events);
         assert_eq!(
-            events[1]["summary"],
+            summaries["r"]["text"],
             "Root is refactoring auth; both workers finished."
         );
-        let summaries = log.summaries_for(&events);
-        assert_eq!(summaries["r"]["members"], json!(["w1", "w2"]));
+        assert_eq!(summaries["r"]["members"], json!(["w2", "w1"]));
         assert_eq!(summaries["r"]["seq"], latest);
+        // The next summary unions its members with the previous one's.
+        log.set_summary(
+            "r",
+            "Root merged.",
+            &["r".into(), "w1".into()],
+            latest,
+            DAY + 3,
+        );
+        assert_eq!(
+            log.summaries_for(&events)["r"]["members"],
+            json!(["r", "w1", "w2"])
+        );
         // Forgetting a worker keeps the lineage's summary; forgetting the
         // root drops it.
         log.forget(&["w1".into()]);
         assert!(log.summaries_for(&events).contains_key("r"));
         assert!(log.forget(&["r".into()]));
-        let (events, _) = log.since(0, 10);
-        assert!(events[1].get("summary").is_none());
         assert!(log.summaries_for(&events).is_empty());
+    }
+
+    #[test]
+    fn summary_members_are_capped() {
+        let mut log = EventLog::default();
+        let many: Vec<String> = (0..40).map(|i| format!("m{i}")).collect();
+        log.set_summary("r", "busy", &many, 1, DAY);
+        let more: Vec<String> = (40..50).map(|i| format!("m{i}")).collect();
+        log.set_summary("r", "busier", &more, 2, DAY);
+        let members = log.summaries["r"]["members"].as_array().unwrap().clone();
+        assert_eq!(members.len(), MAX_SUMMARY_MEMBERS);
+        assert_eq!(members[0], "m40", "the newest come first");
+    }
+
+    #[test]
+    fn a_stale_summary_is_shown_only_as_earlier_and_expires() {
+        let mut log = EventLog::default();
+        let first = log.append(DAY, Kind::Finished, "w1", &under("r"));
+        log.set_summary(
+            "r",
+            "Worker 1 fixed the parser.",
+            &["w1".into()],
+            first,
+            DAY,
+        );
+        let (events, _) = log.since(0, 10);
+        let lineages = log.lineages(&events, |_| (None, None));
+        assert_eq!(lineages[0]["summary"], "Worker 1 fixed the parser.");
+        // Another member finishes: the summary no longer covers the lineage.
+        log.append(DAY + 1, Kind::Finished, "w2", &under("r"));
+        let (events, _) = log.since(0, 10);
+        let lineages = log.lineages(&events, |_| (None, None));
+        assert!(lineages[0].get("summary").is_none());
+        assert_eq!(lineages[0]["earlierSummary"], "Worker 1 fixed the parser.");
+        // A needsYou alone does not make it stale.
+        let mut quiet = EventLog::default();
+        let seq = quiet.append(DAY, Kind::Finished, "w1", &under("r"));
+        quiet.set_summary("r", "Done.", &[], seq, DAY);
+        quiet.append(DAY + 1, Kind::NeedsYou, "w1", &under("r"));
+        let (events, _) = quiet.since(0, 10);
+        assert_eq!(
+            quiet.lineages(&events, |_| (None, None))[0]["summary"],
+            "Done."
+        );
+        // Summaries expire with the events.
+        quiet.prune(DAY + KEEP_MS + 1);
+        assert!(quiet.summary_text("r").is_none());
+    }
+
+    #[test]
+    fn the_lookouts_own_doing_is_logged_but_never_unread() {
+        let mut log = EventLog::default();
+        log.append(DAY, Kind::Finished, "a", &under("a"));
+        let mine = Facts {
+            root_id: "a".into(),
+            action: Some("done".into()),
+            by: Some(BY_LOOKOUT.into()),
+            ..Default::default()
+        };
+        log.append(DAY, Kind::Triaged, "a", &mine);
+        assert_eq!(log.unread(0), 1);
+        let reloaded = EventLog::load(&log.to_value(), DAY);
+        let (events, _) = reloaded.since(0, 10);
+        assert_eq!(events[1]["by"], "lookout");
+        assert_eq!(reloaded.unread(0), 1);
+    }
+
+    #[test]
+    fn an_earlier_builds_file_loads_and_drops_event_summary_copies() {
+        let old = json!({"seq": 2, "version": 5, "extra": true, "events": [
+            {"seq": 2, "at": DAY, "kind": "finished", "sessionId": "w", "rootId": "r", "summary": "old copy", "unknown": 1}
+        ], "summaries": {"r": {"text": "Lineage text", "at": DAY, "members": ["w"], "seq": 2}}});
+        let log = EventLog::load(&old, DAY);
+        let (events, _) = log.since(0, 10);
+        assert!(events[0].get("summary").is_none());
+        assert_eq!(log.summary_text("r").as_deref(), Some("Lineage text"));
     }
 
     #[test]

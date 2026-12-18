@@ -217,15 +217,12 @@ impl Workspace {
             .collect();
         }
         // The Lookout row stands for the Lookout's own Session: it is not
-        // listed again below it.
-        let visible: Vec<usize> = if self.lookout_shown() {
-            visible
-                .into_iter()
-                .filter(|&ix| !self.view.sessions.is_lookout(&sessions[ix]))
-                .collect()
-        } else {
-            visible
-        };
+        // listed again below it. Only the one the status names (see
+        // `hidden_by_lookout`): old Lookouts and a linked machine's list.
+        let visible: Vec<usize> = visible
+            .into_iter()
+            .filter(|&ix| !self.view.sessions.hidden_by_lookout(&sessions[ix]))
+            .collect();
         let empty = wks_native::sessions::sets::TriageSet::default();
         let triage = self.view.sessions.triage_set().unwrap_or(&empty);
         let now = wks_native::conversation::timing::now_ms();
@@ -594,7 +591,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn edge(&mut self, last: bool, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn edge(&mut self, last: bool, cx: &mut Context<Self>) {
         if self.screen == Screen::Recent && !self.new_session {
             self.recent_cursor_edge(last, cx);
             return;
@@ -612,6 +609,12 @@ impl Workspace {
                 .scroll_to_item(self.project_cursor, gpui::ScrollStrategy::Center);
         } else {
             let rows = self.visible_sessions(cx);
+            // The Lookout row is the Triage list's first stop.
+            if self.lookout_key_stop(cx) && (!last || rows.is_empty()) {
+                self.click_lookout(cx);
+                cx.notify();
+                return;
+            }
             let index = if last {
                 rows.len().saturating_sub(1)
             } else {

@@ -110,6 +110,9 @@ pub(crate) async fn install(
     if let Some(queue) = &services.work_queue {
         queue.attach_federation(federation.routes());
     }
+    if let Some(lookout) = &services.lookout {
+        lookout.attach_federation(federation.routes());
+    }
     let started =
         remote_dispatch::runtime::install(registrar, services, paired_target, federation.routes())?;
     crate::federation::install_resume(registrar, federation.routes());

@@ -60,12 +60,39 @@ pub struct SpawnCoordinator {
     /// Fleet's manager replacement journal, behind Launch's port.
     replacements: Mutex<Option<Arc<dyn LaunchLineage>>>,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
+    /// The recorded Lookout's session, behind Fleet's port: no launch is
+    /// ever its child.
+    lookout_session: Mutex<Option<LookoutSession>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
     stopping: tokio::sync::Notify,
 }
+/// Names the recorded Lookout's session, if there is one.
+pub type LookoutSession = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Sessions the Lookout starts belong to the user: a launch that names the
+/// Lookout (`lookout`) as its parent or dispatch owner loses that claim.
+/// Returns whether it changed anything.
+pub fn unparent_from_lookout(params: &mut Value, lookout: &str) -> bool {
+    let Some(map) = params.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for key in ["parentSessionId", "dispatchOwnerSessionId"] {
+        if !lookout.is_empty() && map.get(key).and_then(Value::as_str) == Some(lookout) {
+            map.remove(key);
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl SpawnCoordinator {
+    /// Name the recorded Lookout, whose session is never a launch's parent.
+    pub fn set_lookout_session(&self, lookout: LookoutSession) {
+        *self.lookout_session.lock().unwrap() = Some(lookout);
+    }
     pub fn new(
         directory: PathBuf,
         home: PathBuf,
@@ -84,6 +111,7 @@ impl SpawnCoordinator {
             worktrees,
             replacements: Mutex::new(None),
             launch_integrations: Mutex::new(None),
+            lookout_session: Mutex::new(None),
             accepting: Mutex::new(true),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
@@ -557,6 +585,20 @@ impl SpawnCoordinator {
                 }
             }
             resume_selection(&mut params, &previous.metadata);
+        }
+        // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
+        // job, a resume of an older child) passes here: none makes a child of
+        // the Lookout. The Lookout's own launch names no parent.
+        if !lookout {
+            let recorded = self
+                .lookout_session
+                .lock()
+                .unwrap()
+                .clone()
+                .and_then(|session| session());
+            if let Some(recorded) = recorded {
+                unparent_from_lookout(&mut params, &recorded);
+            }
         }
         let replacements = self.replacements.lock().unwrap().clone();
         let _lineage_guard = if let Some(state) = &replacements {

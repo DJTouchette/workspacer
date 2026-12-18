@@ -485,6 +485,7 @@ impl ServerHandler for Adapter {
                 params["callerSessionId"] = identity.session_id.clone().into();
             }
         }
+        let delegated_send = request.name == "send_message" && !identity.session_id.is_empty();
         let workflow = workflows::op(&request.name).is_some();
         let spawning = request.name == "spawn_agent";
         let manager_context = request.name == "manager_context";
@@ -578,7 +579,16 @@ impl ServerHandler for Adapter {
                             )
                             .await?,
                     )
-                } else if spawning || workflow || manager_context || dispatching || respawning {
+                } else if spawning
+                    || workflow
+                    || manager_context
+                    || dispatching
+                    || respawning
+                    || delegated_send
+                {
+                    // An agent's send_message carries its stamped session
+                    // over the facade's delegated connection: the bus drops
+                    // a callerSessionId from the session credential itself.
                     Client::from_connection(identity.connection(&self.hub, true, None).await?)
                 } else {
                     let mut connection = identity.connection(&self.hub, false, None).await?;

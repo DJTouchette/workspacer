@@ -46,15 +46,34 @@ pub(crate) trait LookoutObserver: Send + Sync {
     /// A row read at startup: remembered, never logged.
     fn learn(&self, row: &Value);
     /// A triage change to `id` (in the lineage of `root`): `resurfaced` when
-    /// the hub brought it back, otherwise the user's `action` (`pin`,
-    /// `later`, `done`, `restore`).
-    fn triaged(&self, id: &str, root: &str, action: &str, resurfaced: bool);
+    /// the hub brought it back, otherwise the `action` (`pin`, `later`,
+    /// `done`, `restore`) of `by_session` (the caller's session when one was
+    /// asserted, `None` for the user).
+    fn triaged(
+        &self,
+        id: &str,
+        root: &str,
+        action: &str,
+        resurfaced: bool,
+        by_session: Option<&str>,
+    );
     /// Sessions hidden (archived) or forgotten.
     fn forget(&self, ids: &[String]);
-    /// The user (not an agent, not the hub) sends `text` to `target`. Returns
-    /// the text to deliver instead, when `target` is the Lookout and it has
-    /// news to prepend.
-    fn user_message(&self, target: &str, text: &str) -> Option<String>;
+    /// The user (not an agent, not the hub) sends `text` to `target`. When
+    /// `target` is the Lookout, returns the text to deliver (with what
+    /// happened since it last looked prefixed) and the event seq it shows.
+    /// Nothing is marked read until [`LookoutObserver::delivered`].
+    fn user_message(&self, target: &str, text: &str) -> Option<LookoutDelivery>;
+    /// The send of a [`LookoutObserver::user_message`] succeeded: the
+    /// Lookout has seen up to `seq`, and the user wrote to it.
+    fn delivered(&self, target: &str, seq: i64);
+}
+
+/// The user's message to the Lookout, as it is to be delivered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LookoutDelivery {
+    pub text: String,
+    pub seq: i64,
 }
 
 /// Dispatch records observe every projected row. Both calls block (fsync).

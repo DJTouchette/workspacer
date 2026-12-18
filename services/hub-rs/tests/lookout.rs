@@ -3,14 +3,25 @@
 //! the data directory and restarting the hub, as `lookout.open` would
 //! leave it. The fleet events are logged from published session snapshots
 //! whether or not a Lookout is open, and name their lineage root.
+//!
+//! The Lookout's own calls arrive the way the MCP facade makes them: over
+//! the hub's own connection (`Client::connect`), the one identity besides
+//! the facade's delegated connection that may assert `callerSessionId`. An
+//! operator credential's claim is dropped by the bus.
 use serde_json::{Value, json};
 use std::time::Duration;
-use workspacer_hub::{Hub, Options, client::Client, protocol::Event};
+use workspacer_hub::{
+    Hub, Options, Status,
+    auth::{self, Scope},
+    client::Client,
+    protocol::Event,
+};
 
 fn options(dir: &std::path::Path) -> Options {
     let mut options = Options::default();
     options.data_dir = Some(dir.join("hub"));
     options.config_dir = Some(dir.join("config"));
+    options.scoped_tokens = Some(dir.join("tokens.json"));
     options
 }
 
@@ -116,11 +127,15 @@ async fn events_name_their_root_and_only_the_lookout_keeps_notes() {
         .await
         .unwrap_err();
     assert!(format!("{refused:#}").contains("no Lookout"), "{refused:#}");
+    // A local caller cannot deliver a Peer message, Lookout or not.
     let refused = client
         .call("lookout.tell", json!({"text": "hello"}))
         .await
         .unwrap_err();
-    assert!(format!("{refused:#}").contains("no Lookout"), "{refused:#}");
+    assert!(
+        format!("{refused:#}").contains("name the linked hub"),
+        "{refused:#}"
+    );
     client.close();
     shutdown(hub).await;
 
@@ -143,6 +158,38 @@ async fn events_name_their_root_and_only_the_lookout_keeps_notes() {
     // The log survived the restart.
     let after = client.call("lookout.briefing", json!({})).await.unwrap();
     assert_eq!(after["seq"], seq, "{after:#}");
+
+    // An operator credential (a paired device, a hand-minted token) is
+    // trusted, but its callerSessionId is dropped: the Lookout's id is
+    // public in lookout.status, so naming it proves nothing.
+    let operator = auth::mint(&dir.path().join("tokens.json"), Scope::Operator, "phone").unwrap();
+    let forger = Client::from_connection(
+        handle
+            .connect_authenticated(operator.token.clone(), false)
+            .await
+            .unwrap(),
+    );
+    let refused = forger
+        .call(
+            "lookout.note",
+            json!({"kind": "fact", "text": "forged", "callerSessionId": "lookout-1"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("only the current Lookout"),
+        "{refused:#}"
+    );
+    // Nor may it mint a Peer message: a local tell must name a hub.
+    let refused = forger
+        .call("lookout.tell", json!({"text": "hello"}))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("name the linked hub"),
+        "{refused:#}"
+    );
+    forger.close();
 
     // Notes answer only the Lookout's own session.
     let refused = client
@@ -180,5 +227,122 @@ async fn events_name_their_root_and_only_the_lookout_keeps_notes() {
     assert_eq!(answer["lineages"][0]["rootId"], "root");
     assert_eq!(answer["notes"].as_array().unwrap().len(), 1);
     client.close();
+    shutdown(hub).await;
+}
+
+/// The facade stamps the caller's session on the Lookout's tools and on
+/// send_message from the session credential; the bus keeps that stamp only
+/// from the facade's own connections and drops every other caller's.
+#[tokio::test]
+async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let session = auth::mint(&tokens, Scope::Operator, "session:worker-1").unwrap();
+    let phone = auth::mint(&tokens, Scope::Operator, "paired phone").unwrap();
+    let echo = |_, params: Value| async move {
+        Ok(json!({"callerSessionId": params["callerSessionId"].clone()}))
+    };
+    let mut options = Options::default()
+        .handler("sessions.sendMessage", echo)
+        .handler("lookout.note", echo);
+    options.control_plane_only = true;
+    options.token = "owner".into();
+    options.scoped_tokens = Some(tokens);
+    options.mcp_listen = Some("127.0.0.1:0".parse().unwrap());
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let address = match *hub.handle().status().borrow() {
+        Status::Ready {
+            mcp_address: Some(address),
+            ..
+        } => address.to_string(),
+        _ => panic!("missing MCP listener"),
+    };
+    let http = reqwest::Client::new();
+    let tool = |token: String, name: &str, arguments: Value| {
+        let http = http.clone();
+        let address = address.clone();
+        let name = name.to_owned();
+        async move {
+            let response = http
+                .post(format!("http://{address}/mcp"))
+                .bearer_auth(token)
+                .header("accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-03-26")
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
+                .send()
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({"error": text}))
+        }
+    };
+    // The tools take no callerSessionId; the facade stamps the
+    // credential's session.
+    let refused = tool(
+        session.token.clone(),
+        "send_message",
+        json!({"sessionId": "lookout-1", "text": "hi", "callerSessionId": "lookout-1"}),
+    )
+    .await;
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("callerSessionId")
+    );
+    let sent = tool(
+        session.token.clone(),
+        "send_message",
+        json!({"sessionId": "lookout-1", "text": "hi"}),
+    )
+    .await;
+    assert_eq!(sent["callerSessionId"], "worker-1", "{sent}");
+    let noted = tool(
+        session.token.clone(),
+        "lookout_note",
+        json!({"kind": "fact", "text": "x"}),
+    )
+    .await;
+    assert_eq!(noted["callerSessionId"], "worker-1", "{noted}");
+    // A credential with no session stamps none.
+    let sent = tool(
+        phone.token.clone(),
+        "send_message",
+        json!({"sessionId": "lookout-1", "text": "hi"}),
+    )
+    .await;
+    assert!(sent["callerSessionId"].is_null(), "{sent}");
+    // Straight over the bus, an operator credential's claim is dropped; the
+    // hub's own connection keeps it.
+    let handle = hub.handle();
+    let direct = Client::from_connection(
+        handle
+            .connect_authenticated(phone.token.clone(), false)
+            .await
+            .unwrap(),
+    );
+    for method in ["sessions.sendMessage", "lookout.note"] {
+        let echoed = direct
+            .call(method, json!({"callerSessionId": "lookout-1"}))
+            .await
+            .unwrap();
+        assert!(echoed["callerSessionId"].is_null(), "{method}: {echoed}");
+    }
+    direct.close();
+    let host = Client::connect(&handle).await.unwrap();
+    let echoed = host
+        .call(
+            "sessions.sendMessage",
+            json!({"callerSessionId": "lookout-1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(echoed["callerSessionId"], "lookout-1");
+    host.close();
     shutdown(hub).await;
 }

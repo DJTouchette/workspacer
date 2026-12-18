@@ -189,7 +189,8 @@ const PROBE_MS = 2500;
  *  stalled and replaced. A live tailnet opens in well under a second, even
  *  relayed; the budget grows so a genuinely slow link still gets a long try. */
 const STALL_MS = [3000, 5000, 8000, 12000, 20000];
-const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed'];
+const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_changed', 'sessionArchive.changed', 'sessionOpen.changed',
+  'sessionTriage.changed', 'lookout.changed'];
 const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
 
 export function call(method, params, timeoutMs) {

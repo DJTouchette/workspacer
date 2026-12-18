@@ -178,6 +178,110 @@ pub(in crate::ui) struct Facts {
     pub triage: TriageFacts,
 }
 
+/// A context menu's narrowest width.
+const MENU_MIN_WIDTH: f32 = 220.;
+/// Its widest: longer titles truncate.
+const MENU_MAX_WIDTH: f32 = 320.;
+/// The space between rows, and around a group's divider.
+const MENU_GAP: f32 = 2.;
+/// A row's vertical padding.
+const MENU_ROW_PAD: f32 = 6.;
+/// How far a menu stays from the window's edges.
+const MENU_MARGIN: f32 = 8.;
+
+/// A right-click menu's surface: rows stack inside; clicks inside never
+/// reach the backdrop.
+pub(in crate::ui) fn menu_surface(id: &'static str, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .min_w(px(MENU_MIN_WIDTH))
+        .p_1()
+        .flex()
+        .flex_col()
+        .rounded(px(p.control_radius))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(rgb(p.surface))
+        .shadow(chrome::floating_shadow(p))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+}
+
+/// The hairline between a menu's groups.
+pub(in crate::ui) fn menu_divider(p: Palette) -> Div {
+    div().my(px(MENU_GAP)).h(px(1.)).bg(rgb(p.border))
+}
+
+/// One menu row: icon and label, in the error colour when it ends
+/// something. The caller adds its click.
+pub(in crate::ui) fn menu_row(
+    id: &'static str,
+    selector: String,
+    icon: IconName,
+    label: &'static str,
+    danger: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    chrome::interactive_control(div().id(id), p, true)
+        .debug_selector(move || selector.clone())
+        .px_2()
+        .py(px(MENU_ROW_PAD))
+        .rounded(px(p.control_radius))
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .text_size(px(scale::META))
+        .text_color(rgb(if danger { p.error } else { p.text }))
+        .hover(|d| d.bg(rgb(p.selected)))
+        .child(
+            Icon::new(icon)
+                .size(px(icon_size::MD))
+                .text_color(rgb(if danger { p.error } else { p.muted })),
+        )
+        .child(div().flex_1().child(label))
+}
+
+/// A press outside the menu: `dismiss` closes it.
+pub(in crate::ui) fn menu_closer(
+    cx: &mut Context<Workspace>,
+    dismiss: fn(&mut Workspace),
+) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + Clone + 'static {
+    let workspace = cx.entity().downgrade();
+    move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+        let _ = workspace.update(cx, |this, cx| {
+            dismiss(this);
+            cx.notify();
+        });
+    }
+}
+
+/// The menu over a backdrop that closes it, anchored where it was opened.
+pub(in crate::ui) fn menu_layer(
+    id: &'static str,
+    position: Point<Pixels>,
+    list: Stateful<Div>,
+    close: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let layer = div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, close.clone())
+        .on_mouse_down(MouseButton::Right, close)
+        .child(
+            gpui::anchored()
+                .anchor(gpui::Corner::TopLeft)
+                .position(position)
+                .snap_to_window_with_margin(px(MENU_MARGIN))
+                .child(list),
+        );
+    gpui::deferred(layer).with_priority(2).into_any_element()
+}
+
 /// The rows offered, in order.
 pub(in crate::ui) fn items(f: Facts) -> Vec<Item> {
     let live = f.connected && !f.demo;
@@ -336,35 +440,15 @@ impl Workspace {
         let p = self.palette();
         let rows = items(self.session_menu_facts(session, menu.root.as_str(), cx));
         let title = self.session_title(session);
-        let workspace = cx.entity().downgrade();
-        let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
-            let _ = workspace.update(cx, |this, cx| {
-                this.session_menu = None;
-                cx.notify();
-            });
-        };
-        let mut list = div()
-            .id("session-menu")
-            .debug_selector(|| "session-menu".into())
-            .min_w(px(220.))
-            .max_w(px(320.))
-            .p_1()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .rounded(px(p.control_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.surface))
-            .shadow(chrome::floating_shadow(p))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        let close = menu_closer(cx, |this| this.session_menu = None);
+        let mut list = menu_surface("session-menu", p)
+            .max_w(px(MENU_MAX_WIDTH))
+            .gap(px(MENU_GAP))
             .child(
                 div()
                     .px_2()
                     .pt_1()
-                    .pb(px(2.))
+                    .pb(px(MENU_GAP))
                     .truncate()
                     .text_size(px(scale::CAPTION))
                     .text_color(rgb(p.muted))
@@ -374,48 +458,29 @@ impl Workspace {
         for item in rows {
             if item.group() != group {
                 group = item.group();
-                list = list.child(div().my(px(2.)).h(px(1.)).bg(rgb(p.border)));
+                list = list.child(menu_divider(p));
             }
             let danger = matches!(item, Item::Archive | Item::Stop);
             list = list.child(
-                chrome::interactive_control(div().id(item.id()), p, true)
-                    .debug_selector(move || format!("session-menu-{}", item.id()))
-                    .px_2()
-                    .py(px(6.))
-                    .rounded(px(p.control_radius))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .text_size(px(scale::META))
-                    .text_color(rgb(if danger { p.error } else { p.text }))
-                    .hover(|d| d.bg(rgb(p.selected)))
-                    .child(
-                        Icon::new(item.icon())
-                            .size(px(icon_size::MD))
-                            .text_color(rgb(if danger { p.error } else { p.muted })),
-                    )
-                    .child(div().flex_1().child(item.label()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_session_menu(item, window, cx)
-                    })),
+                menu_row(
+                    item.id(),
+                    format!("session-menu-{}", item.id()),
+                    item.icon(),
+                    item.label(),
+                    danger,
+                    p,
+                )
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.run_session_menu(item, window, cx)),
+                ),
             );
         }
-        let layer = div()
-            .id("session-menu-backdrop")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, close.clone())
-            .on_mouse_down(MouseButton::Right, close)
-            .child(
-                gpui::anchored()
-                    .anchor(gpui::Corner::TopLeft)
-                    .position(menu.position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(list),
-            );
-        Some(gpui::deferred(layer).with_priority(2).into_any_element())
+        Some(menu_layer(
+            "session-menu-backdrop",
+            menu.position,
+            list,
+            close,
+        ))
     }
 
     fn run_session_menu(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {

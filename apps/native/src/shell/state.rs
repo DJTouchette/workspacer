@@ -11,6 +11,9 @@ use crate::shell::updates::{Downloaded, UpdateCheck};
 #[derive(Clone, Debug, Default)]
 pub struct ShellState {
     pub connected: bool,
+    /// Which connection this is: a new number on every connect, so what
+    /// was asked of one hub connection is never awaited on the next.
+    pub connection: u64,
     pub power_paused: bool,
     pub power_pause_generation: u64,
     pub can_resume_power_pause: bool,

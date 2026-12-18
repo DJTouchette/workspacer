@@ -5,7 +5,7 @@ import { call, can, bus } from './bus.js';
 import { notice } from './ui.js';
 import {
   sessions, qualify, hubGone, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
-  permissionOf, isPaused,
+  permissionOf, isPaused, restoreOnSend,
 } from './store.js';
 import { errText, shortModel } from './util.js';
 
@@ -62,8 +62,14 @@ export async function send(id, text) {
   if (offline(id)) return false;
   try {
     await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text });
+    broughtBack(id);
     return true;
   } catch (e) { notice('Not sent: ' + errText(e), 'error'); return false; }
+}
+/** The user wrote into `id`'s lineage: one they marked Done comes back
+ *  (the hub only brings it back by itself when it needs them). */
+function broughtBack(id) {
+  restoreOnSend(id).then((err) => { if (err) notice('Could not bring the session back: ' + err, 'error'); });
 }
 
 /** Native's permission vocabulary on the spawn wire. */
@@ -101,6 +107,7 @@ export async function resumeWith(id, text) {
       try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }); }
       catch (e) { notice('Resumed, but the message was not sent: ' + errText(e), 'warning'); }
     }
+    if (text) broughtBack(id);
     notice(isPaused(s) ? 'Picking up where it left off' : 'Resumed', 'success');
     await seed();
     return (r && r.sessionId) || id;

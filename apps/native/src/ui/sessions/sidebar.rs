@@ -1190,6 +1190,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // A Lookout menu outlives no row: a view switch, filter or search
+        // that hides the row closes it.
+        if self.lookout.menu.is_some() && !self.lookout_shown(cx) {
+            self.lookout.menu = None;
+        }
         if self.sidebar_collapsed {
             return self.render_sidebar_rail(window, cx);
         }
