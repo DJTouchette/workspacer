@@ -98,7 +98,9 @@ impl Workspace {
     }
 
     /// The sidebar's sessions, grouped and ordered as it draws them; see
-    /// [`wks_native::shell::navigation::session_sections`].
+    /// [`wks_native::shell::navigation::session_sections`] and, in the
+    /// Triage view, [`wks_native::shell::navigation::triage_sections`]. Rows
+    /// of a collapsed section (or past the Done page) are not listed.
     pub(in crate::ui) fn session_sections(
         &self,
         cx: &App,
@@ -106,9 +108,19 @@ impl Workspace {
         wks_native::shell::navigation::SessionSection,
         Vec<(usize, usize)>,
     )> {
-        if self.archive_loading() {
-            return Vec::new();
-        }
+        self.listed_sections(cx)
+            .into_iter()
+            .map(|listed| {
+                let rows = listed.rows.iter().map(|r| (r.index, r.depth)).collect();
+                (listed.section, rows)
+            })
+            .collect()
+    }
+
+    /// The sessions the sidebar may list: not archived, not cleared here,
+    /// not carried on by another provider, and matching the project, host
+    /// and search filters (each by lineage).
+    fn listable_sessions(&self, cx: &App) -> Vec<usize> {
         let query = self.search.read(cx).value().to_lowercase();
         let sessions = &self.view.sessions.roster;
         // Finished children the user cleared leave this device's list, except
@@ -137,7 +149,7 @@ impl Workspace {
             },
             |ix| self.filter_holds(&groups, ix) && self.host_holds(ix),
         );
-        let visible = wks_native::shell::navigation::lineage_filter(
+        wks_native::shell::navigation::lineage_filter(
             sessions,
             |ix| in_project.binary_search(&ix).is_ok(),
             |ix| {
@@ -145,17 +157,131 @@ impl Workspace {
                 self.session_title(s).to_lowercase().contains(&query)
                     || s.cwd.as_str().to_lowercase().contains(&query)
             },
-        );
-        // A turn that only handed work to agents is not waiting on you yet.
-        wks_native::shell::navigation::session_sections(
-            &self.view.sessions.roster,
-            &visible,
-            |ix| {
-                self.finished_unseen(&sessions[ix])
-                    && self.delegated(&sessions[ix])
-                        != Some(wks_native::sessions::child_agents::Delegated::Agents)
-            },
         )
+    }
+
+    /// A finished turn nobody opened, except one that only handed work to
+    /// agents: that is not waiting on you yet.
+    fn sidebar_unseen(&self, ix: usize) -> bool {
+        let session = &self.view.sessions.roster[ix];
+        self.finished_unseen(session)
+            && self.delegated(session)
+                != Some(wks_native::sessions::child_agents::Delegated::Agents)
+    }
+
+    /// The sidebar's sections as drawn: each with its full count and the
+    /// rows shown (all of them in the Status view).
+    pub(in crate::ui) fn listed_sections(
+        &self,
+        cx: &App,
+    ) -> Vec<crate::ui::sessions::sidebar::ListedSection> {
+        use crate::ui::sessions::sidebar::{ListedRow, ListedSection, RowTime};
+        use wks_native::shell::navigation::{SessionSection, SidebarView};
+        if self.archive_loading() {
+            return Vec::new();
+        }
+        let visible = self.listable_sessions(cx);
+        let sessions = &self.view.sessions.roster;
+        if self.settings.sidebar_view == SidebarView::Status {
+            return wks_native::shell::navigation::session_sections(sessions, &visible, |ix| {
+                self.sidebar_unseen(ix)
+            })
+            .into_iter()
+            .map(|(section, rows)| {
+                let mut root = 0;
+                let rows: Vec<ListedRow> = rows
+                    .into_iter()
+                    .map(|(index, depth)| {
+                        if depth == 0 {
+                            root = index;
+                        }
+                        ListedRow {
+                            index,
+                            depth,
+                            root,
+                            time: None,
+                        }
+                    })
+                    .collect();
+                ListedSection {
+                    section,
+                    count: rows.len(),
+                    rows,
+                    more: 0,
+                    collapsed: None,
+                }
+            })
+            .collect();
+        }
+        let empty = wks_native::sessions::sets::TriageSet::default();
+        let triage = self.view.sessions.triage_set().unwrap_or(&empty);
+        let now = wks_native::conversation::timing::now_ms();
+        let sections = wks_native::shell::navigation::triage_sections(
+            sessions,
+            &visible,
+            |ix| self.sidebar_unseen(ix),
+            |ix| self.needs_you_since(ix),
+            triage,
+            now,
+        );
+        sections
+            .into_iter()
+            .map(|(section, lineages)| {
+                let count = lineages.iter().map(|l| l.rows.len()).sum();
+                let collapsible = matches!(section, SessionSection::Later | SessionSection::Done);
+                let open = !collapsible || self.triage_open.contains(&section);
+                let page = if section == SessionSection::Done {
+                    self.triage_done_shown
+                } else {
+                    usize::MAX
+                };
+                let shown = if open { lineages.len().min(page) } else { 0 };
+                let more = if open { lineages.len() - shown } else { 0 };
+                let rows = lineages
+                    .into_iter()
+                    .take(shown)
+                    .flat_map(|lineage| {
+                        let root = lineage.rows[0].0;
+                        let time = match lineage.later {
+                            Some(until) => RowTime::Until(until),
+                            None => lineage.resurfaced.map_or(RowTime::None, RowTime::Age),
+                        };
+                        lineage
+                            .rows
+                            .into_iter()
+                            .map(move |(index, depth)| ListedRow {
+                                index,
+                                depth,
+                                root,
+                                time: (depth == 0).then_some(time),
+                            })
+                    })
+                    .collect();
+                ListedSection {
+                    section,
+                    count,
+                    rows,
+                    more,
+                    collapsed: collapsible.then_some(!open),
+                }
+            })
+            .collect()
+    }
+
+    /// When a session last came to need you (ms): its unseen finish, or,
+    /// while an approval or question waits, its latest activity (the hub's
+    /// rows carry no request time).
+    fn needs_you_since(&self, ix: usize) -> Option<i64> {
+        let session = &self.view.sessions.roster[ix];
+        let pending = (!session.stopped()
+            && (session.approval.is_some() || session.questions.is_some()))
+        .then(|| wks_native::shell::navigation::session_activity(session))
+        .flatten();
+        self.view
+            .sessions
+            .unseen_since(session.id.as_str())
+            .filter(|_| self.sidebar_unseen(ix))
+            .max(pending)
     }
 
     pub(in crate::ui) fn show_screen(

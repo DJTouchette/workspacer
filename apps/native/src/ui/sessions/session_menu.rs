@@ -1,13 +1,17 @@
 //! A sidebar session's right-click menu: the everyday actions on one agent
-//! (open, rename, stop, resume, start another in its folder, copy, archive)
-//! without first opening it. Every row runs the same path its button
+//! (open, rename, stop, resume, start another in its folder, copy, triage,
+//! archive) without first opening it. Every row runs the same path its button
 //! elsewhere does; the menu only gathers them.
 use super::*;
 use gpui::{AnyElement, MouseButton, Pixels, Point};
 use wks_native::kernel::SessionId;
+use wks_native::sessions::requests::TriageChange;
+use wks_native::sessions::triage::LaterPreset;
 
 pub(in crate::ui) struct SessionMenu {
     pub session: SessionId,
+    /// Its lineage root, which triage acts on.
+    pub root: SessionId,
     pub position: Point<Pixels>,
 }
 
@@ -23,6 +27,13 @@ pub(in crate::ui) enum Item {
     CopyFolder,
     CopyId,
     ShowFolder,
+    Pin,
+    Unpin,
+    MoveUp,
+    MoveDown,
+    Later(LaterPreset),
+    Done,
+    BringBack,
     Clear,
     Archive,
     Restore,
@@ -40,6 +51,17 @@ impl Item {
             Self::CopyFolder => "Copy folder path",
             Self::CopyId => "Copy session ID",
             Self::ShowFolder => "Show folder",
+            Self::Pin => "Pin",
+            Self::Unpin => "Unpin",
+            Self::MoveUp => "Move up",
+            Self::MoveDown => "Move down",
+            Self::Later(LaterPreset::Hour) => "Do later · in 1 hour",
+            Self::Later(LaterPreset::Evening) => "Do later · this evening",
+            Self::Later(LaterPreset::Tomorrow) => "Do later · tomorrow",
+            Self::Later(LaterPreset::NextWeek) => "Do later · next week",
+            Self::Later(LaterPreset::Open) => "Do later · until I bring it back",
+            Self::Done => "Mark done",
+            Self::BringBack => "Bring back",
             Self::Clear => "Clear from sidebar",
             Self::Archive => "Archive",
             Self::Restore => "Restore from archive",
@@ -57,6 +79,17 @@ impl Item {
             Self::CopyFolder => "copy-folder",
             Self::CopyId => "copy-id",
             Self::ShowFolder => "show-folder",
+            Self::Pin => "pin",
+            Self::Unpin => "unpin",
+            Self::MoveUp => "move-up",
+            Self::MoveDown => "move-down",
+            Self::Later(LaterPreset::Hour) => "later-hour",
+            Self::Later(LaterPreset::Evening) => "later-evening",
+            Self::Later(LaterPreset::Tomorrow) => "later-tomorrow",
+            Self::Later(LaterPreset::NextWeek) => "later-next-week",
+            Self::Later(LaterPreset::Open) => "later-open",
+            Self::Done => "done",
+            Self::BringBack => "bring-back",
             Self::Clear => "clear",
             Self::Archive => "archive",
             Self::Restore => "restore",
@@ -73,15 +106,54 @@ impl Item {
             Self::FilterProject => IconName::Search,
             Self::CopyFolder | Self::CopyId => IconName::Copy,
             Self::ShowFolder => IconName::FolderOpen,
+            Self::Pin => IconName::ArrowUp,
+            Self::Unpin => IconName::Minus,
+            Self::MoveUp => IconName::ChevronUp,
+            Self::MoveDown => IconName::ChevronDown,
+            Self::Later(_) => IconName::Calendar,
+            Self::Done => IconName::CircleCheck,
+            Self::BringBack => IconName::Undo,
             Self::Clear => IconName::EyeOff,
             Self::Archive | Self::Restore => IconName::Inbox,
         }
     }
 
-    /// Rows that change or end something sit below a divider.
-    fn grouped_last(self) -> bool {
-        matches!(self, Self::Clear | Self::Archive | Self::Restore)
+    /// Rows sit in groups, a divider between: everyday actions, triage,
+    /// then those that change or end something.
+    fn group(self) -> u8 {
+        match self {
+            Self::Clear | Self::Archive | Self::Restore => 2,
+            Self::Pin
+            | Self::Unpin
+            | Self::MoveUp
+            | Self::MoveDown
+            | Self::Later(_)
+            | Self::Done
+            | Self::BringBack => 1,
+            _ => 0,
+        }
     }
+}
+
+/// Where the session's lineage stands in the hub's triage document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum TriageFacts {
+    /// The hub keeps no triage, or this session cannot use it here.
+    #[default]
+    Off,
+    /// Shown in the Status view: only bringing a lineage back is offered.
+    Status { set_aside: bool },
+    /// Shown in the Triage view.
+    Triage {
+        pinned: bool,
+        /// First and last among the pins (no Move up / Move down).
+        first: bool,
+        last: bool,
+        later: bool,
+        done: bool,
+        /// "This evening" is still ahead.
+        evening: bool,
+    },
 }
 
 /// What the menu can do for a session, given where things stand.
@@ -102,6 +174,7 @@ pub(in crate::ui) struct Facts {
     /// Its folder exists on this computer.
     pub folder_here: bool,
     pub has_folder: bool,
+    pub triage: TriageFacts,
 }
 
 /// The rows offered, in order.
@@ -128,6 +201,48 @@ pub(in crate::ui) fn items(f: Facts) -> Vec<Item> {
     if f.folder_here && !f.remote {
         rows.push(Item::ShowFolder);
     }
+    match f.triage {
+        TriageFacts::Off => {}
+        TriageFacts::Status { set_aside } => {
+            if set_aside {
+                rows.push(Item::BringBack);
+            }
+        }
+        TriageFacts::Triage {
+            pinned,
+            first,
+            last,
+            later,
+            done,
+            evening,
+        } => {
+            if pinned {
+                rows.push(Item::Unpin);
+                if !first {
+                    rows.push(Item::MoveUp);
+                }
+                if !last {
+                    rows.push(Item::MoveDown);
+                }
+            } else {
+                rows.push(Item::Pin);
+            }
+            if later || done {
+                rows.push(Item::BringBack);
+            }
+            if !later {
+                rows.extend(
+                    LaterPreset::ALL
+                        .into_iter()
+                        .filter(|preset| *preset != LaterPreset::Evening || evening)
+                        .map(Item::Later),
+                );
+            }
+            if !done {
+                rows.push(Item::Done);
+            }
+        }
+    }
     if f.finished_child {
         rows.push(Item::Clear);
     } else if live && !f.remote {
@@ -150,12 +265,18 @@ impl Workspace {
     ) {
         self.nav_menu = None;
         self.links.menu = None;
-        self.session_menu = Some(SessionMenu { session, position });
+        let root = SessionId::from(self.lineage_root(session.as_str(), cx).as_str());
+        self.session_menu = Some(SessionMenu {
+            session,
+            root,
+            position,
+        });
         cx.notify();
     }
 
-    fn session_menu_facts(&self, session: &Session) -> Facts {
+    fn session_menu_facts(&self, session: &Session, root: &str) -> Facts {
         let remote = wks_native::topology::federation::host_of(session.id.as_str()).is_some();
+        let triage = self.menu_triage_facts(root, remote);
         let cwd = session.cwd.as_str();
         Facts {
             connected: self.view.shell.connected,
@@ -170,6 +291,30 @@ impl Workspace {
                 && wks_native::sessions::child_agents::session_finished(session),
             folder_here: !remote && !cwd.is_empty() && std::path::Path::new(cwd).is_dir(),
             has_folder: !cwd.is_empty(),
+            triage,
+        }
+    }
+
+    fn menu_triage_facts(&self, root: &str, remote: bool) -> TriageFacts {
+        use wks_native::sessions::sets::Triage;
+        if remote || !self.triage_available() {
+            return TriageFacts::Off;
+        }
+        let state = self.triage_state(root);
+        if self.settings.sidebar_view == wks_native::shell::navigation::SidebarView::Status {
+            return TriageFacts::Status {
+                set_aside: matches!(state, Some(Triage::Later(_) | Triage::Done(_))),
+            };
+        }
+        let set = self.view.sessions.triage_set();
+        let order = set.map(|set| set.pin_order()).unwrap_or_default();
+        TriageFacts::Triage {
+            pinned: set.is_some_and(|set| set.pinned.contains_key(root)),
+            first: order.first().is_some_and(|id| id == root),
+            last: order.last().is_some_and(|id| id == root),
+            later: matches!(state, Some(Triage::Later(_))),
+            done: matches!(state, Some(Triage::Done(_))),
+            evening: LaterPreset::Evening.until(&chrono::Local::now()).is_some(),
         }
     }
 
@@ -183,7 +328,7 @@ impl Workspace {
             .iter()
             .find(|s| s.id == menu.session)?;
         let p = self.palette();
-        let rows = items(self.session_menu_facts(session));
+        let rows = items(self.session_menu_facts(session, menu.root.as_str()));
         let title = self.session_title(session);
         let workspace = cx.entity().downgrade();
         let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -219,10 +364,10 @@ impl Workspace {
                     .text_color(rgb(p.muted))
                     .child(title),
             );
-        let mut divided = false;
+        let mut group = 0;
         for item in rows {
-            if item.grouped_last() && !divided {
-                divided = true;
+            if item.group() != group {
+                group = item.group();
                 list = list.child(div().my(px(2.)).h(px(1.)).bg(rgb(p.border)));
             }
             let danger = matches!(item, Item::Archive | Item::Stop);
@@ -268,7 +413,10 @@ impl Workspace {
     }
 
     fn run_session_menu(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(SessionMenu { session: id, .. }) = self.session_menu.take() else {
+        let Some(SessionMenu {
+            session: id, root, ..
+        }) = self.session_menu.take()
+        else {
             return;
         };
         // Read now, not when painted: the row may have changed since.
@@ -283,7 +431,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if !items(self.session_menu_facts(&session)).contains(&item) {
+        if !items(self.session_menu_facts(&session, root.as_str())).contains(&item) {
             cx.notify();
             return;
         }
@@ -322,6 +470,31 @@ impl Workspace {
             Item::CopyFolder => copy(session.cwd.to_string(), cx),
             Item::CopyId => copy(id.to_string(), cx),
             Item::ShowFolder => cx.open_with_system(std::path::Path::new(session.cwd.as_str())),
+            Item::Pin | Item::Unpin | Item::Done | Item::BringBack => {
+                let session = root.to_string();
+                self.change_triage(
+                    match item {
+                        Item::Pin => TriageChange::Pin { session },
+                        Item::Unpin => TriageChange::Unpin { session },
+                        Item::Done => TriageChange::Done { session },
+                        _ => TriageChange::Restore { session },
+                    },
+                    cx,
+                );
+            }
+            Item::MoveUp => self.move_pin(root.as_str(), -1, cx),
+            Item::MoveDown => self.move_pin(root.as_str(), 1, cx),
+            Item::Later(preset) => {
+                if let Some(until) = preset.until(&chrono::Local::now()) {
+                    self.change_triage(
+                        TriageChange::Later {
+                            session: root.to_string(),
+                            until,
+                        },
+                        cx,
+                    );
+                }
+            }
             Item::Clear => self.clear_children(vec![super::sidebar::session_clear(&session)], cx),
             Item::Archive | Item::Restore => self.archive_from_ui(id.as_str(), window, cx),
         }
@@ -434,6 +607,45 @@ mod tests {
                 Item::ShowFolder
             ]
         );
+    }
+
+    #[test]
+    fn triage_rows_follow_the_lineages_state() {
+        let triage = |pinned, first, last, later, done, evening| Facts {
+            triage: TriageFacts::Triage {
+                pinned,
+                first,
+                last,
+                later,
+                done,
+                evening,
+            },
+            ..live()
+        };
+        let fresh = items(triage(false, false, false, false, false, false));
+        assert!(fresh.contains(&Item::Pin) && fresh.contains(&Item::Done));
+        assert!(!fresh.contains(&Item::BringBack));
+        assert!(
+            !fresh.contains(&Item::Later(LaterPreset::Evening)),
+            "past 18:00"
+        );
+        assert!(fresh.contains(&Item::Later(LaterPreset::Open)));
+        // A Done group stays below the triage rows.
+        assert_eq!(fresh.last(), Some(&Item::Archive));
+        let top_pin = items(triage(true, true, false, false, false, true));
+        assert!(top_pin.contains(&Item::Unpin) && top_pin.contains(&Item::MoveDown));
+        assert!(!top_pin.contains(&Item::MoveUp));
+        assert!(top_pin.contains(&Item::Later(LaterPreset::Evening)));
+        let later = items(triage(false, false, false, true, false, true));
+        assert!(later.contains(&Item::BringBack) && later.contains(&Item::Done));
+        assert!(!later.iter().any(|item| matches!(item, Item::Later(_))));
+        // The Status view only brings a set-aside lineage back.
+        let status = items(Facts {
+            triage: TriageFacts::Status { set_aside: true },
+            ..live()
+        });
+        assert!(status.contains(&Item::BringBack) && !status.contains(&Item::Pin));
+        assert!(!items(live()).contains(&Item::BringBack));
     }
 
     #[test]

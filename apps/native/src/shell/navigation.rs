@@ -41,6 +41,26 @@ impl WindowLayout {
     }
 }
 
+/// How the sidebar presents sessions. Status is a live board of what each
+/// session is doing; Triage adds the user's own pins and Later/Done marks
+/// (hub-shared state, `sessionTriage`). The choice itself is this device's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarView {
+    #[default]
+    Status,
+    Triage,
+}
+impl SidebarView {
+    pub const ALL: [Self; 2] = [Self::Status, Self::Triage];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Status => "Status",
+            Self::Triage => "Triage",
+        }
+    }
+}
+
 /// The tall layout's share of the window given to a panel docked below the
 /// conversation (file viewer, background tasks).
 pub const PORTRAIT_DOCK_SHARE: f32 = 0.45;
@@ -69,6 +89,8 @@ pub struct Settings {
     pub window_layout: WindowLayout,
     /// Share of a tall window's height for the panel docked below the chat.
     pub portrait_dock_share: f32,
+    /// Status board or Triage list.
+    pub sidebar_view: SidebarView,
     pub vim_navigation: bool,
     /// Composer submit key: Enter sends and Shift+Enter adds a line, instead
     /// of the default Ctrl/Cmd+Enter to send and Enter for a new line.
@@ -137,6 +159,7 @@ impl Default for Settings {
             sidebar_width: 304.,
             window_layout: WindowLayout::Auto,
             portrait_dock_share: PORTRAIT_DOCK_SHARE,
+            sidebar_view: SidebarView::Status,
             vim_navigation: true,
             enter_sends: false,
             keep_running: false,
@@ -706,6 +729,8 @@ pub fn session_tree(sessions: &[Session], visible: &[usize]) -> Vec<(usize, usiz
 /// workers never leave their manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SessionSection {
+    /// Triage view: lineages the user pinned, in their order.
+    Pinned,
     /// Waiting on an approval or an answer, or finished a turn nobody has
     /// opened since.
     NeedsYou,
@@ -713,6 +738,12 @@ pub enum SessionSection {
     Working,
     /// Idle (seen), paused, or ended.
     Inactive,
+    /// Triage view: seen, not working, not Done (the Status view's Inactive).
+    Idle,
+    /// Triage view: set aside until a time, or until brought back.
+    Later,
+    /// Triage view: hidden without ending its agent.
+    Done,
 }
 impl SessionSection {
     /// `unseen`: the session ended a turn no client has opened since (the
@@ -735,6 +766,10 @@ impl SessionSection {
             Self::NeedsYou => "NEEDS YOU",
             Self::Working => "WORKING",
             Self::Inactive => "INACTIVE",
+            Self::Pinned => "PINNED",
+            Self::Idle => "IDLE",
+            Self::Later => "LATER",
+            Self::Done => "DONE",
         }
     }
 }
@@ -761,6 +796,44 @@ pub fn session_sections(
     visible: &[usize],
     unseen: impl Fn(usize) -> bool,
 ) -> Vec<(SessionSection, Vec<(usize, usize)>)> {
+    let mut lineages = Vec::new();
+    for (root, rows) in lineages_of(sessions, visible) {
+        let section = rows
+            .iter()
+            .map(|&(ix, _)| SessionSection::of(&sessions[ix], unseen(ix)))
+            .min()
+            .unwrap_or(SessionSection::Inactive);
+        let created = session_created(&sessions[root]).unwrap_or(i64::MIN);
+        let activity = rows
+            .iter()
+            .filter_map(|&(ix, _)| session_activity(&sessions[ix]))
+            .max()
+            .unwrap_or(i64::MIN);
+        lineages.push((section, created, activity, rows));
+    }
+    lineages.sort_by_key(|(section, created, activity, _)| {
+        let key = if *section == SessionSection::Inactive {
+            *activity
+        } else {
+            *created
+        };
+        (*section, std::cmp::Reverse(key))
+    });
+    let mut out: Vec<(SessionSection, Vec<(usize, usize)>)> = Vec::new();
+    for (section, _, _, rows) in lineages {
+        match out.last_mut() {
+            Some((last, list)) if *last == section => list.extend(rows),
+            _ => out.push((section, rows)),
+        }
+    }
+    out
+}
+
+/// The visible sessions as lineages, in the hub's order of their roots:
+/// each root with its rows (`(index, depth)`, parent first, children newest
+/// made first). Malformed cycles have no root; they become lineages of
+/// their own.
+fn lineages_of(sessions: &[Session], visible: &[usize]) -> Vec<(usize, Vec<(usize, usize)>)> {
     let ids: BTreeMap<_, _> = visible
         .iter()
         .map(|&ix| (sessions[ix].id.as_str(), ix))
@@ -801,32 +874,108 @@ pub fn session_sections(
         if rows.is_empty() {
             continue;
         }
-        let section = rows
-            .iter()
-            .map(|&(ix, _)| SessionSection::of(&sessions[ix], unseen(ix)))
-            .min()
-            .unwrap_or(SessionSection::Inactive);
-        let created = session_created(&sessions[root]).unwrap_or(i64::MIN);
-        let activity = rows
-            .iter()
-            .filter_map(|&(ix, _)| session_activity(&sessions[ix]))
-            .max()
-            .unwrap_or(i64::MIN);
-        lineages.push((section, created, activity, rows));
+        lineages.push((root, rows));
     }
-    lineages.sort_by_key(|(section, created, activity, _)| {
-        let key = if *section == SessionSection::Inactive {
-            *activity
-        } else {
-            *created
+    lineages
+}
+
+/// One lineage as the Triage view lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriageLineage {
+    /// `(index, depth)`, root first.
+    pub rows: Vec<(usize, usize)>,
+    /// When it last came to the top (ms): its newest spawn, unseen finish,
+    /// pending request, or return from Later/Done.
+    pub resurfaced: Option<i64>,
+    /// Set aside: until when (`Some(None)` until brought back by hand).
+    pub later: Option<Option<i64>>,
+}
+
+/// The Triage view's sections, top to bottom, each with its lineages:
+/// Pinned (in the user's order), Needs you and Idle (most recently
+/// resurfaced first), Working (newest made first, as the Status view),
+/// Later (soonest back first, "until I bring it back" last) and Done (most
+/// recently done first). A lineage stays together: the root's triage state
+/// decides first (Later, then Done, then Pinned), otherwise its most urgent
+/// member, as [`session_sections`]. `surfaced(ix)` is a member's own latest
+/// "needs you" time (an unseen finish, a pending request). Triage entries for
+/// ids that are not a listed root are ignored. Empty sections are left out.
+pub fn triage_sections(
+    sessions: &[Session],
+    visible: &[usize],
+    unseen: impl Fn(usize) -> bool,
+    surfaced: impl Fn(usize) -> Option<i64>,
+    triage: &crate::sessions::sets::TriageSet,
+    now: i64,
+) -> Vec<(SessionSection, Vec<TriageLineage>)> {
+    use crate::sessions::sets::Triage;
+    const ORDER: [SessionSection; 6] = [
+        SessionSection::Pinned,
+        SessionSection::NeedsYou,
+        SessionSection::Working,
+        SessionSection::Idle,
+        SessionSection::Later,
+        SessionSection::Done,
+    ];
+    // (section, sort key, lineage); keys sort ascending, so a newest-first
+    // key is negated (in i128, which holds -i64::MIN).
+    let newest_first = |at: Option<i64>| -i128::from(at.unwrap_or(i64::MIN));
+    let mut lineages: Vec<(SessionSection, (i128, i64), TriageLineage)> = Vec::new();
+    for (root, rows) in lineages_of(sessions, visible) {
+        let id = sessions[root].id.as_str();
+        let resurfaced = rows
+            .iter()
+            .flat_map(|&(ix, _)| [session_created(&sessions[ix]), surfaced(ix)])
+            .chain([triage.resurfaced(id, now)])
+            .flatten()
+            .max();
+        let (section, key, later) = match triage.state(id, now) {
+            Some(Triage::Later(later)) => (
+                SessionSection::Later,
+                (i128::from(later.until.unwrap_or(i64::MAX)), 0),
+                Some(later.until),
+            ),
+            Some(Triage::Done(at)) => (SessionSection::Done, (newest_first(Some(at)), 0), None),
+            Some(Triage::Pinned(pin)) => (
+                SessionSection::Pinned,
+                (i128::from(pin.order.unwrap_or(i64::MAX)), pin.at),
+                None,
+            ),
+            None => {
+                let status = rows
+                    .iter()
+                    .map(|&(ix, _)| SessionSection::of(&sessions[ix], unseen(ix)))
+                    .min()
+                    .unwrap_or(SessionSection::Inactive);
+                let section = match status {
+                    SessionSection::Working | SessionSection::NeedsYou => status,
+                    _ => SessionSection::Idle,
+                };
+                let key = if section == SessionSection::Working {
+                    newest_first(session_created(&sessions[root]))
+                } else {
+                    newest_first(resurfaced)
+                };
+                (section, (key, 0), None)
+            }
         };
-        (*section, std::cmp::Reverse(key))
-    });
-    let mut out: Vec<(SessionSection, Vec<(usize, usize)>)> = Vec::new();
-    for (section, _, _, rows) in lineages {
+        lineages.push((
+            section,
+            key,
+            TriageLineage {
+                rows,
+                resurfaced,
+                later,
+            },
+        ));
+    }
+    // Stable: ties and missing times keep the hub's order.
+    lineages.sort_by_key(|(section, key, _)| (ORDER.iter().position(|s| s == section), *key));
+    let mut out: Vec<(SessionSection, Vec<TriageLineage>)> = Vec::new();
+    for (section, _, lineage) in lineages {
         match out.last_mut() {
-            Some((last, list)) if *last == section => list.extend(rows),
-            _ => out.push((section, rows)),
+            Some((last, list)) if *last == section => list.push(lineage),
+            _ => out.push((section, vec![lineage])),
         }
     }
     out
@@ -1165,6 +1314,186 @@ mod sidebar_tests {
         ];
         let rows = session_tree(&sessions, &[0, 1, 2, 3]);
         assert_eq!(rows, vec![(2, 0), (3, 0), (0, 0), (1, 1)]);
+    }
+    fn triage(value: serde_json::Value) -> crate::sessions::sets::TriageSet {
+        crate::wire::dto::session_sets::triage_set(&value).unwrap()
+    }
+    fn triaged<'a>(
+        sessions: &'a [Session],
+        set: &crate::sessions::sets::TriageSet,
+        now: i64,
+    ) -> Vec<(SessionSection, Vec<&'a str>)> {
+        let all: Vec<usize> = (0..sessions.len()).collect();
+        triage_sections(sessions, &all, |_| false, |_| None, set, now)
+            .into_iter()
+            .map(|(section, lineages)| {
+                (
+                    section,
+                    lineages
+                        .iter()
+                        .flat_map(|l| l.rows.iter().map(|&(ix, _)| sessions[ix].id.as_str()))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+    #[test]
+    fn triage_state_on_the_root_wins_later_over_done_over_pinned() {
+        let mut asking = timed("asking", "", "input", 10, 10);
+        asking.questions = Some(crate::wire::dto::session::question_set(
+            &serde_json::json!([{"question": "Which?"}]),
+        ));
+        let sessions = vec![
+            asking,
+            timed("both", "", "input", 20, 20),
+            timed("pinned-done", "", "input", 30, 30),
+            timed("working", "", "working", 40, 40),
+            timed("idle", "", "input", 50, 50),
+        ];
+        let set = triage(serde_json::json!({
+            "version": 3,
+            "pinned": {"pinned-done": {"order": 0, "at": 1}, "working": {"order": 1, "at": 1}},
+            // A Later and a Done on one root (a malformed document): Later wins.
+            "later": {"both": {"until": null, "at": 5}, "asking": {"until": 2000, "at": 5}},
+            "done": {"both": {"at": 6}, "pinned-done": {"at": 7}},
+        }));
+        assert_eq!(
+            triaged(&sessions, &set, 1000),
+            vec![
+                (SessionSection::Pinned, vec!["working"]),
+                (SessionSection::Idle, vec!["idle"]),
+                (SessionSection::Later, vec!["asking", "both"]),
+                (SessionSection::Done, vec!["pinned-done"]),
+            ]
+        );
+    }
+    #[test]
+    fn an_expired_later_comes_back_resurfaced_at_its_time() {
+        let sessions = vec![
+            timed("fresh", "", "input", 100, 100),
+            timed("woke", "", "input", 1, 1),
+        ];
+        let set = triage(serde_json::json!({
+            "version": 1,
+            "later": {"woke": {"until": 500, "at": 2}},
+        }));
+        assert_eq!(
+            triaged(&sessions, &set, 499),
+            vec![
+                (SessionSection::Idle, vec!["fresh"]),
+                (SessionSection::Later, vec!["woke"])
+            ]
+        );
+        // At its time it is no longer Later, and its wake time ranks it
+        // above a session made earlier.
+        assert_eq!(
+            triaged(&sessions, &set, 500),
+            vec![(SessionSection::Idle, vec!["woke", "fresh"])]
+        );
+        let all = [0, 1];
+        let woke = triage_sections(&sessions, &all, |_| false, |_| None, &set, 600);
+        assert_eq!(woke[0].1[0].resurfaced, Some(500));
+        assert_eq!(woke[0].1[0].later, None);
+    }
+    #[test]
+    fn a_lineage_stays_whole_under_its_roots_triage() {
+        let mut child = timed("child", "root", "input", 30, 30);
+        child.approval = Some(crate::wire::dto::session::approval(
+            &serde_json::json!({"toolName": "Edit"}),
+        ));
+        let sessions = vec![
+            timed("root", "", "stopped", 10, 12),
+            child,
+            timed("other", "", "input", 5, 5),
+        ];
+        // Done on the root covers the child that needs you: the hub clears
+        // Done when it should come back; the client only renders.
+        let done = triage(serde_json::json!({"version": 1, "done": {"root": {"at": 9}}}));
+        assert_eq!(
+            triaged(&sessions, &done, 100),
+            vec![
+                (SessionSection::Idle, vec!["other"]),
+                (SessionSection::Done, vec!["root", "child"]),
+            ]
+        );
+        // Marks on a child id, or on ids not listed, change nothing.
+        let stray = triage(serde_json::json!({
+            "version": 2,
+            "done": {"child": {"at": 9}, "gone": {"at": 9}},
+            "pinned": {"missing": {"order": 0, "at": 1}},
+        }));
+        assert_eq!(
+            triaged(&sessions, &stray, 100),
+            vec![
+                (SessionSection::NeedsYou, vec!["root", "child"]),
+                (SessionSection::Idle, vec!["other"]),
+            ]
+        );
+    }
+    #[test]
+    fn triage_orders_each_section_by_its_own_key() {
+        let sessions = vec![
+            timed("p-second", "", "input", 1, 1),
+            timed("p-first", "", "input", 2, 2),
+            timed("old", "", "input", 10, 10),
+            timed("surfaced", "", "input", 5, 5),
+            timed("later-soon", "", "input", 1, 1),
+            timed("later-open", "", "input", 1, 1),
+            timed("later-late", "", "input", 1, 1),
+            timed("done-old", "", "input", 1, 1),
+            timed("done-new", "", "input", 1, 1),
+        ];
+        let set = triage(serde_json::json!({
+            "version": 4,
+            "pinned": {"p-second": {"order": 1, "at": 1}, "p-first": {"order": 0, "at": 2}},
+            "later": {
+                "later-late": {"until": 9000, "at": 1},
+                "later-open": {"until": null, "at": 1},
+                "later-soon": {"until": 8000, "at": 1},
+            },
+            "done": {"done-old": {"at": 3}, "done-new": {"at": 4}},
+            // Restored by hand: back at the top of its section.
+            "resurfaced": {"surfaced": 50},
+        }));
+        assert_eq!(
+            triaged(&sessions, &set, 100),
+            vec![
+                (SessionSection::Pinned, vec!["p-first", "p-second"]),
+                (SessionSection::Idle, vec!["surfaced", "old"]),
+                (
+                    SessionSection::Later,
+                    vec!["later-soon", "later-late", "later-open"]
+                ),
+                (SessionSection::Done, vec!["done-new", "done-old"]),
+            ]
+        );
+        // Needs you ranks by the newest "needs you" time, not by creation.
+        let all: Vec<usize> = (2..4).collect();
+        let sections = triage_sections(
+            &sessions,
+            &all,
+            |_| true,
+            |ix| (ix == 2).then_some(70),
+            &set,
+            100,
+        );
+        assert_eq!(sections[0].0, SessionSection::NeedsYou);
+        let ids: Vec<_> = sections[0]
+            .1
+            .iter()
+            .map(|l| sessions[l.rows[0].0].id.as_str())
+            .collect();
+        assert_eq!(ids, ["old", "surfaced"]);
+    }
+    #[test]
+    fn the_sidebar_view_defaults_to_status_and_saves_by_name() {
+        assert_eq!(Settings::default().sidebar_view, SidebarView::Status);
+        let read: Settings = serde_json::from_str(r#"{"sidebar_view":"triage"}"#).unwrap();
+        assert_eq!(read.sidebar_view, SidebarView::Triage);
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["sidebar_view"],
+            "triage"
+        );
     }
     #[test]
     fn width_defaults_and_limits_leave_room_for_content() {

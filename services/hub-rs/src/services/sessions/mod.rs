@@ -14,7 +14,7 @@
 //! `sessions.pullRequest`, and its attached tickets and links,
 //! `sessions.references`, `sessions.attachReference` and
 //! `sessions.detachReference`), `sessionOpen.*`, `sessionSeen.*`,
-//! `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
+//! `sessionTriage.*`, `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;
 pub mod discovery;
@@ -31,6 +31,7 @@ pub mod session_archive;
 pub mod session_open;
 pub mod session_references;
 pub mod session_seen;
+pub mod session_triage;
 pub mod snapshots;
 pub mod terminals;
 pub mod uploads;
@@ -49,6 +50,8 @@ pub(crate) struct ViewSets {
     pub archive: Arc<session_archive::SessionArchive>,
     pub open: Arc<session_open::SessionOpen>,
     pub unseen: Arc<session_seen::SessionSeen>,
+    /// Pinned, Later and Done lineages, and when the hub brought one back.
+    pub triage: Arc<session_triage::SessionTriage>,
     /// Tickets, pull requests and links attached to sessions.
     pub references: Arc<session_references::SessionReferences>,
 }
@@ -75,6 +78,12 @@ impl ViewSets {
             Some(handle.clone()),
         ));
         open.set_unseen(unseen.clone());
+        // Triage: shared view state, resurfaced from the same observation.
+        let triage = Arc::new(session_triage::SessionTriage::open(
+            Some(directory.join("session-triage.json")),
+            Some(handle.clone()),
+        ));
+        open.set_triage(triage.clone());
         let references = Arc::new(session_references::SessionReferences::open(
             directory.join("session-references.json"),
         ));
@@ -82,6 +91,7 @@ impl ViewSets {
             archive,
             open,
             unseen,
+            triage,
             references,
         }
     }
@@ -154,6 +164,46 @@ pub(crate) async fn install(
     Ok(session_task)
 }
 
+/// `sessionTriage.*`: pin, Later, Done and restore, each returning the whole
+/// document. Writes run off the async runtime (they persist).
+fn install_triage(registrar: &mut Registrar, triage: Arc<session_triage::SessionTriage>) {
+    use session_triage::{Later, Reorder, SessionTriage, Target};
+    fn blocking<P: Send + 'static>(
+        triage: &Arc<SessionTriage>,
+        params: P,
+        call: fn(&SessionTriage, P) -> anyhow::Result<serde_json::Value>,
+    ) -> impl std::future::Future<Output = anyhow::Result<serde_json::Value>> + use<P> {
+        let triage = triage.clone();
+        async move { tokio::task::spawn_blocking(move || call(&triage, params)).await? }
+    }
+    let get = triage.clone();
+    let (pin, unpin, reorder) = (triage.clone(), triage.clone(), triage.clone());
+    let (later, done, restore) = (triage.clone(), triage.clone(), triage);
+    registrar
+        .handler(methods::SESSION_TRIAGE_GET, move |_, _| {
+            let service = get.clone();
+            async move { Ok(service.get()) }
+        })
+        .typed(methods::SESSION_TRIAGE_PIN, move |_, p: Target| {
+            blocking(&pin, p, SessionTriage::pin)
+        })
+        .typed(methods::SESSION_TRIAGE_UNPIN, move |_, p: Target| {
+            blocking(&unpin, p, SessionTriage::unpin)
+        })
+        .typed(methods::SESSION_TRIAGE_REORDER, move |_, p: Reorder| {
+            blocking(&reorder, p, SessionTriage::reorder)
+        })
+        .typed(methods::SESSION_TRIAGE_LATER, move |_, p: Later| {
+            blocking(&later, p, SessionTriage::later)
+        })
+        .typed(methods::SESSION_TRIAGE_DONE, move |_, p: Target| {
+            blocking(&done, p, SessionTriage::done)
+        })
+        .typed(methods::SESSION_TRIAGE_RESTORE, move |_, p: Target| {
+            blocking(&restore, p, SessionTriage::restore)
+        });
+}
+
 /// The shared open, seen and archive sets, and the kept list they serve.
 fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Services) {
     let (archive, open, unseen) = (sets.archive.clone(), sets.open.clone(), sets.unseen.clone());
@@ -170,6 +220,7 @@ fn install_view_sets(registrar: &mut Registrar, sets: &ViewSets, services: &Serv
                 async move { tokio::task::spawn_blocking(move || service.mark(params)).await? }
             },
         );
+    install_triage(registrar, sets.triage.clone());
     // Archive is shared view state, like the layout: every client of this hub
     // hides the same sessions. It never touches a session's lifecycle.
     // Archiving also lets the session go from the open set.

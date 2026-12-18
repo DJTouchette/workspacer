@@ -152,6 +152,8 @@ struct Fixture {
     /// version ([`Options::sidebar_mix`]).
     opened: BTreeSet<String>,
     seen_version: i64,
+    /// The triage document (`sessionTriage`), in memory only.
+    triage: Value,
     streaming: bool,
     /// Fragments left in the reply being streamed.
     remaining: u32,
@@ -220,6 +222,7 @@ impl Fixture {
             answered: BTreeSet::new(),
             opened: BTreeSet::new(),
             seen_version: 0,
+            triage: json!({"version": 0, "pinned": {}, "later": {}, "done": {}, "resurfaced": {}}),
             streaming: false,
             remaining: 0,
             restart_stream: false,
@@ -625,6 +628,24 @@ impl Fixture {
                         .await;
                 }
                 self.unseen()
+            }
+            methods::SESSION_TRIAGE_GET => self.triage.clone(),
+            methods::SESSION_TRIAGE_PIN
+            | methods::SESSION_TRIAGE_UNPIN
+            | methods::SESSION_TRIAGE_REORDER
+            | methods::SESSION_TRIAGE_LATER
+            | methods::SESSION_TRIAGE_DONE
+            | methods::SESSION_TRIAGE_RESTORE => {
+                if let Some(version) = params["ifVersion"].as_i64()
+                    && Some(version) != self.triage["version"].as_i64()
+                {
+                    return Ok(json!({"ok": false, "error": "sessionTriage: version conflict"}));
+                }
+                change_triage(&mut self.triage, method, params);
+                let _ = socket
+                    .send(event(events::SESSION_TRIAGE_CHANGED, self.triage.clone()))
+                    .await;
+                self.triage.clone()
             }
             methods::SESSIONS_SUBAGENT_CONVERSATION if self.options.rich => {
                 rich_subagent_conversation(id, params["agentId"].as_str().unwrap_or_default())
@@ -1270,6 +1291,64 @@ fn page(items: &[Value], seq: u64, limit: Option<usize>, before: Option<u64>) ->
         reply["before"] = json!(before);
     }
     reply
+}
+
+/// One `sessionTriage` change on the fixture's in-memory document: the
+/// hub's rules in brief (Later and Done exclusive, a restore resurfaces).
+fn change_triage(doc: &mut Value, method: &str, params: &Value) {
+    let now = catalog::wall_now();
+    let id = params["sessionId"].as_str().unwrap_or_default().to_owned();
+    let map = |doc: &mut Value, key: &str| -> serde_json::Map<String, Value> {
+        doc[key].as_object().cloned().unwrap_or_default()
+    };
+    let (mut pinned, mut later, mut done, mut resurfaced) = (
+        map(doc, "pinned"),
+        map(doc, "later"),
+        map(doc, "done"),
+        map(doc, "resurfaced"),
+    );
+    match method {
+        methods::SESSION_TRIAGE_PIN if !pinned.contains_key(&id) => {
+            let order = pinned
+                .values()
+                .filter_map(|pin| pin["order"].as_i64())
+                .max()
+                .map_or(0, |o| o + 1);
+            pinned.insert(id, json!({"order": order, "at": now}));
+        }
+        methods::SESSION_TRIAGE_UNPIN => {
+            pinned.remove(&id);
+        }
+        methods::SESSION_TRIAGE_REORDER => {
+            for (order, id) in params["sessionIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .enumerate()
+            {
+                let at = pinned.get(id).map_or(json!(now), |pin| pin["at"].clone());
+                pinned.insert(id.to_owned(), json!({"order": order, "at": at}));
+            }
+        }
+        methods::SESSION_TRIAGE_LATER => {
+            done.remove(&id);
+            later.insert(id, json!({"until": params["until"], "at": now}));
+        }
+        methods::SESSION_TRIAGE_DONE => {
+            later.remove(&id);
+            done.insert(id, json!({"at": now}));
+        }
+        methods::SESSION_TRIAGE_RESTORE => {
+            later.remove(&id);
+            done.remove(&id);
+            resurfaced.insert(id, json!(now));
+        }
+        _ => {}
+    }
+    let version = doc["version"].as_i64().unwrap_or(0) + 1;
+    *doc = json!({"version": version, "pinned": pinned, "later": later,
+        "done": done, "resurfaced": resurfaced});
 }
 
 pub fn event(topic: &str, data: Value) -> Message {

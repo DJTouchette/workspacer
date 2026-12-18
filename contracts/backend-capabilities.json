@@ -57,6 +57,13 @@
     "sessionOpen.snoozeCleanup",
     "sessionSeen.get",
     "sessionSeen.mark",
+    "sessionTriage.done",
+    "sessionTriage.get",
+    "sessionTriage.later",
+    "sessionTriage.pin",
+    "sessionTriage.reorder",
+    "sessionTriage.restore",
+    "sessionTriage.unpin",
     "usage.report"
   ],
   "full": [

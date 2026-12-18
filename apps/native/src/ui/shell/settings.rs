@@ -484,6 +484,28 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Appearance,
+            "sidebar-view",
+            "Sidebar view",
+            "Status groups sessions by what they're doing. Triage lets you pin, set aside and mark sessions done; pins and marks are shared by every client of this hub.",
+            "sidebar view status triage pin pinned later snooze done inbox list sort group sessions",
+            Layout::Row,
+            self.segmented(
+                "sidebar-view",
+                wks_native::shell::navigation::SidebarView::ALL
+                    .into_iter()
+                    .map(|view| (view, view.label().to_owned()))
+                    .collect(),
+                self.settings.sidebar_view,
+                |this, view, window, cx| {
+                    this.settings.sidebar_view = view;
+                    this.save_settings(cx);
+                    window.refresh();
+                },
+                cx,
+            ),
+        ));
+        entries.push(Entry::new(
+            S::Appearance,
             "reduce-motion",
             "Reduce motion",
             "The title capsule reveals its actions and grows around notices at once, without springing into shape. Fades stay.",

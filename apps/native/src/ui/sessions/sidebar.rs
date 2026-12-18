@@ -172,17 +172,64 @@ fn initials(title: &str) -> String {
         .collect()
 }
 
+/// Triage view: Done lists this many lineages at first.
+pub(in crate::ui) const DONE_PAGE: usize = 10;
+/// Each "Show more" lists this many more.
+pub(in crate::ui) const DONE_MORE: usize = 25;
+
+/// The time a Triage row shows on its first line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum RowTime {
+    None,
+    /// How long since it resurfaced (ms).
+    Age(i64),
+    /// Set aside until then (ms), or until brought back.
+    Until(Option<i64>),
+}
+
+/// One listed session row: where it sits and the lineage it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct ListedRow {
+    pub index: usize,
+    pub depth: usize,
+    /// The lineage root's index (itself for a root): triage acts on it.
+    pub root: usize,
+    /// Triage view, roots only: line 1's time.
+    pub time: Option<RowTime>,
+}
+
+/// One sidebar section as drawn.
+#[derive(Clone, Debug)]
+pub(in crate::ui) struct ListedSection {
+    pub section: wks_native::shell::navigation::SessionSection,
+    /// Every row it holds, shown or not.
+    pub count: usize,
+    /// The rows shown.
+    pub rows: Vec<ListedRow>,
+    /// Lineages past the page ("Show more").
+    pub more: usize,
+    /// `Some(collapsed)` for a section the user opens and closes.
+    pub collapsed: Option<bool>,
+}
+
 #[derive(Clone)]
 pub(in crate::ui) enum SidebarRow {
-    /// A group's heading, with how many sessions it holds.
+    /// A group's heading, with how many sessions it holds; `collapsed` is
+    /// set for one the user opens and closes (Triage's Later and Done).
     Header {
         section: wks_native::shell::navigation::SessionSection,
         count: usize,
+        collapsed: Option<bool>,
     },
     Session {
         index: usize,
         depth: usize,
+        /// The lineage root's index.
+        root: usize,
+        time: Option<RowTime>,
     },
+    /// "Show more" under a paged section, with how many lineages remain.
+    More { remaining: usize },
     Provider {
         parent: String,
         child: Box<wks_native::sessions::child_agents::ChildAgent>,
@@ -190,16 +237,36 @@ pub(in crate::ui) enum SidebarRow {
     },
 }
 
+impl SidebarRow {
+    /// A heading or a "Show more": not a session, so it takes no session
+    /// selector and no place in the rail.
+    pub(in crate::ui) fn heading(&self) -> bool {
+        matches!(self, Self::Header { .. } | Self::More { .. })
+    }
+}
+
 impl Workspace {
     pub(in crate::ui) fn sidebar_rows(&self, cx: &App) -> Vec<SidebarRow> {
         let mut rows = Vec::new();
-        for (section, members) in self.session_sections(cx) {
+        for listed in self.listed_sections(cx) {
             rows.push(SidebarRow::Header {
-                section,
-                count: members.len(),
+                section: listed.section,
+                count: listed.count,
+                collapsed: listed.collapsed,
             });
-            for (index, depth) in members {
-                rows.push(SidebarRow::Session { index, depth });
+            for ListedRow {
+                index,
+                depth,
+                root,
+                time,
+            } in listed.rows
+            {
+                rows.push(SidebarRow::Session {
+                    index,
+                    depth,
+                    root,
+                    time,
+                });
                 let parent = &self.view.sessions.roster[index];
                 let native = self.native_children(parent);
                 // Provider-native subagents stay under their parent through every
@@ -221,8 +288,29 @@ impl Workspace {
                     });
                 }
             }
+            if listed.more > 0 {
+                rows.push(SidebarRow::More {
+                    remaining: listed.more,
+                });
+            }
         }
         rows
+    }
+
+    /// The lineage root of a listed session (itself when it is a root, or
+    /// when it is not listed).
+    pub(in crate::ui) fn lineage_root(&self, session: &str, cx: &App) -> String {
+        self.sidebar_rows(cx)
+            .iter()
+            .find_map(|row| match row {
+                SidebarRow::Session { index, root, .. }
+                    if self.view.sessions.roster[*index].id == session =>
+                {
+                    Some(self.view.sessions.roster[*root].id.to_string())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| session.to_owned())
     }
 
     /// A session's provider-native children, read from its subagents
@@ -264,10 +352,7 @@ impl Workspace {
         let rows = self.sidebar_rows(cx);
         let panel = self.sidebar_session_position(&rows, index, cx);
         self.sidebar_list.scroll_to_reveal_item(panel);
-        let rail: Vec<_> = rows
-            .into_iter()
-            .filter(|row| !matches!(row, SidebarRow::Header { .. }))
-            .collect();
+        let rail: Vec<_> = rows.into_iter().filter(|row| !row.heading()).collect();
         self.sidebar_scroll.scroll_to_item(
             self.sidebar_session_position(&rail, index, cx),
             gpui::ScrollStrategy::Center,
@@ -278,10 +363,7 @@ impl Workspace {
     /// sessions differ in height, so a change in where headings fall
     /// re-measures every row, keeping the scroll position.
     fn sync_sidebar_list(&self, rows: &[SidebarRow]) {
-        let shape: Vec<bool> = rows
-            .iter()
-            .map(|row| matches!(row, SidebarRow::Header { .. }))
-            .collect();
+        let shape: Vec<bool> = rows.iter().map(SidebarRow::heading).collect();
         let mut held = self.sidebar_shape.borrow_mut();
         if *held == shape && self.sidebar_list.item_count() == rows.len() {
             return;
@@ -304,7 +386,9 @@ impl Workspace {
         &self,
         section: wks_native::shell::navigation::SessionSection,
         count: usize,
+        collapsed: Option<bool>,
         ix: usize,
+        cx: &mut Context<Self>,
     ) -> Div {
         use wks_native::shell::navigation::SessionSection;
         let p = self.palette();
@@ -313,7 +397,7 @@ impl Workspace {
         } else {
             p.muted
         };
-        div()
+        let heading = div()
             .debug_selector(move || format!("sidebar-section-{ix}"))
             .px_4()
             .when(ix > 0, |d| d.pt_3())
@@ -323,9 +407,65 @@ impl Workspace {
             .gap_2()
             .text_size(px(chrome::scale::OVERLINE))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(color))
+            .text_color(rgb(color));
+        let Some(collapsed) = collapsed else {
+            return heading
+                .child(section.label())
+                .child(div().text_color(rgb(p.disabled)).child(count.to_string()));
+        };
+        // Later and Done open and close from their heading.
+        heading.child(
+            chrome::interactive_control(
+                div().id(SharedString::from(format!(
+                    "sidebar-toggle-{}",
+                    section.label()
+                ))),
+                p,
+                true,
+            )
+            .debug_selector(move || {
+                format!("sidebar-section-toggle-{}", section.label().to_lowercase())
+            })
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .hover(move |d| d.text_color(rgb(p.text)))
+            .child(
+                Icon::new(if collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(px(icon_size::XS)),
+            )
             .child(section.label())
             .child(div().text_color(rgb(p.disabled)).child(count.to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.triage_open.remove(&section) {
+                    this.triage_open.insert(section);
+                }
+                cx.notify();
+            })),
+        )
+    }
+
+    /// "Show more" under a paged section (Done): lists [`DONE_MORE`] more.
+    fn render_sidebar_more(&self, remaining: usize, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        div().px_4().pb_1().child(
+            chrome::interactive_control(div().id("sidebar-show-more"), p, true)
+                .debug_selector(|| "sidebar-show-more".into())
+                .cursor_pointer()
+                .text_size(px(chrome::scale::CAPTION))
+                .text_color(rgb(p.muted))
+                .hover(move |d| d.text_color(rgb(p.text)))
+                .child(format!("Show more · {remaining}"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.triage_done_shown += DONE_MORE;
+                    cx.notify();
+                })),
+        )
     }
 
     fn render_sidebar_provider(
@@ -783,7 +923,7 @@ impl Workspace {
         let rows: Vec<_> = self
             .sidebar_rows(cx)
             .into_iter()
-            .filter(|row| !matches!(row, SidebarRow::Header { .. }))
+            .filter(|row| !row.heading())
             .collect();
         div()
             // The same id as the full sidebar, so a control focused in one
@@ -868,9 +1008,11 @@ impl Workspace {
                         range
                             .map(|ix| {
                                 let (index, depth) = match &rows[ix] {
-                                    SidebarRow::Session { index, depth } => (*index, *depth),
+                                    SidebarRow::Session { index, depth, .. } => (*index, *depth),
                                     // Filtered out above; the rail has no headings.
-                                    SidebarRow::Header { .. } => return div(),
+                                    SidebarRow::Header { .. } | SidebarRow::More { .. } => {
+                                        return div();
+                                    }
                                     SidebarRow::Provider {
                                         parent,
                                         child,
@@ -1300,19 +1442,25 @@ impl Workspace {
                         .update(cx, |this, cx| {
                             let row = (|| -> Div {
                                 let row = &visible_sessions[ix];
-                                if let SidebarRow::Header { section, count } = row {
-                                    return this.render_sidebar_header(*section, *count, ix);
+                                match row {
+                                    SidebarRow::Header { section, count, collapsed } => {
+                                        return this.render_sidebar_header(*section, *count, *collapsed, ix, cx);
+                                    }
+                                    SidebarRow::More { remaining, .. } => {
+                                        return this.render_sidebar_more(*remaining, cx);
+                                    }
+                                    _ => {}
                                 }
                                 // Selectors count sessions and children only,
                                 // as the rail does, so headings never shift them.
                                 let ix = ix
                                     - visible_sessions[..ix]
                                         .iter()
-                                        .filter(|row| matches!(row, SidebarRow::Header { .. }))
+                                        .filter(|row| row.heading())
                                         .count();
-                                let (index, depth) = match row {
-                                    SidebarRow::Header { .. } => return div(),
-                                    SidebarRow::Session { index, depth } => (*index, *depth),
+                                let (index, depth, root, time) = match row {
+                                    SidebarRow::Header { .. } | SidebarRow::More { .. } => return div(),
+                                    SidebarRow::Session { index, depth, root, time } => (*index, *depth, *root, *time),
                                     SidebarRow::Provider {
                                         parent,
                                         child,
@@ -1389,6 +1537,12 @@ impl Workspace {
                                     format!("{details}\nStarted by a job · its runs are under Jobs → Runs")
                                 };
                                 let job = session.job_id.is_some();
+                                // Triage: line 1's time on a root, the Mark
+                                // done button, and the Status view's tag
+                                // for a lineage set aside.
+                                let root_id = this.view.sessions.roster[root].id.to_string();
+                                let (time_label, triage_tag, can_done) =
+                                    this.row_triage(&root_id, depth, time, host.is_some());
                                 let now = cache::now();
                                 let cold = cache::cold(session, now)
                                     .map(|cold| cache::marker_tooltip(cold, now));
@@ -1451,6 +1605,16 @@ impl Workspace {
                                                         })
                                                         .child(title),
                                                 )
+                                                .when_some(time_label, |d, label| {
+                                                    d.child(
+                                                        div()
+                                                            .debug_selector(move || format!("sidebar-time-{ix}"))
+                                                            .flex_shrink_0()
+                                                            .text_size(px(chrome::scale::CAPTION))
+                                                            .text_color(rgb(p.disabled))
+                                                            .child(label),
+                                                    )
+                                                })
                                                 .when(
                                                     this.shows_working(session) && !unreachable,
                                                     |d| {
@@ -1475,6 +1639,30 @@ impl Workspace {
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             cx.stop_propagation();
                                                             this.clear_children(clearable.clone(), cx);
+                                                        })),
+                                                    )
+                                                })
+                                                .when(can_done, |d| {
+                                                    d.child(
+                                                        this.icon_button(
+                                                            SharedString::from(format!("done-sidebar-{}", session.id)),
+                                                            "Mark done · hides it without ending its agent · it comes back when it needs you",
+                                                            IconName::CircleCheck,
+                                                            true,
+                                                        )
+                                                        .debug_selector(move || format!("sidebar-done-{ix}"))
+                                                        .size(px(20.))
+                                                        .on_click(cx.listener({
+                                                            let root_id = root_id.clone();
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.change_triage(
+                                                                    wks_native::sessions::requests::TriageChange::Done {
+                                                                        session: root_id.clone(),
+                                                                    },
+                                                                    cx,
+                                                                );
+                                                            }
                                                         })),
                                                     )
                                                 })
@@ -1563,6 +1751,15 @@ impl Workspace {
                                                     d.child(
                                                         cache::marker(p, 11., false)
                                                             .debug_selector(move || format!("sidebar-cold-{ix}")),
+                                                    )
+                                                })
+                                                .when_some(triage_tag, |d, tag| {
+                                                    d.child(
+                                                        div()
+                                                            .debug_selector(move || format!("sidebar-triage-tag-{ix}"))
+                                                            .flex_shrink_0()
+                                                            .text_color(rgb(p.disabled))
+                                                            .child(tag),
                                                     )
                                                 })
                                                 .when(!(working && this.view.shell.connected) || unreachable, |d| {

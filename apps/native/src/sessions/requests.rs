@@ -1,5 +1,5 @@
 //! The Sessions context's requests: history, the hub's shared
-//! archive/open/seen sets, attachments, background tasks and the session
+//! archive/open/seen sets and triage document, attachments, background tasks and the session
 //! settings the hub keeps (titles, the terminal shell).
 use anyhow::{Result, bail, ensure};
 use base64::Engine;
@@ -59,6 +59,15 @@ pub enum Request {
     /// (`sessionSeen.mark`), for every client.
     MarkSeen {
         session: String,
+    },
+    /// The hub's shared triage document (`sessionTriage.get`): which
+    /// lineages are pinned, set aside for Later, or Done.
+    Triage,
+    /// One change to the triage document, keyed by lineage root. Answers the
+    /// whole document. Each keeps its own job, so marking two lineages
+    /// quickly keeps both.
+    ChangeTriage {
+        change: TriageChange,
     },
     /// Hide (archive) the sidebar's ended sessions on the hub
     /// (`sessionOpen.cleanup`): every one, or those that ended at least
@@ -161,6 +170,93 @@ pub enum Request {
     },
 }
 
+/// A change to the hub's triage document. Every session id is a lineage
+/// root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TriageChange {
+    /// Pin, last in the pinned order.
+    Pin {
+        session: String,
+    },
+    Unpin {
+        session: String,
+    },
+    /// The full new pinned order. Sent with the version it was computed
+    /// from (`ifVersion`): a pin order another client changed meanwhile is
+    /// refused rather than overwritten, and the document is read again.
+    Reorder {
+        sessions: Vec<String>,
+        if_version: Option<i64>,
+    },
+    /// Set aside until `until` (ms, in the future), or until brought back by
+    /// hand (`None`).
+    Later {
+        session: String,
+        until: Option<i64>,
+    },
+    /// Hide without ending it.
+    Done {
+        session: String,
+    },
+    /// Bring back from Later or Done.
+    Restore {
+        session: String,
+    },
+}
+
+impl TriageChange {
+    /// The bus method that makes this change.
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::Pin { .. } => methods::SESSION_TRIAGE_PIN,
+            Self::Unpin { .. } => methods::SESSION_TRIAGE_UNPIN,
+            Self::Reorder { .. } => methods::SESSION_TRIAGE_REORDER,
+            Self::Later { .. } => methods::SESSION_TRIAGE_LATER,
+            Self::Done { .. } => methods::SESSION_TRIAGE_DONE,
+            Self::Restore { .. } => methods::SESSION_TRIAGE_RESTORE,
+        }
+    }
+
+    /// The call's params, as the hub reads them (camelCase).
+    pub fn params(&self) -> Value {
+        match self {
+            Self::Pin { session }
+            | Self::Unpin { session }
+            | Self::Done { session }
+            | Self::Restore { session } => json!({"sessionId": session}),
+            Self::Later { session, until } => json!({"sessionId": session, "until": until}),
+            Self::Reorder {
+                sessions,
+                if_version,
+            } => {
+                let mut params = json!({"sessionIds": sessions});
+                if let Some(version) = if_version {
+                    params["ifVersion"] = json!(version);
+                }
+                params
+            }
+        }
+    }
+
+    /// The one root this change names, if it names one.
+    pub fn session(&self) -> Option<&str> {
+        match self {
+            Self::Pin { session }
+            | Self::Unpin { session }
+            | Self::Later { session, .. }
+            | Self::Done { session }
+            | Self::Restore { session } => Some(session),
+            Self::Reorder { .. } => None,
+        }
+    }
+}
+
+/// Whether a failed triage change lost a compare-and-swap: the document
+/// changed under it, so it is read again.
+pub fn triage_conflict(error: &str) -> bool {
+    error.contains("sessionTriage: version conflict")
+}
+
 impl Policy for Request {
     fn key(&self) -> &'static str {
         match self {
@@ -175,6 +271,8 @@ impl Policy for Request {
             Self::OpenSessions => "session-open",
             Self::Unseen => "session-unseen",
             Self::MarkSeen { .. } => "session-seen",
+            Self::Triage => "session-triage",
+            Self::ChangeTriage { .. } => "session-triage-set",
             Self::CleanupSessions { .. } => "session-cleanup",
             Self::SnoozeCleanup => "session-snooze",
             Self::UndoCleanup { .. } => "session-undo",
@@ -214,6 +312,9 @@ impl Policy for Request {
             // Hubs before shared finished-turn marks do not list these.
             Self::Unseen => Some(methods::SESSION_SEEN_GET),
             Self::MarkSeen { .. } => Some(methods::SESSION_SEEN_MARK),
+            // Nor these, before shared triage.
+            Self::Triage => Some(methods::SESSION_TRIAGE_GET),
+            Self::ChangeTriage { change } => Some(change.method()),
             Self::RewindFiles { .. } => Some(methods::SESSIONS_REWIND_FILES),
             Self::Checkpoints { .. } => Some(methods::SESSIONS_CHECKPOINTS),
             Self::TurnDiff { .. } => Some(methods::SESSIONS_TURN_DIFF),
@@ -231,7 +332,10 @@ impl Policy for Request {
     fn queued(&self) -> bool {
         matches!(
             self,
-            Self::SetArchive { .. } | Self::EndSession { .. } | Self::MarkSeen { .. }
+            Self::SetArchive { .. }
+                | Self::EndSession { .. }
+                | Self::MarkSeen { .. }
+                | Self::ChangeTriage { .. }
         )
     }
 
@@ -297,6 +401,12 @@ impl Request {
                     .call(methods::SESSION_SEEN_MARK, json!({"sessionId": session}))
                     .await?,
             ),
+            Self::Triage => {
+                triage_document(backend.call(methods::SESSION_TRIAGE_GET, json!({})).await?)
+            }
+            Self::ChangeTriage { change } => {
+                triage_document(backend.call(change.method(), change.params()).await?)
+            }
             Self::CleanupSessions { older_than_ms } => {
                 let params = match older_than_ms {
                     Some(ms) => json!({"olderThanMs": ms}),
@@ -594,6 +704,12 @@ pub fn apply(
         }
     }
     if !settled.ok() {
+        // Another client changed the document first: read it again.
+        if let Request::ChangeTriage { .. } = request
+            && settled.error.is_some_and(triage_conflict)
+        {
+            return Some(FollowUp::TriageStale);
+        }
         return None;
     }
     match request {
@@ -607,6 +723,9 @@ pub fn apply(
         }
         Request::Unseen | Request::MarkSeen { .. } => {
             state.adopt_unseen_document(reply);
+        }
+        Request::Triage | Request::ChangeTriage { .. } => {
+            state.adopt_triage_document(reply);
         }
         // An older page joins the list it was asked for; one asked for a
         // list since replaced (a refresh) is dropped.
@@ -660,9 +779,41 @@ fn unseen_document(value: Value) -> Result<Value> {
     Ok(value)
 }
 
+/// A `sessionTriage` reply, checked like [`archive_document`].
+fn triage_document(value: Value) -> Result<Value> {
+    crate::wire::dto::session_sets::triage_set(&value)?;
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triage_changes_name_their_methods_and_camel_case_params() {
+        let later = TriageChange::Later {
+            session: "root".into(),
+            until: None,
+        };
+        assert_eq!(later.method(), "sessionTriage.later");
+        assert_eq!(later.params(), json!({"sessionId":"root","until":null}));
+        let reorder = TriageChange::Reorder {
+            sessions: vec!["b".into(), "a".into()],
+            if_version: Some(7),
+        };
+        assert_eq!(
+            reorder.params(),
+            json!({"sessionIds":["b","a"],"ifVersion":7})
+        );
+        let request = Request::ChangeTriage { change: reorder };
+        assert_eq!(request.key(), "session-triage-set");
+        assert_eq!(request.method(), Some("sessionTriage.reorder"));
+        assert!(request.queued());
+        assert_eq!(Request::Triage.method(), Some("sessionTriage.get"));
+        assert!(triage_conflict(
+            "hub error: sessionTriage: version conflict (have 8)"
+        ));
+    }
 
     #[test]
     fn checkpoint_requests_name_their_methods_and_restores_are_never_superseded() {

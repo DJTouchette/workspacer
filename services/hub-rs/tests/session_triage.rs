@@ -1,0 +1,174 @@
+//! The hub's shared triage over the real bus: pin, Later and Done are shared
+//! by every client with a `sessionTriage.changed` event, a stale writer is
+//! refused, a session that newly needs the user brings its lineage root back,
+//! and the document survives a restart.
+use serde_json::{Value, json};
+use std::time::Duration;
+use workspacer_hub::{Hub, Options, client::Client, protocol::Event};
+
+fn options(dir: &std::path::Path) -> Options {
+    let mut options = Options::default();
+    options.data_dir = Some(dir.join("hub"));
+    options.config_dir = Some(dir.join("config"));
+    options
+}
+
+fn snapshot(row: Value) -> Event {
+    Event::new("sessions.snapshot", "brain", row)
+}
+
+fn row(id: &str, parent: Option<&str>, mode: &str) -> Value {
+    let mut row = json!({"sessionId":id,"session_id":id,"mode":mode,"status":"active"});
+    if let Some(parent) = parent {
+        row["parentSessionId"] = json!(parent);
+    }
+    row
+}
+
+async fn shutdown(hub: Hub) {
+    tokio::task::spawn_blocking(move || hub.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn triage_is_shared_resurfaces_lineages_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::start(options(dir.path())).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let client = Client::connect(&handle).await.unwrap();
+    let mut events = client.events();
+    client
+        .topics(["sessionTriage.changed".into()].into())
+        .await
+        .unwrap();
+    assert_eq!(
+        client.call("sessionTriage.get", json!({})).await.unwrap(),
+        json!({"version":0,"pinned":{},"later":{},"done":{},"resurfaced":{}})
+    );
+
+    // One client pins and sets aside; the other sees it in the event.
+    let other = Client::connect(&handle).await.unwrap();
+    other
+        .call("sessionTriage.pin", json!({"sessionId":"keep"}))
+        .await
+        .unwrap();
+    let changed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic == "sessionTriage.changed" {
+                return event.data.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(changed["pinned"]["keep"]["order"], 0);
+
+    // A stale writer is refused and changes nothing.
+    let stale = other
+        .call(
+            "sessionTriage.done",
+            json!({"sessionId":"keep","ifVersion":0}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{stale:#}").contains("version conflict"),
+        "{stale:#}"
+    );
+    assert!(
+        other
+            .call("sessionTriage.later", json!({"sessionId":"keep","until":1}))
+            .await
+            .is_err()
+    );
+
+    // A worker under a Later root asks for approval: the root comes back.
+    let until = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let doc = client
+        .call(
+            "sessionTriage.later",
+            json!({"sessionId":"root","until":until}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(doc["later"]["root"]["until"], until);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            handle
+                .publish_wait(snapshot(row("root", None, "input")))
+                .await
+                .unwrap();
+            handle
+                .publish_wait(snapshot(row("worker", Some("root"), "responding")))
+                .await
+                .unwrap();
+            let mut blocked = row("worker", Some("root"), "approval");
+            blocked["pendingApproval"] = json!({"toolName":"Bash"});
+            handle.publish_wait(snapshot(blocked)).await.unwrap();
+            let doc = client.call("sessionTriage.get", json!({})).await.unwrap();
+            if doc["later"].get("root").is_none() {
+                assert!(doc["resurfaced"]["root"].is_i64());
+                break;
+            }
+            // The observer subscribes after `ready()`: send the turn again.
+            handle
+                .publish_wait(snapshot(row("worker", Some("root"), "input")))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the root was brought back");
+
+    // A Peer's republished row never touches local triage, even with the
+    // same bare id.
+    client
+        .call("sessionTriage.done", json!({"sessionId":"shared"}))
+        .await
+        .unwrap();
+    for mode in ["input", "responding"] {
+        let mut event = snapshot(row("shared", None, mode));
+        event.hub = "laptop".into();
+        handle.publish_wait(event).await.unwrap();
+    }
+    let mut event = snapshot(row("shared", None, "approval"));
+    event.hub = "laptop".into();
+    event.data.as_mut().unwrap()["pendingApproval"] = json!({"toolName":"Bash"});
+    handle.publish_wait(event).await.unwrap();
+    // Archiving drops a session's triage.
+    client
+        .call("sessionTriage.pin", json!({"sessionId":"gone"}))
+        .await
+        .unwrap();
+    client
+        .call(
+            "sessionArchive.set",
+            json!({"sessionId":"gone","archived":true}),
+        )
+        .await
+        .unwrap();
+    let doc = client.call("sessionTriage.get", json!({})).await.unwrap();
+    assert!(doc["done"]["shared"].is_object(), "{doc}");
+    assert!(doc["pinned"].get("gone").is_none(), "{doc}");
+
+    // Done survives a restart.
+    client
+        .call("sessionTriage.done", json!({"sessionId":"finished"}))
+        .await
+        .unwrap();
+    drop((client, other));
+    shutdown(hub).await;
+    let hub = Hub::start(options(dir.path())).unwrap();
+    hub.ready().await.unwrap();
+    let client = Client::connect(&hub.handle()).await.unwrap();
+    let doc = client.call("sessionTriage.get", json!({})).await.unwrap();
+    assert!(doc["done"]["finished"]["at"].is_i64());
+    assert_eq!(doc["pinned"]["keep"]["order"], 0);
+    drop(client);
+    shutdown(hub).await;
+}

@@ -626,7 +626,7 @@ fn clear_finished_on_the_parent_leaves_running_children(cx: &mut TestAppContext)
             .sidebar_rows(cx)
             .iter()
             .filter_map(|row| match row {
-                sidebar::SidebarRow::Header { .. } => None,
+                sidebar::SidebarRow::Header { .. } | sidebar::SidebarRow::More { .. } => None,
                 sidebar::SidebarRow::Session { index, .. } => {
                     Some(this.view.sessions.roster[*index].id.to_string())
                 }

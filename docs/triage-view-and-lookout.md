@@ -58,13 +58,21 @@ Everything else on the row is unchanged.
 
 ### Resurfacing rules
 
-- **Later**: comes back at its time. It comes back early only for something
-  that happened *after* it was deferred: a new Pending request, a failure, or a
-  message from another client. A normal finish does not wake it, so a
-  long-running Session can be left alone.
-- **Done**: comes back on a new Pending request, a failure, or a new unseen
-  finish after `doneAt`. If the user sends it a message, it comes back too.
-- Archive, which ends the Session, wins over all of these.
+- **Later**: comes back at its time. It comes back early only for a Pending
+  request the user has not seen, anywhere in the lineage. That includes one
+  that replaces another with no turn in between, but not the request that was
+  already pending when it was set aside ("ask me later"). A normal finish does
+  not wake it, so a long-running Session can be left alone.
+- **Done**: comes back on the same Pending-request rule. It also comes back
+  when the root itself starts a new turn after finishing (someone sent it
+  work), unless it is a wake target, whose turns come from its workers.
+  Workers starting turns do not bring their root back.
+- **After a restart**, a request already pending when the hub first sees a
+  Session brings back only entries set before that hub run started.
+- **Not yet**: a failure is not a trigger, because rows carry no reliable
+  failure edge.
+- Archiving, closing or forgetting a Session drops its triage entries, so an
+  invisible pin never counts against the cap.
 
 ### Hub state: `sessionTriage`
 
@@ -74,11 +82,15 @@ This is shared **view state**, modelled on `sessionSeen`, `sessionArchive` and
 ```jsonc
 {
   "version": 42,
-  "pinned": { "<rootId>": { "order": "a0V", "at": 1765000000000 } },
-  "later":  { "<rootId>": { "until": 1765100000000, "at": 1765000000000 } },
-  "done":   { "<rootId>": { "at": 1765000000000 } }
+  "pinned":     { "<rootId>": { "order": 0, "at": 1765000000000 } },
+  "later":      { "<rootId>": { "until": 1765100000000, "at": 1765000000000 } }, // until null: by hand
+  "done":       { "<rootId>": { "at": 1765000000000 } },
+  "resurfaced": { "<rootId>": 1765050000000 } // kept 7 days, for sorting
 }
 ```
+
+Pinned can coexist with Later or Done. Clients apply Later (not expired) >
+Done > Pinned.
 
 - Methods: `sessionTriage.get`, `.pin`, `.unpin`, `.reorder`, `.later`, `.done`,
   `.restore`. Event: `sessionTriage.changed` (the whole document, as
@@ -88,13 +100,19 @@ This is shared **view state**, modelled on `sessionSeen`, `sessionArchive` and
   ends, so it clears `later`/`done` entries itself and publishes. Every client
   (native, `/m`, TUI) then agrees without each one re-implementing the rules.
   The client only computes `resurfacedAt` for sorting.
-- Every mutation takes `ifVersion` (compare-and-swap) so two clients can't
-  silently overwrite each other's pin order. A conflict returns the current
-  document.
-- Bounded like `sessionSeen` (10k entries; oldest Done drops first). Entries
-  for archived or vanished roots are pruned.
-- Federation: per hub. A peer's Sessions are triaged on the hub that shows
-  them, keyed `hub:<peer>/<id>`, the same as archive.
+- Every mutation takes `ifVersion` (compare-and-swap). A mismatch is an error
+  starting `sessionTriage: version conflict`; the client re-reads with
+  `sessionTriage.get`. Native sends it only with `reorder`, where the full
+  order depends on the document it holds. The single-root calls are
+  idempotent.
+- Bounded like `sessionSeen`: 10k entries per map, oldest first; 1,000 pins.
+- Federation: **each hub triages its own Sessions.** Rows a Peer republishes
+  never touch local triage, and native offers no triage on a Peer's Sessions,
+  as it already does for archive. Triage of a Peer's Sessions from here
+  would need `hub:` ids accepted on both sides; that is not built.
+- Naming: the remote authorization tier is also called "triage" (approve,
+  deny, mark seen from a phone). The `sessionTriage.*` mutations belong in
+  that tier, so the shared word fits.
 
 ## The Lookout
 

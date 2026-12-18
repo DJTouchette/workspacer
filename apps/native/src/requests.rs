@@ -180,6 +180,8 @@ pub enum FollowUp {
     Forgotten(String),
     /// A linked machine was added or removed: re-read the links.
     PeersChanged,
+    /// A triage change lost its compare-and-swap: re-read the document.
+    TriageStale,
 }
 
 impl ContextRequest {

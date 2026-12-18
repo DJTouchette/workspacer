@@ -58,6 +58,13 @@ pub(crate) enum Refusal {
 /// method, so they are refused here instead.
 pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
     use crate::requests::LaunchRequest;
+    // Triage, like the archive, is this hub's view state.
+    if let ContextRequest::Sessions(SessionsRequest::ChangeTriage { change }) = request {
+        return change
+            .session()
+            .and_then(crate::topology::federation::host_of)
+            .map(|_| Refusal::Explained);
+    }
     let (session, refusal) = match request {
         ContextRequest::Workspace(WorkspaceRequest::TurnChanges { session, .. })
         | ContextRequest::Sessions(SessionsRequest::MarkSeen { session }) => {
@@ -775,6 +782,7 @@ impl ControllerLoop {
                 }
             }
             FollowUp::PeersChanged => self.fetch_peers(),
+            FollowUp::TriageStale => self.request(SessionsRequest::Triage),
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
                     self.sessions.remove(id.as_str());
@@ -881,6 +889,8 @@ impl ControllerLoop {
                 self.request(SessionsRequest::OpenSessions);
                 // And the finished-turn marks another client may have cleared.
                 self.request(SessionsRequest::Unseen);
+                // And the pins and Later/Done marks (the Triage view's).
+                self.request(SessionsRequest::Triage);
                 // The tracker's status names the projects whose ticket keys
                 // link in chat, before the Tickets page or `#` menu opens.
                 // Once it has answered, a reconnect keeps that answer (the
@@ -983,6 +993,10 @@ impl ControllerLoop {
                     }
                 } else if topic == events::SESSION_SEEN_CHANGED {
                     if self.view.sessions.adopt_unseen_document(&data) {
+                        self.dirty = true;
+                    }
+                } else if topic == events::SESSION_TRIAGE_CHANGED {
+                    if self.view.sessions.adopt_triage_document(&data) {
                         self.dirty = true;
                     }
                 } else if self.view.sessions.child.is_none()
@@ -1160,6 +1174,7 @@ impl ControllerLoop {
             events::SESSION_ARCHIVE_CHANGED.into(),
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
+            events::SESSION_TRIAGE_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);

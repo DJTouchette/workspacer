@@ -206,6 +206,8 @@ pub struct SessionOpen {
     config: Mutex<Option<Arc<crate::services::shell::config::Config>>>,
     /// Finished-turn marks, fed every row this set observes.
     unseen: Mutex<Option<Arc<crate::services::sessions::session_seen::SessionSeen>>>,
+    /// Triage, resurfaced from every row this set observes.
+    triage: Mutex<Option<Arc<crate::services::sessions::session_triage::SessionTriage>>>,
     stop: tokio::sync::watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -271,6 +273,7 @@ impl SessionOpen {
             forgotten: Mutex::new(BTreeMap::new()),
             config: Mutex::new(None),
             unseen: Mutex::new(None),
+            triage: Mutex::new(None),
             stop,
             task: Mutex::new(None),
         }
@@ -471,6 +474,9 @@ impl SessionOpen {
 
     /// Hide: an archived session leaves the sidebar on every client.
     pub fn forget(&self, id: &str) {
+        if let Some(triage) = self.triage.lock().unwrap().clone() {
+            triage.forget(&[id.to_owned()]);
+        }
         if valid_id(id) {
             let _ = self.change(false, |doc| {
                 doc["open"].as_object_mut().unwrap().remove(id);
@@ -508,6 +514,9 @@ impl SessionOpen {
 
     /// Hide many at once (one sidebar change).
     pub fn forget_many(&self, ids: &[String]) {
+        if let Some(triage) = self.triage.lock().unwrap().clone() {
+            triage.forget(ids);
+        }
         let ids: Vec<&String> = ids.iter().filter(|id| valid_id(id)).collect();
         let _ = self.change(false, |doc| {
             for id in &ids {
@@ -596,13 +605,34 @@ impl SessionOpen {
         *self.unseen.lock().unwrap() = Some(unseen);
     }
 
+    /// Feed every row this set observes to triage too, like [`Self::set_unseen`].
+    pub fn set_triage(
+        &self,
+        triage: Arc<crate::services::sessions::session_triage::SessionTriage>,
+    ) {
+        *self.triage.lock().unwrap() = Some(triage);
+    }
+
     /// Fold one observed session row in. Returns whether the set changed.
     pub fn observe(&self, row: &Value, shells: &BTreeSet<String>) -> bool {
-        let unseen = self.unseen.lock().unwrap().clone();
-        if let Some(unseen) = unseen
-            && !shells.contains(row_id(row).unwrap_or(""))
-        {
-            unseen.observe(row);
+        self.observe_from(row, shells, false)
+    }
+
+    /// [`Self::observe`] for a row a Peer's hub republished (`peer`): its
+    /// bare id is not this hub's session, so triage, which its own hub
+    /// keeps, does not see it.
+    pub fn observe_from(&self, row: &Value, shells: &BTreeSet<String>, peer: bool) -> bool {
+        if !shells.contains(row_id(row).unwrap_or("")) {
+            let unseen = self.unseen.lock().unwrap().clone();
+            if let Some(unseen) = unseen {
+                unseen.observe(row);
+            }
+            let triage = self.triage.lock().unwrap().clone();
+            if let Some(triage) = triage
+                && !peer
+            {
+                triage.observe(row);
+            }
         }
         let Some(id) = row_id(row) else {
             return false;
@@ -779,7 +809,8 @@ impl SessionOpen {
                         if event.topic == "sessions.snapshot" && let Some(row) = event.data {
                             let open = self.clone();
                             let shells = shells();
-                            tokio::task::spawn_blocking(move || open.observe(&row, &shells)).await?;
+                            let peer = !event.hub.is_empty();
+                            tokio::task::spawn_blocking(move || open.observe_from(&row, &shells, peer)).await?;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -828,6 +859,16 @@ impl SessionOpen {
                 local
             };
             open.seed(&rows, &shells, time::OffsetDateTime::now_utc());
+            // Every local row's parent and state, open or not, for triage.
+            let triage = open.triage.lock().unwrap().clone();
+            if let Some(triage) = triage {
+                for row in rows
+                    .iter()
+                    .filter(|row| !shells.contains(row_id(row).unwrap_or("")))
+                {
+                    triage.learn(row);
+                }
+            }
             for row in &rows {
                 if classify(row, &shells) == Observation::Open {
                     open.observe(row, &shells);

@@ -689,6 +689,10 @@ pub struct Workspace {
     /// Which [`sidebar_list`](Self::sidebar_list) rows are headings, as last
     /// measured; a change re-measures the list.
     sidebar_shape: std::cell::RefCell<Vec<bool>>,
+    /// Triage view: this window's opened Later/Done sections (both start
+    /// collapsed), and how many Done lineages it lists.
+    triage_open: std::collections::BTreeSet<wks_native::shell::navigation::SessionSection>,
+    triage_done_shown: usize,
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
@@ -1089,6 +1093,8 @@ impl Workspace {
             sidebar_scroll: gpui::UniformListScrollHandle::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             sidebar_shape: Default::default(),
+            triage_open: Default::default(),
+            triage_done_shown: sessions::sidebar::DONE_PAGE,
             seen_sent: None,
             projects_scroll: gpui::UniformListScrollHandle::new(),
             _focus_watch: focus_watch,

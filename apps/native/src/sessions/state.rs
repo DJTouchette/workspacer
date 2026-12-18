@@ -1,6 +1,6 @@
 //! The Sessions slice of the published view: the live roster, the
 //! selection, sends in flight, receipts, the hub's shared open/unseen/archive
-//! sets and each session's shell.
+//! sets, its triage document and each session's shell.
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
@@ -18,7 +18,7 @@ use crate::sessions::{
     history::HistoryList,
     session::Session,
     session_controls::Rewind,
-    sets::{ArchiveSet, OpenSet, UnseenSet},
+    sets::{ArchiveSet, OpenSet, TriageSet, UnseenSet},
     terminal,
     terminal::ShellSettings,
     titles::TitleSettings,
@@ -48,6 +48,10 @@ pub struct SessionsState {
     /// version seen). `None` until a read succeeds, and for hubs that predate
     /// them (then no session reads as finished-unseen).
     unseen: Option<Arc<UnseenSet>>,
+    /// The hub's shared pins and Later/Done marks (`sessionTriage.get`,
+    /// newest version seen). `None` until a read succeeds, and for hubs that
+    /// predate it (then nothing is pinned, Later or Done).
+    triage: Option<Arc<TriageSet>>,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `roster`.
     pub terminals: BTreeMap<SessionId, terminal::Terminal>,
@@ -97,6 +101,10 @@ pub struct SessionsState {
     pub unseen_read: Slot<Done, SessionsRequest>,
     /// `sessionSeen.mark`.
     pub mark_seen: Slot<Done, SessionsRequest>,
+    /// `sessionTriage.get`.
+    pub triage_read: Slot<Done, SessionsRequest>,
+    /// One `sessionTriage` change (pin, unpin, reorder, later, done, restore).
+    pub triage_change: Slot<Done, SessionsRequest>,
     /// `sessionOpen.snoozeCleanup`.
     pub snooze: Slot<Done, SessionsRequest>,
     /// `sessionArchive.setMany` undoing a cleanup.
@@ -118,6 +126,7 @@ struct Synced {
     archive: bool,
     open: bool,
     unseen: bool,
+    triage: bool,
 }
 
 /// The sessions a cleanup hid (`sessionOpen.cleanup`'s `hidden`).
@@ -155,6 +164,8 @@ crate::typed_slots!(SessionsState {
     "session-open" => open_read,
     "session-unseen" => unseen_read,
     "session-seen" => mark_seen,
+    "session-triage" => triage_read,
+    "session-triage-set" => triage_change,
     "session-snooze" => snooze,
     "session-undo" => undo_cleanup,
     "session-end" => end,
@@ -175,6 +186,11 @@ impl SessionsState {
     /// The hub's finished-turn marks, once read.
     pub fn unseen_set(&self) -> Option<&UnseenSet> {
         self.unseen.as_deref()
+    }
+
+    /// The hub's triage document (pins, Later, Done), once read.
+    pub fn triage_set(&self) -> Option<&TriageSet> {
+        self.triage.as_deref()
     }
 
     /// Whether the hub's shared archive hides `session` (false while unknown).
@@ -214,6 +230,11 @@ impl SessionsState {
         self.unseen = set.map(Arc::new);
     }
 
+    /// Replace the held triage document outright (tests, demo views).
+    pub fn set_triage(&mut self, set: Option<TriageSet>) {
+        self.triage = set.map(Arc::new);
+    }
+
     /// Adopt `set` unless an equal or newer version is held (a reply can
     /// land after the change event it caused); `force` adopts it whatever
     /// its version (after a reconnect, a restarted hub may count from zero).
@@ -230,6 +251,11 @@ impl SessionsState {
     /// [`Self::adopt_archive`] for the finished-turn marks.
     pub fn adopt_unseen(&mut self, set: UnseenSet, force: bool) -> bool {
         adopt(&mut self.unseen, set, |s| s.version, force)
+    }
+
+    /// [`Self::adopt_archive`] for the triage document.
+    pub fn adopt_triage(&mut self, set: TriageSet, force: bool) -> bool {
+        adopt(&mut self.triage, set, |s| s.version, force)
     }
 
     /// A new connection: the next document of each shared set is adopted
@@ -268,6 +294,16 @@ impl SessionsState {
         };
         let adopted = self.adopt_unseen(set, !self.synced.unseen);
         self.synced.unseen |= adopted;
+        adopted
+    }
+
+    /// [`Self::adopt_archive_document`] for a `sessionTriage` document.
+    pub fn adopt_triage_document(&mut self, document: &Value) -> bool {
+        let Ok(set) = crate::wire::dto::session_sets::triage_set(document) else {
+            return false;
+        };
+        let adopted = self.adopt_triage(set, !self.synced.triage);
+        self.synced.triage |= adopted;
         adopted
     }
 

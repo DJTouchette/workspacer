@@ -37,11 +37,11 @@ pub const MAX_UNSEEN: usize = 10_000;
 const MAX_TRACKED: usize = 20_000;
 const MAX_ID_BYTES: usize = 256;
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control)
 }
 
-fn row_id(row: &Value) -> Option<&str> {
+pub(crate) fn row_id(row: &Value) -> Option<&str> {
     crate::services::sessions::row::SessionRow::new(row)
         .id_wire()
         .filter(|id| valid_id(id))
@@ -50,14 +50,14 @@ fn row_id(row: &Value) -> Option<&str> {
 /// A row's mode as a turn sees it. `None` when the row does not say, so a
 /// partial row never reads as a transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     Working,
     /// Waiting on the user's decision: the turn is paused, not over.
     Blocked,
     Done,
 }
 
-fn phase(row: &Value) -> Option<Phase> {
+pub(crate) fn phase(row: &Value) -> Option<Phase> {
     let decision = |key: &str| row.get(key).is_some_and(|v| !v.is_null());
     if decision("pendingApproval") || decision("pendingQuestions") {
         return Some(Phase::Blocked);

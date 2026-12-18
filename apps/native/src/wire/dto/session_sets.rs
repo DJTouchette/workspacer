@@ -1,5 +1,5 @@
 //! The hub's shared session sets (`sessionArchive.*`, `sessionOpen.*`,
-//! `sessionSeen.*`), parsed into [`crate::sessions::sets`].
+//! `sessionSeen.*`, `sessionTriage.*`), parsed into [`crate::sessions::sets`].
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::kernel::SessionId;
-use crate::sessions::sets::{ArchiveSet, OpenSet, UnseenSet};
+use crate::sessions::sets::{ArchiveSet, Later, OpenSet, Pin, TriageSet, UnseenSet};
 use crate::sessions::state::{HiddenSessions, Uploaded};
 
 /// `{id: ms}` as a map. A value that is not an integer still lists the id
@@ -71,6 +71,58 @@ pub fn unseen_set(value: &Value) -> Result<UnseenSet> {
             .into_iter()
             .flatten()
             .filter_map(|(id, at)| Some((SessionId::from(id.as_str()), at.as_i64()?)))
+            .collect(),
+    })
+}
+
+/// A `sessionTriage` document: `{version, pinned: {root: {order, at}},
+/// later: {root: {until, at}}, done: {root: {at}}, resurfaced: {root: ms}}`.
+/// Only `version` is required; a missing or malformed map reads as empty and
+/// a malformed entry is skipped, so a newer hub's additions never blank the
+/// view. `later.until` may be null (until brought back by hand).
+pub fn triage_set(value: &Value) -> Result<TriageSet> {
+    ensure!(
+        value["version"].as_i64().is_some() && value.is_object(),
+        "The hub returned no triage document."
+    );
+    let entries = |key: &str| {
+        value[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, entry)| (SessionId::from(id.as_str()), entry))
+    };
+    let at = |entry: &Value| entry["at"].as_i64().unwrap_or(0);
+    Ok(TriageSet {
+        version: value["version"].as_i64().unwrap_or(0),
+        pinned: entries("pinned")
+            .filter(|(_, entry)| entry.is_object())
+            .map(|(id, entry)| {
+                let pin = Pin {
+                    order: entry["order"].as_i64(),
+                    at: at(entry),
+                };
+                (id, pin)
+            })
+            .collect(),
+        later: entries("later")
+            .filter(|(_, entry)| {
+                entry.is_object() && (entry["until"].is_null() || entry["until"].is_i64())
+            })
+            .map(|(id, entry)| {
+                let later = Later {
+                    until: entry["until"].as_i64(),
+                    at: at(entry),
+                };
+                (id, later)
+            })
+            .collect(),
+        done: entries("done")
+            .filter(|(_, entry)| entry.is_object())
+            .map(|(id, entry)| (id, at(entry)))
+            .collect(),
+        resurfaced: entries("resurfaced")
+            .filter_map(|(id, at)| Some((id, at.as_i64()?)))
             .collect(),
     })
 }

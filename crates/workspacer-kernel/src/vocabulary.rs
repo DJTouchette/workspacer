@@ -118,6 +118,13 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_OPEN_SNOOZE_CLEANUP,
     methods::SESSION_SEEN_GET,
     methods::SESSION_SEEN_MARK,
+    methods::SESSION_TRIAGE_DONE,
+    methods::SESSION_TRIAGE_GET,
+    methods::SESSION_TRIAGE_LATER,
+    methods::SESSION_TRIAGE_PIN,
+    methods::SESSION_TRIAGE_REORDER,
+    methods::SESSION_TRIAGE_RESTORE,
+    methods::SESSION_TRIAGE_UNPIN,
     methods::SESSIONS_ANSWER,
     methods::SESSIONS_APPROVE,
     methods::SESSIONS_ATTACH_TERMINAL,
@@ -243,6 +250,7 @@ pub const ALL_TOPICS: &[&str] = &[
     "sessionArchive.changed",
     "sessionOpen.changed",
     "sessionSeen.changed",
+    "sessionTriage.changed",
     "sessions.conversation.*",
     "sessions.snapshot",
     "sessions.statusline",
@@ -473,6 +481,20 @@ pub mod methods {
     pub const SESSION_SEEN_GET: &str = "sessionSeen.get";
     /// `sessionSeen.mark`
     pub const SESSION_SEEN_MARK: &str = "sessionSeen.mark";
+    /// `sessionTriage.done`
+    pub const SESSION_TRIAGE_DONE: &str = "sessionTriage.done";
+    /// `sessionTriage.get`
+    pub const SESSION_TRIAGE_GET: &str = "sessionTriage.get";
+    /// `sessionTriage.later`
+    pub const SESSION_TRIAGE_LATER: &str = "sessionTriage.later";
+    /// `sessionTriage.pin`
+    pub const SESSION_TRIAGE_PIN: &str = "sessionTriage.pin";
+    /// `sessionTriage.reorder`
+    pub const SESSION_TRIAGE_REORDER: &str = "sessionTriage.reorder";
+    /// `sessionTriage.restore`
+    pub const SESSION_TRIAGE_RESTORE: &str = "sessionTriage.restore";
+    /// `sessionTriage.unpin`
+    pub const SESSION_TRIAGE_UNPIN: &str = "sessionTriage.unpin";
     /// `sessions.answer`
     pub const SESSIONS_ANSWER: &str = "sessions.answer";
     /// `sessions.approve`
@@ -718,6 +740,8 @@ pub mod events {
     pub const SESSION_OPEN_CHANGED: &str = "sessionOpen.changed";
     /// `sessionSeen.changed`
     pub const SESSION_SEEN_CHANGED: &str = "sessionSeen.changed";
+    /// `sessionTriage.changed`
+    pub const SESSION_TRIAGE_CHANGED: &str = "sessionTriage.changed";
     /// `sessions.conversation.*`
     pub const SESSIONS_CONVERSATION_PREFIX: &str = "sessions.conversation.";
     /// `sessions.snapshot`

@@ -58,3 +58,83 @@ impl UnseenSet {
         self.unseen.get(session).copied()
     }
 }
+
+/// A pinned lineage: where it sits among the pins, and when it was pinned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pin {
+    /// Ascending: lower sits higher. `None` when the hub sent no integer.
+    pub order: Option<i64>,
+    pub at: i64,
+}
+
+/// A lineage set aside until `until` (ms), or until brought back by hand
+/// (`None`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Later {
+    pub until: Option<i64>,
+    pub at: i64,
+}
+
+/// Where the user's own decisions put a lineage, by precedence: Later
+/// (unexpired) wins over Done, which wins over Pinned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Triage {
+    Later(Later),
+    /// Marked done at (ms).
+    Done(i64),
+    Pinned(Pin),
+}
+
+/// `sessionTriage`: the user's pins, Later and Done marks, keyed by lineage
+/// root. Shared view state: it never starts, stops or changes a session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TriageSet {
+    pub version: i64,
+    pub pinned: BTreeMap<SessionId, Pin>,
+    pub later: BTreeMap<SessionId, Later>,
+    /// Root → doneAt (ms).
+    pub done: BTreeMap<SessionId, i64>,
+    /// Root → when the hub (or a restore) last brought it back (ms).
+    pub resurfaced: BTreeMap<SessionId, i64>,
+}
+
+impl TriageSet {
+    /// `root`'s Later mark, unless its time has come (`until <= now`).
+    pub fn later(&self, root: &str, now: i64) -> Option<Later> {
+        self.later
+            .get(root)
+            .copied()
+            .filter(|later| later.until.is_none_or(|until| until > now))
+    }
+
+    /// The triage state that decides `root`'s section, by precedence. An
+    /// expired Later is no state at all (the hub runs no timer; clients
+    /// read the time themselves).
+    pub fn state(&self, root: &str, now: i64) -> Option<Triage> {
+        if let Some(later) = self.later(root, now) {
+            return Some(Triage::Later(later));
+        }
+        if let Some(at) = self.done.get(root) {
+            return Some(Triage::Done(*at));
+        }
+        self.pinned.get(root).map(|pin| Triage::Pinned(*pin))
+    }
+
+    /// When `root` last came back by itself or by hand: the hub's
+    /// `resurfaced` stamp, or an expired Later's time.
+    pub fn resurfaced(&self, root: &str, now: i64) -> Option<i64> {
+        let expired = self
+            .later
+            .get(root)
+            .and_then(|later| later.until)
+            .filter(|until| *until <= now);
+        self.resurfaced.get(root).copied().max(expired)
+    }
+
+    /// The pinned roots in their order (ties by when pinned, then id).
+    pub fn pin_order(&self) -> Vec<SessionId> {
+        let mut pins: Vec<_> = self.pinned.iter().collect();
+        pins.sort_by_key(|(id, pin)| (pin.order.unwrap_or(i64::MAX), pin.at, (*id).clone()));
+        pins.into_iter().map(|(id, _)| id.clone()).collect()
+    }
+}

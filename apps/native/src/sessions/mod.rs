@@ -28,3 +28,4 @@ pub mod state;
 pub mod terminal;
 pub mod terminal_controller;
 pub mod titles;
+pub mod triage;

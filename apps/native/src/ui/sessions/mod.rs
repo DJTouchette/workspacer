@@ -22,4 +22,5 @@ pub(super) mod sidebar;
 pub(super) mod slash;
 pub(super) mod terminal;
 pub(super) mod titles;
+pub(super) mod triage;
 pub(super) mod turn_changes;
