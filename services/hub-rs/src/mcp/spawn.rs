@@ -29,6 +29,14 @@ pub(super) fn prepare(params: &mut Value, session: &str) -> Result<()> {
     }
     Ok(())
 }
+/// A launch by the Lookout: the new session is the user's, so it gets no
+/// parent and no dispatch owner (see `prepare`).
+pub(super) fn unparent(params: &mut Value) {
+    if let Some(map) = params.as_object_mut() {
+        map.remove("parentSessionId");
+        map.remove("dispatchOwnerSessionId");
+    }
+}
 fn needs_config(params: &Value) -> bool {
     params["skipPermissions"].is_null()
         || (matches!(

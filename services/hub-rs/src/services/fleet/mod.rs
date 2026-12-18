@@ -10,12 +10,16 @@
 //! Decision: `thresholds` is Fleet, not Usage: it arms one-shot
 //! notifications a manager asks for about its workers' context use.
 //!
+//! Also owns the **Lookout** (`lookout`): the hub's fleet event log, turn
+//! summaries, Lookout notes and the one Lookout session.
+//!
 //! Bus namespaces: `fleet.*` (including `fleet.notifyWhen` and
-//! `fleet.reportProgress`), `workflows.*` and `briefs.*`.
+//! `fleet.reportProgress`), `workflows.*`, `briefs.*` and `lookout.*`.
 pub mod briefs;
 pub mod desktop_workflows;
 pub mod fleet_messages;
 pub(crate) mod hooks;
+pub mod lookout;
 pub mod manager_replacements;
 pub mod manager_requests;
 pub mod progress;
@@ -105,6 +109,7 @@ pub(crate) fn install(
         }
     }
     progress::install(registrar, services);
+    lookout::install(registrar, services);
     let running = thresholds::install(registrar, services);
     registrar.leave();
     running

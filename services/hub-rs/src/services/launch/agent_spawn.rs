@@ -105,7 +105,8 @@ impl SpawnCoordinator {
         caller: crate::Caller,
         params: Value,
     ) -> Result<Value> {
-        self.spawn_admitted(params, Some(caller), None, None).await
+        self.spawn_admitted(params, Some(caller), None, None, false)
+            .await
     }
     /// `launch.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
     /// session that continues a session this hub launched — the whole
@@ -120,7 +121,7 @@ impl SpawnCoordinator {
     /// caller can name one.
     pub async fn fork_for(self: &Arc<Self>, caller: crate::Caller, params: Value) -> Result<Value> {
         let (spawn, fork) = self.fork_plan(&params)?;
-        self.spawn_admitted(spawn, Some(caller), None, Some(fork))
+        self.spawn_admitted(spawn, Some(caller), None, Some(fork), false)
             .await
     }
     fn fork_plan(&self, params: &Value) -> Result<(Value, ForkSource)> {
@@ -242,7 +243,7 @@ impl SpawnCoordinator {
                 params[key] = value.clone();
             }
         }
-        self.spawn_admitted(params, Some(caller), Some(admission), None)
+        self.spawn_admitted(params, Some(caller), Some(admission), None, false)
             .await
     }
     pub fn launch_configuration(&self, options: &Value) -> Result<String> {
@@ -256,7 +257,12 @@ impl SpawnCoordinator {
     }
     /// Own all admitted work, including checkout/setup, beyond RPC cancellation.
     pub async fn spawn_sanitized(self: &Arc<Self>, params: Value) -> Result<Value> {
-        self.spawn_admitted(params, None, None, None).await
+        self.spawn_admitted(params, None, None, None, false).await
+    }
+    /// Launch (or resume) the hub's Lookout session: the internal `lookout`
+    /// role, which no wire caller can name (see `spawn_plan::lookout_role`).
+    pub async fn spawn_lookout(self: &Arc<Self>, params: Value) -> Result<Value> {
+        self.spawn_admitted(params, None, None, None, true).await
     }
     async fn spawn_admitted(
         self: &Arc<Self>,
@@ -264,6 +270,7 @@ impl SpawnCoordinator {
         caller: Option<crate::Caller>,
         remote: Option<crate::services::topology::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
+        lookout: bool,
     ) -> Result<Value> {
         {
             let accepting = self.accepting.lock().unwrap();
@@ -282,7 +289,10 @@ impl SpawnCoordinator {
         }
         let active = Active(self.clone());
         tokio::spawn(async move {
-            let result = active.0.spawn_owned(params, caller, remote, fork).await;
+            let result = active
+                .0
+                .spawn_owned(params, caller, remote, fork, lookout)
+                .await;
             drop(active);
             result
         })
@@ -491,6 +501,7 @@ impl SpawnCoordinator {
         caller: Option<crate::Caller>,
         remote: Option<crate::services::topology::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
+        lookout: bool,
     ) -> Result<Value> {
         let map = params
             .as_object_mut()
@@ -498,7 +509,16 @@ impl SpawnCoordinator {
         // Internal claims originate only from this operation, never wire JSON.
         map.remove("workflowReservationToken");
         map.remove("projectCwd");
+        // A wire `lookout` key is no spawn key and reaches nothing: the role
+        // rides out of band, and a resume keeps it.
         let previous = self.lifecycle.record(text(&params, "resumeSessionId"));
+        let lookout = lookout
+            || previous
+                .as_ref()
+                .is_some_and(|prior| prior.metadata["lookout"] == true);
+        if lookout && (remote.is_some() || fork.is_some()) {
+            bail!("the Lookout launches only on its own hub, never as a fork");
+        }
         if let Some(previous) = &previous {
             let prior_integration = text(&previous.metadata["settings"], "launchIntegrationId");
             if !prior_integration.is_empty() && text(&params, "launchIntegrationId").is_empty() {
@@ -699,6 +719,9 @@ impl SpawnCoordinator {
             // Resolve again after slow setup: a template or workflow claim may
             // have changed the params.
             let mut plan=self.resolve(&params,&config,&id,fork.is_some())?;plan.request["cwd"]=json!(execution);
+            if lookout {
+                spawn_plan::lookout_role(&mut plan)?;
+            }
             // A fork resumes the SOURCE into this new session (claudemon's
             // spawn-managed `{resume, fork, fork_before}`); only a managed
             // stream launch of the source's own provider can do that.

@@ -89,6 +89,12 @@ dedicated rename PRs listed in §7 of the plan.
 | **Usage window** | A rate-limit window (5-hour, 7-day) with utilisation and reset time. | `Limits` (native has two unrelated `Limits`), bare `window` |
 | **Routing** | Choosing Provider, model and account for a Spawn under limits. | |
 | **Keep-warm** | Periodic prompt-cache refresh for idle Sessions. | |
+| **Lookout** | The one Session per Hub that watches the whole fleet on this machine and answers the user about it (`lookout.*`). Recorded in `lookout.json`; on while one is recorded. Not a Fleet Manager: it is never woken and the sessions it spawns belong to the user. | `assistant`, `butler`, `monitor`, manager for this |
+| **Lookout event log** | The Hub's record of fleet events (`finished`, `needsYou`, `resurfaced`, `triaged`, `spawned`, `ended`), each naming its lineage root (`rootId`). Kept whether or not a Lookout is open. Read as a **Briefing** (`lookout.briefing`). | `feed`, `timeline` |
+| **Lineage summary** | One to three sentences about a lineage root and its members, made by the summary model after members finish turns (debounced, one per root). Not a per-session turn summary. | `turn summary` |
+| **Digest** | The "Since you last looked:" text the Hub prefixes to the user's message to the Lookout, one line per lineage. | `recap` |
+| **Lookout note** | A fact, preference, decision or watch the Lookout keeps in the Hub (`lookout-notes.json`), append-only with supersede and forget. Never the Provider's own memory. | `memory` for this |
+| **Peer tell** / **Peer ask** | One Hub's Lookout messaging (`lookout.tell`) or questioning (`lookout.ask`, model-free) a Peer's Lookout, one hop, rate-limited. | `chat`, `relay` for this |
 
 ### Workspace and topology
 

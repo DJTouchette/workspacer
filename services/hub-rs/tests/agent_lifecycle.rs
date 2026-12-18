@@ -623,3 +623,21 @@ async fn automatic_titles_are_opt_in_generation_fenced_and_never_beat_a_user_lab
         None
     );
 }
+#[tokio::test]
+async fn the_lookout_role_is_a_top_level_row_flag_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let journal = dir.path().join("launch.json");
+    let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
+    let mut plan = plan(dir.path());
+    spawn_plan::lookout_role(&mut plan).unwrap();
+    service.launch(plan).await.unwrap();
+    let row = service.enrich(json!({"sessionId":"child","mode":"input"}));
+    assert_eq!(row["lookout"], true);
+    assert_eq!(row["isWakeTarget"], false);
+    let restored = Lifecycle::open(journal, fake.clone(), fake.clone()).unwrap();
+    assert_eq!(
+        restored.enrich(json!({"sessionId":"child"}))["lookout"],
+        true
+    );
+}

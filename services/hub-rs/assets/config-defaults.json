@@ -215,6 +215,12 @@
     "artifactCleanup": {
       "enabled": true,
       "minAgeHours": 1
+    },
+    "lookout": {
+      "provider": null,
+      "model": null,
+      "summaryProvider": null,
+      "summaryModel": null
     }
   },
   "acp": {

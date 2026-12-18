@@ -29,6 +29,32 @@ pub(crate) trait FleetHooks: Send + Sync {
     fn workflow_artifacts(&self) -> Option<Arc<dyn WorkflowRows>>;
     /// The header an agent-to-agent message carries, naming its sender.
     fn sender_header(&self, from: &str, label: &str) -> String;
+    /// The Lookout: the hub's fleet event log and the one Lookout session.
+    fn lookout(&self) -> Option<Arc<dyn LookoutObserver>> {
+        None
+    }
+}
+
+/// What the Lookout learns from Sessions: every local row (never a Peer's),
+/// the user's triage decisions and the hub's resurfacing, hidden sessions,
+/// and the user's own messages to the Lookout session. Every call may block
+/// (it persists), so callers run it off the async runtime.
+pub(crate) trait LookoutObserver: Send + Sync {
+    /// One observed local row, and its lineage root (the session itself for
+    /// a root), as triage walks the ancestry.
+    fn observe(&self, row: &Value, root: &str);
+    /// A row read at startup: remembered, never logged.
+    fn learn(&self, row: &Value);
+    /// A triage change to `id` (in the lineage of `root`): `resurfaced` when
+    /// the hub brought it back, otherwise the user's `action` (`pin`,
+    /// `later`, `done`, `restore`).
+    fn triaged(&self, id: &str, root: &str, action: &str, resurfaced: bool);
+    /// Sessions hidden (archived) or forgotten.
+    fn forget(&self, ids: &[String]);
+    /// The user (not an agent, not the hub) sends `text` to `target`. Returns
+    /// the text to deliver instead, when `target` is the Lookout and it has
+    /// news to prepend.
+    fn user_message(&self, target: &str, text: &str) -> Option<String>;
 }
 
 /// Dispatch records observe every projected row. Both calls block (fsync).

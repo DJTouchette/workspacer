@@ -39,6 +39,14 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         map.insert("originKey".into(), json!(identity.token_id));
         return Ok(params);
     }
+    // The Lookout's tools name their caller the way report_progress does:
+    // the facade stamps it from the session credential, and nobody else may.
+    if method.starts_with("lookout.") && (!identity.trusted() || identity.federated) {
+        if let Some(map) = params.as_object_mut() {
+            map.retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));
+        }
+        return Ok(params);
+    }
     if method == "fleet.reportProgress" && !identity.trusted() {
         if let Some(map) = params.as_object_mut() {
             map.retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));

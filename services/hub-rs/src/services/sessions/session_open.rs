@@ -39,6 +39,7 @@
 //! `kept_open` ids (unmarked), every live row, and every row stopped within the
 //! retired 24h window (marked ended unless kept), so nothing a user currently
 //! sees disappears.
+use crate::services::sessions::fleet_hooks::LookoutObserver;
 use crate::services::sessions::row::SessionRow;
 use crate::services::sessions::session_archive::SessionArchive;
 use crate::{Handle, protocol::Event};
@@ -211,6 +212,8 @@ pub struct SessionOpen {
     unseen: Mutex<Option<Arc<crate::services::sessions::session_seen::SessionSeen>>>,
     /// Triage, resurfaced from every row this set observes.
     triage: Mutex<Option<Arc<crate::services::sessions::session_triage::SessionTriage>>>,
+    /// The Lookout's fleet event log, fed every local row this set observes.
+    lookout: Mutex<Option<Arc<dyn LookoutObserver>>>,
     stop: tokio::sync::watch::Sender<bool>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -277,6 +280,7 @@ impl SessionOpen {
             config: Mutex::new(None),
             unseen: Mutex::new(None),
             triage: Mutex::new(None),
+            lookout: Mutex::new(None),
             stop,
             task: Mutex::new(None),
         }
@@ -480,6 +484,9 @@ impl SessionOpen {
         if let Some(triage) = self.triage.lock().unwrap().clone() {
             triage.forget(&[id.to_owned()]);
         }
+        if let Some(lookout) = self.lookout.lock().unwrap().clone() {
+            lookout.forget(&[id.to_owned()]);
+        }
         if valid_id(id) {
             let _ = self.change(false, |doc| {
                 doc["open"].as_object_mut().unwrap().remove(id);
@@ -519,6 +526,9 @@ impl SessionOpen {
     pub fn forget_many(&self, ids: &[String]) {
         if let Some(triage) = self.triage.lock().unwrap().clone() {
             triage.forget(ids);
+        }
+        if let Some(lookout) = self.lookout.lock().unwrap().clone() {
+            lookout.forget(ids);
         }
         let ids: Vec<&String> = ids.iter().filter(|id| valid_id(id)).collect();
         let _ = self.change(false, |doc| {
@@ -616,6 +626,12 @@ impl SessionOpen {
         *self.triage.lock().unwrap() = Some(triage);
     }
 
+    /// Feed every local row this set observes to the Lookout's event log too
+    /// (never a Peer's: its own hub logs it).
+    pub(crate) fn set_lookout(&self, lookout: Arc<dyn LookoutObserver>) {
+        *self.lookout.lock().unwrap() = Some(lookout);
+    }
+
     /// Fold one observed session row in. Returns whether the set changed.
     pub fn observe(&self, row: &Value, shells: &BTreeSet<String>) -> bool {
         self.observe_from(row, shells, false)
@@ -631,10 +647,22 @@ impl SessionOpen {
                 unseen.observe(row);
             }
             let triage = self.triage.lock().unwrap().clone();
-            if let Some(triage) = triage
+            if let Some(triage) = &triage
                 && !peer
             {
                 triage.observe(row);
+            }
+            let lookout = self.lookout.lock().unwrap().clone();
+            if let Some(lookout) = lookout
+                && !peer
+                && let Some(id) = row_id(row)
+            {
+                // The lineage root as triage knows it (it just recorded
+                // this row's parent).
+                let root = triage
+                    .as_ref()
+                    .map_or_else(|| id.to_owned(), |triage| triage.root(id));
+                lookout.observe(row, &root);
             }
         }
         let Some(id) = row_id(row) else {
@@ -872,6 +900,15 @@ impl SessionOpen {
                     .filter(|row| !shells.contains(row_id(row).unwrap_or("")))
                 {
                     triage.learn(row);
+                }
+            }
+            let lookout = open.lookout.lock().unwrap().clone();
+            if let Some(lookout) = lookout {
+                for row in rows
+                    .iter()
+                    .filter(|row| !shells.contains(row_id(row).unwrap_or("")))
+                {
+                    lookout.learn(row);
                 }
             }
             for row in &rows {

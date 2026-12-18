@@ -4,7 +4,7 @@ pub(crate) mod access;
 pub use access::UntokenedAccess;
 mod agent_rows;
 mod config_save;
-mod conversation;
+pub(crate) mod conversation;
 mod fleet;
 mod gate;
 mod help;
@@ -226,6 +226,12 @@ fn method(name: &str) -> Option<&'static str> {
         "answer" => "sessions.answer",
         "send_message" => "sessions.sendMessage",
         "report_progress" => "fleet.reportProgress",
+        "lookout_briefing" => "lookout.briefing",
+        "lookout_recall" => "lookout.recall",
+        "lookout_note" => "lookout.note",
+        "lookout_forget" => "lookout.forget",
+        "ask_peer_lookout" => "lookout.ask",
+        "tell_peer_lookout" => "lookout.tell",
         "set_model" => "sessions.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",
@@ -462,12 +468,22 @@ impl ServerHandler for Adapter {
             return Ok(result.into());
         }
         let progress = request.name == "report_progress";
-        if progress {
+        // The Lookout's tools answer only the current Lookout, named here from
+        // the session credential (never the agent's own claim); a Peer tool's
+        // `hub` goes to the local handler, which applies the one-hop and tell
+        // guards before it routes.
+        let lookout = method.starts_with("lookout.");
+        // An agent's message never reads as the user's own (the Lookout's
+        // "Since you last looked" goes only on the user's).
+        let stamped = progress || lookout || request.name == "send_message";
+        if stamped {
             params
                 .as_object_mut()
                 .unwrap()
                 .retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));
-            params["callerSessionId"] = identity.session_id.clone().into();
+            if !identity.session_id.is_empty() || !request.name.eq("send_message") {
+                params["callerSessionId"] = identity.session_id.clone().into();
+            }
         }
         let workflow = workflows::op(&request.name).is_some();
         let spawning = request.name == "spawn_agent";
@@ -566,7 +582,7 @@ impl ServerHandler for Adapter {
                     Client::from_connection(identity.connection(&self.hub, true, None).await?)
                 } else {
                     let mut connection = identity.connection(&self.hub, false, None).await?;
-                    if plugin || progress || method.starts_with("jobs.") {
+                    if plugin || progress || lookout || method.starts_with("jobs.") {
                         // Explicit facade delegation: plugin tools use their declared
                         // namespace; progress carries the authenticated session label;
                         // jobs expose propose/run/remove but no enable/upsert tool.
@@ -576,7 +592,7 @@ impl ServerHandler for Adapter {
                                 .recv()
                                 .await
                                 .is_some_and(|hello| hello.op == "hello"
-                                    && if plugin || progress {
+                                    && if plugin || progress || method == "lookout.briefing" {
                                         matches!(
                                             hello.scope.as_str(),
                                             "view" | "triage" | "operator"
@@ -611,6 +627,19 @@ impl ServerHandler for Adapter {
             } else if manager_context {
                 manager_context::call(&client, params.clone(), &identity.session_id).await?
             } else if spawning {
+                // Sessions the Lookout starts belong to the user, not to it.
+                if !identity.session_id.is_empty()
+                    && client
+                        .call_with_timeout(
+                            "lookout.status",
+                            json!({}),
+                            std::time::Duration::from_secs(5),
+                        )
+                        .await
+                        .is_ok_and(|status| status["sessionId"] == identity.session_id.as_str())
+                {
+                    spawn::unparent(&mut params);
+                }
                 spawn::call(&client, &method, params.clone()).await?
             } else {
                 client

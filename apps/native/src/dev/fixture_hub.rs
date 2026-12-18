@@ -154,6 +154,8 @@ struct Fixture {
     seen_version: i64,
     /// The triage document (`sessionTriage`), in memory only.
     triage: Value,
+    /// The recorded Lookout's Session (`lookout.*`), once opened.
+    lookout: Option<String>,
     streaming: bool,
     /// Fragments left in the reply being streamed.
     remaining: u32,
@@ -223,6 +225,7 @@ impl Fixture {
             opened: BTreeSet::new(),
             seen_version: 0,
             triage: json!({"version": 0, "pinned": {}, "later": {}, "done": {}, "resurfaced": {}}),
+            lookout: None,
             streaming: false,
             remaining: 0,
             restart_stream: false,
@@ -630,6 +633,25 @@ impl Fixture {
                 self.unseen()
             }
             methods::SESSION_TRIAGE_GET => self.triage.clone(),
+            methods::LOOKOUT_STATUS => self.lookout_status(),
+            methods::LOOKOUT_OPEN => self.open_lookout(socket).await?,
+            methods::LOOKOUT_CLOSE => {
+                let closed = self.lookout.take();
+                if let Some(id) = &closed
+                    && let Some(row) = self.spawned.iter_mut().find(|row| row["sessionId"] == *id)
+                {
+                    row["mode"] = json!("stopped");
+                    row["status"] = json!("ended");
+                    let row = row.clone();
+                    send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
+                }
+                send(
+                    socket,
+                    event(events::LOOKOUT_CHANGED, self.lookout_status()),
+                )
+                .await?;
+                json!({"closed": closed.is_some()})
+            }
             methods::SESSION_TRIAGE_PIN
             | methods::SESSION_TRIAGE_UNPIN
             | methods::SESSION_TRIAGE_REORDER
@@ -796,6 +818,55 @@ impl Fixture {
         self.due
             .push((finish, id.clone(), json!({"mode": "input"})));
         Ok(json!({"sessionId": id, "messageQueued": !message.is_empty()}))
+    }
+
+    /// The Lookout's status: off until opened, then noticing a few fleet
+    /// events (or needing you, while the first session's approval waits).
+    fn lookout_status(&self) -> Value {
+        let needs_you = u64::from(self.pending);
+        let Some(id) = &self.lookout else {
+            return json!({"state": "off", "unread": 0,
+                "counts": {"needsYou": needs_you, "working": u64::from(self.streaming)}});
+        };
+        json!({
+            "sessionId": id,
+            "state": if needs_you > 0 { "needsYou" } else { "noticing" },
+            "provider": "claude",
+            "model": "opus",
+            "unread": 3,
+            "counts": {"needsYou": needs_you, "working": u64::from(self.streaming)},
+        })
+    }
+
+    /// `lookout.open`: resume the recorded Lookout, or start one (a fixture
+    /// row marked `lookout: true` that answers at once).
+    async fn open_lookout(&mut self, socket: &mut Socket) -> Result<Value, Closed> {
+        if let Some(id) = &self.lookout {
+            return Ok(json!({"sessionId": id, "started": false}));
+        }
+        let id = format!("fixture-lookout-{}", self.spawned.len() + 1);
+        let row = json!({
+            "sessionId": id,
+            "label": "Lookout",
+            "lookout": true,
+            "provider": "claude",
+            "cwd": "/workspaces/project-0",
+            "model": "opus",
+            "transport": "stream",
+            "mode": "input",
+        });
+        let opening = vec![json!({"kind": "assistant_text", "text":
+            "Since you last looked: two sessions finished and one is waiting for an approval."})];
+        self.history.insert(id.clone(), (opening, 1));
+        self.spawned.push(row.clone());
+        self.lookout = Some(id.clone());
+        send(socket, event(events::SESSIONS_SNAPSHOT, row)).await?;
+        send(
+            socket,
+            event(events::LOOKOUT_CHANGED, self.lookout_status()),
+        )
+        .await?;
+        Ok(json!({"sessionId": id, "started": true}))
     }
 
     fn recent(&self) -> Value {

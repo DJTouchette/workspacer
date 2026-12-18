@@ -481,6 +481,45 @@ impl Service {
             Err(failure) => outcome(Err(failure.reason())),
         }
     }
+    /// Summarise one finished turn for the Lookout from a prepared prompt.
+    /// `provider` and `model` are `agents.lookout.summaryProvider` and
+    /// `summaryModel`; absent, the automatic title target for the session's
+    /// own harness (`agent_provider`). Tool-less with the briefs' limits; the
+    /// caller bounds concurrency, rate and the deadline.
+    pub async fn summarize_turn(
+        &self,
+        provider: Option<&str>,
+        model: Option<&str>,
+        agent_provider: &str,
+        prompt: &str,
+    ) -> BriefOutcome {
+        let config = self.config.get();
+        let mut target = match provider.filter(|p| text::TITLE_PROVIDERS.contains(p)) {
+            Some(provider) => text::TitleTarget {
+                provider: provider.to_owned(),
+                model: (provider == "claude").then(|| "haiku".into()),
+                explicit: false,
+            },
+            None => text::title_target(&config, agent_provider),
+        };
+        if let Some(model) = model {
+            target.model = Some(model.to_owned());
+        }
+        let outcome = |text| BriefOutcome {
+            provider: target.provider.clone(),
+            model: target.model.clone(),
+            text,
+        };
+        match self
+            .generator
+            .brief(&target.provider, target.model.as_deref(), &config, prompt)
+            .await
+        {
+            Ok(text) if !text.trim().is_empty() => outcome(Ok(text)),
+            Ok(_) => outcome(Err(text::Failure::Empty.reason())),
+            Err(failure) => outcome(Err(failure.reason())),
+        }
+    }
     /// Write a pull request's title and description (`pr.draft {generate}`)
     /// with the harness and model automatic titles resolve to
     /// (`agents.autoTitle`): its configured provider, else the Fleet

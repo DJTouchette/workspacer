@@ -267,6 +267,7 @@ impl Workspace {
     ) {
         self.nav_menu = None;
         self.links.menu = None;
+        self.lookout.menu = None;
         let root = SessionId::from(self.lineage_root(session.as_str(), cx).as_str());
         self.session_menu = Some(SessionMenu {
             session,

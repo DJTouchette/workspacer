@@ -826,6 +826,14 @@ impl Session {
         {
             self.wake_target = manager;
         }
+        // Like the manager mark: a row without it keeps what was said.
+        if let Some(lookout) = value
+            .get("lookout")
+            .or_else(|| value.pointer("/metadata/lookout"))
+            .and_then(Value::as_bool)
+        {
+            self.lookout = lookout;
+        }
         if let Some(status) = ["statusLine", "status_line"]
             .iter()
             .find_map(|name| value.get(*name))
@@ -1233,6 +1241,23 @@ impl crate::requests::Reply for crate::sessions::session_controls::Rewind {
 
 #[cfg(test)]
 mod tests {
+    /// The hub marks the Lookout's own Session; a row without the mark keeps
+    /// what an earlier row said, and anything but a bool is no mark.
+    #[test]
+    fn the_lookout_mark_is_read_off_the_row() {
+        let mut session = Session::default();
+        session.merge(&serde_json::json!({"sessionId": "look", "lookout": true}));
+        assert!(session.lookout);
+        session.merge(&serde_json::json!({"sessionId": "look", "mode": "input"}));
+        assert!(session.lookout);
+        session.merge(&serde_json::json!({"lookout": "yes"}));
+        assert!(session.lookout);
+        session.merge(&serde_json::json!({"lookout": false}));
+        assert!(!session.lookout);
+        session.merge(&serde_json::json!({"metadata": {"lookout": true}}));
+        assert!(session.lookout);
+    }
+
     use super::*;
     use serde_json::json;
 

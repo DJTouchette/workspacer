@@ -90,6 +90,8 @@ pub struct Services {
     pub(crate) message_tracker: Option<Arc<fleet::manager_replacements::MessageTracker>>,
     pub(crate) workflow_runtime: Option<Arc<fleet::workflow_runtime::WorkflowRuntime>>,
     pub(crate) wakes: Option<Arc<fleet::wakes::Wakes>>,
+    /// The Lookout's event log, notes and record (with a data directory).
+    pub(crate) lookout: Option<Arc<fleet::lookout::Lookout>>,
     pub(crate) workflow_artifacts: Option<Arc<fleet::workflow_artifacts::Service>>,
     /// Fleet behind the port Sessions owns.
     pub(crate) fleet_hooks: Arc<dyn sessions::fleet_hooks::FleetHooks>,
@@ -237,11 +239,23 @@ impl Services {
             )),
             _ => None,
         };
+        // The Lookout: Sessions feeds it rows, triage and the user's messages
+        // to the Lookout session (through the hooks and the view sets below).
+        let lookout = host.data_dir.as_ref().map(|directory| {
+            fleet::lookout::Lookout::open(
+                Some(directory.clone()),
+                Some(handle.clone()),
+                config.clone(),
+                provider_utilities.clone(),
+                Some(session_snapshots.clone()),
+            )
+        });
         let fleet_hooks = Arc::new(fleet::hooks::SessionHooks {
             tasks,
             wakes: wakes.clone(),
             lineage: lineage.clone(),
             artifacts: workflow_artifacts.clone(),
+            lookout: lookout.clone(),
         });
 
         // Launch: the spawn coordinator, and the execution remote dispatch
@@ -300,6 +314,10 @@ impl Services {
             .data_dir
             .as_ref()
             .map(|directory| sessions::ViewSets::open(directory, &handle));
+        if let (Some(sets), Some(lookout)) = (&view_sets, &lookout) {
+            sets.open.set_lookout(lookout.clone());
+            sets.triage.set_lookout(lookout.clone());
+        }
         let terminals = host.engine.clone().map(|engine| {
             sessions::terminals::Terminals::new(
                 engine,
@@ -350,6 +368,7 @@ impl Services {
             message_tracker: lineage.as_ref().map(|lineage| lineage.tracker.clone()),
             workflow_runtime,
             wakes,
+            lookout,
             workflow_artifacts,
             fleet_hooks,
             lifecycle,

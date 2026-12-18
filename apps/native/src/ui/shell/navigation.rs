@@ -216,6 +216,16 @@ impl Workspace {
             })
             .collect();
         }
+        // The Lookout row stands for the Lookout's own Session: it is not
+        // listed again below it.
+        let visible: Vec<usize> = if self.lookout_shown() {
+            visible
+                .into_iter()
+                .filter(|&ix| !self.view.sessions.is_lookout(&sessions[ix]))
+                .collect()
+        } else {
+            visible
+        };
         let empty = wks_native::sessions::sets::TriageSet::default();
         let triage = self.view.sessions.triage_set().unwrap_or(&empty);
         let now = wks_native::conversation::timing::now_ms();
@@ -434,7 +444,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.session_menu.take().is_some() {
+        if self.session_menu.take().is_some() || self.lookout.menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -640,6 +650,7 @@ impl Workspace {
             .children(self.render_link_menu(cx))
             .children(self.render_nav_menu(cx))
             .children(self.render_session_menu(cx))
+            .children(self.render_lookout_menu(cx))
             .children(self.render_model_menu(window, cx))
             .children(self.render_quote_pick(cx))
             .key_context(if viewer {

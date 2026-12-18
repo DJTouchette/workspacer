@@ -335,6 +335,7 @@ impl Lifecycle {
                 "resultSchema",
                 "remoteOrigin",
                 "autoTitle",
+                "lookout",
             ] {
                 if let Some(value) = record.metadata.get(key) {
                     if key == "settings" {

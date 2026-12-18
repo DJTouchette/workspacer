@@ -173,6 +173,59 @@ mod republish_tests {
         assert_eq!(ctl.view.sessions.triage_receipts.len(), 2);
     }
 
+    /// The Lookout's status: adopted from `lookout.changed`, gone when an
+    /// older hub refuses `lookout.status`, and never kept across a
+    /// disconnect.
+    #[tokio::test]
+    async fn the_lookout_status_follows_its_event_and_an_older_hub_hides_it() {
+        use crate::sessions::lookout::LookoutState;
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.event(data(
+            events::LOOKOUT_CHANGED,
+            json!({"sessionId":"look","state":"noticing","unread":2}),
+        ))
+        .await;
+        let status = ctl.view.sessions.lookout().unwrap();
+        assert_eq!((status.state, status.unread), (LookoutState::Noticing, 2));
+        // A linked machine's Lookout is that machine's own.
+        ctl.event(Event::Data {
+            topic: events::LOOKOUT_CHANGED.into(),
+            data: json!({"state":"off"}),
+            hub: Some("laptop".into()),
+        })
+        .await;
+        assert_eq!(
+            ctl.view.sessions.lookout().unwrap().state,
+            LookoutState::Noticing
+        );
+        let epoch = ctl.epoch;
+        let read = async |ctl: &mut ControllerLoop, reply: Result<Value>| {
+            ctl.request(SessionsRequest::Lookout);
+            let number = ctl.view.status("lookout").unwrap().number;
+            ctl.complete(Completion::Request(
+                epoch,
+                number,
+                ContextRequest::Sessions(SessionsRequest::Lookout),
+                reply,
+            ))
+            .await;
+        };
+        read(
+            &mut ctl,
+            Err(anyhow::anyhow!("Unknown method: lookout.status")),
+        )
+        .await;
+        assert!(ctl.view.sessions.lookout().is_none());
+        read(&mut ctl, Ok(json!({"state":"idle","sessionId":"look"}))).await;
+        assert_eq!(
+            ctl.view.sessions.lookout().unwrap().state,
+            LookoutState::Idle
+        );
+        ctl.disconnected("gone".into(), false);
+        assert!(ctl.view.sessions.lookout().is_none());
+    }
+
     /// A hub's alias-version guess lasts as long as that hub's connection:
     /// leaving it or reconnecting forgets it, and a late seed from a hub
     /// already left teaches nothing.

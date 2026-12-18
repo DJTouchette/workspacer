@@ -692,6 +692,9 @@ pub struct Workspace {
     /// The Triage view's window state: open sections, the Done page,
     /// queued pin moves, settled changes seen and the redraw clock.
     triage: sessions::triage::TriageUi,
+    /// The Lookout row's window state: a started Lookout to open, its menu,
+    /// and the open/close answers already handled.
+    lookout: sessions::lookout::LookoutUi,
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
@@ -1093,6 +1096,7 @@ impl Workspace {
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             sidebar_shape: Default::default(),
             triage: Default::default(),
+            lookout: Default::default(),
             seen_sent: None,
             projects_scroll: gpui::UniformListScrollHandle::new(),
             _focus_watch: focus_watch,
@@ -1598,6 +1602,7 @@ impl Workspace {
         self.sync_projects(&view);
         self.view = view;
         self.sync_triage(cx);
+        self.sync_lookout(cx);
         self.open_pending_details(window, cx);
         self.sync_earlier(cx);
         self.sync_linked(window, cx);

@@ -193,6 +193,7 @@ impl Workspace {
         self.links.menu = None;
         self.nav_menu = None;
         self.session_menu = None;
+        self.lookout.menu = None;
         self.omni.open = true;
         self.omni.cursor = 0;
         self.omni.pending = None;

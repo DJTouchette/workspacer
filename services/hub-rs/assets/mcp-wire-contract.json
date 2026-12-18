@@ -1608,6 +1608,113 @@
         }
       }
     },
+    "ask_peer_lookout": {
+      "type": "askPeerLookoutIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "hub": {
+            "kind": "string"
+          },
+          "question": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "lookout_briefing": {
+      "type": "lookoutBriefingIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "limit": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "sinceSeq": {
+            "kind": "number",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "lookout_forget": {
+      "type": "lookoutForgetIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "byProvider": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "bySession": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "id": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "lookout_note": {
+      "type": "lookoutNoteIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "key": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "kind": {
+            "kind": "string"
+          },
+          "project": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "supersedes": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "text": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "lookout_recall": {
+      "type": "lookoutRecallIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "project": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "topic": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
+    "tell_peer_lookout": {
+      "type": "tellPeerLookoutIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "hub": {
+            "kind": "string"
+          },
+          "text": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "report_progress": {
       "type": "reportProgressIn",
       "rule": {

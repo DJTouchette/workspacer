@@ -6,7 +6,7 @@ pub(super) fn validate(method: &str, params: &mut Value) -> Result<()> {
     let texts: &[&str] = match method {
         "sessions.transcript" => &["cwd"],
         "sessions.approve" => &["reason", "alwaysOption", "requestId"],
-        "sessions.sendMessage" => &["fromSessionId"],
+        "sessions.sendMessage" => &["fromSessionId", "callerSessionId"],
         "sessions.answer" => &["text", "requestId"],
         "sessions.compact" => &["instructions"],
         "sessions.rewindFiles" => &["userMessageId"],

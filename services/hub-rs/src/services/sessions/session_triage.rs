@@ -34,6 +34,7 @@
 //! publishes the whole document as `sessionTriage.changed`. Each mutation may
 //! carry `ifVersion`: a different current version refuses the call, so two
 //! clients cannot silently overwrite each other's pin order.
+use super::fleet_hooks::LookoutObserver;
 use super::session_seen::{Phase, phase, row_id, valid_id};
 use crate::{Handle, protocol::Event, runtime::params::lenient};
 use anyhow::{Result, bail};
@@ -364,6 +365,9 @@ pub struct SessionTriage {
     observed: Mutex<Observed>,
     /// When this hub run started (see [`Wake::WaitingAtStart`]).
     started: i64,
+    /// The Lookout's event log: told of each accepted pin, Later, Done and
+    /// restore, and of each lineage the hub brought back.
+    lookout: Mutex<Option<std::sync::Arc<dyn LookoutObserver>>>,
 }
 
 impl SessionTriage {
@@ -385,7 +389,42 @@ impl SessionTriage {
             hub,
             observed: Mutex::new(Observed::default()),
             started: now_ms(),
+            lookout: Mutex::new(None),
         }
+    }
+
+    /// Tell the Lookout about accepted triage changes from now on.
+    pub(crate) fn set_lookout(&self, lookout: std::sync::Arc<dyn LookoutObserver>) {
+        *self.lookout.lock().unwrap() = Some(lookout);
+    }
+
+    /// The lineage root of `id` as this hub run knows it: the top of the
+    /// same ancestry walk that resurfacing uses (the session itself when it
+    /// has no known parent).
+    pub(crate) fn root(&self, id: &str) -> String {
+        self.observed
+            .lock()
+            .unwrap()
+            .ancestry(id)
+            .pop()
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// The user's `action` on `id` was accepted when the version moved.
+    fn tell_lookout(&self, id: &str, action: &str, before: i64, result: &Result<Value>) {
+        let moved = result
+            .as_ref()
+            .is_ok_and(|doc| doc["version"].as_i64().unwrap_or(0) != before);
+        let lookout = self.lookout.lock().unwrap().clone();
+        if moved && let Some(lookout) = lookout {
+            lookout.triaged(id, &self.root(id), action, false);
+        }
+    }
+
+    fn version_now(&self) -> i64 {
+        self.document.lock().unwrap()["version"]
+            .as_i64()
+            .unwrap_or(0)
     }
 
     pub fn get(&self) -> Value {
@@ -394,7 +433,8 @@ impl SessionTriage {
 
     pub fn pin(&self, params: Target) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "pin")?;
-        self.change(params.if_version, |doc, now| {
+        let before = self.version_now();
+        let result = self.change(params.if_version, |doc, now| {
             if doc.map("pinned").contains_key(&id) {
                 return Ok(false);
             }
@@ -410,7 +450,9 @@ impl SessionTriage {
             doc.map("pinned")
                 .insert(id.clone(), json!({"order": next, "at": now}));
             Ok(true)
-        })
+        });
+        self.tell_lookout(&id, "pin", before, &result);
+        result
     }
 
     pub fn unpin(&self, params: Target) -> Result<Value> {
@@ -460,7 +502,8 @@ impl SessionTriage {
 
     pub fn later(&self, params: Later) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "later")?;
-        self.change(params.if_version, |doc, now| {
+        let before = self.version_now();
+        let result = self.change(params.if_version, |doc, now| {
             if let Some(until) = params.until
                 && until <= now
             {
@@ -483,12 +526,15 @@ impl SessionTriage {
             doc.map("later").insert(id.clone(), entry);
             cap_newest(doc.map("later"), MAX_ENTRIES, entry_at);
             Ok(true)
-        })
+        });
+        self.tell_lookout(&id, "later", before, &result);
+        result
     }
 
     pub fn done(&self, params: Target) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "done")?;
-        self.change(params.if_version, |doc, now| {
+        let before = self.version_now();
+        let result = self.change(params.if_version, |doc, now| {
             let was_later = doc.map("later").remove(&id).is_some();
             if doc.map("done").contains_key(&id) && !was_later {
                 return Ok(false);
@@ -496,14 +542,19 @@ impl SessionTriage {
             doc.map("done").insert(id.clone(), json!({"at": now}));
             cap_newest(doc.map("done"), MAX_ENTRIES, entry_at);
             Ok(true)
-        })
+        });
+        self.tell_lookout(&id, "done", before, &result);
+        result
     }
 
     pub fn restore(&self, params: Target) -> Result<Value> {
         let id = target(params.session_id.as_ref(), "restore")?;
-        self.change(params.if_version, |doc, now| {
+        let before = self.version_now();
+        let result = self.change(params.if_version, |doc, now| {
             Ok(doc.bring_back(&id, true, now, i64::MAX))
-        })
+        });
+        self.tell_lookout(&id, "restore", before, &result);
+        result
     }
 
     /// The sessions were archived or forgotten: drop every entry for them, so
@@ -584,14 +635,26 @@ impl SessionTriage {
                 return false;
             }
         }
+        let mut cleared = Vec::new();
         match self.apply(None, |doc, now| {
             let mut changed = false;
             for id in &chain {
-                changed |= doc.bring_back(id, true, now, set_before);
+                if doc.bring_back(id, true, now, set_before) {
+                    cleared.push(id.clone());
+                    changed = true;
+                }
             }
             Ok(changed)
         }) {
-            Ok((_, changed)) => changed,
+            Ok((_, changed)) => {
+                let lookout = self.lookout.lock().unwrap().clone();
+                if changed && let Some(lookout) = lookout {
+                    for id in &cleared {
+                        lookout.triaged(id, &self.root(id), "resurfaced", true);
+                    }
+                }
+                changed
+            }
             Err(error) => {
                 // Not saved: forget this sighting so the next row retries it.
                 let mut observed = self.observed.lock().unwrap();

@@ -69,6 +69,17 @@ pub enum Request {
     ChangeTriage {
         change: TriageChange,
     },
+    /// The Lookout's status (`lookout.status`): its Session and what its dot
+    /// says. A hub without the Lookout refuses it, and the row stays hidden.
+    Lookout,
+    /// Open the Lookout (`lookout.open`): resumes the recorded one or spawns
+    /// one; answers the Session to open. Never superseded.
+    OpenLookout {
+        provider: Option<String>,
+        model: Option<String>,
+    },
+    /// End the Lookout (`lookout.close`). Never superseded.
+    CloseLookout,
     /// Hide (archive) the sidebar's ended sessions on the hub
     /// (`sessionOpen.cleanup`): every one, or those that ended at least
     /// `older_than_ms` ago. Never touches Paused or live sessions. Answers
@@ -273,6 +284,9 @@ impl Policy for Request {
             Self::MarkSeen { .. } => "session-seen",
             Self::Triage => "session-triage",
             Self::ChangeTriage { .. } => "session-triage-set",
+            Self::Lookout => "lookout",
+            Self::OpenLookout { .. } => "lookout-open",
+            Self::CloseLookout => "lookout-close",
             Self::CleanupSessions { .. } => "session-cleanup",
             Self::SnoozeCleanup => "session-snooze",
             Self::UndoCleanup { .. } => "session-undo",
@@ -297,6 +311,8 @@ impl Policy for Request {
         matches!(
             self,
             Self::ForgetSession { .. }
+                | Self::OpenLookout { .. }
+                | Self::CloseLookout
                 | Self::CleanupSessions { .. }
                 | Self::SnoozeCleanup
                 | Self::UndoCleanup { .. }
@@ -315,6 +331,10 @@ impl Policy for Request {
             // Nor these, before shared triage.
             Self::Triage => Some(methods::SESSION_TRIAGE_GET),
             Self::ChangeTriage { change } => Some(change.method()),
+            // Nor these, before the Lookout.
+            Self::Lookout => Some(methods::LOOKOUT_STATUS),
+            Self::OpenLookout { .. } => Some(methods::LOOKOUT_OPEN),
+            Self::CloseLookout => Some(methods::LOOKOUT_CLOSE),
             Self::RewindFiles { .. } => Some(methods::SESSIONS_REWIND_FILES),
             Self::Checkpoints { .. } => Some(methods::SESSIONS_CHECKPOINTS),
             Self::TurnDiff { .. } => Some(methods::SESSIONS_TURN_DIFF),
@@ -406,6 +426,37 @@ impl Request {
             }
             Self::ChangeTriage { change } => {
                 triage_document(backend.call(change.method(), change.params()).await?)
+            }
+            Self::Lookout => {
+                let value = backend.call(methods::LOOKOUT_STATUS, json!({})).await?;
+                ensure!(
+                    crate::wire::dto::lookout::status(&value).is_some(),
+                    "The hub returned no Lookout status."
+                );
+                Ok(value)
+            }
+            Self::OpenLookout { provider, model } => {
+                let mut params = json!({});
+                if let Some(provider) = provider {
+                    params["provider"] = json!(provider);
+                }
+                if let Some(model) = model {
+                    params["model"] = json!(model);
+                }
+                let value = backend.call(methods::LOOKOUT_OPEN, params).await?;
+                crate::wire::dto::decode::Ack::parse(&value)
+                    .check("The hub did not start the Lookout.")?;
+                ensure!(
+                    <crate::sessions::lookout::LookoutOpened as Reply>::parse(&value).is_some(),
+                    "The hub did not say which session is the Lookout."
+                );
+                Ok(value)
+            }
+            Self::CloseLookout => {
+                let value = backend.call(methods::LOOKOUT_CLOSE, json!({})).await?;
+                crate::wire::dto::decode::Ack::parse(&value)
+                    .check("The hub did not close the Lookout.")?;
+                Ok(value)
             }
             Self::CleanupSessions { older_than_ms } => {
                 let params = match older_than_ms {
@@ -714,6 +765,11 @@ pub fn apply(
         }
     }
     if !settled.ok() {
+        // A hub without the Lookout (or a failed read): no row, rather than
+        // a status held from before.
+        if let Request::Lookout = request {
+            state.set_lookout(None);
+        }
         // Another client changed the document first: read it again.
         if let Request::ChangeTriage { .. } = request
             && settled.error.is_some_and(triage_conflict)
@@ -736,6 +792,9 @@ pub fn apply(
         }
         Request::Triage | Request::ChangeTriage { .. } => {
             state.adopt_triage_document(reply);
+        }
+        Request::Lookout => {
+            state.adopt_lookout_document(reply);
         }
         // An older page joins the list it was asked for; one asked for a
         // list since replaced (a refresh) is dropped.

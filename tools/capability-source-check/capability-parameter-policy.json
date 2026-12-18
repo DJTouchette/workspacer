@@ -484,6 +484,10 @@
       "text": {
         "kind": "shell",
         "reason": "Prompt text delivered to an already-running provider through its owned message endpoint. Provider tool approvals and permission modes apply, while Workspacer adds no removed independent provider permission clamp."
+      },
+      "callerSessionId": {
+        "kind": "id",
+        "reason": "Facade-stamped caller session identity, never a target: the MCP facade overwrites it from the request token's session label and the hub bus strips it from every untrusted caller. It only tells the hub the message came from an agent (or a hub delivery) rather than the user, so the Lookout's 'Since you last looked' digest is prefixed to the user's own messages only. It selects no recipient and grants nothing."
       }
     },
     "git.status": {

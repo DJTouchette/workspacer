@@ -294,6 +294,7 @@ fn normalize_manager(config: &mut Value, source: &Value, strict: bool) -> Result
             }
         }
     }
+    normalize_lookout(agents, &source["agents"]["lookout"], strict)?;
     if source["agents"]["statusSummary"].get("model") == Some(&Value::Null)
         && let Some(summary) = agents
             .get_mut("statusSummary")
@@ -304,6 +305,75 @@ fn normalize_manager(config: &mut Value, source: &Value, strict: bool) -> Result
     let canonical = manager_preferences(&Value::Object(agents.clone()), strict)?;
     for (key, value) in canonical.as_object().unwrap() {
         agents.insert(key.clone(), value.clone());
+    }
+    Ok(())
+}
+
+/// Harnesses that can be the Lookout: every spawnable built-in Provider but
+/// Pi, which has no MCP bridge for the Lookout's tools.
+pub const LOOKOUT_PROVIDERS: &[&str] = &["claude", "codex", "antigravity", "copilot", "opencode"];
+/// Harnesses that can write the Lookout's turn summaries (the one-shot
+/// title adapters, Pi included).
+pub const LOOKOUT_SUMMARY_PROVIDERS: &[&str] = &[
+    "claude",
+    "codex",
+    "antigravity",
+    "copilot",
+    "opencode",
+    "pi",
+];
+
+/// `agents.lookout.{provider, model, summaryProvider, summaryModel}`: each a
+/// non-empty string of at most 200 characters, or null (the default). An
+/// explicit null in a patch clears the key. A Provider outside its list is
+/// refused on save and dropped (null) on load.
+fn normalize_lookout(
+    agents: &mut serde_json::Map<String, Value>,
+    source: &Value,
+    strict: bool,
+) -> Result<()> {
+    let section = agents.entry("lookout").or_insert_with(|| json!({}));
+    if !section.is_object() {
+        if strict {
+            bail!("agents.lookout must be an object");
+        }
+        *section = json!({});
+    }
+    let section = section.as_object_mut().unwrap();
+    for (key, allowed) in [
+        ("provider", Some(LOOKOUT_PROVIDERS)),
+        ("model", None),
+        ("summaryProvider", Some(LOOKOUT_SUMMARY_PROVIDERS)),
+        ("summaryModel", None),
+    ] {
+        if source.get(key) == Some(&Value::Null) {
+            section.insert(key.into(), Value::Null);
+        }
+        let value = match section.get(key) {
+            None | Some(Value::Null) => Value::Null,
+            Some(Value::String(text)) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    Value::Null
+                } else if text.chars().count() > 200
+                    || allowed.is_some_and(|allowed: &[&str]| !allowed.contains(&text))
+                {
+                    if strict {
+                        bail!("agents.lookout.{key}: unsupported value {text:?}");
+                    }
+                    Value::Null
+                } else {
+                    json!(text)
+                }
+            }
+            Some(_) => {
+                if strict {
+                    bail!("agents.lookout.{key} must be a string or null");
+                }
+                Value::Null
+            }
+        };
+        section.insert(key.into(), value);
     }
     Ok(())
 }

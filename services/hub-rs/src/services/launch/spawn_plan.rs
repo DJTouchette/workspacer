@@ -539,6 +539,37 @@ pub fn resolve(
     })
 }
 
+/// What the Lookout is told it is, as its system instructions.
+pub const LOOKOUT_DOCTRINE: &str = include_str!("../../../assets/lookout-doctrine.md");
+
+/// The hub's Lookout session: an internal launch role set by the launch
+/// operation itself (`SpawnCoordinator::spawn_lookout`, or a resume of a
+/// session launched with it), never by a wire spawn key. It runs with the
+/// Lookout doctrine as its instructions, Provider-native memory off where
+/// the Provider CLI allows it (the hub's Lookout notes are the one memory),
+/// and a `lookout` row key clients use to recognise it.
+pub fn lookout_role(plan: &mut Plan) -> Result<()> {
+    match plan.provider.as_str() {
+        "claude" => {
+            if !plan.request["env"].is_object() {
+                plan.request["env"] = json!({});
+            }
+            plan.request["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = json!("1");
+        }
+        "codex" => {
+            if !plan.request["extra_args"].is_array() {
+                plan.request["extra_args"] = json!([]);
+            }
+            let extras = plan.request["extra_args"].as_array_mut().unwrap();
+            extras.extend([json!("-c"), json!("features.memories=false")]);
+        }
+        _ => {}
+    }
+    plan.metadata["lookout"] = json!(true);
+    plan.metadata["isWakeTarget"] = json!(false);
+    plan.require_contract(LOOKOUT_DOCTRINE.trim())
+}
+
 impl Plan {
     /// Make sure this launch carries `contract`, exactly once, through the
     /// channel it really reads. A Claude PTY launch (`/sessions/spawn`) never

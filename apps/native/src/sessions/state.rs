@@ -16,6 +16,7 @@ use crate::sessions::{
     background_tasks::TaskChunk,
     checkpoints::{CheckpointList, RestorePlan, TurnDiff},
     history::HistoryList,
+    lookout::{LookoutOpened, LookoutStatus},
     session::Session,
     session_controls::Rewind,
     sets::{ArchiveSet, OpenSet, TriageSet, UnseenSet},
@@ -52,6 +53,10 @@ pub struct SessionsState {
     /// newest version seen). `None` until a read succeeds, and for hubs that
     /// predate it (then nothing is pinned, Later or Done).
     triage: Option<Arc<TriageSet>>,
+    /// The Lookout's status (`lookout.status`, then each `lookout.changed`).
+    /// `None` until a read succeeds, for a hub without the Lookout, and
+    /// while disconnected: then the Triage view shows no Lookout row.
+    lookout: Option<Arc<LookoutStatus>>,
     /// Each agent's shell, by agent session id. Shell sessions themselves
     /// never appear in `roster`.
     pub terminals: BTreeMap<SessionId, terminal::Terminal>,
@@ -109,6 +114,12 @@ pub struct SessionsState {
     /// flight at once, and each answer (its error above all) must reach the
     /// window, not only the newest one's.
     pub triage_receipts: VecDeque<TriageReceipt>,
+    /// `lookout.status` (the status itself is [`Self::lookout`]).
+    pub lookout_read: Slot<Done, SessionsRequest>,
+    /// `lookout.open`: the Session to open once it settles.
+    pub lookout_open: Slot<LookoutOpened, SessionsRequest>,
+    /// `lookout.close`.
+    pub lookout_close: Slot<Done, SessionsRequest>,
     /// `sessionOpen.snoozeCleanup`.
     pub snooze: Slot<Done, SessionsRequest>,
     /// `sessionArchive.setMany` undoing a cleanup.
@@ -170,6 +181,9 @@ crate::typed_slots!(SessionsState {
     "session-seen" => mark_seen,
     "session-triage" => triage_read,
     "session-triage-set" => triage_change,
+    "lookout" => lookout_read,
+    "lookout-open" => lookout_open,
+    "lookout-close" => lookout_close,
     "session-snooze" => snooze,
     "session-undo" => undo_cleanup,
     "session-end" => end,
@@ -195,6 +209,41 @@ impl SessionsState {
     /// The hub's triage document (pins, Later, Done), once read.
     pub fn triage_set(&self) -> Option<&TriageSet> {
         self.triage.as_deref()
+    }
+
+    /// The Lookout's status, once read (and when the hub has a Lookout).
+    pub fn lookout(&self) -> Option<&LookoutStatus> {
+        self.lookout.as_deref()
+    }
+
+    /// Whether `session` is the Lookout's own Session: the row says so
+    /// (`lookout: true`), or the status names it.
+    pub fn is_lookout(&self, session: &crate::sessions::session::Session) -> bool {
+        session.lookout
+            || self
+                .lookout()
+                .and_then(|status| status.session_id.as_ref())
+                .is_some_and(|id| *id == session.id)
+    }
+
+    /// Replace the held Lookout status outright (a disconnect, a hub
+    /// without the Lookout, tests).
+    pub fn set_lookout(&mut self, status: Option<LookoutStatus>) {
+        self.lookout = status.map(Arc::new);
+    }
+
+    /// Adopt a `lookout.status` reply or `lookout.changed` payload (always
+    /// the whole status); anything that is not that shape is ignored.
+    /// Returns whether the held status changed.
+    pub fn adopt_lookout_document(&mut self, document: &Value) -> bool {
+        let Some(status) = crate::wire::dto::lookout::status(document) else {
+            return false;
+        };
+        if self.lookout() == Some(&status) {
+            return false;
+        }
+        self.lookout = Some(Arc::new(status));
+        true
     }
 
     /// Whether the hub's shared archive hides `session` (false while unknown).

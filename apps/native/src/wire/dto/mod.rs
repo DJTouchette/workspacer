@@ -6,6 +6,7 @@ pub mod conversation;
 pub mod decode;
 pub mod fleet;
 pub mod launch;
+pub mod lookout;
 pub mod session;
 pub mod session_sets;
 pub mod shell;

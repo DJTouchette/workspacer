@@ -88,6 +88,9 @@ pub struct Session {
     /// tasks, workers) moves only through manager replacement, never through
     /// an ordinary handoff.
     pub wake_target: bool,
+    /// The hub marks the Lookout's own Session (`lookout: true`). The Triage
+    /// view shows it as its Lookout row instead of a session row.
+    pub lookout: bool,
     /// Live permission mode when reported, else the launch setting, in the
     /// provider's own vocabulary (`default`, `bypassPermissions`, `ask`, `yolo`…).
     pub permission_mode: String,

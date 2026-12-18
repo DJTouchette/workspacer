@@ -839,6 +839,8 @@ impl ControllerLoop {
         self.terminals_disconnected();
         self.view.conversation.loading = false;
         self.view.sessions.loading = false;
+        // No Lookout row while there is no hub to ask.
+        self.view.sessions.set_lookout(None);
         self.view.shell.power_paused = power_paused;
         if power_paused {
             self.view.shell.power_pause_generation = self.epoch;
@@ -896,6 +898,13 @@ impl ControllerLoop {
                     self.request(SessionsRequest::Triage);
                 } else {
                     self.view.sessions.set_triage(None);
+                }
+                // The Lookout's status: never one held from another hub or
+                // from before this connection. A hub without the Lookout
+                // refuses the read, and its row stays hidden.
+                self.view.sessions.set_lookout(None);
+                if self.view.may_call(methods::LOOKOUT_STATUS) {
+                    self.request(SessionsRequest::Lookout);
                 }
                 // The tracker's status names the projects whose ticket keys
                 // link in chat, before the Tickets page or `#` menu opens.
@@ -1003,6 +1012,10 @@ impl ControllerLoop {
                     }
                 } else if topic == events::SESSION_TRIAGE_CHANGED {
                     if self.view.sessions.adopt_triage_document(&data) {
+                        self.dirty = true;
+                    }
+                } else if topic == events::LOOKOUT_CHANGED {
+                    if self.view.sessions.adopt_lookout_document(&data) {
                         self.dirty = true;
                     }
                 } else if self.view.sessions.child.is_none()
@@ -1181,6 +1194,7 @@ impl ControllerLoop {
             events::SESSION_OPEN_CHANGED.into(),
             events::SESSION_SEEN_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
+            events::LOOKOUT_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);

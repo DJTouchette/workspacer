@@ -33,6 +33,7 @@ pub(crate) struct SessionHooks {
     pub wakes: Option<Arc<Wakes>>,
     pub lineage: Option<Arc<Lineage>>,
     pub artifacts: Option<Arc<workflow_artifacts::Service>>,
+    pub lookout: Option<Arc<super::lookout::Lookout>>,
 }
 
 /// Replacement state with the tracker that delivers through it; a configured
@@ -65,6 +66,11 @@ impl FleetHooks for SessionHooks {
     }
     fn sender_header(&self, from: &str, label: &str) -> String {
         fleet_messages::sender_header(from, label)
+    }
+    fn lookout(&self) -> Option<Arc<dyn crate::services::sessions::fleet_hooks::LookoutObserver>> {
+        self.lookout.clone().map(|lookout| {
+            lookout as Arc<dyn crate::services::sessions::fleet_hooks::LookoutObserver>
+        })
     }
 }
 

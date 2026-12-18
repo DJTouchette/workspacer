@@ -442,9 +442,13 @@ fn query<const N: usize>(parts: [Option<String>; N]) -> String {
 }
 
 /// `sessions.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
+/// `callerSessionId` is stamped by the MCP facade on an agent's send (and by
+/// the hub on its own deliveries): it only says the user did not write it.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SendMessage {
+    #[serde(deserialize_with = "lenient")]
+    caller_session_id: Option<String>,
     #[serde(deserialize_with = "lenient")]
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
@@ -714,9 +718,28 @@ impl Sessions {
             .unwrap_or_default();
         // Uploads only: anything else is refused before a send.
         let images = send::confined_images_off_thread(&params.images).await?;
+        // The user's own message to the Lookout carries what happened since
+        // it last looked (see `LookoutObserver::user_message`).
+        let mut text = params.text;
+        let agent = params.from_session_id.is_some()
+            || params
+                .caller_session_id
+                .as_deref()
+                .is_some_and(|caller| !caller.is_empty());
+        if !agent
+            && let Some(lookout) = self.fleet.lookout()
+            && let Some(written) = text.clone().filter(|t| !t.is_empty())
+        {
+            let target = id.to_owned();
+            if let Some(prefixed) =
+                tokio::task::spawn_blocking(move || lookout.user_message(&target, &written)).await?
+            {
+                text = Some(prefixed);
+            }
+        }
         self.send_message(
             id,
-            params.text.as_deref(),
+            text.as_deref(),
             delivery,
             params.from_session_id.as_ref().map(SessionId::as_str),
             None,

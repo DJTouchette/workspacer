@@ -344,12 +344,12 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 |---|---|---|---|
 | `lookout.status` | view | — | `{sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
 | `lookout.open` | operator | `{provider?, model?}` | `{sessionId, started}`: resumes the recorded Lookout, or spawns one |
-| `lookout.close` | operator | — | `{closed}`: ends it and stops turn summaries |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], summaries:{sessionId:{text, turn, at}}}` |
+| `lookout.close` | operator | — | `{closed}`: ends it and stops lineage summaries |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated}` |
 | `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
-| `lookout.ask` | operator | `{question?}` | this hub's briefing plus matching notes, for a Peer's Lookout |
+| `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated}`: this hub's newest events by lineage plus matching notes, for a Peer's Lookout |
 | `lookout.tell` | operator | `{text, from?}` | `{delivered}`: a Peer's Lookout messages this one |
 
 - `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
@@ -357,15 +357,33 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   roster and event log, so the dot costs no tokens.
 - **Event log.** Persisted as `lookout-events.json`, kept 7 days and capped at
   2,000 entries. Each entry is
-  `{seq, at, kind, sessionId, rootId?, label?, project?, summary?}`.
+  `{seq, at, kind, sessionId, rootId, label?, project?, action?, summary?}`.
   `kind` is one of `finished`, `needsYou`, `resurfaced`, `triaged`, `spawned`
-  or `ended`. The Lookout's own Session is never logged.
+  or `ended`. `rootId` is required: the session's lineage root, from the same
+  ancestry walk triage uses (a root's `rootId` is its own `sessionId`; sessions
+  the Lookout spawns are their own roots). The Lookout's own Session is never
+  logged.
+- **Lineages.** `lookout.briefing` and `lookout.ask` group their events by
+  root: `lineages: [{rootId, label?, project?, summary?, lastAt, members:
+  [{sessionId, label?, lastKind, lastAt}]}]`, newest activity first, built
+  from the events in the window. The flat `events` list stays.
 - **Digest on open.** When the user sends a message to the Lookout Session,
   the hub prefixes it with "Since you last looked:", built from events after
-  the Lookout's last delivered `seq`.
-- **Turn summaries.** Made only while a Lookout is recorded. They run on the
-  summary model at most one at a time and 60 per hour, and are stored on the
-  `finished` event.
+  the Lookout's last delivered `seq`, one line per lineage root with its
+  summary (or a tally of kinds), then an indented line for each member that
+  needs the user or ended. A child's `needsYou` is reported under its root. At
+  most 40 lines; the rest is counted.
+- **Lineage summaries.** Made only while a Lookout is recorded, one per
+  lineage root, not per session. When a member finishes a turn the hub
+  schedules one job for the root, debounced 90 s (restarting on each further
+  finish in the lineage, at most 5 min after the first). The input is the
+  root's last final message and that of each member that finished since the
+  last summary, each capped and labelled by member and role, with the total
+  capped. The output is one to three sentences about the lineage. Jobs run on
+  the summary model at most one at a time and 60 per hour. The summary is
+  stored as `summaries[rootId] = {text, at, members, seq}` and its text is
+  attached to the lineage's latest `finished` event (`seq`). Archiving or
+  forgetting a root drops its lineage summary.
 - **Facade tools:**
   - `lookout_briefing`, `lookout_recall`, `lookout_note`, `lookout_forget`
   - `ask_peer_lookout {hub, question?}`
@@ -384,7 +402,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   Text from a Peer is labelled as Peer data in the delivered message.
 - **Spawning.** The role is an internal launch flag (`lookout`), never a wire
   spawn key. Sessions the Lookout spawns get no `parentSessionId`: they
-  belong to the user.
+  belong to the user. The Lookout's own row carries a top-level `lookout: true`
+  (like `isWakeTarget`), kept on resume.
 - **Provider memory off.** Claude is launched with
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, Codex with
   `-c features.memories=false`. Pi cannot be the Lookout (no MCP), but can
@@ -395,6 +414,27 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   the feature is on is "a Lookout is recorded", not a config key.
 
 ## Known gaps in the first build
+
+Lookout (hub side):
+
+- The facade stamps `callerSessionId` on `send_message` (and on `lookout.*`
+  calls) from the session credential; the bus strips it from any other caller.
+  The digest is prefixed only to messages with neither `fromSessionId` nor
+  `callerSessionId`, so it reaches the user's own messages only. A message
+  queued while the Lookout is busy gets no digest; the next one does.
+- `ask_peer_lookout` and `tell_peer_lookout` call the local `lookout.ask` and
+  `lookout.tell` with `hub`; the local handler checks the caller is the
+  Lookout, spends the tell credit and forwards one hop to the Peer. They are
+  not on the facade's routed-tool list.
+- The status notices a gone Lookout only when its Session is archived or
+  forgotten (which clears the record). `lookout.open` resumes an ended one, or
+  starts a new one when there is no launch record to resume.
+- Summaries keep the lineage's latest `finished` `seq` rather than a turn
+  number.
+- With no engine in the integration tests, `tests/lookout.rs` records a
+  Lookout by seeding `lookout.json` and restarting rather than by spawning.
+
+Triage:
 
 - Only native restores Done when the user sends a message. `/m` and the TUI
   do not yet call `sessionTriage.restore` on send, and do not render triage.

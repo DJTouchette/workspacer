@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-pub(super) fn reduce(value: Value, last_message: bool, text_only: bool) -> Value {
+pub(crate) fn reduce(value: Value, last_message: bool, text_only: bool) -> Value {
     if !last_message && !text_only {
         return value;
     }

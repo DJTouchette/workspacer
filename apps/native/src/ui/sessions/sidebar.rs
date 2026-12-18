@@ -1006,6 +1006,7 @@ impl Workspace {
                     ),
                 )
             })
+            .children(self.render_lookout_rail(cx))
             .child(
                 uniform_list(
                     "session-rail",
@@ -1393,6 +1394,7 @@ impl Workspace {
                         ),
                 )
             })
+            .children(self.render_lookout_row(cx))
             .when(no_visible_sessions, |d| {
                 d.child(
                     div()
