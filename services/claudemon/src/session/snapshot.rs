@@ -85,6 +85,8 @@ pub struct SessionSnapshot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_compact_at: Option<i64>,
     pub compaction_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resting_until: Option<i64>,
     pub background_tasks: u32,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub background_task_list: &'a [BackgroundTask],
@@ -151,6 +153,7 @@ impl<'a> SessionSnapshot<'a> {
             compacting: state.compacting,
             last_compact_at: state.last_compact_at,
             compaction_count: state.compaction_count,
+            resting_until: state.resting_until,
             background_tasks: state.background_tasks,
             background_task_list: &state.background_task_list,
             goal: state.goal.as_ref(),

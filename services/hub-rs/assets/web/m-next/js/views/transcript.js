@@ -35,6 +35,8 @@ export function toolInfo(tc) {
   if (SEARCH.has(n)) return { icon: 'search', verb: n === 'glob' ? 'Glob' : 'Search', arg: String(i.pattern ?? i.query ?? '') };
   if (n === 'webfetch' || n === 'web_fetch') return { icon: 'globe', verb: 'Fetch', arg: String(i.url ?? '') };
   if (n === 'websearch' || n === 'web_search') return { icon: 'globe', verb: 'Web search', arg: String(i.query ?? '') };
+  // Codex Persistent mode waiting between checks (no tokens spent).
+  if (n === 'sleep') return { icon: 'clock', verb: 'Resting', arg: typeof i.durationMs === 'number' ? fmtElapsed(i.durationMs) : '' };
   if (n === 'todowrite' || n === 'update_plan') return { icon: 'list-todo', verb: 'Plan', arg: 'checklist' };
   // Claude Code's Code Mode: one script whose own calls follow as rows of their own.
   if (n === 'repl' || n === 'eval') return { icon: 'square-terminal', verb: 'Script', arg: oneLine(String(i.description || firstLine(i.code)), 120) };

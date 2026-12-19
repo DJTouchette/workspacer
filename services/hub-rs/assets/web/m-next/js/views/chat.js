@@ -5,7 +5,7 @@ import { bus, can, call } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
-  resolved, questionSig, runningTasks, isArchived, drafts, loadOlder,
+  resolved, questionSig, runningTasks, isArchived, drafts, loadOlder, restingLeft,
 } from '../store.js';
 import { esc, ic, mark, spinner, fmtElapsed, fmtTokens, fmtUSD, ago, modelName, errText, copyText } from '../util.js';
 import { transcriptBlocks } from './transcript.js';
@@ -434,7 +434,10 @@ export function mount(root, ctx, sessionId) {
       if (!workingSince.has(sessionId)) workingSince.set(sessionId, Date.now());
       const lastUser = [...turnsOf(s)].reverse().find((t) => t.role === 'user' && t.timestamp);
       const since = lastUser && Date.now() - lastUser.timestamp < 6 * 3600000 ? lastUser.timestamp : workingSince.get(sessionId);
-      line = `${spinner()}<span>Working · ${esc(fmtElapsed(Date.now() - since))}</span>${hasText ? '<span class="r">Queues until this turn ends</span>' : ''}`;
+      const rest = restingLeft(s);
+      line = rest
+        ? `${spinner()}<span>Resting · next check in ${esc(fmtElapsed(rest))}</span>${hasText ? '<span class="r">Sending wakes it</span>' : ''}`
+        : `${spinner()}<span>Working · ${esc(fmtElapsed(Date.now() - since))}</span>${hasText ? '<span class="r">Queues until this turn ends</span>' : ''}`;
     } else if (s.pendingApproval) line = '<span>Waiting for approval…</span>';
     else if (s.pendingQuestions && s.pendingQuestions.length) line = '<span>Waiting for your answer…</span>';
     else if (resumable) line = isPaused(s) ? '<span class="t-accent">Paused</span><span>· sending resumes this session</span>' : '<span>Ended · sending resumes this session</span>';

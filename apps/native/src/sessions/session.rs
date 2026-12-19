@@ -128,6 +128,10 @@ pub struct Session {
     pub compaction_count: u64,
     /// Epoch milliseconds of the last compaction (claudemon sends seconds).
     pub last_compact_at: Option<i64>,
+    /// Epoch milliseconds a Codex Persistent-mode turn is resting until
+    /// (its `sleep` tool: waiting between checks, spending no tokens). Still
+    /// mid-turn; a past value means it is due to wake.
+    pub resting_until: Option<i64>,
     /// Codex: the thread's goal, its own name, Windows sandbox readiness and
     /// collaboration mode (`plan` / `default`; absent while plan mode is
     /// unavailable). See [`crate::sessions::codex_extras`].
@@ -309,6 +313,23 @@ impl Session {
 
     fn reading(&self) -> ModeReading<'_> {
         ModeReading::of(self.mode.as_ref())
+    }
+
+    /// Codex Persistent mode is in force (the `persistent` effort).
+    pub fn persistent(&self) -> bool {
+        self.effort == crate::launch::PERSISTENT_EFFORT
+    }
+
+    /// "Resting · next check in 2m 00s" while a working turn waits between
+    /// checks; `None` otherwise, or once the wake time has passed.
+    pub fn resting_label(&self, now_ms: i64) -> Option<String> {
+        let until = self.resting_until.filter(|until| *until > now_ms)?;
+        self.working().then(|| {
+            format!(
+                "Resting · next check in {}",
+                crate::conversation::timing::duration_label(until - now_ms)
+            )
+        })
     }
 
     /// Mid-turn with nothing pending: the mode says it is producing a turn

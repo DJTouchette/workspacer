@@ -326,6 +326,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         usage,
         requested_selection,
         resolved_context_window,
+        resting_until: field("restingUntil", "resting_until").and_then(Value::as_i64),
         hub: Some(HostName::from(hub)),
         hub_offline: false,
         // The harness spells the label `name`; the real snapshot says `label`.

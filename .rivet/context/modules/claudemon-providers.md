@@ -940,3 +940,32 @@ temp dir under `CARGO_TARGET_TMPDIR`).
   `SpawnConfig::handshake_timeout_ms` overrides both, for tests. Agent lines go through `BoundedLines` (8 MiB stdout, 4 KiB stderr).
   `session/update` naming another ACP session is ignored. Approve picks
   `allow_once` only, else `cancelled` with a notice.
+
+## Codex Persistent mode
+
+Persistent mode is not a protocol flag. It is the reasoning-effort value
+`persistent` (codex `ReasoningEffort::Persistent`; sent to the Responses API
+as `"disabled"`). A model offers it when its `model/list` row lists it in
+`supportedReasoningEfforts`, which `codex/models.rs` passes through untouched,
+so the clients' effort pickers show it as "∞ Persistent". With it in force,
+codex adds `<persistent_mode>` developer instructions to each turn: after the
+answer the model keeps going (verify, follow up, wait) inside the same turn,
+and waits with its interruptible `sleep` tool. It never widens the sandbox or
+approval policy.
+
+- `/persistent` (`codex/persistent.rs`): the driver intercepts it before
+  `turn/start` (the app-server has no text slash commands) and sends a
+  `thread/settings/update` effort switch. Alone it toggles; turning off
+  restores the last non-persistent effort seen (launch effort, a client's
+  switch, or codex's confirmed effort), else `medium`. `/persistent <prompt>`
+  turns it on and sends the prompt. It leads the Codex composer menu.
+- `sleep` item (`ThreadItem::Sleep {id, durationMs}`): `item/started` gives
+  `AgentUpdate::Resting(Some(ms))` plus a `sleep` ToolUse; `item/completed`
+  gives `Resting(None)` plus its ToolResult. New input ends a sleep early.
+- Row field `resting_until` (unix ms, omitted when not resting; hub alias
+  `restingUntil`): set by `SessionStore::set_resting_until`, cleared on
+  `Idle`, on every managed turn end (`set_managed_mode` to Input) and at
+  session end. The mode stays `responding`. Clients show "Resting · next
+  check in …" and treat a past value as not resting.
+- Plan-mode turns stamp the plan preset's effort on `turn/start`
+  (`extras::stamp_turn`), so Persistent does not apply to plan turns.

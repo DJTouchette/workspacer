@@ -1351,6 +1351,12 @@ impl Workspace {
             Some("Loading conversation…".to_owned())
         } else if self.view.shell.busy {
             Some("Sending…".to_owned())
+        } else if let Some(resting) = layout
+            .working
+            .then(|| self.selected_session().and_then(|s| s.resting_label(now)))
+            .flatten()
+        {
+            Some(resting)
         } else if layout.working {
             Some(
                 clock

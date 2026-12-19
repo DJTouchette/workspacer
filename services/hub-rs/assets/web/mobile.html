@@ -1892,6 +1892,7 @@
       case 'Grep': case 'Glob': return { verb: 'grep', arg: String(i.pattern ?? '') };
       case 'WebSearch': case 'web_search': return { verb: 'search', arg: String(i.query ?? '') };
       case 'WebFetch': return { verb: 'fetch', arg: String(i.url ?? '') };
+      case 'sleep': return { verb: 'rest', arg: typeof i.durationMs !== 'number' ? '' : i.durationMs < 60000 ? `${Math.ceil(i.durationMs / 1000)}s` : `${Math.round(i.durationMs / 60000)}m` };
       case 'Agent': case 'Task': return { verb: 'agent', arg: String(i.description ?? 'subagent') };
       case 'Workflow': {
         let n = i.name;
@@ -3008,7 +3009,12 @@
 
   function streamingHtml(s) {
     const act = recentActivity(s, 1);
-    const label = act.length ? act[0].text : 'In flight…';
+    // Codex Persistent mode resting between checks (no tokens spent).
+    const until = s.restingUntil ?? s.resting_until;
+    const rest = typeof until === 'number' ? until - Date.now() : 0;
+    const label = rest > 0
+      ? `Resting · next check in ${rest < 60000 ? Math.ceil(rest / 1000) + 's' : Math.round(rest / 60000) + 'm'}`
+      : act.length ? act[0].text : 'In flight…';
     return `<div class="streaming"><span class="ring"></span><span class="lbl">${esc(label)}</span>
       <span class="grow"></span><button data-cancel>Cancel</button></div>`;
   }
@@ -3632,7 +3638,7 @@
     const effort = (s.settings && s.settings.effort) || '';
     const mode = s.livePermissionMode || (s.settings && s.settings.permissionMode) || caps.modes[0].id;
     const chips = [`<button data-chip="model">${esc(model)}${live ? ' ▾' : ''}</button>`];
-    if (caps.effort && (effort || effortLive)) chips.push(`<button data-chip="effort">${esc(effort || 'effort')}${effortLive ? ' ▾' : ''}</button>`);
+    if (caps.effort && (effort || effortLive)) chips.push(`<button data-chip="effort">${esc(effortLabel(effort) || 'effort')}${effortLive ? ' ▾' : ''}</button>`);
     chips.push(`<button data-chip="perm" class="${mode === 'default' || mode === 'ask' ? 'amber' : ''}">${esc(modeLabel(caps, mode))}${live ? ' ▾' : ''}</button>`);
     chipsEl.innerHTML = chips.join('');
     for (const b of chipsEl.querySelectorAll('[data-chip]')) {
@@ -3649,6 +3655,14 @@
     { id: 'plan', label: 'Plan mode' }, { id: 'bypassPermissions', label: 'Full access' },
   ];
   const CLAUDE_EFFORT = ['low', 'medium', 'high', 'xhigh', 'max'];
+  // Effort ids as people read them. `persistent` is Codex Persistent mode:
+  // the model keeps working toward the goal (checking, resting, resuming)
+  // without another prompt. Only offered where the model catalog lists it.
+  const EFFORT_LABELS = {
+    none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High',
+    xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: '∞ Persistent',
+  };
+  const effortLabel = (id) => EFFORT_LABELS[id] || (id ? id.charAt(0).toUpperCase() + id.slice(1) : '');
   /** The provider capability slice the composer needs (lib/providerCaps.ts). */
   function capsFor(sOrProvider) {
     const p = typeof sOrProvider === 'string' ? sOrProvider : providerOf(sOrProvider);
@@ -3688,13 +3702,24 @@
       return;
     }
     if (which === 'effort') {
-      showSheet('REASONING EFFORT', (caps.effort || []).map((id) => ({
-        label: id.charAt(0).toUpperCase() + id.slice(1),
+      const sheet = (levels) => showSheet('REASONING EFFORT', levels.map((id) => ({
+        label: effortLabel(id),
         on: (s.settings && s.settings.effort) === id,
         run: () => caps.provider === 'claude'
           ? setEffort(s.sessionId, id)
           : setModel(s.sessionId, null, id),
       })));
+      if (caps.provider === 'claude') { sheet(caps.effort || []); return; }
+      // A managed model says which levels it takes (Codex's `persistent`
+      // among them); the fixed ladder only stands in until the catalog does.
+      sheet(caps.effort || []);
+      const gen = sheetGen;
+      try {
+        const list = await call(qualify(s.sessionId, 'launch.models'), { provider: caps.provider, cwd: agentPath(s) });
+        const current = (s.settings && s.settings.model) || '';
+        const row = (list || []).find((m) => m.id === current) || (list || []).find((m) => m.default);
+        if (gen === sheetGen && row && Array.isArray(row.effortLevels) && row.effortLevels.length) sheet(row.effortLevels);
+      } catch (_) { /* keep the fixed ladder */ }
       return;
     }
     showSheet('MODEL', [{ label: 'Loading…', disabled: true }]);

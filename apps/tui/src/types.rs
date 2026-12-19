@@ -391,6 +391,10 @@ pub struct Agent {
     /// `resolvedContextWindow`.
     #[serde(default, alias = "resolvedContextWindow")]
     pub resolved_context_window: Option<u64>,
+    /// Unix ms a Codex Persistent-mode turn is resting until (its `sleep`
+    /// tool: waiting between checks, spending no tokens). Still mid-turn.
+    #[serde(default, alias = "restingUntil")]
+    pub resting_until: Option<i64>,
     /// Peer hub this session lives on (federation). `None` — the overwhelmingly
     /// common case, and everything claudemon returns — means local. Remote rows
     /// are built from hub-stamped `sessions.snapshot` events / `sessions.snapshots`
@@ -505,9 +509,20 @@ impl Agent {
             "paused"
         } else if !self.is_stopped() && self.starting {
             "starting"
+        } else if self.is_resting() {
+            "resting"
         } else {
             self.state()
         }
+    }
+
+    /// Mid-turn and waiting between checks (Codex Persistent mode's `sleep`),
+    /// with the wake time still ahead.
+    pub fn is_resting(&self) -> bool {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        self.mode == SessionMode::Responding && self.resting_until.is_some_and(|t| t > now_ms)
     }
 
     /// True when the agent needs the user: an approval, a question, or a chat

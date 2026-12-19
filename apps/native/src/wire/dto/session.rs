@@ -933,6 +933,12 @@ impl Session {
             None if full => self.last_compact_at = None,
             None => {}
         }
+        // Omitted while not resting, so only a whole row clears it.
+        match field(&["resting_until", "restingUntil"]) {
+            Some(at) => self.resting_until = at.as_i64().filter(|ms| *ms > 0),
+            None if full => self.resting_until = None,
+            None => {}
+        }
         match field(&["observedPermissionMode", "permission_mode"]) {
             Some(mode) => self.observed_permission_mode = text(mode, 32),
             None if full => self.observed_permission_mode.clear(),

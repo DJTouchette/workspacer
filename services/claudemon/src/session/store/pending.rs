@@ -221,6 +221,9 @@ impl SessionStore {
                 // the parent "working" forever, so this is the one place the
                 // parent and its subagents get reconciled.
                 entry.close_stale_subagents();
+                // Nor is anything resting once its turn is over (some paths
+                // reach Input without an `Idle` update).
+                entry.resting_until = None;
             }
             entry.updated_at = OffsetDateTime::now_utc();
             entry.clone()

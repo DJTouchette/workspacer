@@ -57,6 +57,7 @@
     "compacting": { "type": "boolean" },
     "last_compact_at": { "type": "integer", "description": "Unix seconds." },
     "compaction_count": { "type": "integer", "minimum": 0 },
+    "resting_until": { "type": "integer", "description": "Unix ms. Present while a managed turn sits in a timed wait (Codex Persistent mode's sleep tool, \"Resting\"): the session is still mid-turn, spends no tokens, and wakes by then or on new input. Treat a past value as not resting." },
     "background_tasks": { "type": "integer", "minimum": 0 },
     "background_task_list": { "type": "array", "items": { "$ref": "#/$defs/backgroundTask" } },
     "goal": { "$ref": "#/$defs/codexGoal" },

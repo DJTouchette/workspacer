@@ -342,6 +342,8 @@ impl SessionStore {
             // Nor is it compacting: a compaction cut short by the end of the
             // session must not leave the flag up (a queue waits on it).
             entry.compacting = false;
+            // Nor resting between checks: nothing will wake it.
+            entry.resting_until = None;
             entry.provider_status.end();
             let completed_at = now_millis();
             crate::session::background_tasks::end_all(
@@ -375,6 +377,19 @@ impl SessionStore {
                 return false;
             }
             entry.compacting = on;
+            true
+        });
+    }
+
+    /// A managed driver's timed wait inside a turn (Codex Persistent mode's
+    /// `sleep`): `Some(unix_ms)` while resting until then, `None` when it
+    /// woke. Broadcast only on change.
+    pub fn set_resting_until(&self, session_id: &str, until: Option<i64>) {
+        self.mutate_row(session_id, |entry| {
+            if entry.resting_until == until {
+                return false;
+            }
+            entry.resting_until = until;
             true
         });
     }

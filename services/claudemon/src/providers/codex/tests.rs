@@ -1252,8 +1252,11 @@ fn skills_list_response_fills_the_composer_menu_and_nothing_else() {
         false,
     );
     let commands = store.get("s").unwrap().slash_commands;
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].insert, "$review-pr");
+    assert_eq!(commands.len(), 2);
+    // `/persistent` is intercepted by the driver (Persistent mode), so it
+    // leads the menu beside the skills.
+    assert_eq!(commands[0].insert, "/persistent");
+    assert_eq!(commands[1].insert, "$review-pr");
 }
 
 #[test]

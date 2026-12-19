@@ -449,6 +449,8 @@ pub(crate) fn all() -> Vec<Case> {
     {
         let mut s = base("codex_extras", Provider::Codex);
         s.mode = SessionMode::Responding;
+        // Persistent mode resting between checks (`sleep` item in flight).
+        s.resting_until = Some((T0 + 120) * 1000);
         s.plan = serde_json::from_value(json!({
             "steps": [
                 { "content": "explore", "status": "completed" },
