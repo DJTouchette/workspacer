@@ -972,6 +972,22 @@ export async function renameAssistant(raw) {
     return '';
   } catch (e) { return errText(e); }
 }
+/** Whether the hub keeps running lineage summaries (`lookout.status`'s
+ *  `summaries`; an older hub that does not say reads as on). */
+export const summariesOn = (st = lookout) => !st || st.summaries !== false;
+/** Turn the hub's running summaries on or off (`agents.lookout.summaries`;
+ *  only where the assistant may be renamed). Resolves '' or an error text;
+ *  the hub publishes the change as `lookout.changed`. */
+export async function setSummaries(on) {
+  const want = on === true;
+  try {
+    const saved = await call('config.save', { agents: { lookout: { summaries: want } } });
+    const held = saved && saved.agents && saved.agents.lookout && saved.agents.lookout.summaries;
+    if (held !== want) return 'The hub did not save the setting. Its config may be locked by another writer; try again.';
+    if (lookout) { lookout = { ...lookout, summaries: want }; changed(); }
+    return '';
+  } catch (e) { return errText(e); }
+}
 /** The Lookout row: the assistant's name, its dot tone and second line. */
 export function lookoutRow() {
   if (!lookout) return null;

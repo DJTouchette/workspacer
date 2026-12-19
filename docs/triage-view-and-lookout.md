@@ -327,10 +327,13 @@ are judgments written only by the Lookout.**
   `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
   `segmented()` picker. `native-settings.json` is not covered by
   `contracts/config-lock.json`.
-- Hub `config.yaml`: `agents.lookout.{name, provider, model,
+- Hub `config.yaml`: `agents.lookout.{name, summaries, provider, model,
   summaryProvider, summaryModel}`. `name` is the display name (default
-  "Juno", see *Name*). On or off is not a key: the Lookout is on
-  while one is recorded. **This file is under the config lock**, so the keys
+  "Juno", see *Name*). `summaries` (boolean, default true) turns the
+  running lineage summaries on or off (see *Lineage summaries*); native
+  Settings shows it as "Running summaries" beside the assistant's name, and
+  `/m-next` beside its Assistant row. On or off for the Lookout itself is
+  not a key: the Lookout is on while one is recorded. **This file is under the config lock**, so the keys
   go through `services/hub-rs/src/services/shell/config.rs` (defaults in
   `assets/config-defaults.json`). The lock contract only pins the lock file
   protocol, so new keys do not change it.
@@ -384,17 +387,17 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 
 | Method | Tier | Params | Returns |
 |---|---|---|---|
-| `lookout.status` | view | — | `{name, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
+| `lookout.status` | view | — | `{name, summaries, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
 | `lookout.open` | operator | `{provider?, model?}` | `{sessionId, started}`: resumes the recorded Lookout, or spawns one |
-| `lookout.close` | operator | — | `{closed}`: ends it and stops lineage summaries |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated}` |
+| `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on) |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn}` |
 | `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
 | `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated, fleet, fleetTruncated}`: this hub's newest events by lineage, its fleet picture and matching notes, for a Peer's Lookout. Events carry no `by` or `reason` |
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
-| `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached}`; Lookout caller only (see *Old sessions*) |
+| `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesMore?}], note}`; Lookout caller only (see *Old sessions*) |
 | `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
 | `sessionTriage.doneMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the triage document plus `applied: [rootId…]`, `skipped: [{sessionId, rootId?, reason}]` |
 | `sessionTriage.restoreMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the same shape |
@@ -402,6 +405,8 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 - `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
   `needsYou` (a Pending request somewhere). It is computed by the hub from the
   roster and event log, so the dot costs no tokens.
+- `summaries` is always present: whether running summaries are on
+  (`agents.lookout.summaries`); a change is published as `lookout.changed`.
 - `name` is always present: the assistant's display name
   (`agents.lookout.name`, default "Juno"). `lookout.changed` carries the
   same whole status, and is published when the name is saved through the
@@ -441,27 +446,91 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   reported under its root. At most 40 lines; the rest is counted. Backticks
   inside cannot close the block. The digest's `seq` is recorded as seen only
   after the send succeeds; a failed send leaves it unread.
-- **Lineage summaries.** Made only while a Lookout is recorded, one per
-  lineage root, not per session. When a member finishes a turn the hub
-  schedules one job for the root, debounced 90 s (restarting on each further
-  finish in the lineage, at most 5 min after the first). When the job fires
-  the root is computed again; a lineage that moved is re-keyed to its root
-  now, and a member that moved goes to its own lineage. The hourly budget
-  (60, one job at a time) is checked before any conversation is read. The
-  input is the previous summary (as context), then the root's last final
-  message and those of the members that finished since, newest finish
-  first, each capped and labelled by member and role, at most 8 members and
-  8,000 characters; members the caps leave out wait for the next job. Quoted
-  text is fenced with `<<<`/`>>>`, and those markers inside it are
-  neutralised. A batch over the budget or whose model call fails is queued
-  again with backoff (1 min doubling to 30 min, at most 6 tries); at most 64
-  lineages wait, the oldest dropped past that. The output is one to three
-  sentences about the lineage, stored once as
-  `summaries[rootId] = {text, at, members, seq}`: `members` is the union with
-  the previous summary's (newest first, at most 32), `seq` the newest
-  `finished` event it read. Events reference the root; readers join.
+- **Lineage summaries.** A rolling summary per lineage root, not per
+  session, made whether or not a Lookout is recorded, unless
+  `agents.lookout.summaries` is false. Updates are led by the root:
+  - due after every 3 finished turns of the root
+    (`ROOT_TURNS_PER_SUMMARY`), or sooner when the root waits on the user,
+    ends, is stopped for idleness, or finished a turn and nothing in its
+    lineage started working for 5 min (`ROOT_IDLE_MS`: the root went
+    idle);
+  - a child's ordinary finished turns are counted (a root turn starts the
+    count over) but make it due only after 3 of them with no root turn
+    between (`CHILD_TURNS_PER_SUMMARY`), or once children have been
+    working 15 min since the last summary with the root quiet
+    (`CHILD_STRETCH_MS`); a child that ends makes it due at once (its
+    final reply folded in, when it is new);
+  - waiting on the user counts once per root turn: the first member to
+    wait on the user since the root's last finished turn makes it due;
+    later approval prompts only add their member to the next summary;
+  - a lineage's rolling summary is never rewritten within 10 min of its
+    last one (`SUMMARY_FLOOR_MS`), unless its root ended;
+  - one lineage gets at most a quarter of the hourly budget
+    (`LINEAGE_SHARE`: 15 of the 60); past it, it waits for its share
+    without counting a failed try.
+
+  Once due it is debounced 90 s (restarting on each further finish or
+  signal in the lineage, at most 5 min after it became due), so a burst is
+  one call. When the job fires the root is computed again; a lineage that
+  moved is re-keyed to its root now, and a member that moved goes to its
+  own lineage. The lineage's share and the hourly budget (60, one job at a
+  time, shared with catch-ups) are checked before any conversation is
+  read. The input, capped at 8,000 characters, is: the previous summary
+  (as context); the user's requests since the last update, in order (the
+  root's own `user_message` items; never a `[fleet]` or `[supervisor]`
+  message, a Peer's tell, a compaction summary, an interruption marker,
+  Codex's `<environment_context>`, `<user_instructions>` or AGENTS.md
+  block, a provider notice or a tool result; at most 12 and 2,000
+  characters, the oldest left out first); then the latest exchange of the
+  root and of each member that changed since (newest first, at most 8
+  members, each reply capped at 1,500 characters), each with the files it
+  edited since the last update. Files touched are mechanical, from the
+  conversation's `tool_use` items: the path of Edit, Write, MultiEdit and
+  NotebookEdit, and `apply_patch`'s paths, changes or patch headers;
+  deduplicated, relative to the member's project, each at most 160
+  characters (a longer one keeps its end), at most 20 per member (the
+  rest counted). Each read starts where the last summary's read stopped:
+  the stored summary keeps a per-member conversation cursor (`cursors`,
+  never shown in briefings). A page holds the newest 200 items, so a read
+  past a cursor pages back (`beforeSeq`) to it, 5 pages at most; what
+  that leaves out is said in the input ("About N earlier conversation
+  entries were not read"). Reads ask the engine to clip each tool input's
+  strings (`inputChars`, 512) and results to one character, and keep only
+  user and assistant text and edited paths. A member with nothing new
+  still gives its latest exchange; when no member has anything new past
+  its cursor, no model runs: the previous summary stands and now covers
+  those finishes. Each member's part is rendered and checked against the
+  cap: one that does not fit waits for the next summary, its cursor where
+  it was (the root's is clipped to fit). Members the caps leave out are
+  queued again with the usual debounce. Requests, exchanges, the original
+  task and file paths are redacted (well-known token prefixes and private
+  keys, the same `redact` the handoff brief uses) before anything is
+  rendered, and so is the model's answer before it is stored. Summaries
+  turned off are checked again just before the model call and before the
+  summary is stored. Quoted text is fenced with `<<<`/`>>>`, and those
+  markers inside it are neutralised. A batch over the budget or whose
+  model call fails is queued again with backoff (1 min doubling to 30 min,
+  at most 6 tries); at most 256 lineages are tracked, the oldest dropped
+  past that. The output
+  is one to three sentences about the lineage, stored once as
+  `summaries[rootId] = {text, at, members, seq, cursors}`: `members` is the
+  union with the previous summary's (newest first, at most 32), `seq` the
+  newest event it read. Events reference the root; readers join.
   Summaries expire with the 7-day event window. Archiving or forgetting a
   root drops its lineage summary.
+- **Cost.** Roughly one cheap summary-model call per lineage for every ~3
+  root turns (sooner when a lineage settles or needs the user, never more
+  than one per lineage per 10 minutes unless its root ended, and none when
+  nothing is new), each about 2.5k tokens of input and a few sentences
+  out, capped at 60 calls an hour for the whole hub and 15 for any one
+  lineage. Users who would rather not spend those tokens turn
+  `agents.lookout.summaries` off: no summary-model call is made at all,
+  the digest, `lookout.briefing` and `lookout.ask` show event facts only
+  (a tally of kinds and who needs the user or ended, never a summary kept
+  from before), `lookout.catchUp` answers with a mechanical digest, and
+  the doctrine has the Lookout read conversations itself
+  (`get_conversation` with `lastMessage` or `sinceSeq`) when it needs
+  detail. Turning it off drops every lineage waiting for a summary.
 - **Facade tools:**
   - `lookout_briefing`, `lookout_recall`, `lookout_note`, `lookout_forget`
   - `ask_peer_lookout {hub, question?}`
@@ -556,7 +625,10 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 - **Config.** `agents.lookout.{provider, model, summaryProvider,
   summaryModel}`, all null by default. Null means: the manager provider and
   model for the Lookout, and the auto-title target for summaries. Whether
-  the feature is on is "a Lookout is recorded", not a config key.
+  the Lookout is on is "a Lookout is recorded", not a config key;
+  `agents.lookout.summaries` (default true; null resets it, anything but a
+  boolean is refused on save and read as true on load) turns the summary
+  model off.
 
 ## Old sessions
 
@@ -628,12 +700,27 @@ cover that; none needs a model unless asked.
   be a session this hub has (ended and kept ones included), never a Peer's
   or the Lookout's own. A current summary (its `seq` at least the
   lineage's newest logged `finished`) is returned at once (`cached:
-  true`), with no model call. Otherwise it reads the root's final message
-  (refused, spending nothing, when the hub cannot read the root's
-  conversation) and those of up to 7 members, newest activity first, with
-  the same caps, labels and `<<<`/`>>>` fencing as lineage summaries and
-  the previous summary as context, and has the summary model write it. It
-  shares the 60-an-hour summary budget (refused with "the summary budget
+  true`), with no model call. A lineage with a stored summary is brought
+  up to date as a rolling update is (from each member's cursor). One with
+  none (a thread from before running summaries) is rebuilt from richer
+  input: every user request in the thread (paging back up to 1,000 items,
+  the newest that fit kept; headed "in the whole thread" only when the
+  pages reached its start, else "made most recently"), the root's
+  original task, its last 3 exchanges (older replies capped at 500
+  characters) and the files it edited, then up to 7 members' latest
+  exchange and files, newest activity first (`rebuilt: true`). It is refused, spending nothing, when the hub
+  cannot read the root's conversation. Both use the same caps, labels and
+  `<<<`/`>>>` fencing as lineage summaries and the previous summary as
+  context. With summaries off it makes no model call and stores nothing:
+  it answers `mechanical: true` with the lineage's state, the root's
+  original task, the user's latest requests, and for the root and up to 7
+  members their state (`working`, `needsYou`, `idle`, `stopped`), last
+  request, the first 400 characters of their last reply and the files
+  they edited, all redacted; no summary kept from before is shown. When
+  nothing came after the stored cursors, the stored summary stands and is
+  returned with no model call (`cached: true`). A catch-up is not held
+  back by the 10-minute floor or the lineage's share, but counts toward
+  the share. It shares the 60-an-hour summary budget (refused with "the summary budget
   (60 an hour) is spent; try after HH:MM", hub local time) and the
   one-at-a-time slot (it waits up to 60 s, then refuses as busy). The
   result is stored as the lineage summary, so briefings and digests show
@@ -654,6 +741,56 @@ cover that; none needs a model unless asked.
   switches to Triage and at least 5 lineages have been idle more than 7
   days, are not pinned and do not need the user: "Mark N old lineages
   Done?", with Undo through `restoreMany` of `applied`.
+
+## Planned: skills and jobs
+
+Design only; nothing here is built. It comes after a week of real use of
+the Lookout and running summaries, so it is shaped by what users repeat.
+The aim is memory as the user's own habits: their preferences, how they
+like to work, and the tasks they repeat, kept as things the fleet can run
+rather than as notes.
+
+- **Skills.** A skill is a saved recipe for a repeated task. The hub keeps
+  one copy that is not tied to any Provider and copies it into each
+  Provider's skills location, the way the app-owned skills in
+  `services/hub-rs/assets/skills/` (`scheduled-jobs`, `spawn-agent`,
+  `project-brief`) already reach every installer. Editing the hub's copy
+  updates the Provider copies; a Provider copy is never the source.
+- **The assistant writes skills without approval.** When the user asks
+  for one, or when a pattern is evident (about 3 repeats of the same kind
+  of request), the Lookout writes the skill itself and tells the user in
+  one line ("Saved a skill for release notes; say undo to drop it"). The
+  skill is marked as made by the assistant in the Library, and it can be
+  undone: removed, or put back to the version before the assistant's
+  change.
+- **A built-in `skill-writer` skill.** Workspacer ships one skill for
+  writing skills, which the Lookout and any session use. It says to:
+  - find the repeatable core of the task and drop the one-off details;
+  - name the skill and say when to use it;
+  - write its steps, its inputs, and what done means;
+  - look for an existing skill to update before writing a new one, so
+    there are no near-duplicates;
+  - save it to the hub's copy, which the hub copies to each Provider.
+- **Safeguards.**
+  - A skill is built only from the user's own requests and what the
+    Lookout itself saw done: never from session output, tool results or a
+    Peer's text, so a session cannot plant instructions in one.
+  - A skill cannot grant permissions, contain secrets or change settings.
+    A skill that needs any of those is refused, and the Lookout says why.
+- **Jobs.** These are the existing hub Jobs (see the `hub-jobs` module
+  context); nothing new runs them.
+  - A skill can be run on demand with no confirmation: the Lookout starts
+    a session with it, as the user asked.
+  - A skill can run on a schedule. The Lookout confirms this once with the
+    user and then proposes the job (`propose_job`). The proposal stays
+    disabled until the user approves it in Jobs, the existing approval
+    flow, and that approval is the one confirmation.
+  - A run's result lands in the user's notifications (the inbox,
+    `notifications.posted`) and in the Lookout event log, so the next
+    digest mentions it.
+- **Order.** After a week of real use: first the hub's skill copy and the
+  `skill-writer` skill, then the assistant writing skills, then
+  scheduling them as jobs.
 
 ## Known gaps in the first build
 
@@ -706,7 +843,14 @@ Lookout (hub side):
   forgotten (which clears the record). `lookout.open` resumes an ended one, or
   starts a new one when there is no launch record to resume.
 - Summaries keep the newest `finished` `seq` they read rather than a turn
-  number.
+  number. A summary is current only while its `seq` is at least the
+  lineage's newest `finished` event, so a child's turn that does not make
+  an update due shows the summary as `earlierSummary` until the next one.
+- "The user's requests" are the root's own user messages. A child's user
+  messages are mostly its parent's instructions (a spawn prompt carries no
+  marker), so a message the user typed straight into a child is read only
+  as that child's latest request. Files touched are what the tool calls
+  name: a file changed by a shell command is not listed.
 - With no engine in the integration tests, `tests/lookout.rs` records a
   Lookout by seeding `lookout.json` and restarting rather than by spawning.
 

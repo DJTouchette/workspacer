@@ -6,7 +6,7 @@ use workspacer_hub::{
     },
     services::shell::config::{
         Config, DEFAULT_LOOKOUT_NAME, clean_lookout_name, deep_merge, defaults, drop_host_trusted,
-        lookout_name, merge_patch, strip_top_level_block,
+        lookout_name, lookout_summaries, merge_patch, strip_top_level_block,
     },
 };
 
@@ -833,6 +833,57 @@ fn the_assistant_name_defaults_to_juno_and_is_normalized() {
         Config::open(path).get()["agents"]["lookout"]["name"],
         "Juno"
     );
+}
+
+#[test]
+fn running_summaries_default_on_and_round_trip_off() {
+    assert_eq!(defaults()["agents"]["lookout"]["summaries"], true);
+    assert!(lookout_summaries(&defaults()));
+    assert!(lookout_summaries(&json!({})));
+    assert!(!lookout_summaries(
+        &json!({"agents":{"lookout":{"summaries":false}}})
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let config = Config::open(path.clone());
+    assert_eq!(config.get()["agents"]["lookout"]["summaries"], true);
+    let saved = config
+        .save(
+            json!({"ui":{"fontSize":15},"agents":{"lookout":{"summaries":false}}}),
+            false,
+        )
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["summaries"], false);
+    // Saved off, read back off, and the name beside it is untouched.
+    let reread = Config::open(path.clone()).get();
+    assert_eq!(reread["agents"]["lookout"]["summaries"], false);
+    assert_eq!(reread["agents"]["lookout"]["name"], "Juno");
+    assert!(!lookout_summaries(&reread));
+    // Anything but a boolean or null is refused on save, like the sibling
+    // keys, and nothing else in the patch is applied.
+    for bad in [json!("no"), json!(0), json!({"on": false})] {
+        let refused = config
+            .save(
+                json!({"agents":{"lookout":{"summaries":bad},"worktreeRoot":"/x"}}),
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("agents.lookout.summaries"), "{refused}");
+    }
+    assert_eq!(config.get()["agents"]["lookout"]["summaries"], false);
+    assert_eq!(config.get()["agents"]["worktreeRoot"], "");
+    // An explicit null resets it to the default.
+    let saved = config
+        .save(json!({"agents":{"lookout":{"summaries":null}}}), false)
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["summaries"], true);
+    // A bad value another writer left in the file reads as the default.
+    std::fs::write(&path, "agents:\n  lookout:\n    summaries: \"off\"\n").unwrap();
+    let loaded = Config::open(path).get();
+    assert_eq!(loaded["agents"]["lookout"]["summaries"], true);
+    assert!(lookout_summaries(&loaded));
 }
 
 #[test]

@@ -6,17 +6,22 @@
 //! The picture is computed on every read from the session rows, the roster
 //! (what the sidebar lists), the shared archive and triage; nothing is kept.
 //! A catch-up summary is stored as the lineage's summary, exactly as the
-//! debounced lineage summaries are, under the same hourly budget and one
-//! summary at a time.
+//! rolling lineage summaries are, under the same hourly budget and one
+//! summary at a time. A lineage with no stored summary (a thread from
+//! before summaries) is rebuilt from richer input: every user request in
+//! the thread, the root's last few exchanges and the files edited. With
+//! summaries off a catch-up is a mechanical digest: no model call.
 use super::{
-    Lookout, Part, SUMMARY_INPUT, SUMMARY_MEMBERS, base, clip, millis, now_ms, short,
-    summary_prompt, text_of,
+    Lookout, Part, REBUILD_EXCHANGES, SUMMARY_INPUT, SUMMARY_MEMBERS, base, clip, millis, now_ms,
+    reading::{self, Read, Reading},
+    render_requests, short, summary_prompt, text_of,
 };
 use crate::{
     Caller,
     client::Client,
     services::{
         sessions::{
+            live_controls::summary::redact,
             roster,
             row::SessionRow,
             session_archive::SessionArchive,
@@ -48,6 +53,8 @@ pub(crate) const CATCH_UP_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const CATCH_UP_WAIT: Duration = Duration::from_millis(200);
 /// A catch-up's model call, at most.
 const CATCH_UP_MODEL: Duration = Duration::from_secs(120);
+/// The characters of a member's last reply in a mechanical catch-up.
+const MECHANICAL_REPLY: usize = 400;
 
 /// The roster inputs and the archive the fleet picture reads, and the
 /// enrichers that give a stored row the name the sidebar shows.
@@ -221,12 +228,13 @@ pub(crate) fn fleet_lines(fleet: &[Value], total: usize, now: i64) -> Vec<String
     lines
 }
 
-/// Where a catch-up reads conversations and writes its summary: the hub's
-/// bus and the summary model, or a fake in tests.
+/// Where lineage summaries and catch-ups read conversations and have the
+/// summary model write: the hub's bus and the summary model, or a fake in
+/// tests.
 pub(crate) trait SummarySource: Send + Sync {
-    /// The final message of `session`'s last turn, and the request before
-    /// it; `None` when the hub cannot read its conversation.
-    fn final_message<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<(String, String)>>;
+    /// What `read` asks of `session`'s conversation (see [`Reading`]);
+    /// `None` when the hub cannot read it.
+    fn read<'a>(&'a self, session: &'a str, read: Read) -> BoxFuture<'a, Option<Reading>>;
     /// The first request of `session`'s conversation: what it was started
     /// to do; `None` when the hub cannot read it.
     fn first_request<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>>;
@@ -245,12 +253,12 @@ pub(crate) struct HubSource {
 }
 
 impl SummarySource for HubSource {
-    fn final_message<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<(String, String)>> {
+    fn read<'a>(&'a self, session: &'a str, read: Read) -> BoxFuture<'a, Option<Reading>> {
         Box::pin(async move {
             let client = Client::connect_service(&self.hub).await.ok()?;
-            let message = Lookout::final_message(&client, session).await;
+            let reading = reading::read(&client, session, read).await;
             client.close();
-            message
+            reading
         })
     }
 
@@ -327,7 +335,7 @@ impl Lookout {
         let _ = self.summary_source.set(source);
     }
 
-    fn source(&self) -> Option<Arc<dyn SummarySource>> {
+    pub(crate) fn source(&self) -> Option<Arc<dyn SummarySource>> {
         if let Some(source) = self.summary_source.get() {
             return Some(source.clone());
         }
@@ -466,7 +474,8 @@ impl Lookout {
 
     /// `lookout.catchUp`: summarise a lineage the event log has no current
     /// summary for, from its conversations, and keep it as the lineage
-    /// summary. A current summary is returned without a model call.
+    /// summary. A current summary is returned without a model call; with
+    /// summaries off the answer is a mechanical digest (`mechanical: true`).
     pub async fn catch_up(&self, caller: &Caller, params: CatchUp) -> Result<Value> {
         const METHOD: &str = "lookout.catchUp";
         let record = self.require_lookout(caller, params.caller_session_id.as_deref(), METHOD)?;
@@ -504,6 +513,18 @@ impl Lookout {
             .to_owned();
         if root == record.session_id {
             bail!("{METHOD}: the Lookout does not catch up on its own session");
+        }
+        // The root first, then its members, newest activity first.
+        let mut members: Vec<&RowFacts> = rows
+            .iter()
+            .filter(|r| r.root == root && r.id != root && !r.archived)
+            .collect();
+        members.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
+        let root_row = rows.iter().find(|r| r.id == root);
+        if !self.summaries_on() {
+            return self
+                .mechanical_catch_up(&root, root_row, &members, &rows)
+                .await;
         }
         if let Some(current) = self.current_summary(&root) {
             return Ok(current);
@@ -551,70 +572,158 @@ impl Lookout {
                 hh_mm(at)
             );
         }
-        // The root first, then its members, newest activity first.
-        let mut members: Vec<&RowFacts> = rows
-            .iter()
-            .filter(|r| r.root == root && r.id != root && !r.archived)
-            .collect();
-        members.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
-        let root_row = rows.iter().find(|r| r.id == root);
-        let mut chosen: Vec<(String, String)> = vec![(
-            root.clone(),
-            root_row
-                .and_then(|r| r.label.clone())
-                .unwrap_or_else(|| short(&root)),
-        )];
-        for member in members.iter().take(SUMMARY_MEMBERS - 1) {
-            chosen.push((
-                member.id.clone(),
-                member.label.clone().unwrap_or_else(|| short(&member.id)),
-            ));
-        }
+        let name = |r: &RowFacts| r.label.clone().unwrap_or_else(|| short(&r.id));
         let blocked: Vec<String> = members
             .iter()
             .chain(root_row.iter())
             .filter(|r| !r.ended && r.phase == Some(Phase::Blocked))
-            .map(|r| r.label.clone().unwrap_or_else(|| short(&r.id)))
+            .map(|r| name(r))
             .take(10)
             .collect();
         let provider = root_row
             .and_then(|r| r.provider.clone())
             .or_else(|| members.iter().find_map(|r| r.provider.clone()))
             .unwrap_or_else(|| "claude".into());
-        let previous = self.state.lock().unwrap().events.summary_text(&root);
-        let mut input = String::new();
+        let (previous, cursors) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.events.summary_text(&root),
+                state.events.cursors(&root),
+            )
+        };
+        // A lineage with no stored summary (a thread from before them) is
+        // rebuilt: every request in the thread, the root's last few
+        // exchanges. One that has one is brought up to date from it.
+        let rebuild = previous.is_none();
+        let mut requests = String::new();
+        let mut parts = String::new();
         let mut summarized: Vec<String> = Vec::new();
-        for (index, (member, name)) in chosen.iter().enumerate() {
-            if input.chars().count() >= SUMMARY_INPUT {
+        let mut read_to: BTreeMap<String, u64> = BTreeMap::new();
+        let mut fresh = false;
+        // The root first (by id, even without its own row), then members.
+        let ids: Vec<(String, String, Option<String>)> = std::iter::once((
+            root.clone(),
+            root_row.map_or_else(|| short(&root), name),
+            root_row.and_then(|r| r.project.clone()),
+        ))
+        .chain(
+            members
+                .iter()
+                .take(SUMMARY_MEMBERS - 1)
+                .map(|r| (r.id.clone(), name(r), r.project.clone())),
+        )
+        .collect();
+        for (index, (member, label, project)) in ids.iter().enumerate() {
+            if requests.chars().count() + parts.chars().count() >= SUMMARY_INPUT {
                 break;
             }
-            let Some((request, reply)) = source.final_message(member).await else {
-                if index == 0 {
+            let is_root = index == 0;
+            let read = if rebuild {
+                Read {
+                    since: None,
+                    exchanges: if is_root { REBUILD_EXCHANGES } else { 1 },
+                    whole: is_root,
+                }
+            } else {
+                Read {
+                    since: cursors.get(member).copied(),
+                    exchanges: 1,
+                    whole: false,
+                }
+            };
+            let reading = source
+                .read(member, read)
+                .await
+                .map(Reading::redacted)
+                .filter(|r| !r.exchanges.is_empty() || !r.files.is_empty());
+            let Some(reading) = reading else {
+                if is_root {
                     // Nothing was summarised: the slot is not spent.
                     self.summary_budget.lock().unwrap().release(admitted);
                     bail!("{METHOD}: the hub cannot read a conversation for {root}");
                 }
                 continue;
             };
+            fresh |= !reading.unchanged;
             // What the lineage is for: an old lineage's last reply alone
             // rarely says.
-            let task = if index == 0 {
-                source.first_request(member).await
+            let task = if is_root {
+                // Only a rebuild that reached the start read the whole
+                // thread; otherwise its newest pages.
+                let heading = match (rebuild, reading.unread) {
+                    (true, 0) => "in the whole thread",
+                    (true, _) => "made most recently",
+                    (false, _) => "since the last summary",
+                };
+                requests = render_requests(heading, &reading.requests);
+                source.first_request(member).await.map(|task| redact(&task))
             } else {
                 None
             };
             let part = Part {
-                root: index == 0,
-                name: name.clone(),
+                root: is_root,
+                name: label.clone(),
                 task,
-                request,
-                reply,
-            };
-            input.push_str(&part.render());
+                files: reading
+                    .files
+                    .iter()
+                    .map(|path| reading::relative(path, project.as_deref()))
+                    .collect(),
+                files_more: reading.files_more,
+                exchanges: reading.exchanges,
+                unread: reading.unread,
+            }
+            .render();
+            // A member whose part does not fit is left out, its cursor where
+            // it was; the root's is clipped to fit instead.
+            let room =
+                SUMMARY_INPUT.saturating_sub(requests.chars().count() + parts.chars().count());
+            if part.chars().count() > room {
+                if !is_root {
+                    continue;
+                }
+                parts.push_str(&clip(&part, room));
+            } else {
+                parts.push_str(&part);
+            }
+            read_to.insert(member.clone(), reading.seq);
             summarized.push(member.clone());
         }
-        let input = clip(&input, SUMMARY_INPUT);
+        // Nothing came after the last summary's cursors: it stands, now
+        // current, and no model runs.
+        if !rebuild && !fresh {
+            self.summary_budget.lock().unwrap().release(admitted);
+            let stored = {
+                let mut state = self.state.lock().unwrap();
+                let seq = state.events.newest_finished(&root);
+                state.events.cover_summary(&root, seq);
+                state.events.set_cursors(&root, &read_to);
+                state.events.summary(&root).cloned()
+            };
+            self.events_changed();
+            if let Some(stored) = stored {
+                return Ok(json!({
+                    "rootId": root,
+                    "summary": stored["text"],
+                    "members": stored["members"],
+                    "cached": true,
+                }));
+            }
+        }
+        // Turned off since this began: no model call.
+        if !self.summaries_on() {
+            self.summary_budget.lock().unwrap().release(admitted);
+            return self
+                .mechanical_catch_up(&root, root_row, &members, &rows)
+                .await;
+        }
+        let input = clip(&format!("{requests}{parts}"), SUMMARY_INPUT);
         let prompt = summary_prompt(previous.as_deref(), &blocked, &input);
+        // A catch-up is asked for and is not held back by the lineage's
+        // share, but it counts toward it.
+        super::Lookout::marks_of(&mut self.marks.lock().unwrap(), &root, now_ms())
+            .share
+            .admit(now_ms(), super::SUMMARIES_PER_HOUR / super::LINEAGE_SHARE);
         let text = match tokio::time::timeout(CATCH_UP_MODEL, source.summarize(&provider, &prompt))
             .await
         {
@@ -623,6 +732,12 @@ impl Lookout {
             Ok(Err(error)) => bail!("{METHOD}: the summary could not be written: {error:#}"),
             Err(_) => bail!("{METHOD}: the summary model timed out"),
         };
+        // Turned off while the model wrote: nothing is kept.
+        if !self.summaries_on() {
+            return self
+                .mechanical_catch_up(&root, root_row, &members, &rows)
+                .await;
+        }
         let stored = {
             let mut state = self.state.lock().unwrap();
             if state.record.as_ref().map(|r| &r.session_id) != Some(&record.session_id) {
@@ -631,7 +746,8 @@ impl Lookout {
             let seq = state.events.newest_finished(&root);
             state
                 .events
-                .set_summary(&root, text.trim(), &summarized, seq, now_ms());
+                .set_summary(&root, &redact(text.trim()), &summarized, seq, now_ms());
+            state.events.set_cursors(&root, &read_to);
             state.events.summary(&root).cloned()
         };
         self.events_changed();
@@ -641,7 +757,116 @@ impl Lookout {
             "summary": stored["text"],
             "members": stored["members"],
             "cached": false,
+            "rebuilt": rebuild,
         }))
+    }
+
+    /// A catch-up with summaries off: what the hub can say about `root`'s
+    /// lineage with no model at all. The user's requests (the root's own
+    /// messages), each member's state, last request, the start of its last
+    /// reply and the files it edited, read from the newest page of each
+    /// conversation, credentials masked. No summary kept from before is
+    /// shown: with summaries off none is.
+    async fn mechanical_catch_up(
+        &self,
+        root: &str,
+        root_row: Option<&RowFacts>,
+        members: &[&RowFacts],
+        rows: &[RowFacts],
+    ) -> Result<Value> {
+        let source = self.source();
+        let state_of = |r: &RowFacts| {
+            if r.ended {
+                "stopped"
+            } else {
+                match r.phase {
+                    Some(Phase::Blocked) => "needsYou",
+                    Some(Phase::Working) => "working",
+                    _ => "idle",
+                }
+            }
+        };
+        let mut chosen: Vec<(String, Option<&RowFacts>)> = vec![(root.to_owned(), root_row)];
+        chosen.extend(
+            members
+                .iter()
+                .take(SUMMARY_MEMBERS - 1)
+                .map(|r| (r.id.clone(), Some(*r))),
+        );
+        let mut out_members = Vec::new();
+        let mut requests: Vec<String> = Vec::new();
+        let mut task = None;
+        for (index, (id, row)) in chosen.iter().enumerate() {
+            let mut member = json!({
+                "sessionId": id,
+                "state": row.map_or("unknown", |r| state_of(r)),
+            });
+            if let Some(label) = row.and_then(|r| r.label.as_deref()) {
+                member["label"] = json!(label);
+            }
+            let read = Read {
+                since: None,
+                exchanges: 1,
+                whole: false,
+            };
+            let reading = match &source {
+                Some(source) => source.read(id, read).await.map(Reading::redacted),
+                None => None,
+            };
+            if let Some(reading) = reading {
+                if index == 0 {
+                    requests = reading::newest_requests(
+                        &reading.requests,
+                        super::SUMMARY_REQUESTS,
+                        super::SUMMARY_REQUESTS_INPUT,
+                    )
+                    .0;
+                }
+                if let Some(exchange) = reading.exchanges.last() {
+                    if !exchange.request.is_empty() {
+                        member["lastRequest"] = json!(clip(&exchange.request, 300));
+                    }
+                    member["lastReply"] = json!(clip(&exchange.reply, MECHANICAL_REPLY));
+                }
+                let project = row.and_then(|r| r.project.as_deref());
+                member["files"] = json!(
+                    reading
+                        .files
+                        .iter()
+                        .map(|path| reading::relative(path, project))
+                        .collect::<Vec<_>>()
+                );
+                if reading.files_more > 0 {
+                    member["filesMore"] = json!(reading.files_more);
+                }
+            }
+            if index == 0
+                && let Some(source) = &source
+            {
+                task = source.first_request(id).await.map(|task| redact(&task));
+            }
+            out_members.push(member);
+        }
+        let triage = self.triage.get().map(|t| t.get()).unwrap_or(Value::Null);
+        let state = picture(rows, &triage, now_ms())
+            .into_iter()
+            .find(|entry| entry["rootId"] == root)
+            .and_then(|entry| entry["state"].as_str().map(str::to_owned));
+        let mut out = json!({
+            "rootId": root,
+            "mechanical": true,
+            "cached": false,
+            "requests": requests,
+            "members": out_members,
+            "note": "Running summaries are off on this hub, so this is the hub's mechanical digest, written without a model: the user's requests, each session's state, the start of its last reply and the files it edited. Read the conversation itself with get_conversation (lastMessage, or sinceSeq) when you need more.",
+        });
+        if let Some(state) = state {
+            out["state"] = json!(state);
+        }
+        if let Some(task) = task {
+            out["task"] = json!(task);
+        }
+        Ok(out)
     }
 
     /// `root`'s summary when it is current: at least as new as the

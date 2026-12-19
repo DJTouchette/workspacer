@@ -384,11 +384,39 @@ fn normalize_lookout_name(
     Ok(())
 }
 
+/// Whether the hub writes running lineage summaries with the summary model
+/// (`agents.lookout.summaries`, default true). Off, no summary-model call is
+/// made at all: catch-ups are mechanical and digests list event facts.
+pub fn lookout_summaries(config: &Value) -> bool {
+    config["agents"]["lookout"]["summaries"].as_bool() != Some(false)
+}
+
+/// `agents.lookout.summaries`: a boolean. Null (in a patch: an explicit
+/// null) resets it to the default, true; any other value is refused on save
+/// and read as the default on load, like the sibling keys.
+fn normalize_lookout_summaries(
+    section: &mut serde_json::Map<String, Value>,
+    source: &Value,
+    strict: bool,
+) -> Result<()> {
+    if source.get("summaries") == Some(&Value::Null) {
+        section.insert("summaries".into(), Value::Null);
+    }
+    let on = match section.get("summaries") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) if strict => bail!("agents.lookout.summaries must be true, false or null"),
+        Some(_) => true,
+    };
+    section.insert("summaries".into(), json!(on));
+    Ok(())
+}
+
 /// `agents.lookout.{provider, model, summaryProvider, summaryModel}`: each a
 /// non-empty string of at most 200 characters, or null (the default). An
 /// explicit null in a patch clears the key. A Provider outside its list is
 /// refused on save and dropped (null) on load. `name` is
-/// [`normalize_lookout_name`]'s.
+/// [`normalize_lookout_name`]'s, `summaries` [`normalize_lookout_summaries`]'s.
 fn normalize_lookout(
     agents: &mut serde_json::Map<String, Value>,
     source: &Value,
@@ -403,6 +431,7 @@ fn normalize_lookout(
     }
     let section = section.as_object_mut().unwrap();
     normalize_lookout_name(section, source, strict)?;
+    normalize_lookout_summaries(section, source, strict)?;
     for (key, allowed) in [
         ("provider", Some(LOOKOUT_PROVIDERS)),
         ("model", None),

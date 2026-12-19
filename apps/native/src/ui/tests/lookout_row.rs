@@ -1067,3 +1067,92 @@ fn the_assistant_name_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
         }))
     )));
 }
+
+/// Settings → Appearance → "Running summaries": the hub's
+/// `agents.lookout.summaries` (on unless false), switched through the hub
+/// settings write.
+#[gpui::test]
+fn the_running_summaries_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
+    use wks_native::requests::ShellRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(2400.)));
+    let mut view = roster_with_lookout();
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": "Iris"}),
+    ));
+    view.put_request(RequestState {
+        number: 1,
+        request: ShellRequest::HubSettings { set: None }.into(),
+        loading: false,
+        error: None,
+        value: Arc::new(wks_native::shell::hub_settings::hub_settings(
+            &serde_json::json!({}),
+        )),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(view.clone()), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(
+                crate::ui::shell::settings::SettingsSection::Appearance,
+                cx,
+            );
+        })
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("running-summaries-switch").is_some());
+    // A hub that never set it reads as on.
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.extras
+                .hub_settings
+                .as_ref()
+                .map(|s| s.lookout_summaries),
+            Some(true)
+        )
+    });
+    let _ = effects(&mut commands);
+    click(&mut visual, "running-summaries-switch");
+    let sent: Vec<_> = effects(&mut commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(ContextRequest::Shell(ShellRequest::HubSettings {
+                set: Some(change),
+            })) => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].pointer, "/agents/lookout/summaries");
+    assert_eq!(sent[0].value, false);
+    // A failed write shows under this setting only, never also under the
+    // assistant's name (both live under `agents.lookout`).
+    view.put_request(RequestState {
+        number: 2,
+        request: ShellRequest::HubSettings {
+            set: Some(wks_native::shell::hub_settings::HubChange::new(
+                "/agents/lookout/summaries",
+                false,
+            )),
+        }
+        .into(),
+        loading: false,
+        error: Some("config.save requires the server owner".into()),
+        value: Arc::new(serde_json::Value::Null),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("running-summaries-status").is_some());
+    assert!(visual.debug_bounds("assistant-name-status").is_none());
+    // Off on the hub reads as off.
+    let off = wks_native::shell::hub_settings::hub_settings(
+        &serde_json::json!({"agents": {"lookout": {"summaries": false}}}),
+    );
+    assert_eq!(off["lookoutSummaries"], false);
+}

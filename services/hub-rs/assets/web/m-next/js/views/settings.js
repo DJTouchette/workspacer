@@ -4,7 +4,8 @@
 // machine power, projects, jobs, briefs, history) and About.
 import { bus, can, isOperator, stopMachine, machineIdleText, reconnectNow } from '../bus.js';
 import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triageSupported,
-  lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME } from '../store.js';
+  lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
+  summariesOn, setSummaries } from '../store.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -43,6 +44,17 @@ export function mount(root, ctx) {
     },
   });
 
+  // Running summaries (`agents.lookout.summaries`): switched where the
+  // assistant may be renamed, else shown.
+  const summariesRow = () => {
+    if (!lookout) return '';
+    const on = summariesOn();
+    const hint = 'Uses the summary model’s tokens; off, the assistant reads threads directly';
+    return canRenameAssistant()
+      ? `<div class="gi"><span class="tx">Running summaries<span class="s">${hint}</span></span>${toggle(on, 'data-summaries', 'Running summaries')}</div>`
+      : `<div class="gi" data-summaries-readonly><span class="tx">Running summaries: ${on ? 'on' : 'off'}<span class="s">${hint}</span></span></div>`;
+  };
+
   const toggle = (on, attr, label) => `<button class="toggle${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attr}></button>`;
   function update() {
     const p = pref();
@@ -63,6 +75,7 @@ export function mount(root, ctx) {
         ${triageSupported ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebarView() === 'triage' ? 'Your pins, Later and Done, shared with your other devices' : 'What each session is doing right now'}</span></span>
           <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebarView() === v}" class="${sidebarView() === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
         ${assistantRow()}
+        ${summariesRow()}
       </div>
 
       <div class="glabel">Notifications</div>
@@ -111,6 +124,11 @@ export function mount(root, ctx) {
     } else if (b.hasAttribute('data-motion')) setReduceMotion(!reduceMotion());
     else if (b.dataset.sidebarView) setSidebarView(b.dataset.sidebarView);
     else if (b.hasAttribute('data-assistant-name')) renameSheet();
+    else if (b.hasAttribute('data-summaries')) {
+      const err = await setSummaries(!summariesOn());
+      if (err) notice(err, 'error');
+      else notice(summariesOn() ? 'Running summaries on' : 'Running summaries off');
+    }
     else if (b.hasAttribute('data-enable')) notice((await push.ensurePush(false)) || 'Notifications on');
     else if (b.dataset.pref) push.savePrefs({ ...push.prefs, [b.dataset.pref]: !push.prefOn(b.dataset.pref) });
     else if (b.hasAttribute('data-after')) {

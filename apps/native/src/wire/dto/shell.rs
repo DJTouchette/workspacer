@@ -87,6 +87,7 @@ impl Reply for HubSettings {
                 .unwrap_or(Provider::Claude),
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
+            lookout_summaries: reply["lookoutSummaries"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

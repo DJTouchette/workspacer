@@ -807,9 +807,36 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.save_assistant_name(cx))),
                     ),
             )
-            .when_some(self.hub_note(&["/agents/lookout"], note), |d, note| {
+            // Its own key only: a failed write of another `agents.lookout`
+            // setting (Running summaries) shows under that setting.
+            .when_some(self.hub_note(&["/agents/lookout/name"], note), |d, note| {
                 d.child(note.debug_selector(|| "assistant-name-status".into()))
             })
+    }
+
+    /// Settings' "Running summaries": `agents.lookout.summaries`, a switch
+    /// with the hub's answer under it.
+    pub(in crate::ui) fn render_running_summaries(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "running-summaries-switch".into())
+                    .child(self.hub_switch(
+                        "settings-running-summaries",
+                        |s| s.lookout_summaries,
+                        "/agents/lookout/summaries",
+                        "Running summaries",
+                        cx,
+                    )),
+            )
+            .children(
+                self.hub_note(&["/agents/lookout/summaries"], None)
+                    .map(|note| note.debug_selector(|| "running-summaries-status".into())),
+            )
     }
 
     /// `tickets.jira`: site, email, token file, projects, API version and JQL.

@@ -14,7 +14,8 @@
 //     sections in the Triage view only
 //   - the assistant's display name (`lookout.status`'s `name`, Juno when
 //     missing) on the row, its attribution lines and in search; renaming it
-//     through config.save where the token may
+//     through config.save where the token may, and switching running
+//     summaries (`lookout.status`'s `summaries`) the same way
 //   - the Status view renders exactly what it rendered without triage
 process.env.TZ = 'UTC';
 import path from 'node:path';
@@ -530,11 +531,21 @@ check('rename: the hub\'s refusal is said and nothing changes', /agents\.lookout
 reply('config.save', () => ({ agents: { lookout: { name: 'Juno' } } }));
 const skipped = await Promise.all([S.renameAssistant('Iris'), settle(50)]).then(([r]) => r);
 check('rename: a save the hub did not keep is reported', /did not save/.test(skipped) && S.assistantName() === 'Juno');
+// Running summaries: on unless the hub says false; switched through config.save.
+check('summaries: on when the hub does not say', S.summariesOn() === true && S.summariesOn({ state: 'idle', summaries: false }) === false);
+reply('config.save', (params) => params);
+n = callsOf('config.save').length;
+const off = await Promise.all([S.setSummaries(false), settle(50)]).then(([r]) => r);
+check('summaries: off saves agents.lookout.summaries false', off === '' && callsOf('config.save').length === n + 1
+  && JSON.stringify(callsOf('config.save').at(-1).params) === JSON.stringify({ agents: { lookout: { summaries: false } } }) && S.summariesOn() === false);
+reply('config.save', () => ({ agents: { lookout: { summaries: false } } }));
+const kept = await Promise.all([S.setSummaries(true), settle(50)]).then(([r]) => r);
+check('summaries: a save the hub did not keep is reported', /did not save/.test(kept) && S.summariesOn() === false);
 helloScope = 'triage';
 await reconnect();
 check('rename: not from a narrower token', S.canRenameAssistant() === false);
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries`);
 process.exit(0);

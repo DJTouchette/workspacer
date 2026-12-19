@@ -319,6 +319,23 @@ pub(super) struct ConversationQuery {
     /// for exactly that, instead of downloading whole file reads and command
     /// logs it then throws away. Absent or 0 sends them whole.
     pub(super) result_chars: Option<usize>,
+    /// Clip every string inside each tool call's input to this many
+    /// characters (a Write's content, an Edit's strings), keeping its shape
+    /// and short fields such as paths. A reader that only wants what a tool
+    /// touched (the Lookout's summaries) asks for this instead of whole file
+    /// bodies. Absent or 0 sends inputs whole.
+    pub(super) input_chars: Option<usize>,
+}
+
+/// Clip every string in `value` to at most `chars` characters, in place.
+fn clip_strings(value: &mut serde_json::Value, chars: usize) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => clip_chars(text, chars),
+        Value::Array(items) => items.iter_mut().for_each(|v| clip_strings(v, chars)),
+        Value::Object(map) => map.values_mut().for_each(|v| clip_strings(v, chars)),
+        _ => {}
+    }
 }
 
 /// Cut `text` to at most `chars` characters, on a character boundary.
@@ -484,6 +501,14 @@ pub(super) async fn get_conversation(
         return Json(json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] }))
             .into_response();
     };
+    // Only the returned copy is cut; the log keeps every input whole.
+    if let Some(chars) = q.input_chars.filter(|chars| *chars > 0) {
+        for item in &mut window.items {
+            if let crate::session::conversation::ConversationItem::ToolUse { input, .. } = item {
+                clip_strings(input, chars);
+            }
+        }
+    }
     // Only the returned copy is cut; the log keeps every result whole.
     if let Some(chars) = q.result_chars.filter(|chars| *chars > 0) {
         for item in &mut window.items {
@@ -1106,6 +1131,40 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["items"][1]["content"], "héllo wörld");
         assert_eq!(v["items"][2]["output"], "0123456789");
+    }
+
+    #[tokio::test]
+    async fn get_conversation_input_chars_clips_tool_inputs_in_the_reply_only() {
+        let state = test_state();
+        let input = json!({
+            "file_path": "/w/a.rs",
+            "content": "fn main() { println!(\"héllo\"); }",
+            "edits": [{"old_string": "abcdefgh", "new_string": "ijklmnop"}],
+            "limit": 400,
+        });
+        state.conv.push(
+            "inputs",
+            vec![ConversationItem::ToolUse {
+                id: "t1".into(),
+                name: "Write".into(),
+                input: input.clone(),
+                timestamp: None,
+            }],
+        );
+        let (_, body) = request(
+            state.clone(),
+            get("/sessions/inputs/conversation?input_chars=8"),
+        )
+        .await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let clipped = &v["items"][0]["input"];
+        assert_eq!(clipped["file_path"], "/w/a.rs");
+        assert_eq!(clipped["content"], "fn main(");
+        assert_eq!(clipped["edits"][0]["new_string"], "ijklmnop");
+        assert_eq!(clipped["limit"], 400);
+        let (_, body) = request(state, get("/sessions/inputs/conversation")).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["items"][0]["input"], input);
     }
 
     #[tokio::test]

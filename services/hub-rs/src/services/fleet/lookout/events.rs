@@ -4,7 +4,9 @@
 //! Persisted as `lookout-events.json`:
 //! `{version, seq, events: [{seq, at, kind, sessionId, rootId, label?,
 //! project?, action?, by?, reason?}], summaries: {rootId: {text, at, members,
-//! seq}}}`.
+//! seq, cursors?}}}`. `cursors` maps a member to the conversation sequence
+//! number its last summary read up to, so the next one reads only what is
+//! new; it never leaves the hub.
 //! Every event names its lineage root (`rootId`, the session itself for a
 //! root), and summaries are per lineage: one text about the root and the
 //! members that finished, stored once under the root (events reference the
@@ -121,6 +123,19 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     }
 }
 
+/// A stored summary's read cursors, well-formed only, at most
+/// [`MAX_SUMMARY_MEMBERS`].
+fn read_cursors(value: &Value) -> BTreeMap<String, u64> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, _)| valid_id(id))
+        .filter_map(|(id, seq)| Some((id.clone(), seq.as_u64()?)))
+        .take(MAX_SUMMARY_MEMBERS)
+        .collect()
+}
+
 #[derive(Debug, Default)]
 pub struct EventLog {
     seq: i64,
@@ -185,15 +200,17 @@ impl EventLog {
                     .filter(|id| valid_id(id))
                     .take(MAX_SUMMARY_MEMBERS)
                     .collect();
-                Some((
-                    root.clone(),
-                    json!({
-                        "text": clip(text, MAX_SUMMARY),
-                        "at": entry["at"].as_i64()?,
-                        "members": members,
-                        "seq": entry["seq"].as_i64().unwrap_or(0),
-                    }),
-                ))
+                let mut kept = json!({
+                    "text": clip(text, MAX_SUMMARY),
+                    "at": entry["at"].as_i64()?,
+                    "members": members,
+                    "seq": entry["seq"].as_i64().unwrap_or(0),
+                });
+                let cursors = read_cursors(&entry["cursors"]);
+                if !cursors.is_empty() {
+                    kept["cursors"] = json!(cursors);
+                }
+                Some((root.clone(), kept))
             })
             .collect();
         let last = events.last().and_then(|e| e["seq"].as_i64()).unwrap_or(0);
@@ -306,17 +323,53 @@ impl EventLog {
         )
     }
 
-    /// The cached summaries of the lineages `events` belong to, by root.
+    /// The cached summaries of the lineages `events` belong to, by root
+    /// (without their read cursors, which are the hub's own).
     pub fn summaries_for(&self, events: &[Value]) -> Map<String, Value> {
         let mut out = Map::new();
         for event in events {
             if let Some(root) = event["rootId"].as_str()
                 && let Some(summary) = self.summaries.get(root)
             {
-                out.insert(root.to_owned(), summary.clone());
+                let mut summary = summary.clone();
+                if let Some(summary) = summary.as_object_mut() {
+                    summary.remove("cursors");
+                }
+                out.insert(root.to_owned(), summary);
             }
         }
         out
+    }
+
+    /// Where `root`'s last summary read each member's conversation up to.
+    pub fn cursors(&self, root: &str) -> BTreeMap<String, u64> {
+        self.summaries
+            .get(root)
+            .map(|s| read_cursors(&s["cursors"]))
+            .unwrap_or_default()
+    }
+
+    /// Record where a summary of `root`'s lineage read up to: `cursors`
+    /// replaces those members' and keeps the others', at most
+    /// [`MAX_SUMMARY_MEMBERS`] (the new ones first). Needs a stored summary.
+    pub fn set_cursors(&mut self, root: &str, cursors: &BTreeMap<String, u64>) {
+        let Some(summary) = self.summaries.get_mut(root) else {
+            return;
+        };
+        let mut merged: BTreeMap<String, u64> = BTreeMap::new();
+        for (member, seq) in cursors {
+            if merged.len() < MAX_SUMMARY_MEMBERS && valid_id(member) {
+                merged.insert(member.clone(), *seq);
+            }
+        }
+        for (member, seq) in read_cursors(&summary["cursors"]) {
+            if merged.len() >= MAX_SUMMARY_MEMBERS {
+                break;
+            }
+            merged.entry(member).or_insert(seq);
+        }
+        summary["cursors"] = json!(merged);
+        self.version += 1;
     }
 
     /// `root`'s lineage summary, if one is kept.
@@ -341,6 +394,26 @@ impl EventLog {
             .get(root)
             .and_then(|s| s["text"].as_str())
             .map(str::to_owned)
+    }
+
+    /// Make `root`'s summary `by` milliseconds older (tests).
+    #[cfg(test)]
+    pub fn age_summary(&mut self, root: &str, by: i64) {
+        if let Some(summary) = self.summaries.get_mut(root) {
+            summary["at"] = json!(summary["at"].as_i64().unwrap_or(0) - by);
+        }
+    }
+
+    /// `root`'s summary stands, unchanged, for the lineage's `finished`
+    /// events up to `seq` too (nothing new was said since it).
+    pub fn cover_summary(&mut self, root: &str, seq: i64) {
+        let Some(summary) = self.summaries.get_mut(root) else {
+            return;
+        };
+        if seq > summary["seq"].as_i64().unwrap_or(0) {
+            summary["seq"] = json!(seq);
+            self.version += 1;
+        }
     }
 
     /// Store a lineage summary under its root, covering the lineage's
@@ -376,10 +449,12 @@ impl EventLog {
                 .and_then(|s| s["seq"].as_i64())
                 .unwrap_or(0),
         );
-        self.summaries.insert(
-            root.to_owned(),
-            json!({"text": text, "at": now, "members": union, "seq": seq}),
-        );
+        let cursors = self.cursors(root);
+        let mut entry = json!({"text": text, "at": now, "members": union, "seq": seq});
+        if !cursors.is_empty() {
+            entry["cursors"] = json!(cursors);
+        }
+        self.summaries.insert(root.to_owned(), entry);
         self.version += 1;
         self.prune(now);
     }
@@ -637,6 +712,32 @@ mod tests {
         assert!(log.summaries_for(&events).contains_key("r"));
         assert!(log.forget(&["r".into()]));
         assert!(log.summaries_for(&events).is_empty());
+    }
+
+    #[test]
+    fn read_cursors_are_kept_with_the_summary_but_never_shown() {
+        let mut log = EventLog::default();
+        // No summary yet: nothing to attach them to.
+        log.set_cursors("r", &BTreeMap::from([("r".to_owned(), 5)]));
+        assert!(log.cursors("r").is_empty());
+        let seq = log.append(DAY, Kind::Finished, "r", &under("r"));
+        log.set_summary("r", "Started.", &["r".into()], seq, DAY);
+        log.set_cursors(
+            "r",
+            &BTreeMap::from([("r".to_owned(), 5), ("w".to_owned(), 9)]),
+        );
+        // A newer summary keeps them; a later read moves only its own.
+        log.set_summary("r", "Going.", &["r".into()], seq, DAY + 1);
+        log.set_cursors("r", &BTreeMap::from([("r".to_owned(), 7)]));
+        let want = BTreeMap::from([("r".to_owned(), 7), ("w".to_owned(), 9)]);
+        assert_eq!(log.cursors("r"), want);
+        let (events, _) = log.since(0, 10);
+        assert!(log.summaries_for(&events)["r"].get("cursors").is_none());
+        // Saved and loaded, malformed entries dropped.
+        let mut value = log.to_value();
+        value["summaries"]["r"]["cursors"][""] = json!(1);
+        value["summaries"]["r"]["cursors"]["x"] = json!(-1);
+        assert_eq!(EventLog::load(&value, DAY).cursors("r"), want);
     }
 
     #[test]

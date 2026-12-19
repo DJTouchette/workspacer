@@ -125,6 +125,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "managerProvider": manager,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
+        // On unless it is exactly false, like the hub's `lookout_summaries`.
+        "lookoutSummaries": config["agents"]["lookout"]["summaries"] != false,
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -152,6 +154,9 @@ pub struct HubSettings {
     pub manager_provider: Provider,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
+    /// `agents.lookout.summaries`: the hub keeps running lineage summaries
+    /// with the summary model.
+    pub lookout_summaries: bool,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -246,6 +251,7 @@ mod tests {
                 "managerProvider": "claude",
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
+                "lookoutSummaries": true,
                 "diagnose": {"provider": "", "claudeModel": ""},
                 "jira": {
                     "site": "",
@@ -298,7 +304,7 @@ mod tests {
                 "mode": "daily", "intervalHours": 3, "dailyAt": "06:30"}},
             "agents": {"artifactCleanup": {"enabled": "yes", "minAgeHours": 6},
                 "fleetFullAccess": true, "managerProvider": " codex ",
-                "checkProviderOnStartup": false},
+                "checkProviderOnStartup": false, "lookout": {"summaries": false}},
             "usage": {"pollOnBoot": false},
         }));
         assert_eq!(set["keepWarm"]["providers"], json!(["claude", "codex"]));
@@ -308,6 +314,7 @@ mod tests {
         assert_eq!(set["managerProvider"], "codex");
         assert_eq!(set["pollUsageOnBoot"], false);
         assert_eq!(set["checkProviderOnStartup"], false);
+        assert_eq!(set["lookoutSummaries"], false);
         assert_eq!(
             hub_settings(&json!({"agents": {"managerProvider": "pi"}}))["managerProvider"],
             "claude"

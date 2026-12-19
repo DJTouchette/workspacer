@@ -760,6 +760,10 @@ impl Fixture {
                 self.config[section][key] = value.clone();
             }
         }
+        // Settings → Appearance → Running summaries.
+        if let Some(value) = params.pointer("/agents/lookout/summaries") {
+            self.config["agents"]["lookout"]["summaries"] = value.clone();
+        }
         for (pointer, section, key) in [
             ("/claude/keepWarm", "claude", "keepWarm"),
             ("/agents/artifactCleanup", "agents", "artifactCleanup"),

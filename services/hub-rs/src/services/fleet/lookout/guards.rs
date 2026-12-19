@@ -50,6 +50,12 @@ impl Window {
         }
     }
 
+    /// Nothing counted in the past hour.
+    pub fn is_idle(&mut self, now: i64) -> bool {
+        self.expire(now);
+        self.at.is_empty()
+    }
+
     fn expire(&mut self, now: i64) {
         while self.at.front().is_some_and(|at| now - at >= HOUR_MS) {
             self.at.pop_front();

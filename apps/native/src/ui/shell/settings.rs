@@ -518,6 +518,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Appearance,
+            "running-summaries",
+            "Running summaries",
+            "The hub keeps a short summary of each thread as it goes, using the summary model's tokens. Off, the assistant reads threads directly when you ask.",
+            "running summaries summary model tokens cost assistant lookout juno lineage catch up",
+            Layout::Row,
+            self.render_running_summaries(cx),
+        ));
+        entries.push(Entry::new(
+            S::Appearance,
             "reduce-motion",
             "Reduce motion",
             "The title capsule reveals its actions and grows around notices at once, without springing into shape. Fades stay.",

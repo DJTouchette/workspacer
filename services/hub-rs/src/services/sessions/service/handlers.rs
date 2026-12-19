@@ -336,7 +336,7 @@ struct Transcript {
     cwd: Option<String>,
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -350,6 +350,8 @@ struct Conversation {
     before_seq: Option<u64>,
     #[serde(deserialize_with = "lenient")]
     result_chars: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    input_chars: Option<u64>,
 }
 
 impl Conversation {
@@ -358,7 +360,8 @@ impl Conversation {
     /// older retained items remain. `beforeSeq` pages back: the `limit` items
     /// older than that sequence. `resultChars` clips each tool result and
     /// command output in the reply, for a client that would only discard the
-    /// rest.
+    /// rest; `inputChars` likewise clips the strings in each tool call's
+    /// input (an engine that predates it sends them whole).
     fn query(&self) -> String {
         query([
             self.since_seq.map(|since| format!("since={since}")),
@@ -369,6 +372,9 @@ impl Conversation {
             self.result_chars
                 .filter(|chars| *chars > 0)
                 .map(|chars| format!("result_chars={chars}")),
+            self.input_chars
+                .filter(|chars| *chars > 0)
+                .map(|chars| format!("input_chars={chars}")),
         ])
     }
 }
@@ -1150,6 +1156,10 @@ mod tests {
         assert_eq!(
             conversation_query(&json!({"beforeSeq":41,"limit":200,"resultChars":4000})),
             "?limit=200&before=41&result_chars=4000"
+        );
+        assert_eq!(
+            conversation_query(&json!({"limit":200,"resultChars":1,"inputChars":300})),
+            "?limit=200&result_chars=1&input_chars=300"
         );
     }
 }

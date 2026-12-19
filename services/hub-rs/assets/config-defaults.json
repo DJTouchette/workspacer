@@ -218,6 +218,7 @@
     },
     "lookout": {
       "name": "Juno",
+      "summaries": true,
       "provider": null,
       "model": null,
       "summaryProvider": null,
