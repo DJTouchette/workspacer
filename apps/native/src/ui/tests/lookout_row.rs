@@ -234,7 +234,8 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
             sent.as_slice(),
             [SessionsRequest::OpenLookout {
                 provider: None,
-                model: None
+                model: None,
+                fresh: false
             }]
         ),
         "{sent:?}"
@@ -246,6 +247,7 @@ fn clicking_an_off_lookout_starts_it_and_opens_the_returned_session(cx: &mut Tes
         request: SessionsRequest::OpenLookout {
             provider: None,
             model: None,
+            fresh: false,
         }
         .into(),
         loading,
@@ -298,6 +300,7 @@ fn a_failed_start_is_said_in_the_notice(cx: &mut TestAppContext) {
         request: SessionsRequest::OpenLookout {
             provider: None,
             model: None,
+            fresh: false,
         }
         .into(),
         loading: false,
@@ -431,6 +434,7 @@ fn open_reply(number: u64, value: serde_json::Value) -> RequestState {
         request: SessionsRequest::OpenLookout {
             provider: None,
             model: None,
+            fresh: false,
         }
         .into(),
         loading: false,
@@ -1155,4 +1159,205 @@ fn the_running_summaries_setting_saves_to_the_hub_config(cx: &mut TestAppContext
         &serde_json::json!({"agents": {"lookout": {"summaries": false}}}),
     );
     assert_eq!(off["lookoutSummaries"], false);
+}
+
+/// Right-click the Lookout row.
+fn right_click_lookout(visual: &mut VisualTestContext) {
+    let bounds = visual.debug_bounds("sidebar-lookout").unwrap();
+    visual.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    visual.simulate_mouse_up(
+        bounds.center(),
+        gpui::MouseButton::Right,
+        gpui::Modifiers::default(),
+    );
+    visual.run_until_parked();
+}
+
+/// The row menu's "Start fresh conversation" asks the hub for a fresh
+/// `lookout.open` and opens the new conversation once it is live.
+#[gpui::test]
+fn the_rows_menu_starts_a_fresh_conversation_and_follows_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = roster_with_lookout();
+    view.sessions.selected = Some("look".into());
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle"}),
+    ));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let _ = effects(&mut commands);
+    right_click_lookout(&mut visual);
+    assert!(visual.debug_bounds("lookout-menu-fresh").is_some());
+    click(&mut visual, "lookout-menu-fresh");
+    workspace.read_with(&visual, |this, _| assert!(this.lookout.menu.is_none()));
+    let sent = lookout_requests(&mut commands);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [SessionsRequest::OpenLookout {
+                provider: None,
+                model: None,
+                fresh: true
+            }]
+        ),
+        "{sent:?}"
+    );
+
+    // The hub ends `look` and answers `look-2`, which the status names.
+    view.put_request(RequestState {
+        number: 6,
+        request: SessionsRequest::OpenLookout {
+            provider: None,
+            model: None,
+            fresh: true,
+        }
+        .into(),
+        loading: false,
+        value: Arc::new(serde_json::json!({
+            "sessionId": "look-2", "started": true, "fresh": "asked",
+        })),
+        error: None,
+    });
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look-2", "state": "idle"}),
+    ));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    assert!(selections(&mut commands).is_empty(), "not live yet");
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: "look-2".into(),
+        lookout: true,
+        mode: Some("input".into()),
+        ..Default::default()
+    });
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    assert_eq!(selections(&mut commands), ["look-2"]);
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    assert!(selections(&mut commands).is_empty(), "opened once");
+}
+
+/// A conversation the hub replaced on its own (an idle reset when a
+/// message went in, or a reset from another client) is followed while the
+/// old one is open here, and only then.
+#[gpui::test]
+fn a_conversation_the_hub_replaced_is_followed_from_the_old_one(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = roster_with_lookout();
+    view.sessions.selected = Some("look".into());
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle"}),
+    ));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    let _ = effects(&mut commands);
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: "look-2".into(),
+        lookout: true,
+        mode: Some("input".into()),
+        ..Default::default()
+    });
+    assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
+        "sessionId": "look-2", "state": "idle",
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    assert_eq!(selections(&mut commands), ["look-2"]);
+    view.sessions.selected = Some("look-2".into());
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+
+    // Somewhere else: a replacement does not take the user away.
+    view.sessions.selected = Some("b".into());
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: "look-3".into(),
+        lookout: true,
+        mode: Some("input".into()),
+        ..Default::default()
+    });
+    assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
+        "sessionId": "look-3", "state": "idle",
+    })));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    assert!(selections(&mut commands).is_empty());
+}
+
+/// Settings → Appearance → "Assistant folder" and "Fresh conversation
+/// after": saved as `agents.lookout.cwd` and
+/// `agents.lookout.freshAfterIdleHours` through the hub settings write.
+#[gpui::test]
+fn the_assistant_folder_and_idle_reset_settings_save_to_the_hub_config(cx: &mut TestAppContext) {
+    use wks_native::requests::ShellRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(2400.)));
+    let mut view = roster_with_lookout();
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": "Iris"}),
+    ));
+    view.put_request(RequestState {
+        number: 1,
+        request: ShellRequest::HubSettings { set: None }.into(),
+        loading: false,
+        error: None,
+        value: Arc::new(wks_native::shell::hub_settings::hub_settings(
+            &serde_json::json!({"agents": {"lookout": {"cwd": "~/juno"}}}),
+        )),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(view.clone()), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(
+                crate::ui::shell::settings::SettingsSection::Appearance,
+                cx,
+            );
+        })
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("assistant-folder-input").is_some());
+    assert!(visual.debug_bounds("assistant-idle-choice").is_some());
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.extras.assistant_folder.read(cx).value().to_string(),
+            "~/juno"
+        );
+        assert_eq!(
+            this.extras
+                .hub_settings
+                .as_ref()
+                .map(|s| s.lookout_fresh_after_idle_hours),
+            Some(8)
+        );
+    });
+    let hub_writes = |commands: &mut tokio::sync::mpsc::Receiver<Command>| -> Vec<_> {
+        effects(commands)
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Request(ContextRequest::Shell(ShellRequest::HubSettings {
+                    set: Some(change),
+                })) => Some(change),
+                _ => None,
+            })
+            .collect()
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras
+                .assistant_folder
+                .update(cx, |input, cx| input.set_value("  /srv/juno ", window, cx))
+        })
+    });
+    let _ = effects(&mut commands);
+    click(&mut visual, "assistant-folder-save");
+    let sent = hub_writes(&mut commands);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].pointer, "/agents/lookout/cwd");
+    assert_eq!(sent[0].value, "/srv/juno");
+
+    click(&mut visual, "assistant-idle-3");
+    let sent = hub_writes(&mut commands);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].pointer, "/agents/lookout/freshAfterIdleHours");
+    assert_eq!(sent[0].value, 24);
 }

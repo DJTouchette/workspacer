@@ -651,7 +651,10 @@ impl Fixture {
             }
             methods::SESSION_TRIAGE_GET => self.triage.clone(),
             methods::LOOKOUT_STATUS => self.lookout_status(),
-            methods::LOOKOUT_OPEN => self.open_lookout(socket).await?,
+            methods::LOOKOUT_OPEN => {
+                let fresh = params["fresh"] == true;
+                self.open_lookout(socket, fresh).await?
+            }
             methods::LOOKOUT_CLOSE => {
                 let closed = self.lookout.take();
                 if let Some(id) = &closed
@@ -865,8 +868,16 @@ impl Fixture {
     }
 
     /// `lookout.open`: resume the recorded Lookout, or start one (a fixture
-    /// row marked `lookout: true` that answers at once).
-    async fn open_lookout(&mut self, socket: &mut Socket) -> Result<Value, Closed> {
+    /// row marked `lookout: true` that answers at once). `fresh` ends the
+    /// recorded one first and starts another.
+    async fn open_lookout(&mut self, socket: &mut Socket, fresh: bool) -> Result<Value, Closed> {
+        if fresh
+            && let Some(id) = self.lookout.take()
+            && let Some(row) = self.spawned.iter_mut().find(|row| row["sessionId"] == *id)
+        {
+            row["mode"] = json!("stopped");
+            send(socket, event(events::SESSIONS_SNAPSHOT, row.clone())).await?;
+        }
         if let Some(id) = &self.lookout {
             return Ok(json!({"sessionId": id, "started": false}));
         }
@@ -892,7 +903,11 @@ impl Fixture {
             event(events::LOOKOUT_CHANGED, self.lookout_status()),
         )
         .await?;
-        Ok(json!({"sessionId": id, "started": true}))
+        let mut answer = json!({"sessionId": id, "started": true});
+        if fresh {
+            answer["fresh"] = json!("asked");
+        }
+        Ok(answer)
     }
 
     fn recent(&self) -> Value {

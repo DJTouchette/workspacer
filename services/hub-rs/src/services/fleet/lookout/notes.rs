@@ -7,6 +7,14 @@
 //! reported as a conflict, never resolved by last-writer-wins. Every note
 //! carries who wrote it (`by: {sessionId, provider, model}`), taken from the
 //! writer's session row, never from the caller.
+//!
+//! Each note has a kind: `preference` (how the user likes to work and to be
+//! talked to), `decision`, `promise` (something the Lookout committed to do
+//! or tell the user, resolved by superseding or forgetting it), `watch` and
+//! `fact`. A note written before kinds were required, or with a kind this
+//! build does not know, loads as a generic `note`. A note the hub proposed
+//! itself when a conversation was reset carries `origin: "capturedAtReset"`
+//! (see [`super::memory`]); the Lookout's own notes carry none.
 use super::events::clip;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -25,7 +33,16 @@ pub const MAX_LIVE: usize = 2_000;
 pub const MAX_STORED: usize = 5_000;
 /// The characters one recall returns at most (text, key and project).
 pub const RECALL_BUDGET: usize = 12_000;
-pub const KINDS: [&str; 4] = ["fact", "preference", "decision", "watch"];
+/// The kinds `lookout.note` accepts.
+pub const KINDS: [&str; 5] = ["fact", "preference", "decision", "promise", "watch"];
+/// The kind a note without one (or with an unknown one) loads as.
+pub const GENERIC: &str = "note";
+/// The origin of a note the hub captured when a conversation was reset.
+pub const CAPTURED_AT_RESET: &str = "capturedAtReset";
+
+fn generic() -> String {
+    GENERIC.to_owned()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +57,7 @@ pub struct By {
 #[serde(rename_all = "camelCase")]
 pub struct Note {
     pub id: String,
+    #[serde(default = "generic")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -52,6 +70,19 @@ pub struct Note {
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forgotten_at: Option<i64>,
+    /// Who proposed it, when not the Lookout itself: `capturedAtReset` for
+    /// a note the hub's summary model proposed at a reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// A note the summary model proposed at a reset, already checked (see
+/// `memory::parse_capture`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Captured {
+    pub kind: String,
+    pub key: String,
+    pub text: String,
 }
 
 /// `lookout.note` parameters.
@@ -103,14 +134,13 @@ impl Notes {
             .into_iter()
             .flatten()
             .filter_map(|v| serde_json::from_value::<Note>(v.clone()).ok())
-            .filter(|n| {
-                !n.id.is_empty()
-                    && KINDS.contains(&n.kind.as_str())
-                    && !n.text.trim().is_empty()
-                    && seen.insert(n.id.clone())
-            })
+            .filter(|n| !n.id.is_empty() && !n.text.trim().is_empty() && seen.insert(n.id.clone()))
             .map(|mut n| {
                 n.text = clip(&n.text, MAX_TEXT);
+                if !KINDS.contains(&n.kind.as_str()) {
+                    n.kind = generic();
+                }
+                n.origin = n.origin.filter(|o| o == CAPTURED_AT_RESET);
                 n
             })
             .collect();
@@ -169,7 +199,7 @@ impl Notes {
     pub fn add(&mut self, input: &NoteInput, by: By, id: String, now: i64) -> Result<Note> {
         let kind = input.kind.as_deref().unwrap_or("").trim();
         if !KINDS.contains(&kind) {
-            bail!("lookout.note: kind must be one of fact, preference, decision, watch");
+            bail!("lookout.note: kind must be one of fact, preference, decision, promise, watch");
         }
         let text = input.text.as_deref().unwrap_or("").trim();
         if text.is_empty() {
@@ -202,6 +232,7 @@ impl Notes {
             supersedes,
             project,
             forgotten_at: None,
+            origin: None,
         };
         self.notes.push(note.clone());
         self.version += 1;
@@ -241,6 +272,82 @@ impl Notes {
             self.version += 1;
         }
         Ok(count)
+    }
+
+    /// Live notes of `kind`, newest first.
+    pub fn of_kind(&self, kind: &str) -> Vec<&Note> {
+        self.live().into_iter().filter(|n| n.kind == kind).collect()
+    }
+
+    /// The keys of the live notes of one of `kinds` that belong to no
+    /// project (the ones a capture may replace), newest first, each once.
+    pub fn keys_of(&self, kinds: &[&str]) -> Vec<&str> {
+        let mut seen = BTreeSet::new();
+        self.live()
+            .into_iter()
+            .filter(|n| n.project.is_none() && kinds.contains(&n.kind.as_str()))
+            .filter_map(|n| n.key.as_deref())
+            .filter(|k| seen.insert(*k))
+            .collect()
+    }
+
+    /// Save notes the hub captured at a reset (already validated): each is
+    /// marked `capturedAtReset` and written by `by`. Only a live note of the
+    /// same kind and key that belongs to no project is matched: one with the
+    /// same text (ignoring case and spaces) drops the proposal as a
+    /// duplicate, one with other text is superseded (the newest such note).
+    /// A note of another kind, or a project's, is never replaced. Never past
+    /// [`MAX_LIVE`]. Returns the notes saved.
+    pub fn capture(&mut self, proposed: &[Captured], by: &By, now: i64) -> Vec<Note> {
+        fn same(a: &str, b: &str) -> bool {
+            let words = |t: &str| {
+                t.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase()
+            };
+            words(a) == words(b)
+        }
+        let mut saved = Vec::new();
+        for (index, proposal) in proposed.iter().enumerate() {
+            let live = self.live();
+            let previous = live
+                .iter()
+                .find(|n| {
+                    n.key.as_deref() == Some(proposal.key.as_str())
+                        && n.kind == proposal.kind
+                        && n.project.is_none()
+                })
+                .map(|n| (n.id.clone(), n.text.clone()));
+            if let Some((_, text)) = &previous
+                && same(text, &proposal.text)
+            {
+                continue;
+            }
+            if previous.is_none() && live.len() >= MAX_LIVE {
+                continue;
+            }
+            let note = Note {
+                id: uuid::Uuid::new_v4().to_string(),
+                kind: proposal.kind.clone(),
+                key: Some(proposal.key.clone()),
+                text: proposal.text.clone(),
+                // In order, newest last.
+                at: now + index as i64,
+                by: by.clone(),
+                supersedes: previous.map(|(id, _)| id),
+                project: None,
+                forgotten_at: None,
+                origin: Some(CAPTURED_AT_RESET.to_owned()),
+            };
+            self.notes.push(note.clone());
+            saved.push(note);
+        }
+        if !saved.is_empty() {
+            self.version += 1;
+            self.trim();
+        }
+        saved
     }
 
     /// Live notes matching `topic` (any of its words in the key, text or
@@ -430,6 +537,191 @@ mod tests {
         // Tombstones survive a reload.
         let reloaded = Notes::load(&notes.to_value());
         assert!(reloaded.live().is_empty());
+    }
+
+    #[test]
+    fn kinds_round_trip_and_notes_without_one_still_load() {
+        let mut notes = Notes::default();
+        for (i, kind) in KINDS.iter().enumerate() {
+            notes
+                .add(
+                    &input(kind, Some(kind), "x"),
+                    by("l", "claude"),
+                    format!("n{i}"),
+                    i as i64,
+                )
+                .unwrap();
+        }
+        let reloaded = Notes::load(&notes.to_value());
+        let kinds: BTreeSet<&str> = reloaded.live().iter().map(|n| n.kind.as_str()).collect();
+        assert_eq!(kinds, KINDS.into_iter().collect());
+        assert_eq!(reloaded.of_kind("promise").len(), 1);
+        // A note from before kinds were required, and one of a kind this
+        // build does not know, load as generic notes.
+        let legacy = json!({"version": 3, "notes": [
+            {"id": "old", "text": "The user is on holiday in May", "at": 1,
+             "by": {"sessionId": "l", "provider": "claude"}},
+            {"id": "odd", "kind": "rumour", "text": "y", "at": 2,
+             "by": {"sessionId": "l", "provider": "claude"}, "origin": "elsewhere"}
+        ]});
+        let loaded = Notes::load(&legacy);
+        let live = loaded.live();
+        assert_eq!(live.len(), 2);
+        assert!(live.iter().all(|n| n.kind == GENERIC));
+        // An origin this build does not know is not kept.
+        assert!(live.iter().all(|n| n.origin.is_none()));
+        assert_eq!(
+            loaded.recall(Some("holiday"), None, RECALL_BUDGET)["notes"][0]["id"],
+            "old"
+        );
+        // "note" itself is not a kind lookout.note accepts.
+        let mut notes = Notes::default();
+        assert!(
+            notes
+                .add(&input(GENERIC, None, "x"), by("l", "claude"), "g".into(), 1)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn captured_notes_are_deduped_supersede_and_carry_their_origin() {
+        let mut notes = Notes::default();
+        let mine = notes
+            .add(
+                &input("preference", Some("tone"), "Formal please"),
+                by("l1", "claude"),
+                "mine".into(),
+                1,
+            )
+            .unwrap();
+        notes
+            .add(
+                &input("decision", Some("db"), "Postgres  for billing"),
+                by("l1", "claude"),
+                "db".into(),
+                2,
+            )
+            .unwrap();
+        let hub = By {
+            session_id: "l1".into(),
+            provider: "hub".into(),
+            model: None,
+        };
+        let saved = notes.capture(
+            &[
+                Captured {
+                    kind: "preference".into(),
+                    key: "tone".into(),
+                    text: "Casual and brief".into(),
+                },
+                Captured {
+                    kind: "decision".into(),
+                    key: "db".into(),
+                    text: "postgres for billing".into(),
+                },
+                Captured {
+                    kind: "promise".into(),
+                    key: "ping".into(),
+                    text: "Ping on deploy".into(),
+                },
+            ],
+            &hub,
+            10,
+        );
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].supersedes.as_deref(), Some(mine.id.as_str()));
+        assert!(
+            saved
+                .iter()
+                .all(|n| n.origin.as_deref() == Some(CAPTURED_AT_RESET) && n.by == hub)
+        );
+        let reloaded = Notes::load(&notes.to_value());
+        assert_eq!(reloaded.live().len(), 3);
+        assert_eq!(reloaded.of_kind("preference")[0].text, "Casual and brief");
+        assert_eq!(
+            reloaded.of_kind("promise")[0].origin.as_deref(),
+            Some(CAPTURED_AT_RESET)
+        );
+        // The same capture again changes nothing.
+        let mut again = Notes::load(&notes.to_value());
+        assert!(
+            again
+                .capture(
+                    &[Captured {
+                        kind: "preference".into(),
+                        key: "tone".into(),
+                        text: "casual and  brief".into()
+                    }],
+                    &hub,
+                    11,
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_capture_replaces_only_a_same_kind_note_outside_any_project() {
+        let mut notes = Notes::default();
+        let watch = notes
+            .add(
+                &input("watch", Some("deploy"), "Watch the deploy"),
+                by("l1", "claude"),
+                "w".into(),
+                1,
+            )
+            .unwrap();
+        let mut scoped = input("decision", Some("db"), "Postgres for billing");
+        scoped.project = Some("/w/billing".into());
+        let project = notes
+            .add(&scoped, by("l1", "claude"), "p".into(), 2)
+            .unwrap();
+        let mine = notes
+            .add(
+                &input("preference", Some("tone"), "Formal please"),
+                by("l1", "claude"),
+                "t".into(),
+                3,
+            )
+            .unwrap();
+        // Only capture kinds outside a project are offered to the model.
+        assert_eq!(
+            notes.keys_of(&["preference", "decision", "promise"]),
+            ["tone"]
+        );
+        let hub = By {
+            session_id: "l1".into(),
+            provider: "hub".into(),
+            model: None,
+        };
+        let saved = notes.capture(
+            &[
+                Captured {
+                    kind: "promise".into(),
+                    key: "deploy".into(),
+                    text: "Say when the deploy is out".into(),
+                },
+                Captured {
+                    kind: "decision".into(),
+                    key: "db".into(),
+                    text: "Sqlite everywhere".into(),
+                },
+                Captured {
+                    kind: "decision".into(),
+                    key: "tone".into(),
+                    text: "Formal please".into(),
+                },
+            ],
+            &hub,
+            10,
+        );
+        // Three new notes; none replaces the watch, the project's decision
+        // or the preference of the same key.
+        assert_eq!(saved.len(), 3);
+        assert!(saved.iter().all(|n| n.supersedes.is_none()));
+        let live: Vec<&str> = notes.live().iter().map(|n| n.id.as_str()).collect();
+        for kept in [&watch.id, &project.id, &mine.id] {
+            assert!(live.contains(&kept.as_str()), "{kept} is still live");
+        }
     }
 
     #[test]

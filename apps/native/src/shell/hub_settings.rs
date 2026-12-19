@@ -127,6 +127,13 @@ pub fn hub_settings(config: &Value) -> Value {
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
         // On unless it is exactly false, like the hub's `lookout_summaries`.
         "lookoutSummaries": config["agents"]["lookout"]["summaries"] != false,
+        // The assistant's own folder ("": the hub's default) and when it
+        // starts a fresh conversation (8 h unless one of the hub's values).
+        "lookoutCwd": config["agents"]["lookout"]["cwd"].as_str().map(str::trim).unwrap_or(""),
+        "lookoutFreshAfterIdleHours": config["agents"]["lookout"]["freshAfterIdleHours"]
+            .as_u64()
+            .filter(|h| LOOKOUT_IDLE_HOURS.contains(h))
+            .unwrap_or(DEFAULT_LOOKOUT_IDLE_HOURS),
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -144,6 +151,14 @@ pub fn hub_settings(config: &Value) -> Value {
     })
 }
 
+/// The assistant's folder when `agents.lookout.cwd` is empty, as Settings
+/// shows it.
+pub const DEFAULT_LOOKOUT_FOLDER: &str = "~/.workspacer/lookout";
+/// The idle times after which the assistant starts a fresh conversation
+/// (`agents.lookout.freshAfterIdleHours`), 0 being off, and the default.
+pub const LOOKOUT_IDLE_HOURS: [u64; 4] = [0, 4, 8, 24];
+pub const DEFAULT_LOOKOUT_IDLE_HOURS: u64 = 8;
+
 /// The hub settings Settings shows, as [`hub_settings`] reads them (the
 /// hub's defaults applied); parsed in `wire::dto::shell`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -157,6 +172,12 @@ pub struct HubSettings {
     /// `agents.lookout.summaries`: the hub keeps running lineage summaries
     /// with the summary model.
     pub lookout_summaries: bool,
+    /// `agents.lookout.cwd`: the assistant's own folder ("": the default,
+    /// [`DEFAULT_LOOKOUT_FOLDER`]).
+    pub lookout_cwd: String,
+    /// `agents.lookout.freshAfterIdleHours`: one of [`LOOKOUT_IDLE_HOURS`]
+    /// (0: off).
+    pub lookout_fresh_after_idle_hours: u64,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -252,6 +273,8 @@ mod tests {
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
                 "lookoutSummaries": true,
+                "lookoutCwd": "",
+                "lookoutFreshAfterIdleHours": 8,
                 "diagnose": {"provider": "", "claudeModel": ""},
                 "jira": {
                     "site": "",
@@ -315,6 +338,14 @@ mod tests {
         assert_eq!(set["pollUsageOnBoot"], false);
         assert_eq!(set["checkProviderOnStartup"], false);
         assert_eq!(set["lookoutSummaries"], false);
+        let assistant = hub_settings(&json!({"agents": {"lookout": {
+            "cwd": " /srv/juno ", "freshAfterIdleHours": 24}}}));
+        assert_eq!(assistant["lookoutCwd"], "/srv/juno");
+        assert_eq!(assistant["lookoutFreshAfterIdleHours"], 24);
+        assert_eq!(
+            hub_settings(&json!({"agents": {"lookout": {"freshAfterIdleHours": 5}}}))["lookoutFreshAfterIdleHours"],
+            8
+        );
         assert_eq!(
             hub_settings(&json!({"agents": {"managerProvider": "pi"}}))["managerProvider"],
             "claude"

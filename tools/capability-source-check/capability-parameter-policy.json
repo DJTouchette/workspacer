@@ -745,6 +745,10 @@
       "agents.lookout.name": {
         "kind": "inert",
         "reason": "the assistant's display name: a label shown in clients and substituted into the Lookout's doctrine and launch label. normalize_lookout_name refuses anything but 1 to 24 letters, digits, spaces, hyphens and apostrophes on save (load falls back to Juno), so it carries no markup, path or argv; it never becomes a filename or a command"
+      },
+      "agents.lookout.cwd": {
+        "kind": "path",
+        "reason": "the folder the hub's own Lookout session is launched in, the same authority as agents.fleetRoot and agents.defaultCwd (which are not stripped either): an owner-trusted process working directory, never argv or a file the hub writes to. normalize_lookout_cwd refuses anything but an absolute or ~-relative path of at most 4,096 characters with no control characters on save, and refuses the home folder itself (~ or the hub's HOME) and a filesystem root (load reads any of these as empty, the default); the Lookout uses it only when it is an existing directory other than the home folder, otherwise falling back to <home>/.workspacer/lookout, which the hub creates. It never falls back to the home folder, the fleet root or the default folder"
       }
     },
     "claude.profiles.add": {

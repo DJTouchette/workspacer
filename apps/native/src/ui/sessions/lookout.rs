@@ -37,6 +37,12 @@ pub(in crate::ui) struct LookoutUi {
     pending: Option<Pending>,
     /// The row's right-click menu, where it was opened.
     pub(in crate::ui) menu: Option<Point<Pixels>>,
+    /// The Lookout Session the status last named, so a new one (a fresh
+    /// conversation the hub started, when a message reset it) is followed.
+    last_session: Option<SessionId>,
+    /// The window shows `.0`, the Lookout's conversation the hub replaced
+    /// with `.1`: `.1` opens once it is live, if the user is still there.
+    follow: Option<(SessionId, SessionId)>,
 }
 
 /// A `lookout.open` this window sent.
@@ -71,7 +77,7 @@ impl Workspace {
         format!("{} · {summary}", self.assistant_name())
     }
 
-    /// The row menu's one entry: "Close Juno".
+    /// The row menu's "Close Juno".
     pub(in crate::ui) fn lookout_close_label(&self) -> String {
         format!("Close {}", self.assistant_name())
     }
@@ -237,6 +243,13 @@ impl Workspace {
             }
             return;
         }
+        self.send_open_lookout(false, cx);
+    }
+
+    /// Ask the hub to open the Lookout (`lookout.open`; `fresh`: in a new
+    /// conversation), and open the Session it answers with once it is live,
+    /// if the user is still where they asked.
+    fn send_open_lookout(&mut self, fresh: bool, cx: &mut Context<Self>) {
         let timeout = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(START_TIMEOUT).await;
             let _ = this.update(cx, |this, cx| {
@@ -258,9 +271,62 @@ impl Workspace {
             SessionsRequest::OpenLookout {
                 provider: None,
                 model: None,
+                fresh,
             },
             cx,
         );
+    }
+
+    /// The row menu's "Start fresh conversation": the hub ends the
+    /// Lookout's conversation and starts a new one (keeping the user's
+    /// notes and a recap), and the new one opens here.
+    pub(in crate::ui) fn start_fresh_lookout(&mut self, cx: &mut Context<Self>) {
+        self.lookout.menu = None;
+        if !self.lookout_freshable() || self.lookout_starting() {
+            cx.notify();
+            return;
+        }
+        self.send_open_lookout(true, cx);
+    }
+
+    /// A fresh conversation can be asked for here: one is recorded and this
+    /// connection may open the Lookout.
+    fn lookout_freshable(&self) -> bool {
+        self.lookout_can_open()
+            && self
+                .view
+                .sessions
+                .lookout()
+                .is_some_and(|status| status.session_id.is_some())
+    }
+
+    /// Follow the Lookout to a new conversation the hub started (a reset on
+    /// send, or from another client) while this window shows the old one:
+    /// the new one opens once it is live, unless the user moved on.
+    fn follow_lookout(&mut self, cx: &mut Context<Self>) {
+        let current = self
+            .view
+            .sessions
+            .lookout()
+            .and_then(|status| status.session_id.clone());
+        if let (Some(previous), Some(now)) = (self.lookout.last_session.clone(), current.clone())
+            && previous != now
+            && self.lookout_selection().as_ref() == Some(&previous)
+        {
+            self.lookout.follow = Some((previous, now));
+        }
+        if current.is_some() {
+            self.lookout.last_session = current;
+        }
+        let Some((from, to)) = self.lookout.follow.clone() else {
+            return;
+        };
+        if self.lookout_selection().as_ref() != Some(&from) {
+            self.lookout.follow = None;
+        } else if self.lookout_live(&to) {
+            self.lookout.follow = None;
+            self.open_lookout_session(to, cx);
+        }
     }
 
     /// Open `id` the way a session row does.
@@ -277,6 +343,7 @@ impl Workspace {
         if !self.view.shell.connected || !self.lookout_shown(cx) {
             self.lookout.menu = None;
         }
+        self.follow_lookout(cx);
         // A start asked of another connection is never awaited on this one.
         if self.lookout.pending.as_ref().is_some_and(|pending| {
             !self.view.shell.connected || pending.connection != self.view.shell.connection
@@ -522,7 +589,7 @@ impl Workspace {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.lookout_closable() || !self.lookout_shown(cx) {
+        if !(self.lookout_closable() || self.lookout_freshable()) || !self.lookout_shown(cx) {
             return;
         }
         self.nav_menu = None;
@@ -542,7 +609,8 @@ impl Workspace {
         self.request(SessionsRequest::CloseLookout, cx);
     }
 
-    /// The Lookout row's right-click menu: the shared menu's surface and row.
+    /// The Lookout row's right-click menu: the shared menu's surface and
+    /// rows, "Start fresh conversation" and "Close Juno".
     pub(in crate::ui) fn render_lookout_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use super::session_menu::{menu_closer, menu_layer, menu_row, menu_surface};
         let position = self.lookout.menu?;
@@ -550,17 +618,33 @@ impl Workspace {
             return None;
         }
         let p = self.palette();
-        let list = menu_surface("lookout-menu", p).child(
-            menu_row(
-                "lookout-menu-close",
-                "lookout-menu-close".into(),
-                IconName::CircleX,
-                self.lookout_close_label(),
-                true,
-                p,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
-        );
+        let list = menu_surface("lookout-menu", p)
+            .when(self.lookout_freshable(), |list| {
+                list.child(
+                    menu_row(
+                        "lookout-menu-fresh",
+                        "lookout-menu-fresh".into(),
+                        IconName::Redo,
+                        "Start fresh conversation",
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.start_fresh_lookout(cx))),
+                )
+            })
+            .when(self.lookout_closable(), |list| {
+                list.child(
+                    menu_row(
+                        "lookout-menu-close",
+                        "lookout-menu-close".into(),
+                        IconName::CircleX,
+                        self.lookout_close_label(),
+                        true,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.close_lookout(cx))),
+                )
+            });
         let close = menu_closer(cx, |this| this.lookout.menu = None);
         Some(menu_layer("lookout-menu-backdrop", position, list, close))
     }

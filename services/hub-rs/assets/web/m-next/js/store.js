@@ -988,6 +988,49 @@ export async function setSummaries(on) {
     return '';
   } catch (e) { return errText(e); }
 }
+/** The assistant's own folder when `agents.lookout.cwd` is blank. */
+export const ASSISTANT_DEFAULT_FOLDER = '~/.workspacer/lookout';
+/** The choices of `agents.lookout.freshAfterIdleHours` (0: never). */
+export const FRESH_AFTER_IDLE_CHOICES = [0, 4, 8, 24];
+const lookoutConfig = (c) => (c && c.agents && c.agents.lookout && typeof c.agents.lookout === 'object') ? c.agents.lookout : {};
+/** The assistant's folder as the hub's config holds it ('' is the default). */
+export const assistantFolder = (c = cfg) => (typeof lookoutConfig(c).cwd === 'string' ? lookoutConfig(c).cwd : '');
+/** Hours without the user's messages before the next one starts a fresh
+ *  conversation (`agents.lookout.freshAfterIdleHours`; 8 when unset). */
+export const freshAfterIdleHours = (c = cfg) => {
+  const hours = lookoutConfig(c).freshAfterIdleHours;
+  return FRESH_AFTER_IDLE_CHOICES.includes(hours) ? hours : 8;
+};
+/** Keep what config.save answered for one `agents.lookout` key. */
+function keepLookoutConfig(key, value) {
+  const agents = (cfg && cfg.agents && typeof cfg.agents === 'object') ? cfg.agents : {};
+  cfg = { ...(cfg || {}), agents: { ...agents, lookout: { ...lookoutConfig(cfg), [key]: value } } };
+  changed();
+}
+/** Save the assistant's folder (`agents.lookout.cwd`; blank: the default).
+ *  The hub refuses a relative path. Resolves '' or an error text. */
+export async function setAssistantFolder(raw) {
+  const want = String(raw == null ? '' : raw).trim();
+  try {
+    const saved = await call('config.save', { agents: { lookout: { cwd: want } } });
+    const held = lookoutConfig(saved).cwd;
+    if (held !== want) return 'The hub did not save the setting. Its config may be locked by another writer; try again.';
+    keepLookoutConfig('cwd', want);
+    return '';
+  } catch (e) { return errText(e); }
+}
+/** Save `agents.lookout.freshAfterIdleHours`. Resolves '' or an error text. */
+export async function setFreshAfterIdleHours(hours) {
+  const want = Number(hours);
+  if (!FRESH_AFTER_IDLE_CHOICES.includes(want)) return 'Choose Off, 4, 8 or 24 hours.';
+  try {
+    const saved = await call('config.save', { agents: { lookout: { freshAfterIdleHours: want } } });
+    const held = lookoutConfig(saved).freshAfterIdleHours;
+    if (held !== want) return 'The hub did not save the setting. Its config may be locked by another writer; try again.';
+    keepLookoutConfig('freshAfterIdleHours', want);
+    return '';
+  } catch (e) { return errText(e); }
+}
 /** The Lookout row: the assistant's name, its dot tone and second line. */
 export function lookoutRow() {
   if (!lookout) return null;

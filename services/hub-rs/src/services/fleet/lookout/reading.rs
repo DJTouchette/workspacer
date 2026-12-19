@@ -343,18 +343,68 @@ where
     F: Fn(Value) -> Fut,
     Fut: std::future::Future<Output = Option<Value>>,
 {
-    // Tool results are not read and tool inputs only so far as a path
-    // goes: one page stays small.
-    let base = |limit: u64| {
-        json!({
-            "sessionId": session,
-            "limit": limit,
-            "resultChars": 1,
-            "inputChars": INPUT_CHARS,
-        })
-    };
-    let mut since = read.since;
-    let mut params = base(READ_ITEMS);
+    let gathered = gather(&fetch, session, read.since, read.whole).await?;
+    let (items, seq, unread, since) = (
+        gathered.items,
+        gathered.seq,
+        gathered.unread,
+        gathered.since,
+    );
+    let mut out = reading(&items, seq, read.exchanges.max(1));
+    out.unread = unread;
+    out.unchanged = since.is_some()
+        && unread == 0
+        && out.requests.is_empty()
+        && out.exchanges.is_empty()
+        && out.files.is_empty();
+    // Nothing was said since the cursor: the latest exchange still names
+    // where the member stands.
+    if out.exchanges.is_empty()
+        && since.is_some()
+        && let Some(latest) = fetch(base(session, LATEST_ITEMS)).await
+    {
+        out.exchanges = reading(&slim(&latest), seq, read.exchanges.max(1)).exchanges;
+    }
+    Some(out)
+}
+
+/// One `sessions.conversation` request's parameters. Tool results are not
+/// read and tool inputs only so far as a path goes: one page stays small.
+fn base(session: &str, limit: u64) -> Value {
+    json!({
+        "sessionId": session,
+        "limit": limit,
+        "resultChars": 1,
+        "inputChars": INPUT_CHARS,
+    })
+}
+
+/// What [`gather`] read: the slimmed items, oldest first, the
+/// conversation's newest sequence number, the entries it could not reach
+/// and the cursor it really read from (none when the cursor was past the
+/// engine's sequence).
+pub(crate) struct Gathered {
+    pub items: Vec<Value>,
+    pub seq: u64,
+    pub unread: u64,
+    pub since: Option<u64>,
+}
+
+/// The slimmed items of `session`'s conversation after `since` (or its
+/// newest page; with `whole`, back to its start), paging back at most
+/// [`READ_PAGES`] pages.
+async fn gather<F, Fut>(
+    fetch: &F,
+    session: &str,
+    since: Option<u64>,
+    whole: bool,
+) -> Option<Gathered>
+where
+    F: Fn(Value) -> Fut,
+    Fut: std::future::Future<Output = Option<Value>>,
+{
+    let mut since = since;
+    let mut params = base(session, READ_ITEMS);
     if let Some(since) = since {
         params["sinceSeq"] = json!(since);
     }
@@ -364,7 +414,7 @@ where
     // read the newest page instead.
     if since.is_some_and(|since| since > seq) {
         since = None;
-        window = fetch(base(READ_ITEMS)).await?;
+        window = fetch(base(session, READ_ITEMS)).await?;
         seq = window["seq"].as_u64()?;
     }
     let mut items = slim(&window);
@@ -372,7 +422,7 @@ where
     // item. A newest-page read with no cursor does not page back.
     let floor = match since {
         Some(since) => Some(since + 1),
-        None if read.whole => Some(window["first_seq"].as_u64().unwrap_or(0).max(1)),
+        None if whole => Some(window["first_seq"].as_u64().unwrap_or(0).max(1)),
         None => None,
     };
     let mut unread = 0;
@@ -381,7 +431,7 @@ where
         let mut more = full(&window) && oldest.is_some_and(|at| at > floor);
         let mut pages = 1;
         while more && pages < READ_PAGES {
-            let mut params = base(READ_ITEMS);
+            let mut params = base(session, READ_ITEMS);
             params["beforeSeq"] = json!(oldest);
             if let Some(since) = since {
                 params["sinceSeq"] = json!(since);
@@ -408,22 +458,27 @@ where
             unread = oldest.map_or(0, |at| at.saturating_sub(floor));
         }
     }
-    let mut out = reading(&items, seq, read.exchanges.max(1));
-    out.unread = unread;
-    out.unchanged = since.is_some()
-        && unread == 0
-        && out.requests.is_empty()
-        && out.exchanges.is_empty()
-        && out.files.is_empty();
-    // Nothing was said since the cursor: the latest exchange still names
-    // where the member stands.
-    if out.exchanges.is_empty()
-        && since.is_some()
-        && let Some(latest) = fetch(base(LATEST_ITEMS)).await
-    {
-        out.exchanges = reading(&slim(&latest), seq, read.exchanges.max(1)).exchanges;
-    }
-    Some(out)
+    Some(Gathered {
+        items,
+        seq,
+        unread,
+        since,
+    })
+}
+
+/// The slimmed items of `session`'s conversation after `since` (from its
+/// start, as far as [`READ_PAGES`] pages reach, when `None`), over the bus,
+/// and its newest sequence number: user and assistant text and the kind of
+/// everything else, never a tool result. `None` when the hub cannot read
+/// it.
+pub(crate) async fn items(
+    client: &Client,
+    session: &str,
+    since: Option<u64>,
+) -> Option<(Vec<Value>, u64)> {
+    let fetch = |params| page(client, params);
+    let gathered = gather(&fetch, session, since, since.is_none()).await?;
+    Some((gathered.items, gathered.seq))
 }
 
 /// `path` as a member's own project names it: relative to `project` when it

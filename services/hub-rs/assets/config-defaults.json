@@ -219,6 +219,8 @@
     "lookout": {
       "name": "Juno",
       "summaries": true,
+      "cwd": "",
+      "freshAfterIdleHours": 8,
       "provider": null,
       "model": null,
       "summaryProvider": null,

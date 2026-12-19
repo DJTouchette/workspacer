@@ -88,8 +88,33 @@ pub(crate) trait LookoutObserver: Send + Sync {
     /// Nothing is marked read until [`LookoutObserver::delivered`].
     fn user_message(&self, target: &str, text: &str) -> Option<LookoutDelivery>;
     /// The send of a [`LookoutObserver::user_message`] succeeded: the
-    /// Lookout has seen up to `seq`, and the user wrote to it.
-    fn delivered(&self, target: &str, seq: i64);
+    /// Lookout has seen up to `seq`, and the user wrote `text` (their own
+    /// words, without what the hub put before them) to it.
+    fn delivered(&self, target: &str, seq: i64, text: &str);
+    /// Before the user's (not an agent's, not a Peer's) message to `target`
+    /// is sent: where it goes. For one of the Lookout's conversations this
+    /// waits for a reset in progress; a message to a former Lookout
+    /// conversation goes to the current one, and one to the current
+    /// Lookout, when its conversation must start afresh (idle past
+    /// `agents.lookout.freshAfterIdleHours`, or its folder changed), goes
+    /// to the fresh conversation this starts. Keep the route until the send
+    /// is done: a reset waits for it.
+    fn route_user_message(
+        &self,
+        target: &str,
+    ) -> futures_util::future::BoxFuture<'static, LookoutRoute> {
+        let _ = target;
+        Box::pin(async { LookoutRoute::default() })
+    }
+}
+
+/// Where the user's message goes ([`LookoutObserver::route_user_message`]).
+#[derive(Default)]
+pub(crate) struct LookoutRoute {
+    /// The session to send it to instead of the one named, if another.
+    pub target: Option<String>,
+    /// Held until the send is done (a reset waits for it).
+    pub hold: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 /// The user's message to the Lookout, as it is to be delivered.

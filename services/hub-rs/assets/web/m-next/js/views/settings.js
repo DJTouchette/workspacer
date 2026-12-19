@@ -5,7 +5,8 @@
 import { bus, can, isOperator, stopMachine, machineIdleText, reconnectNow } from '../bus.js';
 import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triageSupported,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
-  summariesOn, setSummaries } from '../store.js';
+  summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
+  assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours } from '../store.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -55,6 +56,38 @@ export function mount(root, ctx) {
       : `<div class="gi" data-summaries-readonly><span class="tx">Running summaries: ${on ? 'on' : 'off'}<span class="s">${hint}</span></span></div>`;
   };
 
+  // The assistant's own folder (`agents.lookout.cwd`) and when a quiet
+  // conversation starts afresh (`agents.lookout.freshAfterIdleHours`):
+  // changed where the assistant may be renamed, else shown.
+  const idleLabel = (hours) => (hours ? `After ${hours} h` : 'Never');
+  const memoryRows = () => {
+    if (!lookout) return '';
+    const folder = assistantFolder();
+    const shown = esc(folder || ASSISTANT_DEFAULT_FOLDER);
+    const folderHint = 'Where the assistant works. A folder that does not exist falls back to the default.';
+    const idleHint = 'Since your last message to it. It keeps your notes and a recap.';
+    return canRenameAssistant()
+      ? `<button class="gi" data-assistant-folder><span class="tx">Assistant folder<span class="s">${folderHint}</span></span><span class="v">${shown} ${ic('chevron-right', 's14')}</span></button>
+        <button class="gi" data-fresh-after><span class="tx">Fresh conversation<span class="s">${idleHint}</span></span><span class="v">${idleLabel(freshAfterIdleHours())} ${ic('chevron-right', 's14')}</span></button>`
+      : `<div class="gi" data-assistant-folder-readonly><span class="tx">Assistant folder: ${shown}<span class="s">${folderHint}</span></span></div>
+        <div class="gi" data-fresh-after-readonly><span class="tx">Fresh conversation: ${idleLabel(freshAfterIdleHours()).toLowerCase()}<span class="s">${idleHint}</span></span></div>`;
+  };
+  const folderSheet = () => sheet(`<div class="sh"><h3>Assistant folder</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
+      <p class="sheet-body">An absolute path, or one starting with ~. Leave it blank for ${esc(ASSISTANT_DEFAULT_FOLDER)}. Changing it starts a fresh conversation.</p>
+      <input class="input" data-folder-input value="${esc(assistantFolder())}" placeholder="${esc(ASSISTANT_DEFAULT_FOLDER)}" aria-label="Assistant folder">
+      <div class="row2"><button class="btn block" data-close>Cancel</button><button class="btn block primary" data-folder-save>Save</button></div>`, {
+    label: 'Assistant folder',
+    bind(el, close) {
+      el.querySelector('[data-folder-save]').onclick = async () => {
+        const err = await setAssistantFolder(el.querySelector('[data-folder-input]').value);
+        if (err) { notice(err, 'error'); return; }
+        close();
+        notice('Assistant folder saved');
+        update();
+      };
+    },
+  });
+
   const toggle = (on, attr, label) => `<button class="toggle${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attr}></button>`;
   function update() {
     const p = pref();
@@ -76,6 +109,7 @@ export function mount(root, ctx) {
           <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebarView() === v}" class="${sidebarView() === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
         ${assistantRow()}
         ${summariesRow()}
+        ${memoryRows()}
       </div>
 
       <div class="glabel">Notifications</div>
@@ -128,6 +162,15 @@ export function mount(root, ctx) {
       const err = await setSummaries(!summariesOn());
       if (err) notice(err, 'error');
       else notice(summariesOn() ? 'Running summaries on' : 'Running summaries off');
+    }
+    else if (b.hasAttribute('data-assistant-folder')) folderSheet();
+    else if (b.hasAttribute('data-fresh-after')) {
+      const v = await pick('Fresh conversation', FRESH_AFTER_IDLE_CHOICES.map((h) => ({ value: String(h), label: idleLabel(h), on: h === freshAfterIdleHours() })));
+      if (v !== undefined) {
+        const err = await setFreshAfterIdleHours(Number(v));
+        if (err) notice(err, 'error');
+        else update();
+      }
     }
     else if (b.hasAttribute('data-enable')) notice((await push.ensurePush(false)) || 'Notifications on');
     else if (b.dataset.pref) push.savePrefs({ ...push.prefs, [b.dataset.pref]: !push.prefOn(b.dataset.pref) });

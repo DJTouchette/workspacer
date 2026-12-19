@@ -57,14 +57,23 @@ export async function endSession(id) {
   catch (e) { notice('Could not end the session: ' + errText(e), 'error'); }
 }
 
-/** Send to a live session. Resolves true when the hub took it. */
+/** Send to a live session. Resolves true when the hub took it, or the id of
+ *  the session it went to instead: a message to the assistant whose
+ *  conversation the hub started afresh (idle, a new folder, or one a reset
+ *  replaced) goes to the new conversation (`redirected`). */
 export async function send(id, text) {
   if (offline(id)) return false;
   try {
-    await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text });
-    broughtBack(id);
-    return true;
+    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text });
+    const moved = redirectedTo(id, sent);
+    broughtBack(moved || id);
+    return moved || true;
   } catch (e) { notice('Not sent: ' + errText(e), 'error'); return false; }
+}
+/** The session a send went to instead of `id`, from its reply; '' if none. */
+export function redirectedTo(id, sent) {
+  const to = sent && sent.redirected === true && typeof sent.sessionId === 'string' ? sent.sessionId : '';
+  return to && to !== id ? to : '';
 }
 /** The user wrote into `id`'s lineage: one they marked Done comes back
  *  (the hub only brings it back by itself when it needs them). */

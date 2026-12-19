@@ -527,6 +527,24 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Appearance,
+            "assistant-folder",
+            "Assistant folder",
+            "The folder the assistant runs in, kept apart from your projects so no project's instructions, skills or tools reach it. Saved in the hub's shared settings.",
+            "assistant folder directory cwd working lookout juno home workspacer",
+            Layout::Block,
+            self.render_assistant_folder(cx),
+        ));
+        entries.push(Entry::new(
+            S::Appearance,
+            "assistant-fresh-after-idle",
+            "Fresh conversation after",
+            "When you come back to the assistant after this long, it starts a fresh conversation. Your preferences, its promises and a recap carry over; anything it did not note does not.",
+            "assistant fresh conversation reset idle hours new lookout juno memory recap",
+            Layout::Row,
+            self.render_assistant_idle(cx),
+        ));
+        entries.push(Entry::new(
+            S::Appearance,
             "reduce-motion",
             "Reduce motion",
             "The title capsule reveals its actions and grows around notices at once, without springing into shape. Fades stay.",

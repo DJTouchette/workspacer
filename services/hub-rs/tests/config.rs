@@ -6,7 +6,8 @@ use workspacer_hub::{
     },
     services::shell::config::{
         Config, DEFAULT_LOOKOUT_NAME, clean_lookout_name, deep_merge, defaults, drop_host_trusted,
-        lookout_name, lookout_summaries, merge_patch, strip_top_level_block,
+        lookout_cwd, lookout_fresh_after_idle_hours, lookout_name, lookout_summaries, merge_patch,
+        strip_top_level_block,
     },
 };
 
@@ -884,6 +885,82 @@ fn running_summaries_default_on_and_round_trip_off() {
     let loaded = Config::open(path).get();
     assert_eq!(loaded["agents"]["lookout"]["summaries"], true);
     assert!(lookout_summaries(&loaded));
+}
+
+#[test]
+fn the_assistants_folder_and_idle_reset_are_validated() {
+    assert_eq!(defaults()["agents"]["lookout"]["cwd"], "");
+    assert_eq!(defaults()["agents"]["lookout"]["freshAfterIdleHours"], 8);
+    assert_eq!(lookout_cwd(&defaults()), None);
+    assert_eq!(lookout_fresh_after_idle_hours(&defaults()), 8);
+    assert_eq!(lookout_fresh_after_idle_hours(&json!({})), 8);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let config = Config::open(path.clone());
+    let saved = config
+        .save(
+            json!({"agents":{"lookout":{"cwd":"  /srv/juno  ","freshAfterIdleHours":24}}}),
+            false,
+        )
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["cwd"], "/srv/juno");
+    assert_eq!(saved["agents"]["lookout"]["freshAfterIdleHours"], 24);
+    assert_eq!(lookout_cwd(&saved).as_deref(), Some("/srv/juno"));
+    assert_eq!(lookout_fresh_after_idle_hours(&saved), 24);
+    // Off is a value of its own, and `~` paths are kept as typed.
+    let saved = config
+        .save(
+            json!({"agents":{"lookout":{"cwd":"~/assistant","freshAfterIdleHours":0}}}),
+            false,
+        )
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["cwd"], "~/assistant");
+    assert_eq!(lookout_fresh_after_idle_hours(&saved), 0);
+    // A relative folder, a control character, any other idle time or type
+    // is refused on save, and nothing else in the patch is applied.
+    for bad in [
+        json!({"cwd":"relative/dir"}),
+        json!({"cwd":"~"}),
+        json!({"cwd":"~/"}),
+        json!({"cwd":"/"}),
+        json!({"cwd":"/a\nb"}),
+        json!({"cwd":42}),
+        json!({"freshAfterIdleHours":5}),
+        json!({"freshAfterIdleHours":"8"}),
+        json!({"freshAfterIdleHours":-1}),
+        json!({"freshAfterIdleHours":true}),
+    ] {
+        let refused = config
+            .save(
+                json!({"agents":{"lookout":bad.clone(),"worktreeRoot":"/x"}}),
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("agents.lookout."), "{bad}: {refused}");
+    }
+    assert_eq!(config.get()["agents"]["worktreeRoot"], "");
+    assert_eq!(config.get()["agents"]["lookout"]["cwd"], "~/assistant");
+    // Null resets each to its default. (Another key changes too: the hub
+    // never replaces a populated file with bare defaults.)
+    let saved = config
+        .save(
+            json!({"agents":{"lookout":{"cwd":null,"freshAfterIdleHours":null,"name":"Iris"}}}),
+            false,
+        )
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["cwd"], "");
+    assert_eq!(saved["agents"]["lookout"]["freshAfterIdleHours"], 8);
+    // Bad values another writer left in the file read as the defaults.
+    std::fs::write(
+        &path,
+        "agents:\n  lookout:\n    cwd: rel\n    freshAfterIdleHours: 3\n",
+    )
+    .unwrap();
+    let loaded = Config::open(path).get();
+    assert_eq!(loaded["agents"]["lookout"]["cwd"], "");
+    assert_eq!(loaded["agents"]["lookout"]["freshAfterIdleHours"], 8);
 }
 
 #[test]

@@ -264,6 +264,18 @@ check('sending into a Later lineage leaves it set aside', callsOf('sessionTriage
 await Promise.all([act.send('r3', 'nothing marked'), settle(200)]);
 check('sending into an unmarked lineage writes nothing', callsOf('sessionTriage.restore').length === n);
 
+// A message to the assistant the hub started afresh goes to the new
+// conversation; the reply says where, and the client follows it.
+reply('sessions.sendMessage', (params) => (params.sessionId === 'lk-old' ? { ok: true, sessionId: 'lk-new', redirected: true } : { ok: true }));
+const moved = await Promise.all([act.send('lk-old', 'are we there yet?'), settle(200)]).then(([r]) => r);
+check('a redirected send resolves to the new conversation', moved === 'lk-new', String(moved));
+const stayed = await Promise.all([act.send('r3', 'plain'), settle(200)]).then(([r]) => r);
+check('an ordinary send resolves true', stayed === true, String(stayed));
+check('redirectedTo reads only a redirect to another session',
+  act.redirectedTo('a', { redirected: true, sessionId: 'b' }) === 'b' && act.redirectedTo('a', { sessionId: 'b' }) === ''
+  && act.redirectedTo('a', { redirected: true, sessionId: 'a' }) === '' && act.redirectedTo('a', null) === '');
+reply('sessions.sendMessage', () => ({ ok: true }));
+
 // ── 6. The Lookout row ────────────────────────────────────────────────────
 check('off: informational only', JSON.stringify(S.lookoutRow()) === JSON.stringify({ id: '', name: 'Juno', state: 'off', text: 'Off' }));
 check('no name reads as Juno', S.assistantName() === 'Juno' && S.assistantName(null) === 'Juno' &&
@@ -541,11 +553,33 @@ check('summaries: off saves agents.lookout.summaries false', off === '' && calls
 reply('config.save', () => ({ agents: { lookout: { summaries: false } } }));
 const kept = await Promise.all([S.setSummaries(true), settle(50)]).then(([r]) => r);
 check('summaries: a save the hub did not keep is reported', /did not save/.test(kept) && S.summariesOn() === false);
+// The assistant's folder and idle reset: read from the hub's config, saved
+// through config.save.
+check('folder: blank and 8 hours when the config does not say', S.assistantFolder({}) === '' && S.freshAfterIdleHours({}) === 8
+  && S.assistantFolder({ agents: { lookout: { cwd: '~/juno' } } }) === '~/juno'
+  && S.freshAfterIdleHours({ agents: { lookout: { freshAfterIdleHours: 24 } } }) === 24
+  && S.freshAfterIdleHours({ agents: { lookout: { freshAfterIdleHours: 5 } } }) === 8);
+reply('config.save', (params) => params);
+n = callsOf('config.save').length;
+const folder = await Promise.all([S.setAssistantFolder('  /srv/juno '), settle(50)]).then(([r]) => r);
+check('folder: saves agents.lookout.cwd, trimmed', folder === '' && callsOf('config.save').length === n + 1
+  && JSON.stringify(callsOf('config.save').at(-1).params) === JSON.stringify({ agents: { lookout: { cwd: '/srv/juno' } } })
+  && S.assistantFolder() === '/srv/juno');
+const idle = await Promise.all([S.setFreshAfterIdleHours(24), settle(50)]).then(([r]) => r);
+check('idle: saves agents.lookout.freshAfterIdleHours', idle === ''
+  && JSON.stringify(callsOf('config.save').at(-1).params) === JSON.stringify({ agents: { lookout: { freshAfterIdleHours: 24 } } })
+  && S.freshAfterIdleHours() === 24);
+n = callsOf('config.save').length;
+const odd = await S.setFreshAfterIdleHours(5);
+check('idle: a choice outside Off/4/8/24 is not sent', /Choose/.test(odd) && callsOf('config.save').length === n);
+reply('config.save', () => ({ agents: { lookout: { cwd: '/srv/juno' } } }));
+const unkept = await Promise.all([S.setAssistantFolder('/elsewhere'), settle(50)]).then(([r]) => r);
+check('folder: a save the hub did not keep is reported', /did not save/.test(unkept) && S.assistantFolder() === '/srv/juno');
 helloScope = 'triage';
 await reconnect();
 check('rename: not from a narrower token', S.canRenameAssistant() === false);
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, following a redirected send`);
 process.exit(0);

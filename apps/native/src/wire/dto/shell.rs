@@ -88,6 +88,10 @@ impl Reply for HubSettings {
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
             lookout_summaries: reply["lookoutSummaries"] == true,
+            lookout_cwd: text(&reply["lookoutCwd"]),
+            lookout_fresh_after_idle_hours: reply["lookoutFreshAfterIdleHours"]
+                .as_u64()
+                .unwrap_or(crate::shell::hub_settings::DEFAULT_LOOKOUT_IDLE_HOURS),
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

@@ -91,11 +91,17 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::task_stop,
     );
-    route(
-        registrar,
+    // A Peer hub's send is never the user's own words here, whatever its
+    // params say: the caller's identity says where it came from.
+    let sends = service.clone();
+    registrar.handler(
         methods::SESSIONS_SEND_MESSAGE,
-        service,
-        Sessions::send,
+        move |caller: crate::runtime::Caller, mut raw: Value| {
+            let call = params::validate(methods::SESSIONS_SEND_MESSAGE, &mut raw)
+                .and_then(|()| parse::<SendMessage>(raw))
+                .map(|params| sends.clone().send(params, caller.federated));
+            async move { call?.await }
+        },
     );
     route(
         registrar,
@@ -451,6 +457,26 @@ fn query<const N: usize>(parts: [Option<String>; N]) -> String {
 /// no caller session. `callerSessionId` survives admission only from the
 /// hub's own connections and the facade's delegated one, which stamp it on
 /// an agent's send and on the hub's deliveries.
+/// The agent session the facade stamped as a send's caller, if it is one:
+/// not blank, and not a hub delivery marker (a Peer's tell is labelled
+/// already).
+fn agent_caller(caller_session_id: Option<&str>) -> Option<&str> {
+    caller_session_id
+        .map(str::trim)
+        .filter(|caller| !caller.is_empty() && !caller.contains('.') && segment(caller).is_ok())
+}
+
+/// A send is the user's own words: no Peer hub sent it (`peer`, from the
+/// caller's identity, never from params) and no session sent or is stamped
+/// as sending it.
+fn users_own(params: &SendMessage, peer: bool) -> bool {
+    !peer
+        && from_user(
+            params.from_session_id.as_ref(),
+            params.caller_session_id.as_deref(),
+        )
+}
+
 fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str>) -> bool {
     from_session_id.is_none() && caller_session_id.is_none_or(|caller| caller.trim().is_empty())
 }
@@ -722,7 +748,8 @@ impl Sessions {
             .await
     }
 
-    async fn send(self: Arc<Self>, params: SendMessage) -> Result<Value> {
+    /// `sessions.sendMessage`. `peer`: a Peer hub sent it (federated).
+    async fn send(self: Arc<Self>, params: SendMessage, peer: bool) -> Result<Value> {
         let id = session(&params.session_id)?;
         // Validated in `params`; absent (or null) is a plain steer.
         let delivery = params
@@ -735,22 +762,55 @@ impl Sessions {
         // The user's own message to the Lookout carries what happened since
         // it last looked (see `LookoutObserver::user_message`); what it was
         // shown is marked read only once the send succeeded.
+        let user = users_own(&params, peer);
         let mut text = params.text;
         let mut delivered = None;
-        if from_user(
-            params.from_session_id.as_ref(),
-            params.caller_session_id.as_deref(),
-        ) && let Some(lookout) = self.fleet.lookout()
+        // The user's message to a Lookout conversation that a reset ended,
+        // or to one that must start afresh now (it was idle too long, or
+        // its folder changed), goes to the fresh conversation: never lost.
+        let mut id = id.to_owned();
+        let mut redirected = false;
+
+        // An agent's message names who wrote it, whether the facade stamped
+        // its session (`callerSessionId`) or it named one (`fromSessionId`):
+        // never read as the user's own words.
+        if params.from_session_id.is_none()
+            && let Some(caller) = agent_caller(params.caller_session_id.as_deref())
+            && let Some(written) = text.as_deref()
+        {
+            let label = self.sender_label(caller);
+            text = Some(format!(
+                "{}{written}",
+                self.fleet
+                    .sender_header(caller, label.as_deref().unwrap_or(""))
+            ));
+        }
+        // Held until the send is done: a Lookout reset waits for it.
+        let mut _route = None;
+        if user
+            && text.as_deref().is_some_and(|t| !t.is_empty())
+            && let Some(lookout) = self.fleet.lookout()
+        {
+            let route = lookout.route_user_message(&id).await;
+            if let Some(fresh) = route.target {
+                id = fresh;
+                redirected = true;
+            }
+            _route = route.hold;
+        }
+        let id = id.as_str();
+        if user
+            && let Some(lookout) = self.fleet.lookout()
             && let Some(written) = text.clone().filter(|t| !t.is_empty())
         {
             let target = id.to_owned();
             let observer = lookout.clone();
+            let own = written.clone();
             if let Some(delivery) =
-                tokio::task::spawn_blocking(move || observer.user_message(&target, &written))
-                    .await?
+                tokio::task::spawn_blocking(move || observer.user_message(&target, &own)).await?
             {
                 text = Some(delivery.text);
-                delivered = Some((lookout, delivery.seq));
+                delivered = Some((lookout, delivery.seq, written));
             }
         }
         let result = self
@@ -765,12 +825,19 @@ impl Sessions {
             .await
             .into_result();
         if result.is_ok()
-            && let Some((lookout, seq)) = delivered
+            && let Some((lookout, seq, written)) = delivered
         {
             let target = id.to_owned();
-            tokio::task::spawn_blocking(move || lookout.delivered(&target, seq)).await?;
+            tokio::task::spawn_blocking(move || lookout.delivered(&target, seq, &written)).await?;
         }
-        result
+        // Say where it went, so the client follows the fresh conversation.
+        result.map(|mut sent| {
+            if redirected && sent.is_object() {
+                sent["sessionId"] = json!(id);
+                sent["redirected"] = json!(true);
+            }
+            sent
+        })
     }
 
     async fn approve(self: Arc<Self>, params: Approve) -> Result<Value> {
@@ -1080,6 +1147,30 @@ mod tests {
         assert!(!gated(
             json!({"sessionId": "lookout-1", "text": "hi", "callerSessionId": "lookout.tell"})
         ));
+        // A Peer hub's send (its stamps stripped by admission) is never the
+        // user's, whatever its params look like.
+        let plain = send(json!({"sessionId": "lookout-1", "text": "hi"}));
+        assert!(users_own(&plain, false));
+        assert!(!users_own(&plain, true));
+    }
+
+    #[test]
+    fn a_stamped_agent_caller_is_named_in_its_message() {
+        // The facade stamps the agent's session: its message carries a
+        // sender header even without fromSessionId.
+        assert_eq!(agent_caller(Some("worker-1")), Some("worker-1"));
+        assert_eq!(agent_caller(Some("  worker-1 ")), Some("worker-1"));
+        // Blank, a hub delivery marker (a Peer's tell is labelled already)
+        // or something that is not a session id: no header.
+        for none in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("lookout.tell"),
+            Some("a/b"),
+        ] {
+            assert_eq!(agent_caller(none), None, "{none:?}");
+        }
     }
 
     #[test]

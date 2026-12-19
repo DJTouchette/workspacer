@@ -87,10 +87,13 @@ pub enum Request {
     /// says. A hub without the Lookout refuses it, and the row stays hidden.
     Lookout,
     /// Open the Lookout (`lookout.open`): resumes the recorded one or spawns
-    /// one; answers the Session to open. Never superseded.
+    /// one; answers the Session to open. `fresh`: end the recorded
+    /// conversation and start a new one (the hub keeps the user's notes and
+    /// a recap). Never superseded.
     OpenLookout {
         provider: Option<String>,
         model: Option<String>,
+        fresh: bool,
     },
     /// End the Lookout (`lookout.close`). Never superseded.
     CloseLookout,
@@ -468,8 +471,15 @@ impl Request {
                 );
                 Ok(value)
             }
-            Self::OpenLookout { provider, model } => {
+            Self::OpenLookout {
+                provider,
+                model,
+                fresh,
+            } => {
                 let mut params = json!({});
+                if *fresh {
+                    params["fresh"] = json!(true);
+                }
                 if let Some(provider) = provider {
                     params["provider"] = json!(provider);
                 }

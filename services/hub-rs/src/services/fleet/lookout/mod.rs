@@ -12,14 +12,19 @@
 //! ([`reading`]). Off, no summary-model call is made at all. The Lookout
 //! itself costs nothing until the user writes to it; that message carries
 //! what happened since it last looked, grouped by lineage. Its judgments
-//! live in hub-owned notes ([`notes`]), never in a Provider's own memory.
+//! live in hub-owned notes ([`notes`]), never in a Provider's own memory, and
+//! what it knows of the user (preferences, decisions, promises, a recap of
+//! their conversation) carries over when its conversation is reset
+//! ([`memory`], [`fresh`]). It runs in a folder of its own, never a
+//! project's.
 //!
 //! State, all in the hub data directory and written only by the hub:
 //! `lookout.json` (the record: `{sessionId, provider, model, openedAt,
-//! lastSeq, lastTurnAt, mayTell?, lastReceivedDepth?, lastReceivedFrom?}`;
-//! on while one is recorded), `lookout-events.json` (saved a moment after it
-//! changes, never under the state lock, and on close and shutdown) and
-//! `lookout-notes.json`.
+//! lastSeq, lastTurnAt, mayTell?, lastReceivedDepth?, lastReceivedFrom?,
+//! cwd?, lastUserAt?, opening?}`; on while one is recorded),
+//! `lookout-events.json` (saved a moment after it changes, never under the
+//! state lock, and on close and shutdown), `lookout-notes.json` and
+//! `lookout-memory.json`.
 //!
 //! Who may do what: `lookout.status` and `lookout.briefing` are view reads.
 //! `lookout.note`, `.recall`, `.forget`, `.triage`, `.catchUp` and
@@ -31,7 +36,9 @@
 //! one hop, rate-limited, and named by the Peer's credential, never by a
 //! claim in the call.
 pub mod events;
+pub mod fresh;
 pub mod guards;
+pub mod memory;
 pub mod notes;
 pub mod picture;
 pub mod reading;
@@ -47,6 +54,7 @@ use crate::{
         sessions::{
             fleet_hooks::LookoutDelivery,
             fleet_hooks::LookoutObserver,
+            fleet_hooks::LookoutRoute,
             fleet_hooks::RetainedRows,
             live_controls::summary::redact,
             roster,
@@ -62,6 +70,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail};
 use events::{BY_LOOKOUT, EventLog, Facts, Kind, MAX_REASON, by_lookout, clip};
+use futures_util::future::BoxFuture;
 use guards::{SUMMARIES_PER_HOUR, TRIAGES_PER_HOUR, Tells, Window};
 use notes::{By, NoteInput, Notes, RECALL_BUDGET};
 use picture::{CatchUp, FleetView, SummarySource};
@@ -169,6 +178,9 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(25);
 /// What a hub-made delivery to the Lookout stamps as its caller, so it is
 /// never read as the user's own message.
 const HUB_DELIVERY: &str = "lookout.tell";
+/// A Lookout launched this long ago or less that the roster does not list
+/// yet is starting: it is never resumed a second time.
+const JUST_LAUNCHED_MS: i64 = 120_000;
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -203,6 +215,19 @@ pub struct Record {
     /// record written before this field existed reads `true`.
     #[serde(default = "yes")]
     pub baselined: bool,
+    /// The folder the conversation was started in: a resume is tied to it.
+    /// A record from before this field counts as another folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// When the user's own message to it was last delivered: the idle
+    /// clock (`agents.lookout.freshAfterIdleHours`). Peer tells and the
+    /// hub's digests never set it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_user_at: Option<i64>,
+    /// A new conversation whose first message from the user has yet to
+    /// carry the memory blocks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opening: bool,
 }
 
 fn yes() -> bool {
@@ -595,7 +620,7 @@ impl State {
     }
 
     fn is_lookout(&self, id: &str, row: &Value) -> bool {
-        row["lookout"] == true || self.is_recorded(id)
+        row["lookout"] == true || self.is_recorded(id) || self.lookouts.contains(id)
     }
 
     fn is_recorded(&self, id: &str) -> bool {
@@ -605,7 +630,7 @@ impl State {
     /// `root`, unless it is the Lookout: a session under the Lookout is its
     /// own root (the user's, not the Lookout's).
     fn lineage_root<'a>(&self, id: &'a str, root: &'a str) -> &'a str {
-        if valid_id(root) && !self.is_recorded(root) {
+        if valid_id(root) && !self.is_recorded(root) && !self.lookouts.contains(root) {
             root
         } else {
             id
@@ -798,12 +823,14 @@ pub fn digest_with(
     Some(text)
 }
 
-/// `lookout.open` parameters.
+/// `lookout.open` parameters. `fresh`: end the recorded conversation and
+/// start a new one, even when it could be resumed (a reset).
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Open {
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub fresh: bool,
 }
 
 /// `lookout.briefing` parameters.
@@ -977,6 +1004,25 @@ pub struct Lookout {
     reviver: OnceLock<Arc<dyn resume::Reviver>>,
     /// Threads being picked back up now.
     resuming: Mutex<BTreeSet<String>>,
+    /// The home folder the Lookout's own folder is under.
+    home: OnceLock<PathBuf>,
+    /// Where the Lookout is launched and ended (tests); else the
+    /// coordinator.
+    launcher_override: OnceLock<Arc<dyn fresh::Launcher>>,
+    /// What the hub keeps of the user across conversations.
+    memory: Mutex<memory::Memory>,
+    /// A running recap is being written.
+    recapping: AtomicBool,
+    /// A user's message going into a Lookout conversation holds this for
+    /// reading until its send is done; a reset holds it for writing while
+    /// it replaces the conversation, so it never ends one a message is
+    /// going into.
+    conversation: Arc<tokio::sync::RwLock<()>>,
+    /// The conversation a reset is replacing now: what is delivered to it
+    /// meanwhile does not date the user's activity.
+    retiring: Mutex<Option<String>>,
+    /// The latest reset's background wrap-up (read, end, recap, capture).
+    wrap_up: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The Lookout's own triage changes this hour.
     triage_budget: Mutex<Window>,
     state: Mutex<State>,
@@ -1075,6 +1121,7 @@ impl Lookout {
         let now = now_ms();
         let mut state = State::default();
         let mut notes = Notes::default();
+        let mut kept = memory::Memory::default();
         if let Some(dir) = &dir {
             let record = read(&dir.join(RECORD_FILE), "record");
             state.lookouts = record[LOOKOUT_SESSIONS]
@@ -1098,6 +1145,7 @@ impl Lookout {
             }
             state.events = EventLog::load(&read(&dir.join(EVENTS_FILE), "event log"), now);
             notes = Notes::load(&read(&dir.join(NOTES_FILE), "notes"));
+            kept = memory::Memory::load(&read(&dir.join(memory::MEMORY_FILE), "memory"));
         }
         let lookout = Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -1115,6 +1163,13 @@ impl Lookout {
             launcher: OnceLock::new(),
             reviver: OnceLock::new(),
             resuming: Mutex::new(BTreeSet::new()),
+            home: OnceLock::new(),
+            launcher_override: OnceLock::new(),
+            memory: Mutex::new(kept),
+            recapping: AtomicBool::new(false),
+            conversation: Arc::new(tokio::sync::RwLock::new(())),
+            retiring: Mutex::new(None),
+            wrap_up: Mutex::new(None),
             triage_budget: Mutex::new(Window::default()),
             state: Mutex::new(state),
             notes: Mutex::new(notes),
@@ -1343,6 +1398,7 @@ impl Lookout {
         // Read before the state lock: it reads the rows and triage.
         let (fleet, total) = self.fleet();
         let summaries_on = self.summaries_on();
+        let memory = self.memory_briefing();
         let state = self.state.lock().unwrap();
         let since = params.since_seq.unwrap_or(0).max(0);
         let (events, truncated) = state.events.since(since, limit);
@@ -1367,6 +1423,9 @@ impl Lookout {
             "fleetTruncated": total > fleet.len(),
             // Off: no summary model runs; catch-ups are mechanical.
             "summariesOn": summaries_on,
+            // The user's preferences, open promises and watches, and the
+            // recap (or, off, their recent requests).
+            "memory": memory,
         })
     }
 
@@ -2461,13 +2520,30 @@ impl Lookout {
     }
 
     /// `lookout.open`: the recorded Lookout (resumed when it ended), or a new
-    /// one.
+    /// one. A new conversation starts instead of the recorded one when the
+    /// caller asks (`fresh`), when the Lookout's folder changed, when the
+    /// user's last exchange with it is older than the idle setting, or when
+    /// it cannot be resumed. The new one is launched and recorded first; only
+    /// then is the old one read, ended and wrapped up (its recap and
+    /// captured notes, see [`memory`]) in the background, so a failed launch
+    /// leaves it as it was. Answers `{sessionId, started, fresh?}`, `fresh`
+    /// saying why it was reset.
     pub async fn open_session(
         &self,
         coordinator: Option<Arc<SpawnCoordinator>>,
         params: Open,
     ) -> Result<Value> {
         let _opening = self.opening.lock().await;
+        self.open_locked(coordinator, params).await
+    }
+
+    /// [`Lookout::open_session`] under its lock (held by the caller).
+    pub(crate) async fn open_locked(
+        &self,
+        coordinator: Option<Arc<SpawnCoordinator>>,
+        params: Open,
+    ) -> Result<Value> {
+        let launcher = self.launcher_with(coordinator);
         let blank = |v: Option<String>| {
             v.map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty() && v.len() <= 200)
@@ -2476,15 +2552,28 @@ impl Lookout {
         // The session's label is the assistant's name; a rename since the
         // last open reaches it here.
         let name = self.name();
-        if let Some(record) = self.recorded() {
+        // Its own folder, never a project's (see [`fresh`]).
+        let folder = self
+            .folder()
+            .map_err(|error| anyhow!("lookout.open: {error:#}"))?
+            .to_string_lossy()
+            .into_owned();
+        let mut reset = None;
+        let previous = self.recorded();
+        if let Some(record) = &previous {
             let switching = wanted_provider
                 .as_ref()
                 .is_some_and(|p| *p != record.provider)
                 || wanted_model
                     .as_ref()
                     .is_some_and(|m| Some(m) != record.model.as_ref());
-            if !switching {
-                match self.keep(coordinator.as_ref(), &record, &name).await {
+            reset = if params.fresh {
+                Some(fresh::Fresh::Asked)
+            } else {
+                fresh::reset_reason(record, &folder, self.idle_hours(), now_ms())
+            };
+            if !switching && reset.is_none() {
+                match self.keep(launcher.as_ref(), record, &name).await {
                     Ok(()) => {
                         return Ok(json!({"sessionId": record.session_id, "started": false}));
                     }
@@ -2494,11 +2583,7 @@ impl Lookout {
                     ),
                 }
             }
-            // A new conversation replaces it; the old one is ended.
-            self.end_session(&record.session_id).await;
         }
-        let coordinator =
-            coordinator.ok_or_else(|| anyhow!("lookout.open: this hub cannot launch sessions"))?;
         let config = self.config.as_ref().map(|c| c.get()).unwrap_or(Value::Null);
         let agents = &config["agents"];
         let configured = |key: &str| {
@@ -2533,15 +2618,9 @@ impl Lookout {
                 })
                 .filter(|m| !m.trim().is_empty())
         });
-        let cwd = ["fleetRoot", "defaultCwd"]
-            .iter()
-            .filter_map(|key| agents[*key].as_str())
-            .map(str::trim)
-            .find(|dir| !dir.is_empty() && std::path::Path::new(dir).is_dir())
-            .unwrap_or("");
         let mut spawn = json!({
             "provider": provider,
-            "cwd": cwd,
+            "cwd": folder,
             "transport": "stream",
             "manager": false,
             "trackTask": false,
@@ -2550,14 +2629,30 @@ impl Lookout {
         if let Some(model) = &model {
             spawn["model"] = json!(model);
         }
-        let receipt = coordinator.spawn_lookout(spawn).await?;
-        let session = receipt["sessionId"]
-            .as_str()
-            .filter(|id| valid_id(id))
-            .ok_or_else(|| anyhow!("lookout.open: the launch returned no session"))?
-            .to_owned();
-        let previous = self.recorded();
-        self.record(Record {
+        // Messages already going into the old conversation finish first;
+        // new ones wait for the new conversation.
+        let replacing = self.conversation.write().await;
+        *self.retiring.lock().unwrap() = previous.as_ref().map(|r| r.session_id.clone());
+        let launched = launcher
+            .spawn(spawn)
+            .await
+            .map_err(|error| anyhow!("lookout.open: {error:#}"))
+            .and_then(|receipt| {
+                receipt["sessionId"]
+                    .as_str()
+                    .filter(|id| valid_id(id))
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow!("lookout.open: the launch returned no session"))
+            });
+        let session = match launched {
+            Ok(session) => session,
+            Err(error) => {
+                // Nothing changed: the old conversation goes on.
+                *self.retiring.lock().unwrap() = None;
+                return Err(error);
+            }
+        };
+        let recorded = self.record(Record {
             session_id: session.clone(),
             provider,
             model,
@@ -2566,11 +2661,60 @@ impl Lookout {
             // Lookout catches up on everything still logged.
             last_seq: previous.as_ref().map_or(0, |r| r.last_seq),
             last_turn_at: None,
-            // Only a first Lookout starts from the fleet picture.
-            baselined: previous.as_ref().is_some_and(|r| r.baselined),
+            // A first Lookout and a fresh conversation start from the fleet
+            // picture; a replacement for one that could not be resumed
+            // carries on.
+            baselined: reset.is_none() && previous.as_ref().is_some_and(|r| r.baselined),
+            cwd: Some(folder),
+            last_user_at: None,
+            // Its first message from the user carries what the hub kept.
+            opening: true,
             ..Record::default()
-        })?;
-        Ok(json!({"sessionId": session, "started": true}))
+        });
+        *self.retiring.lock().unwrap() = None;
+        if let Err(error) = recorded {
+            // The new one is not the Lookout: end it, keep the old one.
+            launcher.end(&session).await;
+            return Err(error);
+        }
+        self.new_conversation(&session);
+        drop(replacing);
+        if let Some(previous) = previous.filter(|p| p.session_id != session) {
+            self.retire(previous, launcher);
+        }
+        let mut answer = json!({"sessionId": session, "started": true});
+        if let Some(reset) = reset {
+            answer["fresh"] = json!(reset.word());
+        }
+        Ok(answer)
+    }
+
+    /// The conversation `previous` was replaced: in the background, read
+    /// it (briefly; nothing with summaries off), end it, then write its
+    /// recap and captured notes ([`Lookout::capture_at_reset`]).
+    fn retire(&self, previous: Record, launcher: Arc<dyn fresh::Launcher>) {
+        let (Ok(runtime), Some(me)) = (tokio::runtime::Handle::try_current(), self.me.upgrade())
+        else {
+            return;
+        };
+        let job = runtime.spawn(async move {
+            let snapshot = me.snapshot(&previous.session_id).await;
+            launcher.end(&previous.session_id).await;
+            if let Some(exchanges) = snapshot {
+                me.capture_at_reset(&previous.session_id, &previous.provider, exchanges)
+                    .await;
+            }
+        });
+        *self.wrap_up.lock().unwrap() = Some(job);
+    }
+
+    /// Wait for the latest reset's background wrap-up (tests).
+    #[cfg(test)]
+    pub(crate) async fn wrapped_up(&self) {
+        let job = self.wrap_up.lock().unwrap().take();
+        if let Some(job) = job {
+            let _ = job.await;
+        }
     }
 
     /// The recorded session stays the Lookout: resumed when it ended (an
@@ -2578,7 +2722,7 @@ impl Lookout {
     /// `name` (the assistant's name now, renamed since or not).
     async fn keep(
         &self,
-        coordinator: Option<&Arc<SpawnCoordinator>>,
+        launcher: &dyn fresh::Launcher,
         record: &Record,
         name: &str,
     ) -> Result<()> {
@@ -2590,7 +2734,9 @@ impl Lookout {
         });
         let ended = match &row {
             Some(row) => roster::ended(row) && !idle_stopped(row),
-            None => true,
+            // Not listed yet: one just launched is starting, never resumed
+            // twice.
+            None => now_ms() - record.opened_at > JUST_LAUNCHED_MS,
         };
         if !ended {
             if row
@@ -2601,14 +2747,11 @@ impl Lookout {
             }
             return Ok(());
         }
-        let Some(coordinator) = coordinator else {
-            bail!("this hub cannot launch sessions");
-        };
-        if coordinator.lifecycle.record(&record.session_id).is_none() {
+        if !launcher.has_record(&record.session_id) {
             bail!("this hub has no launch record for it");
         }
-        coordinator
-            .spawn_lookout(json!({"resumeSessionId": record.session_id, "label": name}))
+        launcher
+            .spawn(json!({"resumeSessionId": record.session_id, "label": name}))
             .await
             .map(|_| ())
     }
@@ -2635,33 +2778,14 @@ impl Lookout {
         }
     }
 
-    /// End `session` (best effort): it is no longer the Lookout.
-    async fn end_session(&self, session: &str) {
-        let Some(hub) = &self.hub else { return };
-        let ended = async {
-            let client = Client::connect_service(hub).await?;
-            let result = client
-                .call_with_timeout(
-                    methods::SESSIONS_CLOSE,
-                    json!({"sessionId": session}),
-                    Duration::from_secs(10),
-                )
-                .await;
-            client.close();
-            result
-        }
-        .await;
-        if let Err(error) = ended {
-            tracing::debug!(session, "lookout: could not end the old Lookout: {error:#}");
-        }
-    }
-
     /// `lookout.close`: no Lookout from now on; its session is ended.
     pub async fn close(&self) -> Result<Value> {
         let _opening = self.opening.lock().await;
+        // A message going into it is delivered first.
+        let _closing = self.conversation.write().await;
         let previous = self.clear()?;
         if let Some(record) = &previous {
-            self.end_session(&record.session_id).await;
+            self.launcher_with(None).end(&record.session_id).await;
         }
         if let Some(me) = self.me.upgrade() {
             let _ = tokio::task::spawn_blocking(move || me.flush()).await;
@@ -2879,14 +3003,21 @@ impl LookoutObserver for Lookout {
             tracked.phase = phase(row).or(tracked.phase);
             // Never counted.
             tracked.ended = true;
+            let mut recap = false;
             if finished
                 && let Some(record) = &mut state.record
                 && record.session_id == id
             {
                 record.last_turn_at = Some(now);
                 let _ = self.save_record(&state);
+                recap = true;
             }
             self.publish(&mut state);
+            drop(state);
+            // Every few exchanges with the user, the running recap.
+            if recap {
+                self.turn_finished(id);
+            }
             return;
         }
         // A session under the Lookout is its own root: the user's.
@@ -2982,7 +3113,7 @@ impl LookoutObserver for Lookout {
 
     fn lineage_root(&self, id: &str, walked: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
-        if state.is_recorded(id) {
+        if state.is_recorded(id) || state.lookouts.contains(id) {
             return None;
         }
         Some(state.lineage_root(id, walked).to_owned())
@@ -3027,14 +3158,17 @@ impl LookoutObserver for Lookout {
     }
 
     fn user_message(&self, target: &str, text: &str) -> Option<LookoutDelivery> {
-        let baseline = {
+        let (baseline, opening) = {
             let state = self.state.lock().unwrap();
             let record = state.record.as_ref()?;
             if record.session_id != target {
                 return None;
             }
-            !record.baselined
+            (!record.baselined, record.opening)
         };
+        // A fresh conversation's first message carries what the hub kept of
+        // the user (read before the state lock, like the fleet).
+        let opening = opening.then(|| self.opening_text(target)).flatten();
         // A first Lookout starts with the fleet as it is now (read without
         // the state lock: it reads the rows and triage).
         let fleet = baseline.then(|| self.fleet());
@@ -3059,20 +3193,35 @@ impl LookoutObserver for Lookout {
                 .map(|(fleet, total)| (fleet.as_slice(), *total)),
             now_ms(),
         );
+        let mut delivered = String::new();
+        for block in [opening, digest].into_iter().flatten() {
+            delivered.push_str(&block);
+            delivered.push('\n');
+        }
+        delivered.push_str(text);
         Some(LookoutDelivery {
-            text: digest.map_or_else(|| text.to_owned(), |digest| format!("{digest}\n{text}")),
+            text: delivered,
             seq: state.events.seq(),
         })
     }
 
-    fn delivered(&self, target: &str, seq: i64) {
+    fn delivered(&self, target: &str, seq: i64, text: &str) {
+        // A conversation being replaced: its last message does not date the
+        // user's activity (and is not counted toward a recap).
+        if self.retiring.lock().unwrap().as_deref() == Some(target) {
+            return;
+        }
         let mut state = self.state.lock().unwrap();
         let Some(record) = state.record.as_mut().filter(|r| r.session_id == target) else {
             return;
         };
         record.last_seq = record.last_seq.max(seq);
-        // The fleet picture went with the first digest.
+        // The fleet picture went with the first digest, and the memory
+        // blocks with a fresh conversation's first message.
         record.baselined = true;
+        record.opening = false;
+        // The user wrote: the idle clock starts again.
+        record.last_user_at = Some(now_ms());
         // The user wrote: the Lookout may start one Peer conversation afresh.
         record.may_tell = true;
         record.last_received_depth = None;
@@ -3081,6 +3230,23 @@ impl LookoutObserver for Lookout {
             eprintln!("lookout: could not save what the Lookout has seen: {error}");
         }
         self.publish(&mut state);
+        drop(state);
+        // The user's own words: for "Your recent requests", and so a recap
+        // or capture reads them as the user's.
+        self.heard(target, text);
+        // One more exchange toward the next running recap.
+        self.exchanged(target);
+    }
+
+    fn route_user_message(&self, target: &str) -> BoxFuture<'static, LookoutRoute> {
+        let me = self.me.upgrade();
+        let target = target.to_owned();
+        Box::pin(async move {
+            match me {
+                Some(me) => me.route(&target).await,
+                None => LookoutRoute::default(),
+            }
+        })
     }
 }
 

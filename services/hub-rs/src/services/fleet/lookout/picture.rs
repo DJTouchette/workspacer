@@ -242,6 +242,19 @@ pub(crate) trait SummarySource: Send + Sync {
     /// run on `provider`.
     fn summarize<'a>(&'a self, provider: &'a str, prompt: &'a str)
     -> BoxFuture<'a, Result<String>>;
+    /// The slimmed items of `session`'s conversation after `since` (from
+    /// its start when `None`) and its newest sequence number: user and
+    /// assistant text and the kind of every other item, never a tool
+    /// result. The Lookout's memory reads its own conversation this way.
+    /// `None` when the hub cannot read it.
+    fn conversation<'a>(
+        &'a self,
+        session: &'a str,
+        since: Option<u64>,
+    ) -> BoxFuture<'a, Option<(Vec<Value>, u64)>> {
+        let _ = (session, since);
+        Box::pin(async { None })
+    }
 }
 
 /// The hub's own source: `sessions.conversation` over the bus and the
@@ -288,6 +301,19 @@ impl SummarySource for HubSource {
                 )
                 .await;
             outcome.text.map_err(|reason| anyhow!("{reason}"))
+        })
+    }
+
+    fn conversation<'a>(
+        &'a self,
+        session: &'a str,
+        since: Option<u64>,
+    ) -> BoxFuture<'a, Option<(Vec<Value>, u64)>> {
+        Box::pin(async move {
+            let client = Client::connect_service(&self.hub).await.ok()?;
+            let items = reading::items(&client, session, since).await;
+            client.close();
+            items
         })
     }
 }
@@ -354,6 +380,9 @@ impl Lookout {
             return Vec::new();
         };
         let lookout = self.session_id();
+        // Every former conversation of the Lookout too: a fresh
+        // conversation leaves the old one behind, never a user's thread.
+        let former = self.state.lock().unwrap().lookouts.clone();
         let view = self.fleet_view.get().cloned().unwrap_or_default();
         let ctx = view.roster.as_ref().map(|r| r.ctx());
         let archived: BTreeSet<String> = view
@@ -375,7 +404,11 @@ impl Lookout {
         let mut take = |row: &Value| {
             let Some(id) = row_id(row) else { return };
             let view = SessionRow::new(row);
-            if view.is_remote() || row["lookout"] == true || lookout.as_deref() == Some(id) {
+            if view.is_remote()
+                || row["lookout"] == true
+                || lookout.as_deref() == Some(id)
+                || former.contains(id)
+            {
                 return;
             }
             if ctx.as_ref().is_some_and(|c| c.shells.contains(id)) {

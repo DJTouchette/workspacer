@@ -814,6 +814,132 @@ impl Workspace {
             })
     }
 
+    /// Copy the hub's `agents.lookout.cwd` into Settings' "Assistant
+    /// folder" field when it changes on the hub.
+    pub(in crate::ui) fn sync_assistant_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self.hub_value().map(|h| h.lookout_cwd.clone()) else {
+            return;
+        };
+        if self.extras.assistant_folder_applied.as_ref() == Some(&folder) {
+            return;
+        }
+        self.extras
+            .assistant_folder
+            .update(cx, |input, cx| input.set_value(folder.clone(), window, cx));
+        self.extras.assistant_folder_applied = Some(folder);
+    }
+
+    /// Save Settings' "Assistant folder" as `agents.lookout.cwd` (trimmed;
+    /// blank is the default folder). The hub refuses a relative path and
+    /// says why under the field.
+    pub(in crate::ui) fn save_assistant_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.assistant_name_writable() {
+            return;
+        }
+        let typed = self
+            .extras
+            .assistant_folder
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        self.change_hub(HubChange::new("/agents/lookout/cwd", typed), cx);
+    }
+
+    /// Settings' "Assistant folder": a field and Save, the default as its
+    /// placeholder, and the hub's answer.
+    pub(in crate::ui) fn render_assistant_folder(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let writable = self.assistant_name_writable();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "assistant-folder-input".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.extras.assistant_folder).disabled(!writable)),
+                    )
+                    .child(
+                        self.primary_button("assistant-folder-save", "Save", writable)
+                            .debug_selector(|| "assistant-folder-save".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.save_assistant_folder(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(scale::CAPTION))
+                    .text_color(rgb(p.muted))
+                    .child(format!(
+                        "Leave blank for {}. A folder that does not exist falls back to it. Changing it starts a fresh conversation.",
+                        wks_native::shell::hub_settings::DEFAULT_LOOKOUT_FOLDER
+                    )),
+            )
+            .when_some(self.hub_note(&["/agents/lookout/cwd"], None), |d, note| {
+                d.child(note.debug_selector(|| "assistant-folder-status".into()))
+            })
+    }
+
+    /// Settings' "Fresh conversation after": `agents.lookout.freshAfterIdleHours`,
+    /// Off, 4, 8 or 24 hours since the user last wrote to the assistant.
+    pub(in crate::ui) fn render_assistant_idle(&self, cx: &mut Context<Self>) -> Div {
+        use wks_native::shell::hub_settings::{DEFAULT_LOOKOUT_IDLE_HOURS, LOOKOUT_IDLE_HOURS};
+        let writable = self.assistant_name_writable();
+        let current = self.hub_value().map_or(DEFAULT_LOOKOUT_IDLE_HOURS, |h| {
+            h.lookout_fresh_after_idle_hours
+        });
+        let options: Vec<(u64, String)> = LOOKOUT_IDLE_HOURS
+            .iter()
+            .map(|h| {
+                (
+                    *h,
+                    if *h == 0 {
+                        "Off".to_owned()
+                    } else {
+                        format!("{h} h")
+                    },
+                )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "assistant-idle-choice".into())
+                    .child(self.segmented_enabled(
+                        "assistant-idle",
+                        options,
+                        current,
+                        writable,
+                        |this, hours, _, cx| {
+                            this.change_hub(
+                                HubChange::new("/agents/lookout/freshAfterIdleHours", hours),
+                                cx,
+                            )
+                        },
+                        cx,
+                    )),
+            )
+            .children(
+                self.hub_note(&["/agents/lookout/freshAfterIdleHours"], None)
+                    .map(|note| note.debug_selector(|| "assistant-idle-status".into())),
+            )
+    }
+
     /// Settings' "Running summaries": `agents.lookout.summaries`, a switch
     /// with the hub's answer under it.
     pub(in crate::ui) fn render_running_summaries(&self, cx: &mut Context<Self>) -> Div {

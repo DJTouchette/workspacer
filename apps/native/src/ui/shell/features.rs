@@ -249,6 +249,10 @@ pub(in crate::ui) struct Extras {
     /// an edit in progress unless the name itself changed.
     pub assistant_name: Entity<InputState>,
     pub assistant_name_applied: Option<String>,
+    /// Settings' "Assistant folder" field (`agents.lookout.cwd`), and the
+    /// hub's value last copied into it.
+    pub assistant_folder: Entity<InputState>,
+    pub assistant_folder_applied: Option<String>,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
     pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
@@ -474,6 +478,11 @@ impl Extras {
                     .placeholder(wks_native::sessions::lookout::DEFAULT_ASSISTANT_NAME)
             }),
             assistant_name_applied: None,
+            assistant_folder: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(wks_native::shell::hub_settings::DEFAULT_LOOKOUT_FOLDER)
+            }),
+            assistant_folder_applied: None,
             titles: None,
             titles_receipt: 0,
             terminal_shell: None,
@@ -867,6 +876,7 @@ impl Workspace {
             if state.error.is_none() {
                 self.extras.hub_settings = hub.value.clone();
                 self.sync_jira_settings(window, cx);
+                self.sync_assistant_folder(window, cx);
                 if matches!(
                     state.request,
                     wks_native::requests::ShellRequest::HubSettings { set: Some(change) }

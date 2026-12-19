@@ -412,11 +412,114 @@ fn normalize_lookout_summaries(
     Ok(())
 }
 
+/// Longest `agents.lookout.cwd`, in characters.
+pub const MAX_LOOKOUT_CWD: usize = 4_096;
+
+/// The assistant's own folder override (`agents.lookout.cwd`), when one is
+/// set: an absolute path, or one under `~`. Empty means the default,
+/// `<home>/.workspacer/lookout`. Whether it exists is checked at launch.
+pub fn lookout_cwd(config: &Value) -> Option<String> {
+    config["agents"]["lookout"]["cwd"]
+        .as_str()
+        .and_then(clean_lookout_cwd)
+        .filter(|cwd| !cwd.is_empty())
+}
+
+/// A folder as `agents.lookout.cwd` keeps it: trimmed, empty for the
+/// default; `None` when it is not an absolute path under a folder (or one
+/// under `~`), is too long or holds a control character. The home folder
+/// itself (`~`, or the hub's `HOME`) and a filesystem root are refused too:
+/// the assistant never works in either.
+pub fn clean_lookout_cwd(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(String::new());
+    }
+    let bare = text.trim_end_matches(['/', '\\']);
+    let tilde = bare.starts_with("~/") || (cfg!(windows) && bare.starts_with("~\\"));
+    let path = std::path::Path::new(bare);
+    let absolute = path.is_absolute() && path.parent().is_some();
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(std::path::PathBuf::from)
+        .filter(|home| !home.as_os_str().is_empty());
+    let is_home = home.is_some_and(|home| home.components().eq(path.components()));
+    ((absolute || tilde)
+        && !is_home
+        && text.chars().count() <= MAX_LOOKOUT_CWD
+        && !text.chars().any(char::is_control))
+    .then(|| text.to_owned())
+}
+
+/// `agents.lookout.cwd`: the assistant's own folder, or "" for the default.
+/// Null resets it to ""; anything but an absolute (or `~`) path is refused
+/// on save and read as "" on load.
+fn normalize_lookout_cwd(
+    section: &mut serde_json::Map<String, Value>,
+    source: &Value,
+    strict: bool,
+) -> Result<()> {
+    if source.get("cwd") == Some(&Value::Null) {
+        section.insert("cwd".into(), Value::Null);
+    }
+    let cwd = match section.get("cwd") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => match clean_lookout_cwd(text) {
+            Some(cwd) => cwd,
+            None if strict => bail!(
+                "agents.lookout.cwd: use an absolute folder path (or one under ~, not the home folder itself or a filesystem root), at most {MAX_LOOKOUT_CWD} characters, or empty for the default"
+            ),
+            None => String::new(),
+        },
+        Some(_) if strict => bail!("agents.lookout.cwd must be a string or null"),
+        Some(_) => String::new(),
+    };
+    section.insert("cwd".into(), json!(cwd));
+    Ok(())
+}
+
+/// The idle times after which the assistant's next open or message starts a
+/// fresh conversation (`agents.lookout.freshAfterIdleHours`); 0 is off.
+pub const LOOKOUT_FRESH_AFTER_IDLE_HOURS: [u64; 4] = [0, 4, 8, 24];
+pub const DEFAULT_LOOKOUT_FRESH_AFTER_IDLE_HOURS: u64 = 8;
+
+/// `agents.lookout.freshAfterIdleHours` in `config`, or the default (8)
+/// when it is missing or not one of the allowed values.
+pub fn lookout_fresh_after_idle_hours(config: &Value) -> u64 {
+    config["agents"]["lookout"]["freshAfterIdleHours"]
+        .as_u64()
+        .filter(|hours| LOOKOUT_FRESH_AFTER_IDLE_HOURS.contains(hours))
+        .unwrap_or(DEFAULT_LOOKOUT_FRESH_AFTER_IDLE_HOURS)
+}
+
+/// `agents.lookout.freshAfterIdleHours`: 0 (off), 4, 8 or 24. Null resets
+/// it to 8; anything else is refused on save and read as 8 on load.
+fn normalize_lookout_fresh_after_idle(
+    section: &mut serde_json::Map<String, Value>,
+    source: &Value,
+    strict: bool,
+) -> Result<()> {
+    if source.get("freshAfterIdleHours") == Some(&Value::Null) {
+        section.insert("freshAfterIdleHours".into(), Value::Null);
+    }
+    let hours = match section.get("freshAfterIdleHours") {
+        None | Some(Value::Null) => DEFAULT_LOOKOUT_FRESH_AFTER_IDLE_HOURS,
+        Some(value) => match value.as_u64() {
+            Some(hours) if LOOKOUT_FRESH_AFTER_IDLE_HOURS.contains(&hours) => hours,
+            _ if strict => bail!("agents.lookout.freshAfterIdleHours must be 0, 4, 8, 24 or null"),
+            _ => DEFAULT_LOOKOUT_FRESH_AFTER_IDLE_HOURS,
+        },
+    };
+    section.insert("freshAfterIdleHours".into(), json!(hours));
+    Ok(())
+}
+
 /// `agents.lookout.{provider, model, summaryProvider, summaryModel}`: each a
 /// non-empty string of at most 200 characters, or null (the default). An
 /// explicit null in a patch clears the key. A Provider outside its list is
 /// refused on save and dropped (null) on load. `name` is
-/// [`normalize_lookout_name`]'s, `summaries` [`normalize_lookout_summaries`]'s.
+/// [`normalize_lookout_name`]'s, `summaries` [`normalize_lookout_summaries`]'s,
+/// `cwd` [`normalize_lookout_cwd`]'s and `freshAfterIdleHours`
+/// [`normalize_lookout_fresh_after_idle`]'s.
 fn normalize_lookout(
     agents: &mut serde_json::Map<String, Value>,
     source: &Value,
@@ -432,6 +535,8 @@ fn normalize_lookout(
     let section = section.as_object_mut().unwrap();
     normalize_lookout_name(section, source, strict)?;
     normalize_lookout_summaries(section, source, strict)?;
+    normalize_lookout_cwd(section, source, strict)?;
+    normalize_lookout_fresh_after_idle(section, source, strict)?;
     for (key, allowed) in [
         ("provider", Some(LOOKOUT_PROVIDERS)),
         ("model", None),

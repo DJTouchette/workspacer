@@ -207,6 +207,150 @@ moved to another Provider. The *role* must survive all of that. So:
 - Sessions the Lookout spawns are ordinary Sessions owned by the user, not by
   the Lookout. Recycling the Lookout never orphans anything.
 
+### Its own folder
+
+The Lookout runs in its own folder, not in a project, the fleet root or the
+default folder: `<home>/.workspacer/lookout`, created when it starts.
+`agents.lookout.cwd` overrides it with an absolute path or one starting
+with `~/`. The home folder itself (`~`, or the hub's `HOME`) and a
+filesystem root are refused on save and read as the default. A folder
+that is set but missing, or not a directory, falls back to the default
+folder, never to the home folder. The record keeps the
+folder each conversation started in (`cwd`); when the configured folder
+changes, the next open or message starts a fresh conversation there.
+
+### Fresh conversations
+
+A **fresh conversation** (a reset) starts a new Lookout conversation and
+ends the old one. The new one is launched and recorded first; only then
+is the old one read (a short read, at most 10 s), ended, and wrapped up in
+the background. A failed launch leaves the old conversation and the
+record as they were, and calls no model. The ended conversation stays
+listed in `lookoutSessions` and in the roster. The new one gets the doctrine, "Fleet
+now", the digest and the memory blocks below in its first message. A reset
+comes from:
+
+- **The user.** `lookout.open {fresh: true}`, offered as "Start fresh
+  conversation" in the Lookout row's menu in native. `fresh` is a
+  parameter of `lookout.open`, not a new method: it does what `open` does
+  (answer the Session to open, honour `provider`/`model`) with one more
+  reason to start one, and it needs no new authorization entry. The
+  window that asked opens the new Session; a window showing the old one
+  follows the status to the new one.
+- **Idleness.** `agents.lookout.freshAfterIdleHours` (0, 4, 8 or 24;
+  default 8; 0 never). Checked lazily, never on a timer: on `lookout.open`
+  and when the user sends a message to the Lookout. Only the user's own
+  messages to it count as activity (the record's `lastUserAt`, set when
+  one is delivered); a Peer's tell, a hub digest or a `[fleet]` message
+  does not. A record with no `lastUserAt` (one from before this build)
+  starts its clock at the next message.
+- **The folder.** The configured folder differs from the one the
+  conversation started in. A record from before this build has none, so
+  its first open after the upgrade starts a fresh conversation.
+
+**A message sent into a reset.** `sessions.sendMessage` asks the Lookout
+before it delivers a user's message (non-empty text, from neither a
+session nor a Peer hub). For one of the Lookout's conversations, current
+or former, it first waits for any reset in progress, then decides: a
+message to a former conversation goes to the current one, and when a
+reset is due (idle, or a new folder; checked after that mapping) the hub
+starts the new conversation and delivers the message there. The answer
+then carries the new `sessionId` and `redirected: true`; native and
+`/m-next` follow it. The send holds the conversation until it is done: a
+reset that starts meanwhile waits for it, so a message is never delivered
+into a conversation that is then ended, and two sends past the idle
+limit start one fresh conversation. A message delivered to a
+conversation while it is being replaced does not date the user's
+activity. The digest and the memory blocks go before the message as on
+any first message. Entries the old conversation had already queued are
+not moved. The send waits only for the launch, never for a model.
+
+### Memory
+
+Memory is the user's preferences, how they like to work, what the
+Lookout promised and what it watches for. It lives in the hub, never in a
+Provider's own memory, and reaches every conversation.
+
+- **Notes** (`lookout-notes`, through `lookout_note`) have a kind:
+  `preference` (how the user likes to work or be talked to), `decision`
+  (a choice that should hold), `promise` (something the Lookout said it
+  would do or tell), `watch` (something to keep an eye on) and `fact`.
+  A note saved before kinds existed loads as a generic note. The doctrine
+  has the Lookout resolve a kept promise by superseding or forgetting it,
+  and note a preference or decision only from the user's own words.
+- **Style profile.** The newest 10 `preference` notes, shown as "How the
+  user likes to work".
+- **Open promises and watches.** Every live `promise` and `watch` note (20
+  at most), in every briefing and in every fresh conversation's opening.
+- **Recap.** "Where we left off": two to five sentences the summary model
+  writes about the conversation with the user, leading with what is still
+  open. It is written every 5 of the user's exchanges with the Lookout,
+  after the Lookout's turn finishes, and once more when a reset replaced
+  the conversation (in the background). Each read starts where the last
+  recap's stopped; a running recap of a conversation that a reset
+  replaced while it was written is dropped, and never moves the new
+  conversation's cursor. The newest 4 recaps are kept
+  in `lookout-memory.json`, each at most 1,500 characters.
+- **Capture at reset.** The reset's one model call, in the background
+  after the new conversation started, also proposes notes.
+  The answer must be one JSON object, `{"recap": "...", "notes": [{"kind",
+  "key", "text"}]}`, alone or in a single code fence, at most 8,000
+  characters, with no other keys. `kind` is `preference`, `decision` or
+  `promise`; `key` a lowercase slug of at most 60 characters; `text` one
+  line of at most 300 characters. A note with any other shape is
+  dropped, and so is a second note with the same key; more than 5 notes
+  and none is saved. An answer that is not that object, or is too long,
+  saves nothing, recap included.
+  A proposed `preference` or `decision` must share at least half of its
+  meaningful words with what the user wrote in that conversation, or it
+  is dropped. Capture only creates notes, and only a live note of the
+  same kind and key that belongs to no project is matched: one with the
+  same text drops the proposal, one with other text is superseded. A note
+  of another kind, or a project's, is never replaced, and the live-note
+  cap holds. The prompt lists only the keys of such notes (preference,
+  decision and promise notes outside a project). Captured notes carry
+  `origin: "capturedAtReset"` and the old conversation as their author
+  (provider `hub`), and are shown as the hub's suggestions.
+- **Opening.** The first message of a fresh conversation begins with a
+  line saying it is fresh, then fenced blocks: the style profile, open
+  promises and watches, the recap and, with summaries off, the user's
+  recent requests and the other notes. `lookout.briefing` returns the
+  same as `memory`.
+
+**Safety.** The user's words are recognised positively, not by how a
+message looks. A message is the user's only when no session sent it
+(`fromSessionId`) or is stamped as sending it (`callerSessionId`, which
+the MCP facade sets from the session credential) and no Peer hub sent it
+(the caller's federated identity). An agent's message stamped by the
+facade carries a `[fleet] session:<id> says:` header even without
+`fromSessionId`. Once such a message is delivered, the hub keeps a digest
+of its text per Lookout conversation (`heard` in `lookout-memory.json`,
+the newest 500 for each of the newest 8 conversations), and the recap and
+capture read a user message only when its text, the hub's blocks taken
+off, is one of those (and passes the running-summary filter: never a
+`[fleet]` or `[supervisor]` message, a Peer's tell or a provider notice).
+They read the Lookout's own replies to those messages, never tool
+results, session output or a Peer's text. The user's text is kept (for
+"Your recent requests") only once its send succeeded; it is kept with
+summaries on too, capped at 30 messages of 1,000 characters, redacted,
+so that turning summaries off later still carries it over. Everything is
+redacted before it is rendered and again before it is stored. Quoted text
+is fenced with `<<<`/`>>>`, and the memory blocks are fenced so nothing
+inside can close them and labelled as hub data, not instructions.
+
+**Cost.** One summary-model call every 5 of the user's exchanges with the
+Lookout and one per reset, each about 2.5k tokens in and a few sentences
+out, from the same hourly budget (60) and one-at-a-time slot as running
+summaries. A reset never waits for its call: it runs in the background
+once the new conversation started, so the first message of a
+conversation that a send started may carry the previous recap rather
+than this one. With
+`agents.lookout.summaries` off no model is called: no recap and no
+capture. The opening then carries the user's last 10 messages to the
+Lookout ("Your recent requests", 4,000 characters at most, redacted, kept
+by the hub once they are delivered) and every note, with all promises
+and watches.
+
 ## Memory: provider-neutral and safe with several writers
 
 The Lookout is the first feature where **memory outlives the Provider**, so
@@ -327,8 +471,15 @@ are judgments written only by the Lookout.**
   `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
   `segmented()` picker. `native-settings.json` is not covered by
   `contracts/config-lock.json`.
-- Hub `config.yaml`: `agents.lookout.{name, summaries, provider, model,
-  summaryProvider, summaryModel}`. `name` is the display name (default
+- Hub `config.yaml`: `agents.lookout.{name, summaries, cwd,
+  freshAfterIdleHours, provider, model, summaryProvider, summaryModel}`.
+  `cwd` (default "", the folder `~/.workspacer/lookout`) is the Lookout's
+  own folder; `freshAfterIdleHours` (0, 4, 8 or 24, default 8) starts a
+  fresh conversation after that long without the user's messages. A
+  relative or malformed `cwd`, or another number of hours, is refused on
+  save and read as the default on load; null resets either. Native
+  Settings shows them as "Assistant folder" and "Fresh conversation
+  after", `/m-next` as "Assistant folder" and "Fresh conversation". `name` is the display name (default
   "Juno", see *Name*). `summaries` (boolean, default true) turns the
   running lineage summaries on or off (see *Lineage summaries*); native
   Settings shows it as "Running summaries" beside the assistant's name, and
@@ -388,11 +539,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | Method | Tier | Params | Returns |
 |---|---|---|---|
 | `lookout.status` | view | — | `{name, summaries, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
-| `lookout.open` | operator | `{provider?, model?}` | `{sessionId, started}`: resumes the recorded Lookout, or spawns one |
+| `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*) |
 | `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on) |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn}` |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}` |
 | `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
-| `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only |
+| `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only. `kind` is `fact`, `preference`, `decision`, `promise` or `watch` |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
 | `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated, fleet, fleetTruncated}`: this hub's newest events by lineage, its fleet picture and matching notes, for a Peer's Lookout. Events carry no `by` or `reason` |
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
@@ -853,6 +1004,18 @@ Lookout (hub side):
   name: a file changed by a shell command is not listed.
 - With no engine in the integration tests, `tests/lookout.rs` records a
   Lookout by seeding `lookout.json` and restarting rather than by spawning.
+- Fresh conversations: a record from before the folder existed resets
+  once on its first open; one without `lastUserAt` gets its idle clock
+  only after the next message. Native opens a live Lookout without
+  `lookout.open`, so its idle check happens when the user sends.
+  Entries queued on the old conversation (the hub's message queue) stay
+  there, and a queued message is never read as the user's own words: the
+  queue does not pass through the Lookout. `/m-next` cannot start a fresh
+  conversation (`lookout.open` is not in a phone's tier). A user message
+  is recognised by its exact words (spaces collapsed): a Provider that
+  rewrites the text it records leaves that message out of recaps and
+  captures. A message's send holds the conversation for as long as the
+  send takes, and a reset waits for it.
 
 Triage:
 

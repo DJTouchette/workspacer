@@ -253,6 +253,11 @@ impl Services {
         if let (Some(lookout), Some(tokens)) = (&lookout, &host.scoped_tokens) {
             lookout.attach_token_store(tokens.clone());
         }
+        // Its own folder, `<home>/.workspacer/lookout`, beside the hub's
+        // worktrees.
+        if let (Some(lookout), Some(home)) = (&lookout, &host.home_dir) {
+            lookout.attach_home(home.clone());
+        }
         let fleet_hooks = Arc::new(fleet::hooks::SessionHooks {
             tasks,
             wakes: wakes.clone(),

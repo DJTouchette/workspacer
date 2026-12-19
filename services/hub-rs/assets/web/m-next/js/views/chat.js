@@ -231,6 +231,13 @@ export function mount(root, ctx, sessionId) {
       if (ok && ok !== sessionId) { clearComposer(); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return; }
     } else {
       ok = await act.send(sessionId, text);
+      // The hub started the assistant afresh: follow the message there.
+      if (typeof ok === 'string' && ok !== sessionId) {
+        const list = pendingSends.get(ok) || [];
+        list.push({ text, at: Date.now(), queued: false });
+        pendingSends.set(ok, list);
+        clearComposer(); sending = false; ctx.go('#/s/' + encodeURIComponent(ok), true); return;
+      }
     }
     sending = false;
     if (ok) {

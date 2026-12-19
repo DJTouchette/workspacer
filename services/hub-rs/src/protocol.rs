@@ -186,6 +186,9 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         // A launch (resuming a stopped thread), or a message whose send
         // resumes an idle-stopped one.
         "lookout.resume" => 420,
+        // A launch, like launch.spawn. A fresh conversation's wrap-up (the
+        // old one's recap and capture) runs in the background after it.
+        "lookout.open" => 420,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

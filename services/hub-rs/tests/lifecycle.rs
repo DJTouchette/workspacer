@@ -223,6 +223,7 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("launch.handoffAgentBrief", 180),
         ("launch.handoffSummaryBrief", 150),
         ("app.diagnose", 120),
+        ("lookout.open", 420),
         ("sessions.snapshots", 30),
     ] {
         assert_eq!(
