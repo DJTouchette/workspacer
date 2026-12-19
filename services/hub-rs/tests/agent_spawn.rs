@@ -1184,3 +1184,156 @@ async fn no_launch_is_a_child_of_the_lookout() {
             .any(|plan| plan.metadata["parentSessionId"] == "manager")
     );
 }
+/// What `lookout.resume` launches for an ended thread (`{resumeSessionId,
+/// message}`, the ordinary launch path): the same session under its parent,
+/// label, Provider and working directory, the message as its next turn, and
+/// nothing of the Lookout's role, even while a Lookout is recorded.
+#[tokio::test]
+async fn a_thread_the_lookout_picks_back_up_stays_the_users_under_its_parent() {
+    let fixture = Fixture::new();
+    fixture
+        .coordinator
+        .set_lookout_session(Arc::new(|| Some("lookout-1".to_owned())));
+    let first = fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":fixture.project,"provider":"claude","transport":"stream","label":"Harbor review","parentSessionId":"manager","message":"review it"}))
+        .await
+        .unwrap();
+    let id = first["sessionId"].as_str().unwrap().to_owned();
+    let generation = fixture.coordinator.lifecycle.records()[&id]
+        .generation
+        .clone();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&id, &generation)
+        .await
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    let receipt = fixture
+        .coordinator
+        .spawn_rejoin(json!({"resumeSessionId": id, "message": "Finish the review."}))
+        .await
+        .unwrap();
+    assert_eq!(receipt["sessionId"], id);
+    assert_eq!(receipt["messageQueued"], true);
+    let plans = fixture.fake.plans.lock().unwrap();
+    let plan = &plans[0];
+    assert_eq!(plan.session_id, id);
+    assert_eq!(plan.provider, "claude");
+    assert_eq!(plan.request["resume"], id.as_str());
+    assert_eq!(plan.request["first_message"], "Finish the review.");
+    // It must rejoin its conversation: the engine never starts it fresh.
+    assert_eq!(plan.request["require_resume"], true);
+    assert_eq!(plan.request["cwd"], fixture.project.as_str());
+    assert_eq!(plan.metadata["label"], "Harbor review");
+    assert_eq!(plan.metadata["parentSessionId"], "manager");
+    assert!(plan.metadata.get("lookout").is_none(), "{}", plan.metadata);
+    assert!(
+        plan.request["env"]
+            .get("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+            .is_none(),
+        "{}",
+        plan.request
+    );
+    let instructions = plan.request["instructions"].as_str().unwrap_or("");
+    assert!(
+        !instructions.contains("the user's assistant on this machine"),
+        "{instructions}"
+    );
+    // The recorded row the sidebar reads names the same parent.
+    let row = fixture
+        .coordinator
+        .lifecycle
+        .enrich(json!({"sessionId": id}));
+    assert_eq!(row["parentSessionId"], "manager", "{row}");
+}
+/// A thread picked back up never comes back with more access than it was
+/// launched with: the lineage's full-access grant applies to new launches
+/// only, the launch record's access is what a resume runs with. An
+/// assistant's own session is never picked back up as a thread.
+#[tokio::test]
+async fn a_rejoin_keeps_the_access_it_was_launched_with() {
+    let fixture = Fixture::new();
+    fixture
+        .config
+        .save(
+            json!({"claude":{"skipPermissionsDefault":false,"defaultPermissionMode":"default"}}),
+            true,
+        )
+        .unwrap();
+    let first = fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","parentSessionId":"manager","message":"work"}))
+        .await
+        .unwrap();
+    let id = first["sessionId"].as_str().unwrap().to_owned();
+    assert!(!fixture.fake.plans.lock().unwrap()[0].full_access);
+    let generation = fixture.coordinator.lifecycle.records()[&id]
+        .generation
+        .clone();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&id, &generation)
+        .await
+        .unwrap();
+    // Full access for the Fleet Manager's lineage, turned on since.
+    fixture
+        .config
+        .save(
+            json!({"agents":{"fleetFullAccess":true,"childFullAccess":true}}),
+            true,
+        )
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .spawn_rejoin(json!({"resumeSessionId": id, "message": "go on"}))
+        .await
+        .unwrap();
+    {
+        let plans = fixture.fake.plans.lock().unwrap();
+        let plan = &plans[0];
+        assert_eq!(plan.metadata["parentSessionId"], "manager");
+        assert!(!plan.full_access, "{}", plan.metadata);
+        assert_eq!(plan.metadata["settings"]["bypassAvailable"], false);
+        assert_eq!(plan.request["require_resume"], true);
+    }
+    // A new child of the same lineage does take the grant.
+    fixture
+        .coordinator
+        .spawn_sanitized(json!({"cwd":fixture.project,"provider":"codex","parentSessionId":"manager","message":"new"}))
+        .await
+        .unwrap();
+    assert!(fixture.fake.plans.lock().unwrap()[1].full_access);
+    // An assistant's own session.
+    let lookout = fixture
+        .coordinator
+        .spawn_lookout(json!({"cwd":fixture.project,"provider":"claude","transport":"stream"}))
+        .await
+        .unwrap();
+    let lookout = lookout["sessionId"].as_str().unwrap().to_owned();
+    let generation = fixture.coordinator.lifecycle.records()[&lookout]
+        .generation
+        .clone();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&lookout, &generation)
+        .await
+        .unwrap();
+    let error = fixture
+        .coordinator
+        .spawn_rejoin(json!({"resumeSessionId": lookout, "message": "go"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("assistant's own"), "{error}");
+    assert!(
+        fixture
+            .coordinator
+            .spawn_rejoin(json!({"message": "go"}))
+            .await
+            .is_err()
+    );
+}

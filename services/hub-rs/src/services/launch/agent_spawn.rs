@@ -68,6 +68,14 @@ pub struct SpawnCoordinator {
     idle: tokio::sync::Notify,
     stopping: tokio::sync::Notify,
 }
+/// Which launch this is: an ordinary one, the Lookout's own, or a resume
+/// that must rejoin its conversation (never start fresh).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    User,
+    Lookout,
+    Rejoin,
+}
 /// Names the recorded Lookout's session, if there is one.
 pub type LookoutSession = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
@@ -133,7 +141,7 @@ impl SpawnCoordinator {
         caller: crate::Caller,
         params: Value,
     ) -> Result<Value> {
-        self.spawn_admitted(params, Some(caller), None, None, false)
+        self.spawn_admitted(params, Some(caller), None, None, Role::User)
             .await
     }
     /// `launch.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
@@ -149,7 +157,7 @@ impl SpawnCoordinator {
     /// caller can name one.
     pub async fn fork_for(self: &Arc<Self>, caller: crate::Caller, params: Value) -> Result<Value> {
         let (spawn, fork) = self.fork_plan(&params)?;
-        self.spawn_admitted(spawn, Some(caller), None, Some(fork), false)
+        self.spawn_admitted(spawn, Some(caller), None, Some(fork), Role::User)
             .await
     }
     fn fork_plan(&self, params: &Value) -> Result<(Value, ForkSource)> {
@@ -271,7 +279,7 @@ impl SpawnCoordinator {
                 params[key] = value.clone();
             }
         }
-        self.spawn_admitted(params, Some(caller), Some(admission), None, false)
+        self.spawn_admitted(params, Some(caller), Some(admission), None, Role::User)
             .await
     }
     pub fn launch_configuration(&self, options: &Value) -> Result<String> {
@@ -285,12 +293,26 @@ impl SpawnCoordinator {
     }
     /// Own all admitted work, including checkout/setup, beyond RPC cancellation.
     pub async fn spawn_sanitized(self: &Arc<Self>, params: Value) -> Result<Value> {
-        self.spawn_admitted(params, None, None, None, false).await
+        self.spawn_admitted(params, None, None, None, Role::User)
+            .await
+    }
+    /// Resume a stopped session (`resumeSessionId`) that must rejoin its own
+    /// conversation: the engine refuses it, or ends it with an error, rather
+    /// than start a fresh conversation under the old id (`require_resume`).
+    /// An ordinary launch otherwise (`lookout.resume` picks threads back up
+    /// this way): never the Lookout's role.
+    pub async fn spawn_rejoin(self: &Arc<Self>, params: Value) -> Result<Value> {
+        if text(&params, "resumeSessionId").is_empty() {
+            bail!("a rejoin names the session it resumes");
+        }
+        self.spawn_admitted(params, None, None, None, Role::Rejoin)
+            .await
     }
     /// Launch (or resume) the hub's Lookout session: the internal `lookout`
     /// role, which no wire caller can name (see `spawn_plan::lookout_role`).
     pub async fn spawn_lookout(self: &Arc<Self>, params: Value) -> Result<Value> {
-        self.spawn_admitted(params, None, None, None, true).await
+        self.spawn_admitted(params, None, None, None, Role::Lookout)
+            .await
     }
     async fn spawn_admitted(
         self: &Arc<Self>,
@@ -298,7 +320,7 @@ impl SpawnCoordinator {
         caller: Option<crate::Caller>,
         remote: Option<crate::services::topology::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
-        lookout: bool,
+        role: Role,
     ) -> Result<Value> {
         {
             let accepting = self.accepting.lock().unwrap();
@@ -319,7 +341,7 @@ impl SpawnCoordinator {
         tokio::spawn(async move {
             let result = active
                 .0
-                .spawn_owned(params, caller, remote, fork, lookout)
+                .spawn_owned(params, caller, remote, fork, role)
                 .await;
             drop(active);
             result
@@ -529,8 +551,10 @@ impl SpawnCoordinator {
         caller: Option<crate::Caller>,
         remote: Option<crate::services::topology::remote_dispatch::RemoteAdmission>,
         fork: Option<ForkSource>,
-        lookout: bool,
+        role: Role,
     ) -> Result<Value> {
+        let lookout = role == Role::Lookout;
+        let rejoin = role == Role::Rejoin;
         let map = params
             .as_object_mut()
             .ok_or_else(|| anyhow!("spawn parameters must be an object"))?;
@@ -544,6 +568,9 @@ impl SpawnCoordinator {
             || previous
                 .as_ref()
                 .is_some_and(|prior| prior.metadata["lookout"] == true);
+        if rejoin && lookout {
+            bail!("an assistant's own session is not picked back up as a thread");
+        }
         if lookout && (remote.is_some() || fork.is_some()) {
             bail!("the assistant launches only on its own hub, never as a fork");
         }
@@ -764,6 +791,11 @@ impl SpawnCoordinator {
             if lookout {
                 let name = crate::services::shell::config::lookout_name(&config);
                 spawn_plan::lookout_role(&mut plan, &name)?;
+            }
+            // A managed resume must rejoin its conversation or fail; a Claude
+            // PTY resume (`--resume`) already refuses an unknown session.
+            if rejoin && plan.endpoint != "/sessions/spawn" {
+                plan.request["require_resume"] = json!(true);
             }
             // A fork resumes the SOURCE into this new session (claudemon's
             // spawn-managed `{resume, fork, fork_before}`); only a managed

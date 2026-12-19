@@ -395,6 +395,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
 | `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached}`; Lookout caller only (see *Old sessions*) |
+| `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
 | `sessionTriage.doneMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the triage document plus `applied: [rootId…]`, `skipped: [{sessionId, rootId?, reason}]` |
 | `sessionTriage.restoreMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the same shape |
 
@@ -467,6 +468,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - `tell_peer_lookout {hub, text}`
   - `triage_lineage {action, sessionId, until?, reason?}`
   - `catch_up_lineage {rootId}`
+  - `resume_session {sessionId, message}`
 
   They are ambient like every other tool. The handlers refuse callers that
   are not the current Lookout.
@@ -582,6 +584,44 @@ cover that; none needs a model unless asked.
   each (`- label [rootId] in project: state, N sessions, last active 3d
   ago`), the rest counted. It is sent even when nothing has happened yet.
   Once that message is delivered the record says `baselined: true`.
+- **Resume.** `lookout.resume {sessionId, message}` (tool
+  `resume_session`, Lookout-only) picks a stopped thread back up when the
+  user asks: the same session id, label, working directory, Provider,
+  model, access and parent (so the lineage stays whole) and its whole
+  history, with `message` (the user's instruction, at most 64 KiB) as its
+  next turn.
+  - An ended session is resumed through the ordinary launch path
+    (`SpawnCoordinator::spawn_rejoin`), never as the Lookout: no Lookout
+    role, doctrine, environment or memory switches, and never the Lookout
+    as parent. The launch record supplies everything; for a session this
+    hub did not launch, its row supplies Provider, cwd, transport, label,
+    parent, model (and window), effort and permission mode, and the resume
+    is refused when the row lacks the model or permission mode, or the
+    session is an ACP agent's (the row does not name the agent).
+  - It must rejoin the thread's own conversation (`require_resume` on the
+    engine launch): the engine refuses a Codex, Antigravity or ACP resume
+    with no recorded conversation, and an ACP agent that cannot load it
+    ends with an error instead of starting fresh. Claude's CLI refuses an
+    unknown session itself. Copilot, OpenCode and Pi cannot resume and are
+    refused (use `spawn_agent` or `respawn_with`).
+  - A resume never runs with more access than its launch: the Fleet
+    Manager lineage grant (`agents.fleetFullAccess`), like
+    `agents.childFullAccess`, applies to new launches only.
+  - An idle-stopped session is sent the message (`sessions.sendMessage`),
+    which resumes it by itself. A running session is refused (use
+    `send_message`), and so are a Peer's, the Lookout's own and any
+    session ever recorded as the Lookout (`lookoutSessions` in
+    `lookout.json`), an archived one, a terminal shell and an unknown id;
+    so is every resume when the hub cannot read the roster or archive.
+  - A Done or Later lineage is restored first, as the Lookout's triage
+    change, reason "Picked back up at your request"; that `triaged` event
+    is what the resume logs.
+  - The reply is `{sessionId, rootId, resumed, restored, delivered,
+    note?}`. A launch or send that does not finish within 300 s, or fails
+    after the engine may have started it, answers `uncertain: true` with
+    `resumed`/`delivered` null and a note to check `get_conversation`
+    before sending again, never a refusal. `delivered: false` says the
+    launch did not confirm the first message.
 - **Catch-up.** `lookout.catchUp {rootId}` (tool `catch_up_lineage`,
   Lookout-only like the other Lookout methods) summarises one lineage the
   log has no current summary for. Any member names its lineage; it must

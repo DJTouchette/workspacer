@@ -174,6 +174,7 @@ fn config(sid: &str, dir: &Path, env: &[(&str, &str)]) -> SpawnConfig {
         effort: None,
         permission_mode: None,
         resume: None,
+        require_resume: false,
         yolo: false,
         facade: Facade::default(),
         handshake_timeout_ms: None,
@@ -721,6 +722,7 @@ async fn antigravity_keeps_load_config_options_and_any_version() {
         effort: Some("high".into()),
         permission_mode: None,
         resume: Some("agy-conformance-before".into()),
+        require_resume: false,
         extra_args: vec![],
         skill_roots: vec![],
         env,
@@ -804,6 +806,55 @@ async fn resume_on_an_agent_without_load_starts_fresh_with_instructions_and_a_no
     .unwrap();
     assert!(sidecar.contains("acp-1"), "{sidecar}");
     fx.stop().await;
+}
+
+/// One strict-resume case: session id, recorded agent session, agent env,
+/// expected pane text.
+type StrictCase = (
+    &'static str,
+    Option<&'static str>,
+    Vec<(&'static str, &'static str)>,
+    &'static str,
+);
+
+/// A resume that must rejoin its conversation (`require_resume`) never
+/// starts fresh: with no recorded session, an agent that cannot load one, or
+/// a refused load, the session ends with an error and no `session/new`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_required_resume_never_starts_fresh() {
+    let cases: [StrictCase; 3] = [
+        (
+            "acp-strict-unrecorded",
+            None,
+            vec![("CAPS", r#"{"loadSession":true}"#)],
+            "no earlier Fake Agent session was recorded",
+        ),
+        (
+            "acp-strict-noload",
+            Some("acp-old"),
+            vec![],
+            "cannot resume an earlier session",
+        ),
+        (
+            "acp-strict-refused",
+            Some("acp-gone"),
+            vec![("CAPS", r#"{"loadSession":true}"#), ("LOAD_FAIL", "1")],
+            "could not resume the earlier session",
+        ),
+    ];
+    for (sid, recorded, env, expected) in cases {
+        if let Some(acp_id) = recorded {
+            write_sidecar(sid, acp_id);
+        }
+        let fx = start(sid, &env, |cfg| {
+            cfg.resume = Some(sid.into());
+            cfg.require_resume = true;
+        });
+        fx.pane_has(expected).await;
+        fx.pane_has("it was not started fresh").await;
+        assert!(settles(|| !fx.store.is_managed(&fx.sid)).await, "{sid}");
+        assert!(fx.sent_method("session/new").is_empty(), "{sid}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

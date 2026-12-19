@@ -81,6 +81,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LOOKOUT_NOTE,
     methods::LOOKOUT_OPEN,
     methods::LOOKOUT_RECALL,
+    methods::LOOKOUT_RESUME,
     methods::LOOKOUT_STATUS,
     methods::LOOKOUT_TELL,
     methods::LOOKOUT_TRIAGE,
@@ -421,6 +422,8 @@ pub mod methods {
     pub const LOOKOUT_OPEN: &str = "lookout.open";
     /// `lookout.recall`
     pub const LOOKOUT_RECALL: &str = "lookout.recall";
+    /// `lookout.resume`
+    pub const LOOKOUT_RESUME: &str = "lookout.resume";
     /// `lookout.status`
     pub const LOOKOUT_STATUS: &str = "lookout.status";
     /// `lookout.tell`

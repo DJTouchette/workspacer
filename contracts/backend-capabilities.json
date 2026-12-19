@@ -25,6 +25,7 @@
     "lookout.note",
     "lookout.open",
     "lookout.recall",
+    "lookout.resume",
     "lookout.status",
     "lookout.tell",
     "lookout.triage",

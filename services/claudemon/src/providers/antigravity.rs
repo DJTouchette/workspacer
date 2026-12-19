@@ -74,6 +74,9 @@ pub struct SpawnConfig {
     pub permission_mode: Option<String>,
     /// Resume a prior Workspacer session via its persisted ACP session ID.
     pub resume: Option<String>,
+    /// The resume must rejoin the recorded session or fail (never fresh).
+    #[serde(default)]
+    pub require_resume: bool,
     pub extra_args: Vec<String>,
     /// Extra skill directories (Workspacer role skills) exposed natively to
     /// `agy acp` via `--add-dir` + `.agents/skills.json`.
@@ -231,6 +234,7 @@ impl super::adapter::ProviderAdapter for AntigravityAdapter {
                 effort: payload.effort.clone(),
                 permission_mode: payload.permission_mode.clone(),
                 resume: payload.resume.clone(),
+                require_resume: payload.require_resume,
                 extra_args: payload.extra_args.clone(),
                 skill_roots: payload.skill_roots.clone(),
                 env: payload.env.clone(),
@@ -297,6 +301,7 @@ impl AntigravityPreset {
             effort: cfg.effort.clone(),
             permission_mode: cfg.permission_mode.clone(),
             resume: cfg.resume.clone(),
+            require_resume: cfg.require_resume,
             yolo: cfg.yolo,
             facade: cfg.facade.clone(),
         };

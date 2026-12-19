@@ -48,6 +48,9 @@ pub struct Run {
     pub permission_mode: Option<String>,
     /// Resume this prior Workspacer session's ACP session.
     pub resume: Option<String>,
+    /// The resume must rejoin that session: where it would otherwise start
+    /// fresh, the session ends with an error instead.
+    pub require_resume: bool,
     pub yolo: bool,
     pub facade: Facade,
 }
@@ -747,6 +750,16 @@ impl<P: Preset> Driver<P> {
                 )
                 .await
             }
+            (Some(_), None) if run.require_resume => {
+                anyhow::bail!(
+                    "{label} cannot resume an earlier session, and this one had to continue its conversation; it was not started fresh"
+                )
+            }
+            (None, _) if run.require_resume => {
+                anyhow::bail!(
+                    "no earlier {label} session was recorded for this one, and it had to continue its conversation; it was not started fresh"
+                )
+            }
             (Some(_), None) => {
                 self.apply(vec![AgentUpdate::Notice(format!(
                     "{label} cannot resume an earlier session, so this is a fresh one."
@@ -1057,6 +1070,11 @@ impl<P: Preset> Driver<P> {
                 self.suppress_replay = false;
                 self.loading = None;
                 match err {
+                    Some(err) if self.preset.run().require_resume => {
+                        anyhow::bail!(
+                            "{label} could not resume the earlier session ({err}), and this one had to continue its conversation; it was not started fresh"
+                        );
+                    }
                     Some(err) => {
                         tracing::warn!(session = %self.session_id, %err, "ACP resume failed; starting a fresh session");
                         self.apply(vec![AgentUpdate::Notice(format!(

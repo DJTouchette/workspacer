@@ -303,7 +303,10 @@ pub fn resolve(
             ),
     );
     let mut mode = text(params, "permissionMode").to_owned();
-    if config["agents"]["fleetFullAccess"] == true && (manager || fleet_parent) {
+    // A resume keeps the access it was launched with (its launch record's,
+    // restored by the coordinator): never widened by the lineage grant.
+    if config["agents"]["fleetFullAccess"] == true && (manager || fleet_parent) && resume.is_empty()
+    {
         skip = true;
         mode.clear();
     }

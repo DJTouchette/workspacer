@@ -784,6 +784,47 @@ pub struct SpawnManagedPayload {
     /// `extra_args` and its env into `env`.
     #[serde(default)]
     pub acp_agent: Option<String>,
+    /// With `resume`: the resume must rejoin the recorded conversation or
+    /// fail. Where a provider would otherwise start a fresh conversation
+    /// under the old id (Codex with no recorded thread, an ACP agent with no
+    /// recorded session, one that cannot load it or refuses to), the spawn
+    /// is refused, or the session ends with an error, instead.
+    #[serde(default)]
+    pub require_resume: bool,
+}
+
+/// Why a `require_resume` spawn cannot rejoin its conversation, checked
+/// before anything starts: it is not a plain resume, or the provider keeps
+/// no record of the conversation to rejoin, or cannot resume at all. Claude
+/// needs no check here: its CLI refuses an unknown `--resume` id itself.
+pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<String> {
+    if !payload.require_resume {
+        return None;
+    }
+    let Some(source) = payload.resume.as_deref().filter(|_| !payload.fork) else {
+        return Some("require_resume needs a resume and no fork".into());
+    };
+    use crate::providers::acp::sidecar::Sidecar;
+    let recorded = match &payload.provider {
+        Provider::Claude => true,
+        Provider::Codex => crate::providers::codex_rollout::thread_for(source).is_some(),
+        Provider::Antigravity => Sidecar::antigravity().lookup(source).is_some(),
+        Provider::Acp => payload
+            .acp_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+            .is_some_and(|agent| Sidecar::agent(agent).lookup(source).is_some()),
+        other => {
+            return Some(format!("{} cannot resume a conversation", other.as_str()));
+        }
+    };
+    (!recorded).then(|| {
+        format!(
+            "no {} conversation is recorded for session {source}, so it cannot be resumed; it was not started fresh",
+            payload.provider.as_str()
+        )
+    })
 }
 
 /// Put a session's history transcript copy back at the provider's path when
@@ -896,6 +937,9 @@ pub async fn handle_managed(
     // or forge argv/urls. A freshly minted UUID always passes.
     if !crate::daemon::api::valid_session_id(&session_id) {
         return (StatusCode::BAD_REQUEST, "invalid session_id").into_response();
+    }
+    if let Some(problem) = strict_resume_problem(&payload) {
+        return (StatusCode::CONFLICT, problem).into_response();
     }
     let bin = payload
         .bin
@@ -1530,6 +1574,56 @@ mod tests {
         let mut unsupported = vec!["opencode".to_string()];
         set_context_window_in_argv(&mut unsupported, "opencode", Some(1_000_000));
         assert_eq!(unsupported, vec!["opencode"]);
+    }
+
+    /// A resume that must rejoin its conversation is refused before it
+    /// starts when the provider keeps no record of it (it would otherwise
+    /// start fresh under the old id), or cannot resume at all.
+    #[test]
+    fn a_required_resume_with_nothing_recorded_is_refused() {
+        let unrecorded = format!("never-recorded-{}", Uuid::new_v4());
+        let payload = |provider: &str, extra: Value| -> SpawnManagedPayload {
+            let mut body = json!({
+                "provider": provider, "cwd": "/work", "resume": unrecorded,
+                "require_resume": true,
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            serde_json::from_value(body).unwrap()
+        };
+        for provider in ["codex", "antigravity"] {
+            let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
+            assert!(
+                problem.contains("cannot be resumed"),
+                "{provider}: {problem}"
+            );
+            assert!(
+                problem.contains("not started fresh"),
+                "{provider}: {problem}"
+            );
+        }
+        let acp = payload("acp", json!({"acp_agent": "fake"}));
+        assert!(strict_resume_problem(&acp)
+            .unwrap()
+            .contains("cannot be resumed"));
+        // No agent: no record to find.
+        assert!(strict_resume_problem(&payload("acp", json!({}))).is_some());
+        for provider in ["copilot", "opencode", "pi"] {
+            let problem = strict_resume_problem(&payload(provider, json!({}))).unwrap();
+            assert!(problem.contains("cannot resume"), "{provider}: {problem}");
+        }
+        // Claude's CLI refuses an unknown id itself.
+        assert!(strict_resume_problem(&payload("claude", json!({}))).is_none());
+        // A fork or a fresh launch is no required resume.
+        assert!(strict_resume_problem(&payload("claude", json!({"fork": true}))).is_some());
+        let mut fresh = payload("codex", json!({}));
+        fresh.resume = None;
+        assert!(strict_resume_problem(&fresh).is_some());
+        // Off by default: the ordinary resume falls back as before.
+        let mut lenient = payload("codex", json!({}));
+        lenient.require_resume = false;
+        assert!(strict_resume_problem(&lenient).is_none());
     }
 
     fn fork_payload(provider: &str, before: Option<&str>) -> SpawnManagedPayload {

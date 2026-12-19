@@ -1782,6 +1782,28 @@
       "name": "catch_up_lineage"
     },
     {
+      "description": "Pick an old (stopped) thread back up for the user: the hub resumes it with its whole history, as the same session (same id, label, working directory, Provider, model, access and parent, so its lineage stays whole), and sends it the user's next instruction as its next turn. It never starts the thread over: when its conversation cannot be rejoined it is refused, or the thread stops with an error. Use it only when the user asks you to pick a thread back up, never on your own initiative. message is the user's instruction, passed on faithfully. It is not for new work (start a session with spawn_agent) and not for a running session (give it the message with send_message). A thread the user marked Done or set aside comes back into view, shown as moved by you. When the result says uncertain, the thread may still be starting: check it with get_conversation and never send the instruction again blindly. Sessions on a Peer hub, archived sessions, terminal shells, your own and earlier assistants' sessions, and threads whose Provider cannot resume a conversation are refused (for those, start a new session with spawn_agent, or continue the work in another Provider with respawn_with). Only the current assistant session (the Lookout) may call this.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "description": "The user's next instruction for the thread, passed on faithfully",
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "The thread to pick back up: the sessionId of a stopped session on this hub (a list_agents row, or a member of a lineage in the fleet)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "sessionId"
+        ],
+        "type": "object"
+      },
+      "name": "resume_session"
+    },
+    {
       "description": "Atomically resolve all independent intents in an owned request with expectedRevision CAS. Creates visible pinned tasks without workers; followUp links concrete task IDs. Questions/status/ack use none or question; corrections use update and existing taskId. Retry the same intent keys; conflicts return current state. A single pasted PR URL is attached to a single work task atomically. Ambiguous URLs require explicit references mapping; use generic named references for unknown providers. Preserve existing PR unless replacement was explicitly requested. No execution/publish authority is granted.",
       "inputSchema": {
         "additionalProperties": false,

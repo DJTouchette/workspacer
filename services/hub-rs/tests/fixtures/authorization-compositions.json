@@ -103,6 +103,7 @@
     "lookout.tell",
     "lookout.triage",
     "lookout.catchUp",
+    "lookout.resume",
     "sessionTriage.done",
     "sessionTriage.doneMany",
     "sessionTriage.later",

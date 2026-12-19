@@ -183,6 +183,9 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         // Up to a minute behind the summary in progress, then the lineage's
         // conversations and the summary model.
         "lookout.catchUp" => 300,
+        // A launch (resuming a stopped thread), or a message whose send
+        // resumes an idle-stopped one.
+        "lookout.resume" => 420,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

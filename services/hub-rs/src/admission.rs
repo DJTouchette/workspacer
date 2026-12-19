@@ -232,6 +232,7 @@ mod tests {
             "lookout.tell",
             "lookout.triage",
             "lookout.catchUp",
+            "lookout.resume",
             "sessions.sendMessage",
         ] {
             // The hub's own connection and the facade's delegated one keep it.

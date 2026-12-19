@@ -1715,6 +1715,20 @@
         }
       }
     },
+    "resume_session": {
+      "type": "resumeSessionIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "message": {
+            "kind": "string"
+          },
+          "sessionId": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "catch_up_lineage": {
       "type": "catchUpLineageIn",
       "rule": {

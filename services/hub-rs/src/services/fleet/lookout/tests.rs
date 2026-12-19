@@ -624,6 +624,16 @@ fn summary_input_carries_the_previous_summary_and_cannot_close_its_quotes() {
     // It asks for the outcome first, in plain words, not a narration of
     // the input.
     assert!(prompt.contains("lead with the outcome"), "{prompt}");
+    // It sees the task and the last exchange only: absence is never claimed.
+    assert!(prompt.contains("never the turns in between"), "{prompt}");
+    assert!(
+        prompt.contains("never say that something was not done"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("the last reply does not show it"),
+        "{prompt}"
+    );
     assert!(prompt.contains("Do not describe the input"), "{prompt}");
     assert!(!summary_prompt(None, &[], "x").contains("Previous summary"));
 }
@@ -1788,6 +1798,17 @@ fn restarted() -> (
     Arc<SessionTriage>,
     Arc<crate::services::sessions::session_open::SessionOpen>,
 ) {
+    restarted_in(picture::FleetView::default())
+}
+
+/// [`restarted`], reading the sidebar through `view` (its enrichers added).
+fn restarted_in(
+    view: picture::FleetView,
+) -> (
+    Arc<Lookout>,
+    Arc<SessionTriage>,
+    Arc<crate::services::sessions::session_open::SessionOpen>,
+) {
     let (lookout, triage, _) = fleet_of(vec![json!({
         "session_id": "lookout-1", "sessionId": "lookout-1", "mode": "stopped",
         "status": "ended", "lookout": true, "label": "Juno",
@@ -1822,7 +1843,7 @@ fn restarted() -> (
     enrichers.register(Arc::new(Named));
     lookout.attach_fleet_view(picture::FleetView {
         enrichers: Some(enrichers),
-        ..Default::default()
+        ..view
     });
     // The sidebar fill read them: triage and the Lookout learn them, as
     // they learn the projection's rows at startup.
@@ -1951,4 +1972,578 @@ async fn a_stopped_sidebar_session_is_known_before_triage_has_read_it() {
         .triage(&me, act("pin", "old", Some("lookout-1")))
         .unwrap();
     assert_eq!(pinned["rootId"], "old");
+}
+
+#[derive(Default)]
+struct FakeReviver {
+    launched: Mutex<BTreeMap<String, resume::Launched>>,
+    resumes: Mutex<Vec<Value>>,
+    sends: Mutex<Vec<(String, String, String)>>,
+    /// The launch did not confirm the first message.
+    unqueued: AtomicBool,
+    /// The launch (or send) fails with this.
+    fail: Mutex<Option<String>>,
+    /// A failed launch may have reached the engine.
+    started: AtomicBool,
+    /// The launch (or send) never answers.
+    hang: AtomicBool,
+}
+
+impl FakeReviver {
+    fn record(&self, id: &str, provider: &str) {
+        self.launched.lock().unwrap().insert(
+            id.into(),
+            resume::Launched {
+                provider: provider.into(),
+                lookout: false,
+                generation: "g1".into(),
+            },
+        );
+    }
+
+    async fn outcome(&self) -> Result<()> {
+        if self.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        match self.fail.lock().unwrap().clone() {
+            Some(error) => Err(anyhow!(error)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl resume::Reviver for FakeReviver {
+    fn launched(&self, session: &str) -> Option<resume::Launched> {
+        self.launched.lock().unwrap().get(session).cloned()
+    }
+
+    fn maybe_started(&self, _session: &str, _before: Option<&str>) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    fn resume(&self, params: Value) -> futures_util::future::BoxFuture<'_, Result<Value>> {
+        Box::pin(async move {
+            let id = params["resumeSessionId"].clone();
+            self.resumes.lock().unwrap().push(params);
+            self.outcome().await?;
+            Ok(json!({"sessionId": id, "messageQueued": !self.unqueued.load(Ordering::SeqCst)}))
+        })
+    }
+
+    fn send<'a>(
+        &'a self,
+        session: &'a str,
+        text: &'a str,
+        caller: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+        Box::pin(async move {
+            self.sends
+                .lock()
+                .unwrap()
+                .push((session.into(), text.into(), caller.into()));
+            self.outcome().await?;
+            Ok(json!({"ok": true}))
+        })
+    }
+}
+
+/// The sidebar's inputs a resume checks: the roster (shells) and archive.
+fn sidebar_view() -> (
+    picture::FleetView,
+    Arc<crate::services::sessions::session_archive::SessionArchive>,
+) {
+    let archive =
+        Arc::new(crate::services::sessions::session_archive::SessionArchive::open(None, None));
+    let view = picture::FleetView {
+        archive: Some(archive.clone()),
+        roster: Some(crate::services::sessions::roster::Sources::default()),
+        enrichers: None,
+    };
+    (view, archive)
+}
+
+/// [`restarted`] with the sidebar's inputs, resuming through a fake.
+fn resumable() -> (
+    Arc<Lookout>,
+    Arc<SessionTriage>,
+    Arc<FakeReviver>,
+    Arc<crate::services::sessions::session_archive::SessionArchive>,
+) {
+    let (view, archive) = sidebar_view();
+    let (lookout, triage, _) = restarted_in(view);
+    let reviver = Arc::new(FakeReviver::default());
+    lookout.set_reviver(reviver.clone());
+    (lookout, triage, reviver, archive)
+}
+
+fn pick_up(id: &str, message: &str, session: Option<&str>) -> resume::Resume {
+    resume::Resume {
+        session_id: Some(id.into()),
+        message: Some(message.into()),
+        caller_session_id: session.map(str::to_owned),
+    }
+}
+
+/// A stopped row from the engine's history, as a session this hub did not
+/// launch: everything a resume takes from it is there.
+fn kept_row(id: &str, provider: &str) -> Value {
+    let mut row = session(id, Some("harbor"), "stopped", "Kept", 60_000);
+    row["status"] = json!("ended");
+    row["provider"] = json!(provider);
+    row["requested_model"] = json!("model-a");
+    row["requested_selection"] = json!({"model": "model-a", "context_window": 400_000});
+    row["status_line"] = json!({"effort": "high"});
+    row["permission_mode"] = json!("acceptEdits");
+    row
+}
+
+#[tokio::test]
+async fn only_the_lookout_resumes_a_thread() {
+    let (lookout, _, reviver, _) = resumable();
+    for (who, session) in [
+        (caller(true, false), Some("worker")),
+        (caller(true, false), None),
+        // An untrusted or Peer caller asserting the Lookout's id.
+        (caller(false, false), Some("lookout-1")),
+        (caller(true, true), Some("lookout-1")),
+    ] {
+        let error = lookout
+            .resume(&who, pick_up("doc", "carry on", session))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("only the current Lookout"),
+            "{error}"
+        );
+    }
+    assert!(reviver.resumes.lock().unwrap().is_empty());
+    assert!(reviver.sends.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn resume_refuses_peers_its_own_session_unknown_ids_and_no_message() {
+    let (lookout, _, reviver, archive) = resumable();
+    let me = caller(true, false);
+    for (id, message, expected) in [
+        ("hub:desk/a", "go", "ask_peer_lookout"),
+        ("desk/a", "go", "ask_peer_lookout"),
+        ("lookout-1", "go", "its own session"),
+        ("nobody", "go", "no session nobody on this hub"),
+        ("bad\u{7}id", "go", "invalid session id"),
+        ("doc", "", "requires { message }"),
+        ("doc", "  \n ", "requires { message }"),
+        ("", "go", "requires { sessionId, message }"),
+    ] {
+        let error = lookout
+            .resume(&me, pick_up(id, message, Some("lookout-1")))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{id:?} {message:?}: {error}");
+    }
+    let long = "x".repeat(crate::services::sessions::message_queue::MAX_TEXT_BYTES + 1);
+    let error = lookout
+        .resume(&me, pick_up("doc", &long, Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("at most"), "{error}");
+    // An archived session waits for the user to unarchive it.
+    archive.set_ids(&["harbor".into()], true).unwrap();
+    let error = lookout
+        .resume(&me, pick_up("harbor", "go", Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("archived"), "{error}");
+    // An earlier assistant's session is no thread of the user's.
+    reviver.launched.lock().unwrap().insert(
+        "doc".into(),
+        resume::Launched {
+            provider: "claude".into(),
+            lookout: true,
+            generation: "g1".into(),
+        },
+    );
+    let error = lookout
+        .resume(&me, pick_up("doc", "go", Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("assistant's own"), "{error}");
+    assert!(reviver.resumes.lock().unwrap().is_empty());
+    assert!(reviver.sends.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn without_the_sidebars_inputs_a_resume_is_refused() {
+    // `restarted` reads no roster and no archive: shells and archived
+    // sessions cannot be told apart, so nothing is resumed.
+    let (lookout, _, _) = restarted();
+    let reviver = Arc::new(FakeReviver::default());
+    lookout.set_reviver(reviver.clone());
+    let error = lookout
+        .resume(
+            &caller(true, false),
+            pick_up("doc", "go", Some("lookout-1")),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("cannot tell"), "{error}");
+    assert!(reviver.resumes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn every_session_ever_the_lookout_is_remembered_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Lookout::open(Some(dir.path().to_path_buf()), None, None, None, None);
+    let lookout = open();
+    for id in ["lookout-0", "lookout-1"] {
+        lookout
+            .record(Record {
+                session_id: id.into(),
+                provider: "claude".into(),
+                ..Record::default()
+            })
+            .unwrap();
+    }
+    assert!(lookout.was_lookout("lookout-0") && lookout.was_lookout("lookout-1"));
+    // Closed, then the hub restarts: still remembered.
+    lookout.clear().unwrap();
+    drop(lookout);
+    let reopened = open();
+    assert!(reopened.recorded().is_none());
+    assert!(reopened.was_lookout("lookout-0"), "lost an earlier Lookout");
+    assert!(reopened.was_lookout("lookout-1"));
+    assert!(!reopened.was_lookout("doc"));
+}
+
+#[tokio::test]
+async fn an_earlier_lookouts_session_is_never_resumed_as_a_thread() {
+    let (lookout, _, reviver, _) = resumable();
+    // `doc` was once the Lookout; its launch record and row no longer say so.
+    lookout
+        .record(Record {
+            session_id: "doc".into(),
+            provider: "claude".into(),
+            ..Record::default()
+        })
+        .unwrap();
+    lookout
+        .record(Record {
+            session_id: "lookout-1".into(),
+            provider: "claude".into(),
+            ..Record::default()
+        })
+        .unwrap();
+    reviver.record("doc", "claude");
+    let error = lookout
+        .resume(
+            &caller(true, false),
+            pick_up("doc", "go", Some("lookout-1")),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("assistant's own"), "{error}");
+    assert!(reviver.resumes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_ended_thread_resumes_as_itself_under_its_parent_with_the_message() {
+    let (lookout, triage, reviver, _) = resumable();
+    let me = caller(true, false);
+    // A thread this hub launched: the record supplies everything (the
+    // coordinator keeps its parent, label, cwd, Provider, model and access).
+    reviver.record("harbor-review", "claude");
+    let reply = lookout
+        .resume(
+            &me,
+            pick_up("harbor-review", "  Finish the review.  ", Some("lookout-1")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["sessionId"], "harbor-review");
+    assert_eq!(reply["rootId"], "harbor");
+    assert_eq!(reply["resumed"], true);
+    assert_eq!(reply["restored"], false);
+    assert_eq!(reply["delivered"], true);
+    assert_eq!(
+        reviver.resumes.lock().unwrap()[0],
+        json!({"resumeSessionId": "harbor-review", "message": "Finish the review."})
+    );
+    assert!(reviver.sends.lock().unwrap().is_empty());
+    // The resumed session's first row may name no parent: the lineage holds.
+    triage.observe(&json!({"session_id": "harbor-review", "mode": "working"}));
+    assert_eq!(triage.root("harbor-review"), "harbor");
+    // A first message the launch did not confirm is said so.
+    reviver.unqueued.store(true, Ordering::SeqCst);
+    let reply = lookout
+        .resume(&me, pick_up("harbor-review", "Go on.", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["delivered"], false);
+    assert!(reply["note"].as_str().unwrap().contains("get_conversation"));
+}
+
+#[tokio::test]
+async fn a_thread_this_hub_did_not_launch_resumes_as_it_ran() {
+    let (view, _) = sidebar_view();
+    let (lookout, _, _) = fleet_of(vec![]);
+    lookout.attach_fleet_view(view);
+    let reviver = Arc::new(FakeReviver::default());
+    lookout.set_reviver(reviver.clone());
+    let rows = vec![
+        kept_row("kept", "claude"),
+        {
+            let mut row = kept_row("no-model", "claude");
+            for key in ["requested_model", "requested_selection"] {
+                row.as_object_mut().unwrap().remove(key);
+            }
+            row
+        },
+        {
+            let mut row = kept_row("no-mode", "codex");
+            row.as_object_mut().unwrap().remove("permission_mode");
+            row
+        },
+        kept_row("agent", "acp"),
+    ];
+    LookoutObserver::attach_retained(&*lookout, Arc::new(move || rows.clone()));
+    let me = caller(true, false);
+    lookout
+        .resume(&me, pick_up("kept", "Go on.", Some("lookout-1")))
+        .await
+        .unwrap();
+    let spawn = reviver.resumes.lock().unwrap()[0].clone();
+    // Its model and access as it ran, never the config's defaults; its
+    // parent for the lineage (a resume takes no lineage grant).
+    assert_eq!(spawn["resumeSessionId"], "kept");
+    assert_eq!(spawn["provider"], "claude");
+    assert_eq!(spawn["cwd"], "/work/app");
+    assert_eq!(spawn["label"], "Kept");
+    assert_eq!(spawn["model"], "model-a");
+    assert_eq!(spawn["contextWindow"], 400_000);
+    assert_eq!(spawn["effort"], "high");
+    assert_eq!(spawn["permissionMode"], "acceptEdits");
+    assert_eq!(spawn["skipPermissions"], false);
+    assert_eq!(spawn["parentSessionId"], "harbor");
+    for key in ["lookout", "manager", "dispatchOwnerSessionId"] {
+        assert!(spawn.get(key).is_none(), "{key}: {spawn}");
+    }
+    // What the row does not say is refused, never defaulted.
+    for (id, missing) in [
+        ("no-model", "model is not recorded"),
+        ("no-mode", "permission mode is not recorded"),
+        ("agent", "ACP agent is not recorded"),
+    ] {
+        let error = lookout
+            .resume(&me, pick_up(id, "Go on.", Some("lookout-1")))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(missing), "{id}: {error}");
+        assert!(error.contains("spawn_agent"), "{id}: {error}");
+    }
+    assert_eq!(reviver.resumes.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_bypassed_row_keeps_bypass_and_no_other_widens() {
+    let mut row = kept_row("kept", "claude");
+    row["permission_mode"] = json!("bypassPermissions");
+    let spawn = resume::row_launch(&row, "claude").unwrap();
+    assert_eq!(spawn["skipPermissions"], true);
+    for mode in ["default", "plan", "acceptEdits"] {
+        row["permission_mode"] = json!(mode);
+        let spawn = resume::row_launch(&row, "claude").unwrap();
+        assert_eq!(spawn["skipPermissions"], false, "{mode}");
+        assert_eq!(spawn["permissionMode"], mode);
+    }
+}
+
+#[tokio::test]
+async fn a_thread_whose_provider_cannot_resume_is_refused_with_the_alternatives() {
+    let (lookout, _, reviver, _) = resumable();
+    for provider in ["copilot", "opencode", "pi"] {
+        reviver.record("doc", provider);
+        let error = lookout
+            .resume(
+                &caller(true, false),
+                pick_up("doc", "go", Some("lookout-1")),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("spawn_agent"), "{error}");
+        assert!(error.contains("respawn_with"), "{error}");
+        assert!(error.contains(provider), "{error}");
+    }
+    assert_eq!(reviver.resumes.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn an_engine_refusal_is_an_error_and_an_unknown_outcome_is_not() {
+    let (lookout, _, reviver, _) = resumable();
+    let me = caller(true, false);
+    reviver.record("doc", "codex");
+    // The engine refused to start it fresh (no recorded conversation): a
+    // plain error, nothing started.
+    *reviver.fail.lock().unwrap() = Some(
+        "no codex conversation is recorded for session doc, so it cannot be resumed; it was not started fresh".into(),
+    );
+    let error = lookout
+        .resume(&me, pick_up("doc", "go", Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("not started fresh"), "{error}");
+    // A failure after the engine may have started it: possibly starting.
+    reviver.started.store(true, Ordering::SeqCst);
+    let reply = lookout
+        .resume(&me, pick_up("doc", "go", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["uncertain"], true, "{reply}");
+    assert!(reply["resumed"].is_null(), "{reply}");
+    assert!(
+        reply["note"]
+            .as_str()
+            .unwrap()
+            .contains(resume::MAYBE_STARTING),
+        "{reply}"
+    );
+    // A launch that does not finish in time: the same.
+    *reviver.fail.lock().unwrap() = None;
+    reviver.hang.store(true, Ordering::SeqCst);
+    let reply = lookout
+        .resume(&me, pick_up("doc", "go", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["uncertain"], true, "{reply}");
+    // The in-flight guard was released each time.
+    assert!(lookout.resuming.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_acp_rejoin_says_it_completes_as_the_agent_loads() {
+    let (lookout, _, reviver, _) = resumable();
+    reviver.record("doc", "antigravity");
+    let reply = lookout
+        .resume(
+            &caller(true, false),
+            pick_up("doc", "go", Some("lookout-1")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["resumed"], true);
+    assert!(
+        reply["note"]
+            .as_str()
+            .unwrap()
+            .contains("instead of starting over"),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
+async fn resuming_a_done_lineage_restores_it_as_the_lookouts_change() {
+    let (lookout, triage, reviver, _) = resumable();
+    let me = caller(true, false);
+    reviver.record("harbor-review", "claude");
+    reviver.record("doc", "claude");
+    lookout
+        .triage(
+            &me,
+            Triage {
+                root_id: Some("harbor".into()),
+                session_id: None,
+                ..act("done", "", Some("lookout-1"))
+            },
+        )
+        .unwrap();
+    assert!(triage.get()["done"].get("harbor").is_some());
+    // Restored before the launch: even one that does not finish in time.
+    reviver.hang.store(true, Ordering::SeqCst);
+    let reply = lookout
+        .resume(&me, pick_up("harbor-review", "Ship it.", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["restored"], true);
+    assert_eq!(reply["uncertain"], true);
+    reviver.hang.store(false, Ordering::SeqCst);
+    let document = triage.get();
+    assert!(document["done"].get("harbor").is_none(), "{document}");
+    // Logged as the Lookout's triage change, with its reason.
+    let briefing = lookout.briefing(&Briefing::default());
+    let restore = briefing["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "triaged")
+        .cloned()
+        .unwrap();
+    assert_eq!(restore["action"], "restore", "{restore}");
+    assert_eq!(restore["by"], "lookout", "{restore}");
+    assert_eq!(restore["reason"], resume::RESTORE_REASON, "{restore}");
+    // Set aside (Later) comes back the same way; a lineage in view stays.
+    lookout
+        .triage(&me, act("later", "doc", Some("lookout-1")))
+        .unwrap();
+    let reply = lookout
+        .resume(&me, pick_up("doc", "Again.", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["restored"], true);
+    assert!(triage.get()["later"].get("doc").is_none());
+    let reply = lookout
+        .resume(&me, pick_up("doc", "Again.", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["restored"], false);
+}
+
+#[tokio::test]
+async fn a_running_thread_is_refused_and_an_idle_stopped_one_is_sent_the_message() {
+    let (lookout, _, rows) = fleet_of(vec![
+        session("busy", None, "working", "Busy", 0),
+        session("waiting", None, "idle", "Waiting", 0),
+    ]);
+    lookout.attach_fleet_view(sidebar_view().0);
+    let mut paused = session("paused", None, "stopped", "Paused", 60_000);
+    paused["stop_reason"] = json!("idle");
+    rows.write()
+        .unwrap()
+        .insert(SessionId::new("paused".to_owned()), paused);
+    let reviver = Arc::new(FakeReviver::default());
+    lookout.set_reviver(reviver.clone());
+    let me = caller(true, false);
+    for id in ["busy", "waiting"] {
+        let error = lookout
+            .resume(&me, pick_up(id, "go", Some("lookout-1")))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("send_message"), "{id}: {error}");
+    }
+    let reply = lookout
+        .resume(&me, pick_up("paused", "Pick it up.", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["resumed"], true);
+    assert_eq!(reply["delivered"], true);
+    // Its next message resumes it: sent, not launched, and not as the
+    // user's own message to the Lookout.
+    assert_eq!(
+        reviver.sends.lock().unwrap().clone(),
+        [(
+            "paused".to_owned(),
+            "Pick it up.".to_owned(),
+            "lookout-1".to_owned()
+        )]
+    );
+    assert!(reviver.resumes.lock().unwrap().is_empty());
+    // A send whose resume may have gone through is not refused.
+    *reviver.fail.lock().unwrap() =
+        Some("resuming the paused session failed; check it before resending".into());
+    let reply = lookout
+        .resume(&me, pick_up("paused", "Pick it up.", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["uncertain"], true, "{reply}");
 }

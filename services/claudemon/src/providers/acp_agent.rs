@@ -142,6 +142,9 @@ pub struct SpawnConfig {
     pub effort: Option<String>,
     pub permission_mode: Option<String>,
     pub resume: Option<String>,
+    /// The resume must rejoin the recorded session or fail (never fresh).
+    #[serde(default)]
+    pub require_resume: bool,
     pub yolo: bool,
     pub facade: Facade,
     /// How long `initialize` and `session/new` may take, and how long a
@@ -167,6 +170,7 @@ impl AgentPreset {
             effort: cfg.effort.clone(),
             permission_mode: cfg.permission_mode.clone(),
             resume: cfg.resume.clone(),
+            require_resume: cfg.require_resume,
             yolo: cfg.yolo,
             facade: cfg.facade.clone(),
         };
@@ -412,6 +416,7 @@ impl super::adapter::ProviderAdapter for AcpAgentAdapter {
                 effort: payload.effort.clone(),
                 permission_mode: payload.permission_mode.clone(),
                 resume: payload.resume.clone(),
+                require_resume: payload.require_resume,
                 yolo: payload.yolo,
                 facade: launch.facade,
                 handshake_timeout_ms: None,
