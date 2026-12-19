@@ -16,5 +16,13 @@
       "handoff": "to end this session with a handoff for the next manager",
       "workspacer-response-cards": "for a structured visual answer in Workspacer chat"
     }
+  },
+  "workspacer-lookout": {
+    "description": "Workspacer skills for the user's assistant (the Lookout): writing the user's skills, starting sessions and chat response cards.",
+    "skills": {
+      "skill-writer": "before saving or changing one of the user's skills",
+      "spawn-agent": "before spawning sessions",
+      "workspacer-response-cards": "for a structured visual answer in Workspacer chat"
+    }
   }
 }

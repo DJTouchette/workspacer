@@ -545,6 +545,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Appearance,
+            "assistant-skills",
+            "Skills",
+            "Recipes for tasks you repeat. The assistant saves one when you ask, or when you ask for the same kind of thing again, and every new session gets them from its next start.",
+            "skills skill recipe saved repeat assistant lookout juno habits delete remove",
+            Layout::Block,
+            self.render_user_skills(cx),
+        ));
+        entries.push(Entry::new(
+            S::Appearance,
             "reduce-motion",
             "Reduce motion",
             "The title capsule reveals its actions and grows around notices at once, without springing into shape. Fades stay.",

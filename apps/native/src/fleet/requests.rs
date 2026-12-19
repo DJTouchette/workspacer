@@ -1,4 +1,5 @@
-//! The Fleet context's requests: the hub's jobs and their runs.
+//! The Fleet context's requests: the hub's jobs and their runs, and the
+//! user's own skills.
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
@@ -28,6 +29,11 @@ pub enum Request {
     /// One owner write to a job, answered with the refreshed `jobs.list`.
     /// Never superseded: a second click while one is in flight is dropped.
     JobAction(JobAction),
+    /// The user's own skills (`lookout.skills`): what Settings lists.
+    Skills,
+    /// Delete one of the user's skills (`lookout.skillRemove`), answered
+    /// with the refreshed list. Never superseded.
+    SkillRemove { name: String },
 }
 
 impl Policy for Request {
@@ -37,11 +43,13 @@ impl Policy for Request {
             Self::JobHistory { .. } => "job-history",
             Self::JobRuns => "job-runs",
             Self::JobAction(_) => "job-action",
+            Self::Skills => "skills",
+            Self::SkillRemove { .. } => "skill-remove",
         }
     }
 
     fn never_superseded(&self) -> bool {
-        matches!(self, Self::JobAction(_))
+        matches!(self, Self::JobAction(_) | Self::SkillRemove { .. })
     }
 }
 
@@ -52,6 +60,13 @@ impl Request {
             Self::Jobs => backend.call(methods::JOBS_LIST, json!({})).await,
             Self::JobHistory { id } => backend.call(methods::JOBS_HISTORY, json!({"id":id})).await,
             Self::JobRuns => backend.call(methods::JOBS_HISTORY, json!({})).await,
+            Self::Skills => backend.call(methods::LOOKOUT_SKILLS, json!({})).await,
+            Self::SkillRemove { name } => {
+                backend
+                    .call(methods::LOOKOUT_SKILL_REMOVE, json!({"name":name}))
+                    .await?;
+                backend.call(methods::LOOKOUT_SKILLS, json!({})).await
+            }
             Self::JobAction(action) => {
                 match action {
                     JobAction::Save(spec) => {

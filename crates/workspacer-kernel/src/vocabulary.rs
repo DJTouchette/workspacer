@@ -78,10 +78,15 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LOOKOUT_CATCH_UP,
     methods::LOOKOUT_CLOSE,
     methods::LOOKOUT_FORGET,
+    methods::LOOKOUT_JOB_REMOVE,
+    methods::LOOKOUT_JOB_WRITE,
     methods::LOOKOUT_NOTE,
     methods::LOOKOUT_OPEN,
     methods::LOOKOUT_RECALL,
     methods::LOOKOUT_RESUME,
+    methods::LOOKOUT_SKILL_REMOVE,
+    methods::LOOKOUT_SKILL_WRITE,
+    methods::LOOKOUT_SKILLS,
     methods::LOOKOUT_STATUS,
     methods::LOOKOUT_TELL,
     methods::LOOKOUT_TRIAGE,
@@ -416,6 +421,10 @@ pub mod methods {
     pub const LOOKOUT_CLOSE: &str = "lookout.close";
     /// `lookout.forget`
     pub const LOOKOUT_FORGET: &str = "lookout.forget";
+    /// `lookout.jobRemove`
+    pub const LOOKOUT_JOB_REMOVE: &str = "lookout.jobRemove";
+    /// `lookout.jobWrite`
+    pub const LOOKOUT_JOB_WRITE: &str = "lookout.jobWrite";
     /// `lookout.note`
     pub const LOOKOUT_NOTE: &str = "lookout.note";
     /// `lookout.open`
@@ -424,6 +433,12 @@ pub mod methods {
     pub const LOOKOUT_RECALL: &str = "lookout.recall";
     /// `lookout.resume`
     pub const LOOKOUT_RESUME: &str = "lookout.resume";
+    /// `lookout.skillRemove`
+    pub const LOOKOUT_SKILL_REMOVE: &str = "lookout.skillRemove";
+    /// `lookout.skillWrite`
+    pub const LOOKOUT_SKILL_WRITE: &str = "lookout.skillWrite";
+    /// `lookout.skills`
+    pub const LOOKOUT_SKILLS: &str = "lookout.skills";
     /// `lookout.status`
     pub const LOOKOUT_STATUS: &str = "lookout.status";
     /// `lookout.tell`

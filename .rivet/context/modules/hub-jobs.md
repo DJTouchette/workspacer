@@ -183,6 +183,54 @@ by the hub docs test. The facade's omission of upsert is a tool-design
 constraint, not an OS boundary preventing an agent with host shell access from
 editing the spec or invoking the owner CLI.
 
+## The assistant's jobs (`createdBy: lookout`)
+
+The Lookout writes jobs only through `lookout.jobWrite` / `lookout.jobRemove`
+(tools `write_job`, `remove_own_job`), which call
+`Service::assistant_write` / `assistant_remove` after `require_lookout`. The
+facade refuses `propose_job` and `remove_job` from the Lookout session, and
+fails closed: when `lookout.status` cannot answer, those two tools are
+refused for any session with a retryable error.
+
+- **The marker.** Such a job carries `createdBy: "lookout"`, and `validate`
+  holds every row so marked to a spawn action with no context steps, no
+  `host` and a `permissionMode` of default, plan or acceptEdits; it never
+  takes `agents.jobFullAccess`. `validate` runs on what is stored: a new or
+  edited row, a proposal, and the merged row an approved change produces
+  (`validate(&updated)` before the merge commits). Reload validates every
+  row too, but there a failing row is skipped and the next save drops it
+  from the file: an invalid row that was stored would silently delete the
+  user's job, so nothing invalid may be stored in the first place.
+- **Only the hub sets it.** `store` never trusts `createdBy` in params: a
+  `jobs.propose` row gets none, a new `jobs.upsert` row none, and an edit
+  of an existing id keeps the stored row's. Only `assistant_write` passes
+  `BY_ASSISTANT` (through `store_locked`). So the user editing the
+  assistant's job keeps its limits; to widen it they make their own job.
+- **Changes stay with their author** (`same_author`). A proposal whose
+  `replaces` names an assistant job must itself be the assistant's, and the
+  assistant may not propose changes to the user's jobs; checked at propose
+  and again at approval.
+- **On demand or scheduled.** A `manual` one is saved armed with no
+  approval. A scheduled one is a normal proposal (`proposedBy` = the
+  assistant's name) the owner approves; approval keeps the marker.
+- **The cap.** At most 20 (`MAX_ASSISTANT_JOBS`) rows, proposals and
+  proposed changes included; the count and the insert happen under one
+  lock. A new scheduled change to a job replaces the assistant's change
+  still waiting for that job; rewriting an on-demand job in place adds no
+  row.
+- **Not a fleet-wide boundary.** `remove_own_job` limits the Lookout. Other
+  operator-tier sessions still have `remove_job`, which removes any job,
+  the assistant's included.
+- **Downgrade.** A hub from before `createdBy` reads the key as an unknown
+  field: it logs "ambiguous spec" and keeps its last good schedule, so on
+  a fresh start it runs no jobs from that file at all, until the
+  assistant's rows (or just their `createdBy`) are removed or the newer hub
+  runs again. It does not rewrite the file.
+
+Tests: `jobs.rs` (`an_assistants_job_*`) and the Lookout's `tests.rs`
+(`the_lookout_*job*`, `a_change_to_the_assistants_job_*`,
+`created_by_is_the_hubs_to_set`, `the_assistants_proposals_count_*`).
+
 ## Retained CLI semantics and historical Go validation
 
 `services/hub/cmd/workspacer/jobscmd.go` implements list, add, show, history,

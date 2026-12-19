@@ -120,6 +120,8 @@ pub(in crate::ui) struct Extras {
     pub queue_receipt: u64,
     /// The job whose Remove was clicked once; the second click removes it.
     pub job_confirm_remove: Option<String>,
+    /// The skill whose Delete was clicked once; the second click deletes it.
+    pub skill_confirm_remove: Option<String>,
     /// The Jobs page shows every job's runs instead of the jobs.
     pub job_runs_tab: bool,
     /// The run history shows failed runs only.
@@ -394,6 +396,7 @@ impl Extras {
             queue_sent: false,
             queue_receipt: 0,
             job_confirm_remove: None,
+            skill_confirm_remove: None,
             job_runs_tab: false,
             job_failed_only: false,
             job_run_open: None,

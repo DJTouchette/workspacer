@@ -167,8 +167,10 @@ impl LaunchPreparation for SessionFacade {
             if enabled {
                 self.ready().await?;
             }
-            // The role's skills ride the same readiness gate as the facade
-            // they drive: Claude gets `--plugin-dir`, Codex `skill_roots`.
+            // The role's skills, and the user's own, ride the same readiness
+            // gate as the facade they drive: Claude gets `--plugin-dir`,
+            // Codex `skill_roots`. The Lookout (set by `lookout_role` before
+            // preparation) gets its own plugin.
             let (mut instructions, skills) = if enabled {
                 let launch = crate::services::launch::launch_instructions::launch(
                     &plan.session_id,
@@ -179,7 +181,13 @@ impl LaunchPreparation for SessionFacade {
                             .ok_or_else(|| anyhow::anyhow!("launch requires cwd"))?,
                     ),
                     &self.home,
-                    plan.metadata["isWakeTarget"] == true,
+                    if plan.metadata["lookout"] == true {
+                        crate::services::launch::launch_instructions::SkillRole::Lookout
+                    } else if plan.metadata["isWakeTarget"] == true {
+                        crate::services::launch::launch_instructions::SkillRole::Manager
+                    } else {
+                        crate::services::launch::launch_instructions::SkillRole::Ordinary
+                    },
                 );
                 (launch.text, launch.skills)
             } else {
@@ -231,12 +239,12 @@ impl LaunchPreparation for SessionFacade {
                     .ok_or_else(|| anyhow::anyhow!("invalid provider arguments"))?;
                 if !allowed.is_empty() {
                     atomic_json(&path, &json!({"mcpServers":servers}), true)?;
-                    argv.extend([
-                        json!("--mcp-config"),
-                        json!(path),
-                        json!("--allowedTools"),
-                        json!(allowed.join(",")),
-                    ]);
+                    argv.extend([json!("--mcp-config"), json!(path)]);
+                }
+                // Reading its own skill folders never asks.
+                allowed.extend(skills.read_rules.iter().cloned());
+                if !allowed.is_empty() {
+                    argv.extend([json!("--allowedTools"), json!(allowed.join(","))]);
                 }
                 argv.extend(skills.args.iter().map(|arg| json!(arg)));
                 if !instructions.is_empty() {

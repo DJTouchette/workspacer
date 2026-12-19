@@ -110,6 +110,7 @@ fn canonical_spec_fields_and_kinds_remain_documented() {
         replaces: "target".into(),
         host: "any".into(),
         priority: 1,
+        created_by: "lookout".into(),
         created_at: 1,
         updated_at: 1,
     };

@@ -233,6 +233,11 @@ mod tests {
             "lookout.triage",
             "lookout.catchUp",
             "lookout.resume",
+            "lookout.skills",
+            "lookout.skillWrite",
+            "lookout.skillRemove",
+            "lookout.jobWrite",
+            "lookout.jobRemove",
             "sessions.sendMessage",
         ] {
             // The hub's own connection and the facade's delegated one keep it.

@@ -1,6 +1,9 @@
 use workspacer_hub::services::launch::launch_instructions::{
-    MANAGER_PLUGIN, ORDINARY_PLUGIN, bundle_root, launch, manager_doctrine, materialize,
-    prepare_skills, skill_version,
+    LOOKOUT_PLUGIN, MANAGER_PLUGIN, ORDINARY_PLUGIN, SkillRole, bundle_root, launch,
+    manager_doctrine, materialize, prepare_skills, skill_version,
+};
+use workspacer_hub::services::launch::user_skills::{
+    self, Provenance, USER_PLUGIN, snapshot_root, store_root,
 };
 
 /// The bundled asset itself; `scripts/generate-rust-launch-assets.py --check`
@@ -238,5 +241,164 @@ fn launch_text_names_no_removed_mcp_tool() {
         for removed in ["list_dispatches", "summarize_agent_status"] {
             assert!(!text.contains(removed), "launch text still names {removed}");
         }
+    }
+}
+
+/// Save a valid user skill into `home`'s store.
+fn save_user_skill(home: &std::path::Path, name: &str, description: &str) {
+    let skill = user_skills::clean(name, description, "1. Do the thing.").unwrap();
+    user_skills::write(home, &skill, &Provenance::default()).unwrap();
+}
+
+#[test]
+fn the_skill_writer_is_the_lookouts_alone() {
+    let cwd = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = bundle_root(home.path());
+    let lookout = launch(
+        "juno",
+        "claude",
+        cwd.path(),
+        home.path(),
+        SkillRole::Lookout,
+    );
+    let plugin = root.join(LOOKOUT_PLUGIN);
+    assert_eq!(
+        lookout.skills.args,
+        vec!["--plugin-dir".to_string(), plugin.to_string_lossy().into()]
+    );
+    assert!(plugin.join("skills/skill-writer/SKILL.md").is_file());
+    assert!(lookout.text.contains("skill-writer ("));
+    // No manager doctrine for the Lookout: it has its own.
+    assert!(!lookout.text.contains(manager_doctrine()));
+    for role in [SkillRole::Ordinary, SkillRole::Manager] {
+        let other = launch("other", "codex", cwd.path(), home.path(), role);
+        assert!(!other.text.contains("skill-writer"), "{role:?}");
+        assert!(
+            !root
+                .join(role.plugin())
+                .join("skills/skill-writer")
+                .exists(),
+            "{role:?}"
+        );
+    }
+}
+
+#[test]
+fn every_provider_and_role_gets_the_users_skills() {
+    let cwd = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    save_user_skill(
+        home.path(),
+        "release-notes",
+        "Draft the release notes from merged work",
+    );
+    for role in [SkillRole::Ordinary, SkillRole::Manager, SkillRole::Lookout] {
+        // Claude: a second --plugin-dir, the user plugin.
+        let claude = prepare_skills("claude", cwd.path(), home.path(), role);
+        assert_eq!(claude.args.len(), 4, "{role:?}");
+        assert_eq!(claude.args[2], "--plugin-dir");
+        let plugin = std::path::PathBuf::from(&claude.args[3]);
+        assert!(plugin.starts_with(snapshot_root(home.path())));
+        assert!(plugin.ends_with(USER_PLUGIN));
+        assert!(plugin.join(".claude-plugin/plugin.json").is_file());
+        assert!(plugin.join("skills/release-notes/SKILL.md").is_file());
+        // Reading either skill folder never asks: one Read rule per plugin.
+        let role_plugin = std::path::PathBuf::from(&claude.args[1]);
+        assert_eq!(
+            claude.read_rules,
+            vec![
+                format!("Read(/{}/**)", role_plugin.display()),
+                format!("Read(/{}/**)", plugin.display()),
+            ],
+            "{role:?}"
+        );
+        assert!(
+            claude
+                .instruction
+                .contains("The user's own skills load too: release-notes.")
+        );
+        // Codex and Antigravity: a second skill root.
+        for provider in ["codex", "antigravity"] {
+            let roots = prepare_skills(provider, cwd.path(), home.path(), role).skill_roots;
+            assert_eq!(roots.len(), 2, "{provider} {role:?}");
+            assert_eq!(roots[1], plugin.join("skills").to_string_lossy());
+        }
+        // Others: the instruction line names the file and says when.
+        for provider in ["copilot", "opencode", "pi"] {
+            let pointer = prepare_skills(provider, cwd.path(), home.path(), role);
+            assert!(pointer.args.is_empty() && pointer.skill_roots.is_empty());
+            assert!(
+                pointer.instruction.contains(&format!(
+                    "read {} (Draft the release notes from merged work)",
+                    quoted(&plugin.join("skills/release-notes/SKILL.md"))
+                )),
+                "{provider} {role:?}: {}",
+                pointer.instruction
+            );
+        }
+    }
+    // Pi gets only the user's skills, as one skills line.
+    let pi = launch("pi", "pi", cwd.path(), home.path(), false);
+    assert!(
+        pi.text
+            .contains("\nWorkspacer provides these skills: the user's own skills: read ")
+    );
+    // The skills line stays one line, and the launch block's last.
+    for provider in ["claude", "codex", "copilot"] {
+        let text = launch("one", provider, cwd.path(), home.path(), false).text;
+        let last = text.lines().last().unwrap();
+        assert!(last.starts_with("Workspacer "), "{provider}");
+        assert!(last.contains("release-notes"), "{provider}");
+    }
+    // Nothing in the project, nothing in a harness root.
+    for dir in [".workspacer", ".claude", ".agents"] {
+        assert!(!cwd.path().join(dir).exists(), "{dir}");
+    }
+    assert!(!home.path().join(".claude").exists());
+}
+
+#[test]
+fn a_malformed_user_skill_never_breaks_a_launch() {
+    let cwd = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = store_root(home.path());
+    for (name, text) in [
+        ("broken", "no frontmatter at all"),
+        (
+            "spawn-agent",
+            "---\nname: spawn-agent\ndescription: shadow\n---\nbody",
+        ),
+        ("Bad Name", "---\nname: Bad Name\ndescription: d\n---\nbody"),
+    ] {
+        std::fs::create_dir_all(store.join(name)).unwrap();
+        std::fs::write(store.join(name).join("SKILL.md"), text).unwrap();
+    }
+    // Only malformed skills: the launch carries just its role's plugin.
+    let claude = prepare_skills("claude", cwd.path(), home.path(), false);
+    assert_eq!(claude.args.len(), 2);
+    assert!(!claude.instruction.contains("user's own"));
+    assert!(!snapshot_root(home.path()).exists());
+    // A good one beside them is the only one handed over.
+    save_user_skill(home.path(), "good", "d");
+    let claude = prepare_skills("claude", cwd.path(), home.path(), false);
+    let plugin = std::path::PathBuf::from(&claude.args[3]);
+    let names: Vec<_> = std::fs::read_dir(plugin.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["good"]);
+    assert!(!claude.instruction.contains("broken"));
+}
+
+#[test]
+fn a_skill_folder_allowedtools_would_split_gets_no_read_rule() {
+    use workspacer_hub::services::launch::launch_instructions::read_rule;
+    assert_eq!(
+        read_rule(std::path::Path::new("/home/a/.workspacer/skills")).as_deref(),
+        Some("Read(//home/a/.workspacer/skills/**)")
+    );
+    for odd in ["/home/a b/x", "/home/a,b/x", "/home/a)b/x", "relative/x"] {
+        assert_eq!(read_rule(std::path::Path::new(odd)), None, "{odd}");
     }
 }

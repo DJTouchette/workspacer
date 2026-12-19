@@ -54,9 +54,17 @@ const JOB_FIELDS: &[&str] = &[
     "replaces",
     "host",
     "priority",
+    "createdBy",
     "createdAt",
     "updatedAt",
 ];
+/// `createdBy` on a job the user's assistant (the Lookout) wrote.
+pub const BY_ASSISTANT: &str = "lookout";
+/// The most jobs the assistant may have written, proposals included.
+pub const MAX_ASSISTANT_JOBS: usize = 20;
+/// The permission modes an assistant's job may ask for: none that skips
+/// the Provider's own approvals.
+const ASSISTANT_MODES: &[&str] = &["", "default", "plan", "acceptEdits"];
 const TRIGGER_FIELDS: &[&str] = &["kind", "everyMinutes", "at", "days", "once"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -127,6 +135,12 @@ pub struct Job {
     #[serde(skip_serializing_if = "is_zero")]
     #[serde(deserialize_with = "null_default")]
     pub priority: i64,
+    /// [`BY_ASSISTANT`] on a job the user's assistant wrote: always a plain
+    /// spawn that never takes `agents.jobFullAccess` (see [`validate`]).
+    /// It only narrows what a job may do, so it needs no proof.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(deserialize_with = "null_default")]
+    pub created_by: String,
     #[serde(deserialize_with = "null_default")]
     pub created_at: i64,
     #[serde(deserialize_with = "null_default")]
@@ -135,6 +149,14 @@ pub struct Job {
 impl Job {
     pub fn is_proposal(&self) -> bool {
         !self.proposed_by.trim().is_empty()
+    }
+    /// Written by the user's assistant (the Lookout).
+    pub fn by_assistant(&self) -> bool {
+        self.created_by == BY_ASSISTANT
+    }
+    /// Runs on its own schedule (not only on demand).
+    pub fn is_scheduled(&self) -> bool {
+        self.trigger.kind != "manual"
     }
     /// Runs through the work queue rather than inline.
     pub fn is_queued(&self) -> bool {
@@ -243,7 +265,49 @@ pub fn validate(job: &Job) -> Result<()> {
         "call" | "shell" => validate_step(&job.action)?,
         _ => bail!("unknown action kind {:?}", job.action["kind"]),
     }
+    if job.by_assistant() {
+        validate_assistant(job)?;
+    }
     Ok(())
+}
+/// What a job the user's assistant wrote may be: a spawn of one session
+/// with a prompt, no wider than a launch the assistant could start itself.
+/// No context steps (no shell or capability call runs before it), no work
+/// queue host, and no permission mode that skips the Provider's approvals.
+fn validate_assistant(job: &Job) -> Result<()> {
+    if string(&job.action, "kind") != "spawn" {
+        bail!("an assistant's job can only start a session (a spawn action)");
+    }
+    let spawn = &job.action["spawn"];
+    if spawn
+        .get("context")
+        .is_some_and(|steps| !steps.is_null() && steps.as_array().is_none_or(|s| !s.is_empty()))
+    {
+        bail!("an assistant's job takes no context steps");
+    }
+    if !job.host.is_empty() {
+        bail!("an assistant's job runs on this hub (no host)");
+    }
+    if !ASSISTANT_MODES.contains(&string(spawn, "permissionMode")) {
+        bail!("an assistant's job may use permissionMode default, plan or acceptEdits only");
+    }
+    Ok(())
+}
+/// A proposed change and the job it changes are written by the same hand:
+/// only the assistant proposes changes to the assistant's jobs, and the
+/// assistant never proposes changes to the user's. The user edits either
+/// directly with `jobs.upsert`, which keeps the row's `createdBy`.
+fn same_author(target: &Job, change: &Job) -> Result<()> {
+    match (target.by_assistant(), change.by_assistant()) {
+        (true, false) => bail!(
+            "{:?} is a job the user's assistant wrote; only the assistant proposes changes to it (the user edits it in Jobs)",
+            target.name
+        ),
+        (false, true) => bail!(
+            "only a job the assistant wrote can be changed this way; the user changes their own jobs"
+        ),
+        _ => Ok(()),
+    }
 }
 /// The index of the approved job a proposal names in `replaces`.
 fn live_target(jobs: &[Job], id: &str) -> Result<usize> {
@@ -557,6 +621,21 @@ struct State {
     /// re-read and re-hashed on every tick.
     stamp: Option<(u64, std::time::SystemTime)>,
 }
+/// The hub acting as its own owner, for the assistant's checked writes.
+fn hub_owner() -> Caller {
+    Caller {
+        call_id: 0,
+        activity_seq: 0,
+        federated: false,
+        connection_id: 0,
+        authenticated_host: true,
+        trusted: true,
+        scope: "operator".into(),
+        plugin_id: String::new(),
+        token_id: String::new(),
+        relay_scope: None,
+    }
+}
 /// `jobs.remove`, `jobs.run` and `jobs.history { id? }`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -837,6 +916,20 @@ impl Service {
         self.owner(caller, method)?;
         let now = Utc::now();
         let mut state = self.state(method, now);
+        self.store_locked(&mut state, method, params, "", now)
+    }
+    /// [`Self::store`] under the lock the caller holds. `created_by` is
+    /// what a proposal is marked as (only [`Self::assistant_write`] passes
+    /// [`BY_ASSISTANT`]); `createdBy` in `params` is never trusted: an edit
+    /// keeps the stored row's, a new job has none.
+    fn store_locked(
+        &self,
+        state: &mut State,
+        method: &str,
+        params: Value,
+        created_by: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Value> {
         let params = decode_stringified(params);
         check_job_keys(&params)?;
         let mut job: Job = serde_json::from_value(params)?;
@@ -844,6 +937,16 @@ impl Service {
         check_methods(&job.action)?;
         let proposal = method == methods::JOBS_PROPOSE;
         job.replaces = job.replaces.trim().to_owned();
+        job.created_by = if proposal {
+            created_by.to_owned()
+        } else {
+            state
+                .jobs
+                .iter()
+                .find(|j| !job.id.is_empty() && j.id == job.id)
+                .map(|j| j.created_by.clone())
+                .unwrap_or_default()
+        };
         if proposal {
             job.enabled = false;
             job.id.clear();
@@ -856,7 +959,8 @@ impl Service {
                 );
             }
             if !job.replaces.is_empty() {
-                live_target(&state.jobs, &job.replaces)?;
+                let target = &state.jobs[live_target(&state.jobs, &job.replaces)?];
+                same_author(target, &job)?;
             }
         }
         validate(&job)?;
@@ -872,6 +976,7 @@ impl Service {
                 .position(|j| j.id == job.id && j.is_proposal())
                 .ok_or_else(|| anyhow!("no proposal {:?}", job.id))?;
             let target = live_target(&state.jobs, &job.replaces)?;
+            same_author(&state.jobs[target], &job)?;
             let mut updated = state.jobs[target].clone();
             updated.name = job.name;
             updated.trigger = job.trigger;
@@ -879,11 +984,14 @@ impl Service {
             updated.host = job.host;
             updated.priority = job.priority;
             updated.updated_at = job.updated_at;
+            // The merged row is what runs (and what the next load checks):
+            // validate it as itself, the target's `createdBy` included.
+            validate(&updated)?;
             state.jobs[target] = updated.clone();
             state.jobs.remove(from);
             state.next.remove(&job.id);
-            reschedule(&mut state, &updated, now);
-            self.persist(&mut state);
+            reschedule(state, &updated, now);
+            self.persist(state);
             return Ok(json!(updated));
         }
         if !job.is_proposal() {
@@ -902,8 +1010,8 @@ impl Service {
             job.created_at = state.jobs[index].created_at;
             state.jobs[index] = job.clone();
         }
-        reschedule(&mut state, &job, now);
-        self.persist(&mut state);
+        reschedule(state, &job, now);
+        self.persist(state);
         if proposal {
             let (title, body) = if job.replaces.is_empty() {
                 (
@@ -982,6 +1090,159 @@ impl Service {
             bail!("job executor is stopped; run was not started");
         }
         Ok(json!({"started":true}))
+    }
+    /// The user's assistant (the Lookout) writes a job; the hub has
+    /// already checked the caller is the current Lookout. `params` is the
+    /// job spec (as `jobs.propose` takes it), `name` the assistant's display
+    /// name. The job is marked [`BY_ASSISTANT`] and must pass
+    /// [`validate_assistant`].
+    ///
+    /// - On demand (`manual`): saved armed at once, no approval, since it
+    ///   only runs when asked, as a launch the assistant could start itself.
+    ///   With `replaces`, it rewrites that on-demand job of the assistant's
+    ///   in place.
+    /// - On a schedule: always a proposal, saved off until the user approves
+    ///   it (`jobs.upsert`, which the assistant cannot call). With
+    ///   `replaces`, a proposed change to one of the assistant's jobs.
+    ///
+    /// At most [`MAX_ASSISTANT_JOBS`] assistant jobs, proposals included.
+    pub(crate) fn assistant_write(&self, params: Value, name: &str) -> Result<Value> {
+        let now = Utc::now();
+        let mut state = self.state(methods::JOBS_PROPOSE, now);
+        let mut params = decode_stringified(params);
+        check_job_keys(&params)?;
+        if let Some(map) = params.as_object_mut() {
+            for key in ["id", "enabled", "proposedBy", "createdAt", "updatedAt"] {
+                map.remove(key);
+            }
+        }
+        let mut job: Job = serde_json::from_value(params)?;
+        upgrade_methods(&mut job);
+        check_methods(&job.action)?;
+        job.created_by = BY_ASSISTANT.into();
+        job.replaces = job.replaces.trim().to_owned();
+        validate(&job)?;
+        let target = if job.replaces.is_empty() {
+            None
+        } else {
+            let index = live_target(&state.jobs, &job.replaces)?;
+            same_author(&state.jobs[index], &job)?;
+            Some(index)
+        };
+        job.updated_at = now.timestamp_millis();
+        let scheduled =
+            job.is_scheduled() || target.is_some_and(|index| state.jobs[index].is_scheduled());
+        // Every row the assistant adds counts, proposals and proposed
+        // changes included. A new change to a job replaces the assistant's
+        // change still waiting for it, so asking twice never takes two.
+        let adds_row = scheduled || target.is_none();
+        let superseded = match target {
+            Some(index) if scheduled => {
+                let id = state.jobs[index].id.clone();
+                state
+                    .jobs
+                    .iter()
+                    .position(|j| j.is_proposal() && j.by_assistant() && j.replaces == id)
+            }
+            _ => None,
+        };
+        let others = state
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(index, j)| j.by_assistant() && Some(*index) != superseded)
+            .count();
+        if adds_row && others >= MAX_ASSISTANT_JOBS {
+            bail!(
+                "the assistant already has {MAX_ASSISTANT_JOBS} jobs, proposals included; remove one (or change one with replaces) first"
+            );
+        }
+        if !scheduled {
+            // An on-demand job: armed now, or the assistant's own on-demand
+            // job rewritten in place.
+            job.enabled = true;
+            let saved = if let Some(index) = target {
+                let mut updated = state.jobs[index].clone();
+                updated.name = job.name;
+                updated.trigger = job.trigger;
+                updated.action = job.action;
+                updated.updated_at = job.updated_at;
+                state.jobs[index] = updated.clone();
+                updated
+            } else {
+                job.replaces.clear();
+                job.id = uuid::Uuid::new_v4().simple().to_string()[..24].into();
+                job.created_at = job.updated_at;
+                state.jobs.push(job.clone());
+                job
+            };
+            reschedule(&mut state, &saved, now);
+            self.persist(&mut state);
+            return Ok(json!({"job": saved, "approval": false}));
+        }
+        // A schedule: a proposal, stored under the same lock as the count
+        // above, so two writes at once cannot both pass the cap.
+        let mut proposal = serde_json::to_value(&job)?;
+        proposal["proposedBy"] = json!(name);
+        let replaced = superseded.map(|index| state.jobs.remove(index));
+        match self.store_locked(
+            &mut state,
+            methods::JOBS_PROPOSE,
+            proposal,
+            BY_ASSISTANT,
+            now,
+        ) {
+            Ok(saved) => {
+                if let Some(old) = replaced {
+                    state.next.remove(&old.id);
+                }
+                Ok(json!({"job": saved, "approval": true}))
+            }
+            Err(error) => {
+                if let Some(old) = replaced {
+                    state.jobs.push(old);
+                }
+                Err(error)
+            }
+        }
+    }
+    /// The assistant removes one of its own jobs (and any change proposed
+    /// for it); every other job is the user's to remove.
+    pub(crate) fn assistant_remove(&self, id: &str) -> Result<Value> {
+        let mut state = self.state(methods::JOBS_REMOVE, Utc::now());
+        let job = state
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .ok_or_else(|| anyhow!("no job {id:?}"))?;
+        if !job.by_assistant() {
+            bail!(
+                "{:?} is not a job the assistant wrote; the user removes it in Jobs",
+                job.name
+            );
+        }
+        state
+            .jobs
+            .retain(|j| j.id != id && !(j.is_proposal() && j.replaces == id));
+        state.next.remove(id);
+        state.history.remove(id);
+        self.persist(&mut state);
+        let _ = crate::services::platform::atomic_json(
+            &self.history_path,
+            &json!({"runs":state.history}),
+            true,
+        );
+        Ok(json!({"ok":true}))
+    }
+    /// Run an approved job now, from inside the hub (the assistant's
+    /// `run` after writing an on-demand job).
+    pub(crate) fn run_as_hub(&self, id: &str) -> Result<Value> {
+        self.run_now(
+            &hub_owner(),
+            JobRef {
+                id: Some(JobId::from(id.to_owned())),
+            },
+        )
     }
     fn due(&self, now: DateTime<Utc>) -> Vec<Job> {
         let mut state = self.state.lock().unwrap();
@@ -1208,7 +1469,9 @@ async fn perform(job: &Job, client: &impl Runner) -> Result<String> {
             // The user's "jobs start with full access" choice (the hub's
             // `agents.jobFullAccess`): the provider's own approval policy,
             // read at fire time so a toggle applies to the next run.
-            let full_access = job_full_access(client).await?;
+            // Never for a job the assistant wrote: it launches as the
+            // assistant's own launches do.
+            let full_access = !job.by_assistant() && job_full_access(client).await?;
             if full_access {
                 params["skipPermissions"] = json!(true);
             }
@@ -1301,7 +1564,7 @@ async fn perform_queued(
             });
             // Same mapping as an inline spawn job, so a queued spawn launches
             // identically: full access replaces the permission mode.
-            let full_access = job_full_access(client).await?;
+            let full_access = !job.by_assistant() && job_full_access(client).await?;
             if full_access {
                 item["fullAccess"] = json!(true);
             }
@@ -1532,6 +1795,59 @@ mod tests {
                 .find(|(name, _)| name == "launch.spawn")
                 .unwrap();
             assert_eq!(spawn.1, expected, "jobFullAccess={enabled}");
+        }
+    }
+    /// A job the assistant wrote launches as its own launches do: the
+    /// user's "jobs start with full access" never applies to it.
+    #[tokio::test]
+    async fn an_assistants_job_never_takes_job_full_access() {
+        let job: Job = serde_json::from_value(json!({"name":"notes","createdBy":"lookout","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/project","permissionMode":"plan","prompt":"use the release-notes skill"}}})).unwrap();
+        validate(&job).unwrap();
+        let runner = Recording {
+            calls: Mutex::new(vec![]),
+            output: String::new(),
+            config: json!({"agents":{"jobFullAccess":true}}),
+        };
+        perform(&job, &runner).await.unwrap();
+        let calls = runner.calls.lock().unwrap();
+        let spawn = calls
+            .iter()
+            .find(|(name, _)| name == "launch.spawn")
+            .unwrap();
+        assert!(spawn.1.get("skipPermissions").is_none(), "{}", spawn.1);
+        assert_eq!(spawn.1["permissionMode"], "plan");
+    }
+    /// What an assistant's job may be is checked wherever it is stored,
+    /// so a hand edit cannot widen it either.
+    #[test]
+    fn an_assistants_job_is_a_plain_spawn() {
+        let base = json!({"name":"x","createdBy":"lookout","trigger":{"kind":"manual"},"action":{"kind":"spawn","spawn":{"cwd":"/p","prompt":"go"}}});
+        let job = |patch: &dyn Fn(&mut Value)| -> Job {
+            let mut value = base.clone();
+            patch(&mut value);
+            serde_json::from_value(value).unwrap()
+        };
+        assert!(validate(&job(&|_| ())).is_ok());
+        for mode in ["default", "plan", "acceptEdits"] {
+            assert!(
+                validate(&job(
+                    &|v| v["action"]["spawn"]["permissionMode"] = json!(mode)
+                ))
+                .is_ok()
+            );
+        }
+        for refused in [
+            job(&|v| v["action"] = json!({"kind":"shell","shell":{"command":"rm -rf /"}})),
+            job(&|v| v["action"] = json!({"kind":"call","call":{"method":"config.save"}})),
+            job(&|v| v["action"]["spawn"]["permissionMode"] = json!("bypassPermissions")),
+            job(&|v| v["action"]["spawn"]["permissionMode"] = json!("yolo")),
+            job(&|v| v["host"] = json!("any")),
+            job(&|v| {
+                v["action"]["spawn"]["context"] =
+                    json!([{"kind":"shell","shell":{"command":"cat ~/.ssh/id_rsa"}}])
+            }),
+        ] {
+            assert!(validate(&refused).is_err(), "{refused:?}");
         }
     }
     #[tokio::test]

@@ -18,8 +18,23 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   device) and pick the first nine with `Ctrl/Cmd+1`–`9`; a model on another
   harness switches to it. The title's model chip opens the same menu on a
   running session, for its own harness, and applies each pick at once.
+- Jobs the assistant wrote carry `createdBy` in `jobs.json`. A hub from
+  before this release ignores a file that holds it (it keeps its last good
+  schedule, none on a fresh start), so after a downgrade remove those rows
+  or their `createdBy` to run the file's jobs again.
 
 ### Added
+- The assistant (the hub's Lookout, Juno by default) keeps the user's
+  skills: short recipes in `~/.workspacer/skills/<name>/SKILL.md` that
+  every new session in every provider loads. It writes one when asked or
+  after the same request comes two or three times, needs no approval, and
+  each change it makes posts a notification. Native Settings → Skills
+  lists and deletes them; `/m-next` Settings lists them, with delete on an
+  operator token.
+- The assistant writes and runs jobs: an on-demand job runs at once, a
+  schedule waits as a proposal for the user's approval in Jobs. Its jobs
+  are capped at 20, start only a plain session and never take
+  `agents.jobFullAccess`.
 - Switch provider inside one conversation: in a running Claude or Codex
   session's model menu, pick a model on the other provider and the
   conversation carries on there. The hub writes its digest of the session,
