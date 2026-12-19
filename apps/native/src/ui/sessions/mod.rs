@@ -10,6 +10,7 @@ pub(super) mod background_tasks;
 pub(super) mod children;
 pub(super) mod cleanup;
 pub(super) mod default_shell;
+pub(super) mod first_tidy;
 pub(super) mod history;
 pub(super) mod kept;
 pub(super) mod lookout;

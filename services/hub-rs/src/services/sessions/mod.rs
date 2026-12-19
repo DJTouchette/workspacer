@@ -167,7 +167,7 @@ pub(crate) async fn install(
 /// `sessionTriage.*`: pin, Later, Done and restore, each returning the whole
 /// document. Writes run off the async runtime (they persist).
 fn install_triage(registrar: &mut Registrar, triage: Arc<session_triage::SessionTriage>) {
-    use session_triage::{Later, Reorder, SessionTriage, Target};
+    use session_triage::{Later, Many, Reorder, SessionTriage, Target};
     fn blocking<P: Send + 'static>(
         triage: &Arc<SessionTriage>,
         params: P,
@@ -178,7 +178,8 @@ fn install_triage(registrar: &mut Registrar, triage: Arc<session_triage::Session
     }
     let get = triage.clone();
     let (pin, unpin, reorder) = (triage.clone(), triage.clone(), triage.clone());
-    let (later, done, restore) = (triage.clone(), triage.clone(), triage);
+    let (later, done, restore) = (triage.clone(), triage.clone(), triage.clone());
+    let (done_many, restore_many) = (triage.clone(), triage);
     registrar
         .handler(methods::SESSION_TRIAGE_GET, move |_, _| {
             let service = get.clone();
@@ -201,6 +202,13 @@ fn install_triage(registrar: &mut Registrar, triage: Arc<session_triage::Session
         })
         .typed(methods::SESSION_TRIAGE_RESTORE, move |_, p: Target| {
             blocking(&restore, p, SessionTriage::restore)
+        })
+        // Bulk Done and its Undo, as ONE triage change each (the first tidy).
+        .typed(methods::SESSION_TRIAGE_DONE_MANY, move |_, p: Many| {
+            blocking(&done_many, p, SessionTriage::done_many)
+        })
+        .typed(methods::SESSION_TRIAGE_RESTORE_MANY, move |_, p: Many| {
+            blocking(&restore_many, p, SessionTriage::restore_many)
         });
 }
 

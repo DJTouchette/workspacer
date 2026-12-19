@@ -808,6 +808,111 @@ export async function restoreOnSend(id) {
   return err;
 }
 
+/** "Moved by the Lookout: why" ("Pinned by …" for a pin) when the entry
+ *  that decides `root`'s place now is one the Lookout made (`by:
+ *  "lookout"`); '' for the user's own marks. Lenient: another author, or a
+ *  reason that is not a string, reads as none; a reason is cut to 200. */
+export function lookoutNote(root, now = Date.now(), doc = triage) {
+  const mark = triageOf(root, now, doc);
+  if (!mark) return '';
+  const entry = doc[mark.kind === 'pinned' ? 'pinned' : mark.kind][root];
+  if (!entry || typeof entry !== 'object' || entry.by !== 'lookout') return '';
+  const verb = mark.kind === 'pinned' ? 'Pinned' : 'Moved';
+  const reason = typeof entry.reason === 'string' ? entry.reason.trim().slice(0, 200) : '';
+  return reason ? `${verb} by the Lookout: ${reason}` : `${verb} by the Lookout`;
+}
+
+// ── First tidy ──────────────────────────────────────────────────────────
+// A one-time offer in the Triage view: when five or more lineages have sat
+// in Idle for more than a week, move them to Done in one change
+// (`sessionTriage.doneMany`), with a short Undo of exactly what the hub
+// moved (`sessionTriage.restoreMany`). Moving or "Not now" is remembered on
+// this device, and the offer never returns.
+const FIRST_TIDY_KEY = 'wks.mnext.firstTidy';
+export const FIRST_TIDY_MIN = 5;
+export const FIRST_TIDY_IDLE_MS = 7 * 86400000;
+const TIDY_UNDO_MS = 10000;
+export let tidyUndo = null;             // {ids, skipped, until}
+let tidyUndoTimer = null, tidyBusy = false;
+/** This connection's hub answered that it has no bulk move. */
+let tidyUnsupported = false;
+export const firstTidyDecided = () => !!localStorage.getItem(FIRST_TIDY_KEY);
+/** Not now: never offered again on this device. */
+export function dismissFirstTidy() { localStorage.setItem(FIRST_TIDY_KEY, 'dismissed'); changed(); }
+/** The roots a tidy would move among `list` (every listed local session):
+ *  lineages in Idle whose newest activity is more than a week old. */
+export function staleIdleRoots(list, now = Date.now(), doc = triage) {
+  const idle = triageSections(list, now, doc).find((sec) => sec.id === 'idle');
+  return idle ? idle.lineages.filter((l) => l.resurfaced && l.resurfaced < now - FIRST_TIDY_IDLE_MS && !sessionHub.has(l.root)).map((l) => l.root) : [];
+}
+/** The roots the card offers to move, or null: the Triage view, connected,
+ *  a hub (and token) with the bulk move, not answered on this device,
+ *  nothing on its way, and enough lineages. */
+export function firstTidyOffer(list, now = Date.now()) {
+  if (!triageView() || !bus.connected || firstTidyDecided() || tidyUnsupported || tidyBusy || !can('sessionTriage.doneMany')) return null;
+  const roots = staleIdleRoots(list, now);
+  return roots.length >= FIRST_TIDY_MIN ? roots : null;
+}
+const unsupportedErr = (e) => /unknown method|method not found|no provider|not offered/i.test(errText(e));
+/** One bulk change, retried once after a lost compare-and-swap. Resolves
+ *  to the reply (the document plus `applied` and `skipped`). */
+async function triageMany(method, ids) {
+  for (let attempt = 0; ; attempt++) {
+    const params = { sessionIds: ids };
+    if (triage) params.ifVersion = triage.version;
+    try {
+      const r = await call('sessionTriage.' + method, params);
+      if (applyTriage(r, false)) changed();
+      return r || {};
+    } catch (e) {
+      if (attempt === 0 && conflict(e)) {
+        const doc = await call('sessionTriage.get', {});
+        applyTriage(doc, false);
+        changed();
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+/** Move `roots` to Done. Resolves `{err, applied, skipped}`; a hub without
+ *  the bulk move stops offering it on this connection (not remembered, so
+ *  an updated hub may still offer it). */
+export async function runFirstTidy(roots) {
+  tidyBusy = true;
+  clearTimeout(tidyUndoTimer);
+  tidyUndo = null;
+  changed();
+  try {
+    const r = await triageMany('doneMany', roots);
+    const applied = (Array.isArray(r.applied) ? r.applied : []).filter((id) => typeof id === 'string' && id);
+    const skipped = Array.isArray(r.skipped) ? r.skipped.length : 0;
+    localStorage.setItem(FIRST_TIDY_KEY, 'moved');
+    if (applied.length && can('sessionTriage.restoreMany')) {
+      tidyUndo = { ids: applied, skipped, until: Date.now() + TIDY_UNDO_MS };
+      tidyUndoTimer = setTimeout(() => { tidyUndo = null; changed(); }, TIDY_UNDO_MS);
+    }
+    return { err: '', applied, skipped };
+  } catch (e) {
+    if (unsupportedErr(e)) { tidyUnsupported = true; return { err: 'this hub cannot move sessions to Done in bulk; update it to tidy from here', applied: [], skipped: 0 }; }
+    return { err: errText(e), applied: [], skipped: 0 };
+  } finally {
+    tidyBusy = false;
+    changed();
+  }
+}
+/** Bring back exactly what the last tidy moved. Resolves an error text or ''. */
+export async function undoFirstTidy() {
+  const undo = tidyUndo;
+  clearTimeout(tidyUndoTimer);
+  tidyUndo = null;
+  changed();
+  if (!undo) return '';
+  try { await triageMany('restoreMany', undo.ids); return ''; } catch (e) { return errText(e); }
+}
+/** "Moved 6 to Done", or "Moved 6 (2 skipped)". */
+export const movedText = (n, skipped) => (skipped ? `Moved ${n} (${skipped} skipped)` : `Moved ${n} to Done`);
+
 // The Lookout: one always-present companion session per hub. The phone shows
 // its status and opens its chat; it never starts one (lookout.open is not in
 // a phone's tier).
@@ -1299,7 +1404,7 @@ onBus('hello', () => {
 onBus('state', (on) => {
   // Disconnected: nothing held says what the hub's triage is now (the next
   // hello reads it again).
-  if (!on) { triage = null; lookout = null; triageReadSeq++; lookoutReadSeq++; }
+  if (!on) { triage = null; lookout = null; triageReadSeq++; lookoutReadSeq++; tidyUnsupported = false; }
   changed();
 });
 onBus('event', (ev) => {

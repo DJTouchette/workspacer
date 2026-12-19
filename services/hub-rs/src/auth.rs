@@ -410,6 +410,49 @@ pub struct PeerLink {
 }
 
 impl Record {
+    /// A dedicated credential the owner minted, not a session's, a pairing's
+    /// (`Remote Control: `) or one carrying a role.
+    pub fn is_dedicated(&self) -> bool {
+        !self.label.starts_with("session:")
+            && !self.label.starts_with("Remote Control: ")
+            && !self
+                .metadata
+                .get("role")
+                .is_some_and(|role| !role.is_null() && role != "")
+    }
+
+    /// Why this credential cannot be bound to a linked hub, if it cannot:
+    /// only a live, dedicated credential a Peer could hold is bindable.
+    pub fn unbindable(&self, now: chrono::DateTime<chrono::Utc>) -> Option<&'static str> {
+        if self.is_session() || !self.parent.is_empty() {
+            Some("a paired device's credential cannot be bound to a linked hub")
+        } else if !self.is_dedicated() {
+            Some("a session's, pairing's or role credential cannot be bound to a linked hub")
+        } else if self.facade_authority {
+            Some("a facade service credential cannot be bound to a linked hub")
+        } else if self.scope() == Some(Scope::Provider) {
+            Some("a provider credential cannot be bound to a linked hub")
+        } else if self.expired(now) {
+            Some("an expired credential cannot be bound to a linked hub")
+        } else {
+            None
+        }
+    }
+
+    fn set_peer_link(&mut self, link: Option<PeerLink>) {
+        match link {
+            Some(link) => {
+                self.metadata.insert(
+                    PEER_LINK.into(),
+                    serde_json::json!({"name": link.name, "credential": link.credential}),
+                );
+            }
+            None => {
+                self.metadata.remove(PEER_LINK);
+            }
+        }
+    }
+
     /// The owner's binding of this credential to one of this hub's links.
     pub fn peer_link(&self) -> Option<PeerLink> {
         let link = self.metadata.get(PEER_LINK)?;
@@ -448,21 +491,35 @@ pub fn bind_peer(path: &Path, reference: &str, link: Option<PeerLink>) -> Result
             _ => bail!("prefix matches more than one token"),
         };
         let record = &mut records[index];
-        if record.is_session() || !record.parent.is_empty() {
-            bail!("a paired device's credential cannot be bound to a linked hub");
+        // Unbinding is always allowed, so a wrong binding can be removed.
+        if link.is_some()
+            && let Some(reason) = record.unbindable(chrono::Utc::now())
+        {
+            bail!("{reason}");
         }
-        match link {
-            Some(link) => {
-                record.metadata.insert(
-                    PEER_LINK.into(),
-                    serde_json::json!({"name": link.name, "credential": link.credential}),
-                );
-            }
-            None => {
-                record.metadata.remove(PEER_LINK);
-            }
-        }
+        record.set_peer_link(link);
         Ok(record.clone())
+    })
+}
+
+/// Mint a credential already bound to the linked hub that will hold it, in
+/// the same store write: a refused binding mints nothing.
+pub fn mint_bound(
+    path: &Path,
+    scope: Scope,
+    label: &str,
+    link: Option<PeerLink>,
+) -> Result<Record> {
+    let mut record = new_record(scope, label)?;
+    if link.is_some()
+        && let Some(reason) = record.unbindable(chrono::Utc::now())
+    {
+        bail!("{reason}");
+    }
+    record.set_peer_link(link);
+    update_records(path, |records| {
+        records.push(record.clone());
+        Ok(record)
     })
 }
 
@@ -1005,5 +1062,88 @@ mod session_tests {
         assert!(ids.contains(&live.id()) && ids.contains(&fresh.id()));
         assert!(!ids.contains(&expired.id()), "expired session pruned");
         assert!(!ids.contains(&orphan.id()), "orphaned session pruned");
+    }
+}
+
+#[cfg(test)]
+mod peer_binding_tests {
+    use super::*;
+
+    fn link() -> PeerLink {
+        PeerLink {
+            name: "desk".into(),
+            credential: fingerprint("desk-out"),
+        }
+    }
+
+    #[test]
+    fn only_a_live_dedicated_credential_is_bound_to_a_linked_hub() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tokens.json");
+        let plain = mint(&path, Scope::Operator, "for desk").unwrap();
+        let session_label = mint(&path, Scope::Operator, "session:worker-1").unwrap();
+        let pairing = mint(&path, Scope::Triage, "Remote Control: phone").unwrap();
+        let provider = mint(&path, Scope::Provider, "relay").unwrap();
+        let role = mint(&path, Scope::Operator, "worker").unwrap();
+        let facade = mint(&path, Scope::Operator, "facade").unwrap();
+        let expired = mint(&path, Scope::Operator, "old").unwrap();
+        update_records(&path, |records| {
+            for record in records.iter_mut() {
+                if record.id() == role.id() {
+                    record
+                        .metadata
+                        .insert("role".into(), serde_json::json!("worker"));
+                }
+                if record.id() == facade.id() {
+                    record.facade_authority = true;
+                }
+                if record.id() == expired.id() {
+                    record.expires = rfc3339(chrono::Utc::now() - chrono::Duration::days(1));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        for (record, why) in [
+            (&session_label, "session"),
+            (&pairing, "pairing"),
+            (&provider, "provider"),
+            (&role, "role"),
+            (&facade, "facade"),
+            (&expired, "expired"),
+        ] {
+            let error = bind_peer(&path, &record.id(), Some(link()))
+                .err()
+                .expect(why);
+            assert!(
+                error.to_string().contains("cannot be bound"),
+                "{why}: {error}"
+            );
+        }
+        assert!(
+            load(&path)
+                .unwrap()
+                .iter()
+                .all(|record| record.peer_link().is_none())
+        );
+        // Unbinding is always allowed.
+        bind_peer(&path, &facade.id(), None).unwrap();
+        let bound = bind_peer(&path, &plain.id(), Some(link())).unwrap();
+        assert_eq!(bound.peer_link(), Some(link()));
+        // Minting bound refuses what binding refuses, and writes nothing.
+        let before = load(&path).unwrap().len();
+        assert!(
+            mint_bound(&path, Scope::Provider, "relay 2", Some(link()))
+                .map(|_| ())
+                .is_err()
+        );
+        assert_eq!(load(&path).unwrap().len(), before);
+        let minted = mint_bound(&path, Scope::Operator, "for desk 2", Some(link())).unwrap();
+        let stored = load(&path)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.id() == minted.id())
+            .unwrap();
+        assert_eq!(stored.peer_link(), Some(link()));
     }
 }

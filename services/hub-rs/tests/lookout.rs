@@ -245,7 +245,8 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
     let mut options = Options::default()
         .handler("sessions.sendMessage", echo)
         .handler("lookout.note", echo)
-        .handler("lookout.triage", echo);
+        .handler("lookout.triage", echo)
+        .handler("lookout.catchUp", echo);
     options.control_plane_only = true;
     options.token = "owner".into();
     options.scoped_tokens = Some(tokens);
@@ -317,6 +318,13 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
     )
     .await;
     assert_eq!(triaged["callerSessionId"], "worker-1", "{triaged}");
+    let caught = tool(
+        session.token.clone(),
+        "catch_up_lineage",
+        json!({"rootId": "s1"}),
+    )
+    .await;
+    assert_eq!(caught["callerSessionId"], "worker-1", "{caught}");
     // A credential with no session stamps none.
     let sent = tool(
         phone.token.clone(),
@@ -334,7 +342,12 @@ async fn the_facade_stamps_the_session_and_the_bus_strips_everyone_else() {
             .await
             .unwrap(),
     );
-    for method in ["sessions.sendMessage", "lookout.note", "lookout.triage"] {
+    for method in [
+        "sessions.sendMessage",
+        "lookout.note",
+        "lookout.triage",
+        "lookout.catchUp",
+    ] {
         let echoed = direct
             .call(method, json!({"callerSessionId": "lookout-1"}))
             .await

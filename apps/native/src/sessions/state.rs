@@ -119,6 +119,10 @@ pub struct SessionsState {
     /// flight at once, and each answer (its error above all) must reach the
     /// window, not only the newest one's.
     pub triage_receipts: VecDeque<TriageReceipt>,
+    /// `sessionTriage.doneMany`: the first tidy, with what it moved.
+    pub tidy: Slot<Tidied, SessionsRequest>,
+    /// `sessionTriage.restoreMany` undoing the first tidy.
+    pub tidy_undo: Slot<Done, SessionsRequest>,
     /// `lookout.status` (the status itself is [`Self::lookout`]).
     pub lookout_read: Slot<Done, SessionsRequest>,
     /// `lookout.open`: the Session to open once it settles.
@@ -147,6 +151,14 @@ struct Synced {
     open: bool,
     unseen: bool,
     triage: bool,
+}
+
+/// What `sessionTriage.doneMany` did: the roots it marked Done (what an
+/// undo restores) and how many it skipped (pinned, or waiting on the user).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tidied {
+    pub applied: Vec<String>,
+    pub skipped: usize,
 }
 
 /// The sessions a cleanup hid (`sessionOpen.cleanup`'s `hidden`).
@@ -186,6 +198,8 @@ crate::typed_slots!(SessionsState {
     "session-seen" => mark_seen,
     "session-triage" => triage_read,
     "session-triage-set" => triage_change,
+    "session-tidy" => tidy,
+    "session-tidy-undo" => tidy_undo,
     "lookout" => lookout_read,
     "lookout-open" => lookout_open,
     "lookout-close" => lookout_close,

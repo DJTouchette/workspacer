@@ -127,18 +127,20 @@ pub(super) fn token(
             )?;
         }
         TokenCommand::Create {
-            scope, label, peer, ..
+            scope,
+            label,
+            peer,
+            peers_file,
+            ..
         } => {
             let scope = Scope::parse(scope)?;
-            // Resolved first: a link that does not exist mints nothing.
+            // Resolved first: a link that does not exist mints nothing, and
+            // the binding is written with the credential, in one change.
             let link = peer
                 .as_deref()
-                .map(|peer| peer_link(args, None, peer))
+                .map(|peer| peer_link(args, peers_file.clone(), peer))
                 .transpose()?;
-            let mut record = auth::mint(&path, scope, label)?;
-            if link.is_some() {
-                record = auth::bind_peer(&path, &record.id(), link)?;
-            }
+            let record = auth::mint_bound(&path, scope, label, link)?;
             if args.json {
                 print_json(out, &serde_json::to_value(record)?)?
             } else {
@@ -170,7 +172,27 @@ pub(super) fn token(
             let now = chrono::Utc::now();
             // A paired-device session stores only a hash, so its id (a
             // prefix of that hash) is what `token revoke` takes for it.
-            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority,"peer":record.peer_link().map(|link|link.name)})).collect();
+            // A binding names the link by the credential it presents, so the
+            // link's current name is shown (a link renamed since still
+            // matches; one gone or re-pointed shows as such).
+            let links = args
+                .directory()
+                .ok()
+                .and_then(|dir| crate::federation::load_peers(&dir.join("peers.json")).ok())
+                .unwrap_or_default();
+            let peer_now = |link: &auth::PeerLink| {
+                links
+                    .iter()
+                    .find(|peer| {
+                        !peer.token.is_empty()
+                            && auth::credential_eq(
+                                &auth::fingerprint(&peer.token),
+                                &link.credential,
+                            )
+                    })
+                    .map(|peer| peer.name.clone())
+            };
+            let rows:Vec<_>=auth::load(&path)?.into_iter().filter(|record|!record.expired(now)).map(|record|{let link=record.peer_link();json!({"prefix":record.token.chars().take(8).collect::<String>(),"id":record.id().chars().take(12).collect::<String>(),"scope":record.scope,"label":record.label,"created":record.created,"expires":record.expires,"session":record.is_session(),"facadeAuthority":record.facade_authority,"peer":link.as_ref().map(|link|link.name.clone()),"peerNow":link.as_ref().and_then(&peer_now)})}).collect();
             if args.json {
                 print_json(out, &json!(rows))?
             } else {
@@ -183,13 +205,21 @@ pub(super) fn token(
                         "" => String::new(),
                         at => format!("  expires {at}"),
                     };
+                    let peer = match (row["peer"].as_str(), row["peerNow"].as_str()) {
+                        (None, _) => String::new(),
+                        (Some(_), Some(now)) => format!("  peer {now}"),
+                        (Some(bound), None) => {
+                            format!("  peer {bound} (no link presents the bound credential now)")
+                        }
+                    };
                     writeln!(
                         out,
-                        "{}  {}  {}{}",
+                        "{}  {}  {}{}{}",
                         reference,
                         row["scope"].as_str().unwrap(),
                         row["label"].as_str().unwrap(),
-                        expires
+                        expires,
+                        peer
                     )?
                 }
             }
@@ -235,14 +265,7 @@ pub(super) fn token(
                     bail!("service label must identify exactly one token")
                 };
                 let record = &mut records[indices[0]];
-                if record.scope() != Some(Scope::Operator)
-                    || record.label.starts_with("session:")
-                    || record.label.starts_with("Remote Control: ")
-                    || record
-                        .metadata
-                        .get("role")
-                        .is_some_and(|role| !role.is_null() && role != "")
-                {
+                if record.scope() != Some(Scope::Operator) || !record.is_dedicated() {
                     bail!(
                         "facade authority requires a dedicated operator service token, not a session or pairing"
                     )

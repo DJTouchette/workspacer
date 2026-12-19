@@ -348,6 +348,13 @@ impl Services {
             open: view_sets.as_ref().map(|sets| sets.open.clone()),
             terminals: terminals.clone(),
         };
+        // The Lookout's fleet picture reads what the sidebar lists.
+        if let Some(lookout) = &lookout {
+            lookout.attach_fleet_view(fleet::lookout::picture::FleetView {
+                archive: view_sets.as_ref().map(|sets| sets.archive.clone()),
+                roster: Some(roster.clone()),
+            });
+        }
         let live_streams = host.engine.clone().map(|engine| {
             sessions::live_streams::LiveStreams::new(
                 engine,

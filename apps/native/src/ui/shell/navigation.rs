@@ -165,7 +165,7 @@ impl Workspace {
 
     /// A finished turn nobody opened, except one that only handed work to
     /// agents: that is not waiting on you yet.
-    fn sidebar_unseen(&self, ix: usize) -> bool {
+    pub(in crate::ui) fn sidebar_unseen(&self, ix: usize) -> bool {
         let session = &self.view.sessions.roster[ix];
         self.finished_unseen(session)
             && self.delegated(session)
@@ -301,7 +301,7 @@ impl Workspace {
     /// When a session last came to need you (ms): its unseen finish, or,
     /// while an approval or question waits, its latest activity (the hub's
     /// rows carry no request time).
-    fn needs_you_since(&self, ix: usize) -> Option<i64> {
+    pub(in crate::ui) fn needs_you_since(&self, ix: usize) -> Option<i64> {
         let session = &self.view.sessions.roster[ix];
         let pending = (!session.stopped()
             && (session.approval.is_some() || session.questions.is_some()))

@@ -1766,4 +1766,85 @@ async fn token_bind_peer_records_the_links_credential_and_list_shows_it() {
         peers.to_str().unwrap(),
     ]);
     assert!(execute(&refused, &mut out, &mut err).await.is_err());
+    // Created bound in one write, from a named peers file.
+    let before = auth::load(&tokens).unwrap().len();
+    out.clear();
+    let create = run(vec![
+        "create",
+        "--scope",
+        "operator",
+        "--label",
+        "for desk again",
+        "--peer",
+        "desk",
+        "--peers-file",
+        peers.to_str().unwrap(),
+    ]);
+    execute(&create, &mut out, &mut err).await.unwrap();
+    let records = auth::load(&tokens).unwrap();
+    assert_eq!(records.len(), before + 1);
+    let created = records
+        .iter()
+        .find(|r| r.label == "for desk again")
+        .unwrap();
+    assert_eq!(
+        created.peer_link().unwrap().credential,
+        auth::fingerprint("desk-out")
+    );
+    // A provider credential is never a Peer's: refused, nothing minted.
+    let provider = run(vec![
+        "create",
+        "--scope",
+        "provider",
+        "--label",
+        "relay",
+        "--peer",
+        "desk",
+        "--peers-file",
+        peers.to_str().unwrap(),
+    ]);
+    assert!(execute(&provider, &mut out, &mut err).await.is_err());
+    assert_eq!(auth::load(&tokens).unwrap().len(), before + 1);
+    // The list shows the link's current name, found by its credential: the
+    // link was renamed `desk-mini` since.
+    std::fs::write(
+        &peers,
+        json!([{"name": "desk-mini", "url": "ws://desk.test/bus", "tokenFile": "desk.token"}])
+            .to_string(),
+    )
+    .unwrap();
+    let list = |json: bool| {
+        let mut words = vec!["list", "--config-dir", root.path().to_str().unwrap()];
+        if json {
+            words.push("--json");
+        }
+        run(words)
+    };
+    out.clear();
+    execute(&list(false), &mut out, &mut err).await.unwrap();
+    let text = String::from_utf8(out.clone()).unwrap();
+    let line = text.lines().find(|l| l.contains("for desk again")).unwrap();
+    assert!(line.ends_with("peer desk-mini"), "{text}");
+    out.clear();
+    execute(&list(true), &mut out, &mut err).await.unwrap();
+    let listed: Value = serde_json::from_slice(&out).unwrap();
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["label"] == "for desk again")
+        .unwrap();
+    assert_eq!(
+        (row["peer"].as_str(), row["peerNow"].as_str()),
+        (Some("desk"), Some("desk-mini"))
+    );
+    // A link re-pointed at a different hub no longer presents it.
+    std::fs::write(root.path().join("desk.token"), "other-out\n").unwrap();
+    out.clear();
+    execute(&list(false), &mut out, &mut err).await.unwrap();
+    let text = String::from_utf8(out.clone()).unwrap();
+    assert!(
+        text.contains("peer desk (no link presents the bound credential now)"),
+        "{text}"
+    );
 }

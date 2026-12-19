@@ -198,3 +198,111 @@ async fn triage_is_shared_resurfaces_lineages_and_persists() {
     drop(client);
     shutdown(hub).await;
 }
+
+/// The first tidy: many lineages marked Done in one change (one event), each
+/// id resolved to its root, what may not be hidden skipped with a reason,
+/// and undone in one change.
+#[tokio::test]
+async fn done_many_and_restore_many_are_one_change_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::start(options(dir.path())).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let client = Client::connect(&handle).await.unwrap();
+    let mut events = client.events();
+    client
+        .topics(["sessionTriage.changed".into()].into())
+        .await
+        .unwrap();
+    let mut asking = row("asks-w", Some("asks"), "approval");
+    asking["pendingApproval"] = json!({"toolName":"Bash"});
+    let rows = [
+        row("a", None, "input"),
+        row("a-w", Some("a"), "input"),
+        row("b", None, "input"),
+        row("asks", None, "input"),
+        asking,
+    ];
+    // The observer subscribes after `ready()`: publish until triage knows
+    // the rows.
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            for row in &rows {
+                handle.publish_wait(snapshot(row.clone())).await.unwrap();
+            }
+            let doc = client
+                .call(
+                    "sessionTriage.doneMany",
+                    json!({"sessionIds":["a-w","b","asks","nobody"],"ifVersion":0}),
+                )
+                .await
+                .unwrap();
+            if doc["applied"] == json!(["a", "b"]) {
+                return doc;
+            }
+            assert_eq!(doc["version"], 0, "{doc}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("triage learned the rows");
+    assert_eq!(first["version"], 1);
+    assert!(first["done"]["a"].is_object() && first["done"]["b"].is_object());
+    let skipped: Vec<(&str, &str)> = first["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["sessionId"].as_str().unwrap(),
+                s["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(skipped, [("asks", "needsYou"), ("nobody", "unknown")]);
+    let mut changed = 0;
+    let _ = tokio::time::timeout(Duration::from_millis(300), async {
+        while let Ok(event) = events.recv().await {
+            if event.topic == "sessionTriage.changed" {
+                changed += 1;
+            }
+        }
+    })
+    .await;
+    assert_eq!(changed, 1, "one change, one event");
+    // A stale writer is refused.
+    let stale = client
+        .call(
+            "sessionTriage.restoreMany",
+            json!({"sessionIds":["a"],"ifVersion":0}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{stale:#}").contains("version conflict"),
+        "{stale:#}"
+    );
+    // Undo.
+    let undone = client
+        .call(
+            "sessionTriage.restoreMany",
+            json!({"sessionIds": first["applied"], "ifVersion": 1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(undone["applied"], json!(["a", "b"]));
+    assert_eq!(undone["version"], 2);
+    assert!(undone["done"].as_object().unwrap().is_empty());
+    let mut changed = 0;
+    let _ = tokio::time::timeout(Duration::from_millis(300), async {
+        while let Ok(event) = events.recv().await {
+            if event.topic == "sessionTriage.changed" {
+                changed += 1;
+            }
+        }
+    })
+    .await;
+    assert_eq!(changed, 1);
+    drop(client);
+    shutdown(hub).await;
+}

@@ -180,6 +180,9 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         "launch.handoffAgentBrief" => 180,
         "launch.handoffSummaryBrief" => 150,
         "app.diagnose" => 120,
+        // Up to a minute behind the summary in progress, then the lineage's
+        // conversations and the summary model.
+        "lookout.catchUp" => 300,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

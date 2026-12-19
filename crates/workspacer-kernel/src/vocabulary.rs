@@ -75,6 +75,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAYOUT_SET,
     methods::LOOKOUT_ASK,
     methods::LOOKOUT_BRIEFING,
+    methods::LOOKOUT_CATCH_UP,
     methods::LOOKOUT_CLOSE,
     methods::LOOKOUT_FORGET,
     methods::LOOKOUT_NOTE,
@@ -129,11 +130,13 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSION_SEEN_GET,
     methods::SESSION_SEEN_MARK,
     methods::SESSION_TRIAGE_DONE,
+    methods::SESSION_TRIAGE_DONE_MANY,
     methods::SESSION_TRIAGE_GET,
     methods::SESSION_TRIAGE_LATER,
     methods::SESSION_TRIAGE_PIN,
     methods::SESSION_TRIAGE_REORDER,
     methods::SESSION_TRIAGE_RESTORE,
+    methods::SESSION_TRIAGE_RESTORE_MANY,
     methods::SESSION_TRIAGE_UNPIN,
     methods::SESSIONS_ANSWER,
     methods::SESSIONS_APPROVE,
@@ -406,6 +409,8 @@ pub mod methods {
     pub const LOOKOUT_ASK: &str = "lookout.ask";
     /// `lookout.briefing`
     pub const LOOKOUT_BRIEFING: &str = "lookout.briefing";
+    /// `lookout.catchUp`
+    pub const LOOKOUT_CATCH_UP: &str = "lookout.catchUp";
     /// `lookout.close`
     pub const LOOKOUT_CLOSE: &str = "lookout.close";
     /// `lookout.forget`
@@ -514,6 +519,8 @@ pub mod methods {
     pub const SESSION_SEEN_MARK: &str = "sessionSeen.mark";
     /// `sessionTriage.done`
     pub const SESSION_TRIAGE_DONE: &str = "sessionTriage.done";
+    /// `sessionTriage.doneMany`
+    pub const SESSION_TRIAGE_DONE_MANY: &str = "sessionTriage.doneMany";
     /// `sessionTriage.get`
     pub const SESSION_TRIAGE_GET: &str = "sessionTriage.get";
     /// `sessionTriage.later`
@@ -524,6 +531,8 @@ pub mod methods {
     pub const SESSION_TRIAGE_REORDER: &str = "sessionTriage.reorder";
     /// `sessionTriage.restore`
     pub const SESSION_TRIAGE_RESTORE: &str = "sessionTriage.restore";
+    /// `sessionTriage.restoreMany`
+    pub const SESSION_TRIAGE_RESTORE_MANY: &str = "sessionTriage.restoreMany";
     /// `sessionTriage.unpin`
     pub const SESSION_TRIAGE_UNPIN: &str = "sessionTriage.unpin";
     /// `sessions.answer`

@@ -38,6 +38,8 @@ pub const MAX_SUMMARY: usize = 1_000;
 const MAX_SUMMARY_MEMBERS: usize = 32;
 /// Members a lineage in a briefing lists at most.
 const MAX_LINEAGE_MEMBERS: usize = 50;
+/// Largest bulk `count` an event carries.
+const MAX_COUNT: i64 = 100_000;
 /// Largest `seq` read from disk, so `+ 1` cannot overflow.
 const MAX_SEQ: i64 = 1 << 52;
 
@@ -98,6 +100,9 @@ pub struct Facts {
     pub by: Option<String>,
     /// Why the Lookout did it, in its own words (only with `by`).
     pub reason: Option<String>,
+    /// For a bulk `triaged` (one `sessionTriage.doneMany` or `.restoreMany`
+    /// call): how many lineages it changed. The event names the first.
+    pub count: Option<usize>,
 }
 
 /// The `by` of what the Lookout did itself.
@@ -149,6 +154,9 @@ impl EventLog {
                     if let Some(text) = event[key].as_str().filter(|t| !t.trim().is_empty()) {
                         kept[key] = json!(clip(text, max));
                     }
+                }
+                if let Some(count) = event["count"].as_i64().filter(|n| (1..=MAX_COUNT).contains(n)) {
+                    kept["count"] = json!(count);
                 }
                 if by_lookout(event) {
                     kept["by"] = json!(BY_LOOKOUT);
@@ -236,6 +244,9 @@ impl EventLog {
                 event[key] = json!(clip(value, max));
             }
         }
+        if let Some(count) = facts.count {
+            event["count"] = json!(count.min(MAX_COUNT as usize));
+        }
         if facts.by.as_deref() == Some(BY_LOOKOUT) {
             event["by"] = json!(BY_LOOKOUT);
             if let Some(reason) = facts.reason.as_deref().filter(|r| !r.trim().is_empty()) {
@@ -306,6 +317,22 @@ impl EventLog {
             }
         }
         out
+    }
+
+    /// `root`'s lineage summary, if one is kept.
+    pub fn summary(&self, root: &str) -> Option<&Value> {
+        self.summaries.get(root)
+    }
+
+    /// The seq of the newest `finished` event in `root`'s lineage still
+    /// logged (0: none).
+    pub fn newest_finished(&self, root: &str) -> i64 {
+        self.events
+            .iter()
+            .filter(|e| e["rootId"] == root && e["kind"] == Kind::Finished.wire())
+            .filter_map(|e| e["seq"].as_i64())
+            .max()
+            .unwrap_or(0)
     }
 
     /// The text of `root`'s lineage summary, if one is kept.
@@ -391,13 +418,16 @@ impl EventLog {
         events: &[Value],
         root_facts: impl Fn(&str) -> (Option<String>, Option<String>),
     ) -> Vec<Value> {
+        /// A member's newest event: label, kind, when, and the event
+        /// itself when it is a bulk triage.
+        type Last<'a> = (Option<&'a str>, &'a str, i64, Option<&'a Value>);
         struct Group<'a> {
             last_at: i64,
             /// The newest `finished` event's seq.
             finished: i64,
             label: Option<&'a str>,
             project: Option<&'a str>,
-            members: BTreeMap<&'a str, (Option<&'a str>, &'a str, i64)>,
+            members: BTreeMap<&'a str, Last<'a>>,
         }
         let mut groups: BTreeMap<&str, Group> = BTreeMap::new();
         for event in events {
@@ -425,9 +455,11 @@ impl EventLog {
             } else if group.project.is_none() {
                 group.project = event["project"].as_str();
             }
-            let member = group.members.entry(id).or_insert((label, kind, at));
+            // A bulk triage carries how many lineages it changed.
+            let bulk = event.get("count").filter(|n| n.is_i64()).map(|_| event);
+            let member = group.members.entry(id).or_insert((label, kind, at, bulk));
             if at >= member.2 {
-                *member = (label.or(member.0), kind, at);
+                *member = (label.or(member.0), kind, at, bulk);
             }
         }
         let mut out: Vec<Value> = groups
@@ -438,16 +470,22 @@ impl EventLog {
                 } else {
                     (None, None)
                 };
-                type Member<'a> = (&'a str, (Option<&'a str>, &'a str, i64));
+                type Member<'a> = (&'a str, Last<'a>);
                 let mut members: Vec<Member> = group.members.into_iter().collect();
-                members.sort_by_key(|(_, (_, _, at))| std::cmp::Reverse(*at));
+                members.sort_by_key(|(_, (_, _, at, _))| std::cmp::Reverse(*at));
                 members.truncate(MAX_LINEAGE_MEMBERS);
                 let members: Vec<Value> = members
                     .into_iter()
-                    .map(|(id, (label, kind, at))| {
+                    .map(|(id, (label, kind, at, bulk))| {
                         let mut member = json!({"sessionId": id, "lastKind": kind, "lastAt": at});
                         if let Some(label) = label {
                             member["label"] = json!(label);
+                        }
+                        if let Some(event) = bulk {
+                            member["count"] = event["count"].clone();
+                            if let Some(action) = event["action"].as_str() {
+                                member["action"] = json!(action);
+                            }
                         }
                         member
                     })

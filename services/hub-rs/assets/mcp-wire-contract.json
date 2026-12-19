@@ -1715,6 +1715,17 @@
         }
       }
     },
+    "catch_up_lineage": {
+      "type": "catchUpLineageIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "rootId": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "triage_lineage": {
       "type": "triageLineageIn",
       "rule": {

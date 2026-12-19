@@ -1,0 +1,581 @@
+//! What the Lookout knows about sessions that predate its event log: a live,
+//! model-free **fleet picture** (every local lineage, its triage state and
+//! when it was last active), and an on-demand **catch-up** summary of one
+//! lineage, read from its conversation (`lookout.catchUp`).
+//!
+//! The picture is computed on every read from the session rows, the roster
+//! (what the sidebar lists), the shared archive and triage; nothing is kept.
+//! A catch-up summary is stored as the lineage's summary, exactly as the
+//! debounced lineage summaries are, under the same hourly budget and one
+//! summary at a time.
+use super::{
+    Lookout, Part, SUMMARY_INPUT, SUMMARY_MEMBERS, base, clip, millis, now_ms, short,
+    summary_prompt, text_of,
+};
+use crate::{
+    Caller,
+    client::Client,
+    services::{
+        sessions::{
+            roster,
+            row::SessionRow,
+            session_archive::SessionArchive,
+            session_open::idle_stopped,
+            session_seen::{Phase, phase, row_id, valid_id},
+        },
+        shell::{config::Config, provider_utilities},
+    },
+};
+use anyhow::{Result, anyhow, bail};
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+
+/// Lineages a fleet picture lists at most (newest activity first).
+pub const FLEET_MAX: usize = 50;
+/// Lines of "Fleet now" the first digest carries at most.
+pub const FLEET_DIGEST_LINES: usize = 20;
+/// How long a catch-up waits for the summary in progress.
+#[cfg(not(test))]
+pub(crate) const CATCH_UP_WAIT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub(crate) const CATCH_UP_WAIT: Duration = Duration::from_millis(200);
+/// A catch-up's model call, at most.
+const CATCH_UP_MODEL: Duration = Duration::from_secs(120);
+
+/// The roster inputs and the archive the fleet picture reads.
+#[derive(Clone, Default)]
+pub(crate) struct FleetView {
+    pub archive: Option<Arc<SessionArchive>>,
+    pub roster: Option<roster::Sources>,
+}
+
+/// What one local session row says, for the picture and catch-ups.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RowFacts {
+    pub id: String,
+    /// Its lineage root, as triage keys it (a session under the Lookout is
+    /// its own root).
+    pub root: String,
+    pub label: Option<String>,
+    pub project: Option<String>,
+    pub provider: Option<String>,
+    pub last_at: Option<i64>,
+    pub phase: Option<Phase>,
+    pub ended: bool,
+    /// The sidebar lists it.
+    pub listed: bool,
+    pub archived: bool,
+}
+
+/// The fleet picture over `rows`: one entry per lineage root with a listed,
+/// non-archived member and a non-archived root, `{rootId, label?, project?,
+/// state, lastAt?, members}`, newest activity first. `state` is the Triage
+/// view's section: Later (not expired) > Done > Pinned, then `needsYou` (a
+/// live member waits on the user), `working` or `idle`.
+pub(crate) fn picture(rows: &[RowFacts], triage: &Value, now: i64) -> Vec<Value> {
+    #[derive(Default)]
+    struct Group<'a> {
+        members: usize,
+        last_at: Option<i64>,
+        blocked: bool,
+        working: bool,
+        root: Option<&'a RowFacts>,
+        first: Option<&'a RowFacts>,
+    }
+    let archived: BTreeSet<&str> = rows
+        .iter()
+        .filter(|r| r.archived)
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut groups: BTreeMap<&str, Group> = BTreeMap::new();
+    for row in rows.iter().filter(|r| r.listed && !r.archived) {
+        if archived.contains(row.root.as_str()) {
+            continue;
+        }
+        let group = groups.entry(row.root.as_str()).or_default();
+        group.members += 1;
+        group.last_at = group.last_at.max(row.last_at);
+        group.blocked |= !row.ended && row.phase == Some(Phase::Blocked);
+        group.working |= !row.ended && row.phase == Some(Phase::Working);
+        if row.id == row.root {
+            group.root = Some(row);
+        }
+        group.first.get_or_insert(row);
+    }
+    // The root's own row names the lineage even when the sidebar hides it.
+    for row in rows.iter().filter(|r| r.id == r.root && !r.archived) {
+        if let Some(group) = groups.get_mut(row.id.as_str()) {
+            group.root.get_or_insert(row);
+        }
+    }
+    let mut out: Vec<(Option<i64>, Value)> = groups
+        .into_iter()
+        .map(|(root, group)| {
+            let later = &triage["later"][root];
+            let state =
+                if later.is_object() && later["until"].as_i64().is_none_or(|until| until > now) {
+                    "later"
+                } else if triage["done"][root].is_object() {
+                    "done"
+                } else if triage["pinned"][root].is_object() {
+                    "pinned"
+                } else if group.blocked {
+                    "needsYou"
+                } else if group.working {
+                    "working"
+                } else {
+                    "idle"
+                };
+            let named = group.root.or(group.first);
+            let mut entry = json!({"rootId": root, "state": state, "members": group.members});
+            if let Some(label) = named.and_then(|r| r.label.as_deref()) {
+                entry["label"] = json!(label);
+            }
+            if let Some(project) = named.and_then(|r| r.project.as_deref()) {
+                entry["project"] = json!(project);
+            }
+            if let Some(at) = group.last_at {
+                entry["lastAt"] = json!(at);
+            }
+            (group.last_at, entry)
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1["rootId"].as_str().cmp(&b.1["rootId"].as_str()))
+    });
+    out.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// "4m ago", "3h ago", "12d ago".
+pub(crate) fn ago(now: i64, at: i64) -> String {
+    let minutes = (now - at).max(0) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        m if m < 60 => format!("{m}m ago"),
+        m if m < 48 * 60 => format!("{}h ago", m / 60),
+        m => format!("{}d ago", m / (24 * 60)),
+    }
+}
+
+/// The "Fleet now" lines of the first digest: at most
+/// [`FLEET_DIGEST_LINES`] lineages, the rest of `total` counted.
+pub(crate) fn fleet_lines(fleet: &[Value], total: usize, now: i64) -> Vec<String> {
+    if fleet.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "Fleet now ({total} lineage{} on this hub, newest activity first):",
+        if total == 1 { "" } else { "s" }
+    )];
+    for entry in fleet.iter().take(FLEET_DIGEST_LINES) {
+        let root = entry["rootId"].as_str().unwrap_or("");
+        let name = entry["label"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| short(root));
+        let mut line = format!("- {} [{root}]", clip(&name, 80));
+        if let Some(project) = entry["project"].as_str() {
+            line.push_str(&format!(" in {}", clip(base(project), 60)));
+        }
+        let members = entry["members"].as_u64().unwrap_or(1);
+        line.push_str(&format!(
+            ": {}, {members} session{}",
+            entry["state"].as_str().unwrap_or("idle"),
+            if members == 1 { "" } else { "s" }
+        ));
+        if let Some(at) = entry["lastAt"].as_i64() {
+            line.push_str(&format!(", last active {}", ago(now, at)));
+        }
+        lines.push(line);
+    }
+    let rest = total.saturating_sub(FLEET_DIGEST_LINES.min(fleet.len()));
+    if rest > 0 {
+        lines.push(format!(
+            "(and {rest} more lineages; lookout_briefing has the fleet)"
+        ));
+    }
+    lines
+}
+
+/// Where a catch-up reads conversations and writes its summary: the hub's
+/// bus and the summary model, or a fake in tests.
+pub(crate) trait SummarySource: Send + Sync {
+    /// The final message of `session`'s last turn, and the request before
+    /// it; `None` when the hub cannot read its conversation.
+    fn final_message<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<(String, String)>>;
+    /// The summary model's answer to `prompt`, for a lineage whose agents
+    /// run on `provider`.
+    fn summarize<'a>(&'a self, provider: &'a str, prompt: &'a str)
+    -> BoxFuture<'a, Result<String>>;
+}
+
+/// The hub's own source: `sessions.conversation` over the bus and the
+/// configured summary model.
+pub(crate) struct HubSource {
+    pub hub: crate::Handle,
+    pub utilities: Arc<provider_utilities::Service>,
+    pub config: Option<Arc<Config>>,
+}
+
+impl SummarySource for HubSource {
+    fn final_message<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<(String, String)>> {
+        Box::pin(async move {
+            let client = Client::connect_service(&self.hub).await.ok()?;
+            let message = Lookout::final_message(&client, session).await;
+            client.close();
+            message
+        })
+    }
+
+    fn summarize<'a>(
+        &'a self,
+        provider: &'a str,
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let (summary_provider, summary_model) = summary_target(self.config.as_deref());
+            let outcome = self
+                .utilities
+                .summarize_turn(
+                    summary_provider.as_deref(),
+                    summary_model.as_deref(),
+                    provider,
+                    prompt,
+                )
+                .await;
+            outcome.text.map_err(|reason| anyhow!("{reason}"))
+        })
+    }
+}
+
+/// `agents.lookout.{summaryProvider, summaryModel}`.
+pub(crate) fn summary_target(config: Option<&Config>) -> (Option<String>, Option<String>) {
+    let config = config.map(|c| c.get()).unwrap_or(Value::Null);
+    let lookout = &config["agents"]["lookout"];
+    let pick = |key: &str| {
+        lookout[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    (pick("summaryProvider"), pick("summaryModel"))
+}
+
+/// `lookout.catchUp` parameters.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CatchUp {
+    pub root_id: Option<String>,
+    pub caller_session_id: Option<String>,
+}
+
+fn hh_mm(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at)
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|| "an hour from now".into())
+}
+
+impl Lookout {
+    /// Let the fleet picture read the roster and the archive.
+    pub(crate) fn attach_fleet_view(&self, view: FleetView) {
+        let _ = self.fleet_view.set(view);
+    }
+
+    /// Read conversations and write catch-up summaries through `source`
+    /// instead of the bus (tests).
+    #[cfg(test)]
+    pub(crate) fn set_summary_source(&self, source: Arc<dyn SummarySource>) {
+        let _ = self.summary_source.set(source);
+    }
+
+    fn source(&self) -> Option<Arc<dyn SummarySource>> {
+        if let Some(source) = self.summary_source.get() {
+            return Some(source.clone());
+        }
+        Some(Arc::new(HubSource {
+            hub: self.hub.clone()?,
+            utilities: self.utilities.clone()?,
+            config: self.config.clone(),
+        }))
+    }
+
+    /// Every local session row (never a Peer's, a terminal shell's or the
+    /// Lookout's own), with its lineage root and whether the sidebar lists
+    /// it. Takes no Lookout lock while the rows are read.
+    pub(crate) fn local_rows(&self) -> Vec<RowFacts> {
+        let Some(rows) = &self.rows else {
+            return Vec::new();
+        };
+        let lookout = self.session_id();
+        let view = self.fleet_view.get().cloned().unwrap_or_default();
+        let ctx = view.roster.as_ref().map(|r| r.ctx());
+        let archived: BTreeSet<String> = view
+            .archive
+            .as_ref()
+            .map(|archive| {
+                archive.get()["archived"]
+                    .as_object()
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let at = time::OffsetDateTime::now_utc();
+        let mut out = Vec::new();
+        let mut parents: BTreeMap<String, String> = BTreeMap::new();
+        {
+            let rows = rows.read().unwrap();
+            for row in rows.values() {
+                let Some(id) = row_id(row) else { continue };
+                let view = SessionRow::new(row);
+                if view.is_remote() || row["lookout"] == true || lookout.as_deref() == Some(id) {
+                    continue;
+                }
+                if ctx.as_ref().is_some_and(|c| c.shells.contains(id)) {
+                    continue;
+                }
+                if let Some(parent) = view.parent().filter(|p| valid_id(p) && *p != id) {
+                    parents.insert(id.to_owned(), parent.to_owned());
+                }
+                out.push(RowFacts {
+                    id: id.to_owned(),
+                    root: String::new(),
+                    label: text_of(row, &["label", "title", "name"]).map(|l| clip(l, 200)),
+                    project: text_of(row, &["projectCwd", "cwd"]).map(|p| clip(p, 500)),
+                    provider: text_of(row, &["provider"]).map(|p| clip(p, 40)),
+                    last_at: millis(&row["updated_at"]).or_else(|| millis(&row["updatedAt"])),
+                    phase: phase(row),
+                    ended: roster::ended(row) && !idle_stopped(row),
+                    listed: ctx.as_ref().is_none_or(|c| roster::listed(row, c, at)),
+                    archived: archived.contains(id),
+                });
+            }
+        }
+        let triage = self.triage.get();
+        for facts in &mut out {
+            let walked = match triage {
+                Some(triage) => triage.root(&facts.id),
+                None => {
+                    let mut chain = vec![facts.id.clone()];
+                    while chain.len() < 32 {
+                        match parents.get(chain.last().unwrap()) {
+                            Some(parent) if !chain.contains(parent) => chain.push(parent.clone()),
+                            _ => break,
+                        }
+                    }
+                    chain.pop().unwrap()
+                }
+            };
+            facts.root = if valid_id(&walked) && lookout.as_deref() != Some(walked.as_str()) {
+                walked
+            } else {
+                facts.id.clone()
+            };
+        }
+        out
+    }
+
+    /// The fleet picture (at most [`FLEET_MAX`] lineages) and how many
+    /// lineages there are in all.
+    pub(crate) fn fleet(&self) -> (Vec<Value>, usize) {
+        let rows = self.local_rows();
+        let triage = self.triage.get().map(|t| t.get()).unwrap_or(Value::Null);
+        let mut fleet = picture(&rows, &triage, now_ms());
+        let total = fleet.len();
+        fleet.truncate(FLEET_MAX);
+        (fleet, total)
+    }
+
+    /// `lookout.catchUp`: summarise a lineage the event log has no current
+    /// summary for, from its conversations, and keep it as the lineage
+    /// summary. A current summary is returned without a model call.
+    pub async fn catch_up(&self, caller: &Caller, params: CatchUp) -> Result<Value> {
+        const METHOD: &str = "lookout.catchUp";
+        let record = self.require_lookout(caller, params.caller_session_id.as_deref(), METHOD)?;
+        let id = params.root_id.as_deref().map(str::trim).unwrap_or("");
+        if id.is_empty() {
+            bail!("{METHOD} requires {{ rootId }}");
+        }
+        if id.starts_with("hub:") || id.contains(['/', '\\']) {
+            bail!(
+                "{METHOD}: a Peer's sessions are summarised on their own hub; ask its Lookout with ask_peer_lookout"
+            );
+        }
+        if !valid_id(id) {
+            bail!("{METHOD}: invalid rootId");
+        }
+        let rows = self.local_rows();
+        let known =
+            rows.iter().any(|r| r.id == id) || self.triage.get().is_some_and(|t| t.knows(id));
+        if id == record.session_id {
+            bail!("{METHOD}: the Lookout does not catch up on its own session");
+        }
+        if !known {
+            bail!("{METHOD}: no session {id} on this hub");
+        }
+        let walked = self
+            .triage
+            .get()
+            .map_or_else(|| id.to_owned(), |t| t.root(id));
+        let root = self
+            .state
+            .lock()
+            .unwrap()
+            .lineage_root(id, &walked)
+            .to_owned();
+        if root == record.session_id {
+            bail!("{METHOD}: the Lookout does not catch up on its own session");
+        }
+        if let Some(current) = self.current_summary(&root) {
+            return Ok(current);
+        }
+        let now = now_ms();
+        if let Some(at) = self
+            .summary_budget
+            .lock()
+            .unwrap()
+            .next_free(now, super::SUMMARIES_PER_HOUR)
+        {
+            bail!(
+                "{METHOD}: the summary budget ({} an hour) is spent; try after {}",
+                super::SUMMARIES_PER_HOUR,
+                hh_mm(at)
+            );
+        }
+        let source = self
+            .source()
+            .ok_or_else(|| anyhow!("{METHOD}: this hub cannot read conversations"))?;
+        let Ok(Ok(_permit)) = tokio::time::timeout(CATCH_UP_WAIT, self.summarizing.acquire()).await
+        else {
+            bail!("{METHOD}: another summary is being written; try again in a minute");
+        };
+        // Written while this one waited.
+        if let Some(current) = self.current_summary(&root) {
+            return Ok(current);
+        }
+        let admitted = now_ms();
+        if !self
+            .summary_budget
+            .lock()
+            .unwrap()
+            .admit(admitted, super::SUMMARIES_PER_HOUR)
+        {
+            let at = self
+                .summary_budget
+                .lock()
+                .unwrap()
+                .next_free(admitted, super::SUMMARIES_PER_HOUR)
+                .unwrap_or(admitted + super::guards::HOUR_MS);
+            bail!(
+                "{METHOD}: the summary budget ({} an hour) is spent; try after {}",
+                super::SUMMARIES_PER_HOUR,
+                hh_mm(at)
+            );
+        }
+        // The root first, then its members, newest activity first.
+        let mut members: Vec<&RowFacts> = rows
+            .iter()
+            .filter(|r| r.root == root && r.id != root && !r.archived)
+            .collect();
+        members.sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.id.cmp(&b.id)));
+        let root_row = rows.iter().find(|r| r.id == root);
+        let mut chosen: Vec<(String, String)> = vec![(
+            root.clone(),
+            root_row
+                .and_then(|r| r.label.clone())
+                .unwrap_or_else(|| short(&root)),
+        )];
+        for member in members.iter().take(SUMMARY_MEMBERS - 1) {
+            chosen.push((
+                member.id.clone(),
+                member.label.clone().unwrap_or_else(|| short(&member.id)),
+            ));
+        }
+        let blocked: Vec<String> = members
+            .iter()
+            .chain(root_row.iter())
+            .filter(|r| !r.ended && r.phase == Some(Phase::Blocked))
+            .map(|r| r.label.clone().unwrap_or_else(|| short(&r.id)))
+            .take(10)
+            .collect();
+        let provider = root_row
+            .and_then(|r| r.provider.clone())
+            .or_else(|| members.iter().find_map(|r| r.provider.clone()))
+            .unwrap_or_else(|| "claude".into());
+        let previous = self.state.lock().unwrap().events.summary_text(&root);
+        let mut input = String::new();
+        let mut summarized: Vec<String> = Vec::new();
+        for (index, (member, name)) in chosen.iter().enumerate() {
+            if input.chars().count() >= SUMMARY_INPUT {
+                break;
+            }
+            let Some((request, reply)) = source.final_message(member).await else {
+                if index == 0 {
+                    // Nothing was summarised: the slot is not spent.
+                    self.summary_budget.lock().unwrap().release(admitted);
+                    bail!("{METHOD}: the hub cannot read a conversation for {root}");
+                }
+                continue;
+            };
+            let part = Part {
+                root: index == 0,
+                name: name.clone(),
+                request,
+                reply,
+            };
+            input.push_str(&part.render());
+            summarized.push(member.clone());
+        }
+        let input = clip(&input, SUMMARY_INPUT);
+        let prompt = summary_prompt(previous.as_deref(), &blocked, &input);
+        let text = match tokio::time::timeout(CATCH_UP_MODEL, source.summarize(&provider, &prompt))
+            .await
+        {
+            Ok(Ok(text)) if !text.trim().is_empty() => text,
+            Ok(Ok(_)) => bail!("{METHOD}: the summary model wrote nothing"),
+            Ok(Err(error)) => bail!("{METHOD}: the summary could not be written: {error:#}"),
+            Err(_) => bail!("{METHOD}: the summary model timed out"),
+        };
+        let stored = {
+            let mut state = self.state.lock().unwrap();
+            if state.record.as_ref().map(|r| &r.session_id) != Some(&record.session_id) {
+                bail!("{METHOD}: the Lookout changed while the summary was written");
+            }
+            let seq = state.events.newest_finished(&root);
+            state
+                .events
+                .set_summary(&root, text.trim(), &summarized, seq, now_ms());
+            state.events.summary(&root).cloned()
+        };
+        self.events_changed();
+        let stored = stored.ok_or_else(|| anyhow!("{METHOD}: the summary was empty"))?;
+        Ok(json!({
+            "rootId": root,
+            "summary": stored["text"],
+            "members": stored["members"],
+            "cached": false,
+        }))
+    }
+
+    /// `root`'s summary when it is current: at least as new as the
+    /// lineage's newest `finished` event in the log.
+    fn current_summary(&self, root: &str) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        let summary = state.events.summary(root)?;
+        (summary["seq"].as_i64().unwrap_or(0) >= state.events.newest_finished(root)).then(|| {
+            json!({
+                "rootId": root,
+                "summary": summary["text"],
+                "members": summary["members"],
+                "cached": true,
+            })
+        })
+    }
+}

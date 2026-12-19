@@ -59,6 +59,18 @@ pub(crate) trait LookoutObserver: Send + Sync {
         by_session: Option<&str>,
         reason: Option<&str>,
     );
+    /// One bulk triage call (`sessionTriage.doneMany` / `.restoreMany`)
+    /// applied `action` to these lineage roots: logged as one event.
+    fn triaged_many(&self, action: &str, roots: &[String]) {
+        let _ = (action, roots);
+    }
+    /// The lineage root triage keys `id` under, given the root its ancestry
+    /// walk found: the Lookout's own session is never one (`None` for the
+    /// Lookout itself; a session under it is its own root).
+    fn lineage_root(&self, id: &str, walked: &str) -> Option<String> {
+        let _ = id;
+        Some(walked.to_owned())
+    }
     /// Sessions hidden (archived) or forgotten.
     fn forget(&self, ids: &[String]);
     /// The user (not an agent, not the hub) sends `text` to `target`. When

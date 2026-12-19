@@ -41,7 +41,7 @@ use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::Mutex,
@@ -65,6 +65,12 @@ pub const RESURFACED_KEEP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_LATER_AHEAD_MS: i64 = 400 * 24 * 60 * 60 * 1000;
 /// Largest `order` or `version` read from disk, so `+ 1` cannot overflow.
 const MAX_COUNTER: i64 = 1 << 52;
+/// Ids one `sessionTriage.doneMany` or `.restoreMany` call takes at most.
+pub const MAX_BULK: usize = 1_000;
+/// Longest Lookout reason kept on an entry, in characters.
+pub const MAX_REASON: usize = 200;
+/// The `by` of an entry the Lookout wrote.
+pub const BY_LOOKOUT: &str = "lookout";
 
 /// `sessionTriage.pin` / `.unpin` / `.done` / `.restore` parameters.
 #[derive(Deserialize, Default)]
@@ -92,6 +98,38 @@ pub struct Later {
 pub struct Reorder {
     pub session_ids: Vec<String>,
     pub if_version: Option<i64>,
+}
+
+/// `sessionTriage.doneMany` / `.restoreMany` parameters: the sessions whose
+/// lineages to mark Done or bring back, in one change. Entries that are not
+/// ids are skipped and reported, never refused.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Many {
+    pub session_ids: Option<Vec<Value>>,
+    pub if_version: Option<i64>,
+}
+
+/// Why a bulk call left an id alone (`skipped[].reason`).
+pub mod skip {
+    /// Not a session id.
+    pub const INVALID: &str = "invalid";
+    /// A Peer's (`hub:`-qualified) id: its own hub triages it.
+    pub const PEER: &str = "peer";
+    /// A session this hub run has no row for.
+    pub const UNKNOWN: &str = "unknown";
+    /// The Lookout's own session.
+    pub const LOOKOUT: &str = "lookout";
+    /// Its lineage came earlier in the same call.
+    pub const DUPLICATE: &str = "duplicate";
+    /// Pinned: the user chose to keep it in view.
+    pub const PINNED: &str = "pinned";
+    /// A live member waits on the user.
+    pub const NEEDS_YOU: &str = "needsYou";
+    /// The hub cannot tell yet whether a member waits on the user.
+    pub const UNKNOWN_STATE: &str = "unknownState";
+    /// Already in the requested state.
+    pub const UNCHANGED: &str = "unchanged";
 }
 
 /// Who made a change: the user (the default), or a session acting for them
@@ -135,6 +173,43 @@ fn entry_at(entry: &Value) -> i64 {
     entry["at"].as_i64().unwrap_or(0)
 }
 
+fn clip_reason(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(MAX_REASON) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
+/// `entry` with the Lookout's attribution (`by: "lookout"` and its
+/// reason) copied from `from`, when `from` carries it.
+fn keep_attribution(mut entry: Value, from: &Value) -> Value {
+    if from["by"] == BY_LOOKOUT {
+        entry["by"] = json!(BY_LOOKOUT);
+        if let Some(reason) = from["reason"]
+            .as_str()
+            .map(|r| clip_reason(&r.replace(char::is_control, " ")))
+            .filter(|r| !r.is_empty())
+        {
+            entry["reason"] = json!(reason);
+        }
+    }
+    entry
+}
+
+/// `entry` as `by` writes it: the Lookout's carry `by` and its reason; the
+/// user's carry neither.
+fn stamped(entry: Value, by: By) -> Value {
+    if by.session.is_none() {
+        return entry;
+    }
+    let from = match by.reason {
+        Some(reason) => json!({"by": BY_LOOKOUT, "reason": reason}),
+        None => json!({"by": BY_LOOKOUT}),
+    };
+    keep_attribution(entry, &from)
+}
+
 /// A persisted or hand-edited document, reduced to well-formed entries.
 fn sanitize(value: &Value) -> Value {
     let pick = |key: &str, keep: &dyn Fn(&Value) -> Option<Value>| -> Map<String, Value> {
@@ -148,16 +223,24 @@ fn sanitize(value: &Value) -> Value {
     };
     let mut pinned = pick("pinned", &|e| {
         let order = e["order"].as_i64()?.clamp(0, MAX_COUNTER);
-        Some(json!({"order": order, "at": e["at"].as_i64()?}))
+        Some(keep_attribution(
+            json!({"order": order, "at": e["at"].as_i64()?}),
+            e,
+        ))
     });
     let mut later = pick("later", &|e| {
         let until = &e["until"];
         if !(until.is_null() || until.is_i64()) {
             return None;
         }
-        Some(json!({"until": until, "at": e["at"].as_i64()?}))
+        Some(keep_attribution(
+            json!({"until": until, "at": e["at"].as_i64()?}),
+            e,
+        ))
     });
-    let mut done = pick("done", &|e| Some(json!({"at": e["at"].as_i64()?})));
+    let mut done = pick("done", &|e| {
+        Some(keep_attribution(json!({"at": e["at"].as_i64()?}), e))
+    });
     let mut resurfaced = pick("resurfaced", &|e| Some(json!(e.as_i64()?)));
     cap_newest(&mut pinned, MAX_PINNED, entry_at);
     cap_newest(&mut later, MAX_ENTRIES, entry_at);
@@ -280,6 +363,26 @@ struct Seen {
     request: Option<u64>,
 }
 
+/// What the last row of a session said, for "does this lineage wait on the
+/// user": its phase (`None` when the row did not say) and whether it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    phase: Option<Phase>,
+    ended: bool,
+}
+
+/// Whether a lineage may be hidden from the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// No live member waits on the user.
+    Clear,
+    /// A live member waits on the user.
+    NeedsUser,
+    /// A member's state is not known this hub run (no phase yet, or the
+    /// tracking was reset past its bound): it might wait on the user.
+    Unknown,
+}
+
 /// What this hub run has seen of each session: its last phase and parent.
 #[derive(Default)]
 struct Observed {
@@ -287,9 +390,81 @@ struct Observed {
     parents: BTreeMap<String, String>,
     /// Ids read at startup ([`SessionTriage::learn`]) and not observed since.
     startup: std::collections::BTreeSet<String>,
+    /// Every session this hub run has read a row for (at startup or since),
+    /// so a bulk call can tell a session from a typo. Past [`MAX_TRACKED`]
+    /// it stops counting: every id reads as known, and no lineage's state
+    /// can be told.
+    known: std::collections::BTreeSet<String>,
+    known_full: bool,
+    /// The last row's phase and end of every known session, read at startup
+    /// or observed since. Reset past [`MAX_TRACKED`]: a known session
+    /// without one is of unknown state.
+    held: BTreeMap<String, Held>,
 }
 
 impl Observed {
+    fn note_row(&mut self, id: &str, row: &Value) {
+        if !self.known_full && !self.known.contains(id) {
+            if self.known.len() >= MAX_TRACKED {
+                self.known_full = true;
+                self.known.clear();
+            } else {
+                self.known.insert(id.to_owned());
+            }
+        }
+        if self.held.len() >= MAX_TRACKED && !self.held.contains_key(id) {
+            self.held.clear();
+        }
+        let ended = crate::services::sessions::roster::ended(row)
+            && !crate::services::sessions::session_open::idle_stopped(row);
+        let phase = phase(row);
+        let held = self
+            .held
+            .entry(id.to_owned())
+            .or_insert(Held { phase: None, ended });
+        // A partial row that does not say keeps the last phase it said.
+        held.phase = phase.or(held.phase);
+        held.ended = ended;
+    }
+
+    fn is_known(&self, id: &str) -> bool {
+        self.known_full || self.known.contains(id)
+    }
+
+    /// Every lineage under which a live member waits on the user, and every
+    /// one under which a member's state is unknown: each session marks its
+    /// whole known ancestry. `None` when known sessions cannot be listed.
+    fn holds(&self) -> Option<(BTreeSet<String>, BTreeSet<String>)> {
+        if self.known_full {
+            return None;
+        }
+        let (mut blocked, mut unknown) = (BTreeSet::new(), BTreeSet::new());
+        for id in &self.known {
+            let target = match self.held.get(id) {
+                Some(Held { ended: true, .. }) => continue,
+                Some(Held {
+                    phase: Some(Phase::Blocked),
+                    ..
+                }) => &mut blocked,
+                Some(Held { phase: Some(_), .. }) => continue,
+                _ => &mut unknown,
+            };
+            target.extend(self.ancestry(id));
+        }
+        Some((blocked, unknown))
+    }
+
+    /// Whether `root`'s lineage (every known session whose ancestry
+    /// contains it) may be hidden.
+    fn hold(&self, root: &str) -> Hold {
+        match self.holds() {
+            None => Hold::Unknown,
+            Some((blocked, _)) if blocked.contains(root) => Hold::NeedsUser,
+            Some((_, unknown)) if unknown.contains(root) => Hold::Unknown,
+            Some(_) => Hold::Clear,
+        }
+    }
+
     fn record_parent(&mut self, id: &str, row: &Value) {
         let parent = crate::services::sessions::row::SessionRow::new(row)
             .parent()
@@ -419,21 +594,47 @@ impl SessionTriage {
             .unwrap_or_else(|| id.to_owned())
     }
 
-    /// `by`'s `action` on `id` was accepted when the version moved.
-    fn tell_lookout(&self, id: &str, action: &str, before: i64, result: &Result<Value>, by: By) {
-        let moved = result
-            .as_ref()
-            .is_ok_and(|doc| doc["version"].as_i64().unwrap_or(0) != before);
+    /// Tell the Lookout of `by`'s `action` on `id` when this call's edit
+    /// applied.
+    fn tell_lookout(&self, id: &str, action: &str, result: &Result<(Value, bool)>, by: By) {
+        let applied = matches!(result, Ok((_, true)));
         let lookout = self.lookout.lock().unwrap().clone();
-        if moved && let Some(lookout) = lookout {
+        if applied && let Some(lookout) = lookout {
             lookout.triaged(id, &self.root(id), action, false, by.session, by.reason);
         }
     }
 
-    fn version_now(&self) -> i64 {
-        self.document.lock().unwrap()["version"]
-            .as_i64()
-            .unwrap_or(0)
+    /// Edit the document in place (tests that need a state no call makes).
+    #[cfg(test)]
+    pub(crate) fn document_for_tests(&self, edit: impl FnOnce(&mut Value)) {
+        edit(&mut self.document.lock().unwrap());
+    }
+
+    /// Whether this hub run has read a row for `id`.
+    pub(crate) fn knows(&self, id: &str) -> bool {
+        self.observed.lock().unwrap().is_known(id)
+    }
+
+    /// Whether `root`'s lineage may be hidden from the user, as this hub run
+    /// last saw its sessions.
+    pub(crate) fn hold(&self, root: &str) -> Hold {
+        self.observed.lock().unwrap().hold(root)
+    }
+
+    /// Refuse to hide `root`'s lineage unless no member may wait on the
+    /// user. Called inside the write (the document lock held), so a request
+    /// that arrives meanwhile either is seen here or sees the write and
+    /// resurfaces it.
+    fn guard_hide(&self, root: &str, method: &str) -> Result<()> {
+        match self.hold(root) {
+            Hold::Clear => Ok(()),
+            Hold::NeedsUser => bail!(
+                "{method}: this lineage waits on the user; it stays in view until they answer"
+            ),
+            Hold::Unknown => bail!(
+                "{method}: this hub cannot tell yet whether this lineage waits on the user; it stays in view"
+            ),
+        }
     }
 
     pub fn get(&self) -> Value {
@@ -441,13 +642,13 @@ impl SessionTriage {
     }
 
     pub fn pin(&self, params: Target) -> Result<Value> {
-        self.pin_by(params, By::default())
+        self.pin_by(params, By::default()).map(|(doc, _)| doc)
     }
 
-    pub fn pin_by(&self, params: Target, by: By) -> Result<Value> {
+    /// Returns the document and whether this call's edit applied.
+    pub fn pin_by(&self, params: Target, by: By) -> Result<(Value, bool)> {
         let id = target(params.session_id.as_ref(), "pin")?;
-        let before = self.version_now();
-        let result = self.change(params.if_version, |doc, now| {
+        let result = self.apply(params.if_version, |doc, now| {
             if doc.map("pinned").contains_key(&id) {
                 return Ok(false);
             }
@@ -461,27 +662,26 @@ impl SessionTriage {
                 .max()
                 .map_or(0, |order| order.saturating_add(1));
             doc.map("pinned")
-                .insert(id.clone(), json!({"order": next, "at": now}));
+                .insert(id.clone(), stamped(json!({"order": next, "at": now}), by));
             Ok(true)
         });
-        self.tell_lookout(&id, "pin", before, &result, by);
+        self.tell_lookout(&id, "pin", &result, by);
         result
     }
 
     pub fn unpin(&self, params: Target) -> Result<Value> {
-        self.unpin_by(params, By::default())
+        self.unpin_by(params, By::default()).map(|(doc, _)| doc)
     }
 
     /// The user's unpin is not news to the Lookout (it was never logged);
     /// the Lookout's own is, so the user can see what it moved.
-    pub fn unpin_by(&self, params: Target, by: By) -> Result<Value> {
+    pub fn unpin_by(&self, params: Target, by: By) -> Result<(Value, bool)> {
         let id = target(params.session_id.as_ref(), "unpin")?;
-        let before = self.version_now();
-        let result = self.change(params.if_version, |doc, _| {
+        let result = self.apply(params.if_version, |doc, _| {
             Ok(doc.map("pinned").remove(&id).is_some())
         });
         if by.session.is_some() {
-            self.tell_lookout(&id, "unpin", before, &result, by);
+            self.tell_lookout(&id, "unpin", &result, by);
         }
         result
     }
@@ -525,13 +725,14 @@ impl SessionTriage {
     }
 
     pub fn later(&self, params: Later) -> Result<Value> {
-        self.later_by(params, By::default())
+        self.later_by(params, By::default()).map(|(doc, _)| doc)
     }
 
-    pub fn later_by(&self, params: Later, by: By) -> Result<Value> {
+    /// The Lookout's Later (`by.session` set) is refused for a lineage that
+    /// may wait on the user, checked inside the write.
+    pub fn later_by(&self, params: Later, by: By) -> Result<(Value, bool)> {
         let id = target(params.session_id.as_ref(), "later")?;
-        let before = self.version_now();
-        let result = self.change(params.if_version, |doc, now| {
+        let result = self.apply(params.if_version, |doc, now| {
             if let Some(until) = params.until
                 && until <= now
             {
@@ -547,50 +748,185 @@ impl SessionTriage {
                 .map("later")
                 .get(&id)
                 .is_some_and(|e| e["until"] == entry["until"]);
-            let was_done = doc.map("done").remove(&id).is_some();
+            let was_done = doc.map("done").contains_key(&id);
             if same && !was_done {
                 return Ok(false);
             }
-            doc.map("later").insert(id.clone(), entry);
+            if by.session.is_some() {
+                self.guard_hide(&id, "lookout.triage")?;
+            }
+            doc.map("done").remove(&id);
+            doc.map("later").insert(id.clone(), stamped(entry, by));
             cap_newest(doc.map("later"), MAX_ENTRIES, entry_at);
             Ok(true)
         });
-        self.tell_lookout(&id, "later", before, &result, by);
+        self.tell_lookout(&id, "later", &result, by);
         result
     }
 
     pub fn done(&self, params: Target) -> Result<Value> {
-        self.done_by(params, By::default())
+        self.done_by(params, By::default()).map(|(doc, _)| doc)
     }
 
-    pub fn done_by(&self, params: Target, by: By) -> Result<Value> {
+    /// The Lookout's Done (`by.session` set) is refused for a lineage that
+    /// may wait on the user, checked inside the write.
+    pub fn done_by(&self, params: Target, by: By) -> Result<(Value, bool)> {
         let id = target(params.session_id.as_ref(), "done")?;
-        let before = self.version_now();
-        let result = self.change(params.if_version, |doc, now| {
-            let was_later = doc.map("later").remove(&id).is_some();
+        let result = self.apply(params.if_version, |doc, now| {
+            let was_later = doc.map("later").contains_key(&id);
             if doc.map("done").contains_key(&id) && !was_later {
                 return Ok(false);
             }
-            doc.map("done").insert(id.clone(), json!({"at": now}));
+            if by.session.is_some() {
+                self.guard_hide(&id, "lookout.triage")?;
+            }
+            doc.map("later").remove(&id);
+            doc.map("done")
+                .insert(id.clone(), stamped(json!({"at": now}), by));
             cap_newest(doc.map("done"), MAX_ENTRIES, entry_at);
             Ok(true)
         });
-        self.tell_lookout(&id, "done", before, &result, by);
+        self.tell_lookout(&id, "done", &result, by);
         result
     }
 
     pub fn restore(&self, params: Target) -> Result<Value> {
-        self.restore_by(params, By::default())
+        self.restore_by(params, By::default()).map(|(doc, _)| doc)
     }
 
-    pub fn restore_by(&self, params: Target, by: By) -> Result<Value> {
+    pub fn restore_by(&self, params: Target, by: By) -> Result<(Value, bool)> {
         let id = target(params.session_id.as_ref(), "restore")?;
-        let before = self.version_now();
-        let result = self.change(params.if_version, |doc, now| {
+        let result = self.apply(params.if_version, |doc, now| {
             Ok(doc.bring_back(&id, true, now, i64::MAX))
         });
-        self.tell_lookout(&id, "restore", before, &result, by);
+        self.tell_lookout(&id, "restore", &result, by);
         result
+    }
+
+    /// `sessionTriage.doneMany`: mark many lineages Done in one change.
+    pub fn done_many(&self, params: Many) -> Result<Value> {
+        self.many(params, true)
+    }
+
+    /// `sessionTriage.restoreMany`: bring many lineages back in one change
+    /// (the Undo of a bulk Done).
+    pub fn restore_many(&self, params: Many) -> Result<Value> {
+        self.many(params, false)
+    }
+
+    /// One compare-and-swap write for many ids, each resolved to its lineage
+    /// root (as the Lookout counts roots). Ids that are not this hub's
+    /// sessions are skipped; Done also skips pinned lineages and those that
+    /// may wait on the user (checked inside the write). Returns the document
+    /// with `applied` (the roots changed) and `skipped` (`{sessionId,
+    /// rootId?, reason}`). At most one publish, and one Lookout event.
+    fn many(&self, params: Many, done: bool) -> Result<Value> {
+        let method = if done { "doneMany" } else { "restoreMany" };
+        let Some(ids) = params.session_ids else {
+            bail!("sessionTriage.{method} requires {{ sessionIds }}");
+        };
+        if ids.is_empty() || ids.len() > MAX_BULK {
+            bail!("sessionTriage.{method}: sessionIds takes 1 to {MAX_BULK} ids");
+        }
+        let lookout = self.lookout.lock().unwrap().clone();
+        let mut skipped: Vec<(usize, Value)> = Vec::new();
+        let mut roots: Vec<(usize, String, String)> = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let held_entry = |id: &str| {
+            let document = self.document.lock().unwrap();
+            ["later", "done"]
+                .iter()
+                .any(|key| document[*key].get(id).is_some())
+        };
+        for (index, value) in ids.iter().enumerate() {
+            let Some(id) = value.as_str().map(str::trim).filter(|id| valid_id(id)) else {
+                skipped.push((index, json!({"sessionId": value, "reason": skip::INVALID})));
+                continue;
+            };
+            if id.starts_with("hub:") || id.contains(['/', '\\']) {
+                skipped.push((index, json!({"sessionId": id, "reason": skip::PEER})));
+                continue;
+            }
+            let walked = self.root(id);
+            let root = match &lookout {
+                Some(lookout) => lookout.lineage_root(id, &walked),
+                None => Some(walked),
+            };
+            let Some(root) = root else {
+                skipped.push((index, json!({"sessionId": id, "reason": skip::LOOKOUT})));
+                continue;
+            };
+            // Restore also brings back an entry held for a session this run
+            // has no row for (it may have ended long ago).
+            if !self.knows(id) && !(!done && held_entry(id)) {
+                skipped.push((index, json!({"sessionId": id, "reason": skip::UNKNOWN})));
+                continue;
+            }
+            if !seen.insert(root.clone()) {
+                skipped.push((
+                    index,
+                    json!({"sessionId": id, "rootId": root, "reason": skip::DUPLICATE}),
+                ));
+                continue;
+            }
+            roots.push((index, id.to_owned(), root));
+        }
+        let mut applied: Vec<String> = Vec::new();
+        let (mut document, changed) = self.apply(params.if_version, |doc, now| {
+            let holds = done.then(|| self.observed.lock().unwrap().holds());
+            for (index, id, root) in &roots {
+                let mut skip_as = |reason: &str| {
+                    skipped.push((
+                        *index,
+                        json!({"sessionId": id, "rootId": root, "reason": reason}),
+                    ));
+                };
+                if done {
+                    if doc.map("pinned").contains_key(root) {
+                        skip_as(skip::PINNED);
+                        continue;
+                    }
+                    match holds.as_ref().unwrap() {
+                        None => {
+                            skip_as(skip::UNKNOWN_STATE);
+                            continue;
+                        }
+                        Some((blocked, _)) if blocked.contains(root) => {
+                            skip_as(skip::NEEDS_YOU);
+                            continue;
+                        }
+                        Some((_, unknown)) if unknown.contains(root) => {
+                            skip_as(skip::UNKNOWN_STATE);
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
+                    let was_later = doc.map("later").remove(root).is_some();
+                    if doc.map("done").contains_key(root) && !was_later {
+                        skip_as(skip::UNCHANGED);
+                        continue;
+                    }
+                    doc.map("done").insert(root.clone(), json!({"at": now}));
+                    applied.push(root.clone());
+                } else if doc.bring_back(root, true, now, i64::MAX) {
+                    applied.push(root.clone());
+                } else {
+                    skip_as(skip::UNCHANGED);
+                }
+            }
+            if done {
+                cap_newest(doc.map("done"), MAX_ENTRIES, entry_at);
+            }
+            Ok(!applied.is_empty())
+        })?;
+        if changed && let Some(lookout) = lookout {
+            lookout.triaged_many(if done { "done" } else { "restore" }, &applied);
+        }
+        document["applied"] = json!(applied);
+        // In the order the ids were given.
+        skipped.sort_by_key(|(index, _)| *index);
+        document["skipped"] = json!(skipped.into_iter().map(|(_, s)| s).collect::<Vec<_>>());
+        Ok(document)
     }
 
     /// The sessions were archived or forgotten: drop every entry for them, so
@@ -622,6 +958,7 @@ impl SessionTriage {
         };
         let mut observed = self.observed.lock().unwrap();
         observed.record_parent(id, row);
+        observed.note_row(id, row);
         if observed.startup.len() < MAX_TRACKED {
             observed.startup.insert(id.to_owned());
         }
@@ -636,6 +973,7 @@ impl SessionTriage {
         let (wake, chain, before) = {
             let mut observed = self.observed.lock().unwrap();
             observed.record_parent(id, row);
+            observed.note_row(id, row);
             let Some(phase) = phase(row) else {
                 return false;
             };
@@ -1086,5 +1424,296 @@ mod tests {
                 > doc["pinned"]["p"]["order"].as_i64().unwrap()
         );
         assert_eq!(doc["version"], MAX_COUNTER + 1);
+    }
+
+    fn many(ids: Value) -> Many {
+        parse(json!({"sessionIds": ids})).unwrap()
+    }
+
+    fn lookout_by() -> By<'static> {
+        By {
+            session: Some("lookout-1"),
+            reason: Some("You said the docs work is finished."),
+        }
+    }
+
+    fn reasons(doc: &Value) -> Vec<(String, String)> {
+        doc["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["sessionId"]
+                        .as_str()
+                        .map_or_else(|| s["sessionId"].to_string(), str::to_owned),
+                    s["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn done_many_resolves_roots_and_skips_what_it_must_not_hide() {
+        let t = SessionTriage::open(None, None);
+        for row in [
+            row("a", "idle"),
+            child("a1", "a", "idle"),
+            row("b", "idle"),
+            row("pinned", "idle"),
+            row("asks", "idle"),
+            child("asks-1", "asks", "approval"),
+            row("old", "stopped"),
+            row("held", "idle"),
+        ] {
+            t.observe(&row);
+        }
+        t.pin(target("pinned")).unwrap();
+        t.done(target("held")).unwrap();
+        let before = version(&t);
+        let doc = t
+            .done_many(many(json!([
+                "a1",
+                "a",
+                "b",
+                "pinned",
+                "asks",
+                "old",
+                "held",
+                "nobody",
+                "hub:desk/x",
+                7
+            ])))
+            .unwrap();
+        // One write for the whole call.
+        assert_eq!(doc["version"], before + 1);
+        assert_eq!(doc["applied"], json!(["a", "b", "old"]));
+        for root in ["a", "b", "old"] {
+            assert!(doc["done"][root].is_object(), "{root}");
+            // A user's Done carries no attribution.
+            assert!(doc["done"][root].get("by").is_none());
+        }
+        assert!(doc["done"].get("a1").is_none());
+        let skipped = reasons(&doc);
+        for (id, reason) in [
+            ("a", skip::DUPLICATE),
+            ("pinned", skip::PINNED),
+            ("asks", skip::NEEDS_YOU),
+            ("held", skip::UNCHANGED),
+            ("nobody", skip::UNKNOWN),
+            ("hub:desk/x", skip::PEER),
+            ("7", skip::INVALID),
+        ] {
+            assert!(
+                skipped.contains(&(id.to_owned(), reason.to_owned())),
+                "{id}: {skipped:?}"
+            );
+        }
+        // The duplicate names the root it shares.
+        let duplicate = doc["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["reason"] == skip::DUPLICATE)
+            .unwrap();
+        assert_eq!(duplicate["rootId"], "a");
+        // Nothing to do: no write at all.
+        let again = t.done_many(many(json!(["a", "nobody"]))).unwrap();
+        assert_eq!(again["version"], doc["version"]);
+        assert_eq!(again["applied"], json!([]));
+    }
+
+    #[test]
+    fn bulk_calls_compare_and_swap_and_check_their_bounds() {
+        let t = SessionTriage::open(None, None);
+        t.observe(&row("a", "idle"));
+        let stale = t
+            .done_many(parse(json!({"sessionIds": ["a"], "ifVersion": 9})).unwrap())
+            .unwrap_err();
+        assert!(stale.to_string().contains("version conflict"), "{stale}");
+        assert!(t.get()["done"].get("a").is_none());
+        assert!(t.done_many(many(json!([]))).is_err());
+        assert!(t.restore_many(Many::default()).is_err());
+        let too_many: Vec<String> = (0..=MAX_BULK).map(|i| format!("s{i}")).collect();
+        assert!(t.done_many(many(json!(too_many))).is_err());
+        let doc = t
+            .done_many(parse(json!({"sessionIds": ["a"], "ifVersion": 0})).unwrap())
+            .unwrap();
+        assert_eq!(doc["applied"], json!(["a"]));
+    }
+
+    #[test]
+    fn restore_many_undoes_a_bulk_done_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session-triage.json");
+        let t = SessionTriage::open(Some(path.clone()), None);
+        for id in ["a", "b", "c"] {
+            t.observe(&row(id, "idle"));
+        }
+        let done = t.done_many(many(json!(["a", "b"]))).unwrap();
+        let reopened = SessionTriage::open(Some(path.clone()), None);
+        assert!(reopened.get()["done"]["a"].is_object() && reopened.get()["done"]["b"].is_object());
+        // A later hub run has no row for `b`: its held entry still restores.
+        reopened.observe(&row("a", "idle"));
+        let undone = reopened
+            .restore_many(many(done["applied"].clone()))
+            .unwrap();
+        assert_eq!(undone["applied"], json!(["a", "b"]));
+        assert!(undone["done"].as_object().unwrap().is_empty());
+        assert!(undone["resurfaced"]["a"].is_i64() && undone["resurfaced"]["b"].is_i64());
+        assert_eq!(
+            reasons(&reopened.restore_many(many(json!(["a", "c"]))).unwrap()),
+            vec![
+                ("a".to_owned(), skip::UNCHANGED.to_owned()),
+                ("c".to_owned(), skip::UNKNOWN.to_owned())
+            ]
+        );
+        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["done"].as_object().unwrap().is_empty());
+        assert!(
+            disk.get("applied").is_none(),
+            "the reply's lists are not stored"
+        );
+    }
+
+    #[test]
+    fn the_lookouts_entries_carry_its_reason_until_they_go() {
+        let t = SessionTriage::open(None, None);
+        for id in ["a", "b", "c"] {
+            t.observe(&row(id, "idle"));
+        }
+        let (doc, applied) = t.done_by(target("a"), lookout_by()).unwrap();
+        assert!(applied);
+        assert_eq!(doc["done"]["a"]["by"], BY_LOOKOUT);
+        assert_eq!(
+            doc["done"]["a"]["reason"],
+            "You said the docs work is finished."
+        );
+        let (doc, _) = t.pin_by(target("b"), lookout_by()).unwrap();
+        assert_eq!(doc["pinned"]["b"]["by"], BY_LOOKOUT);
+        let later: Later = parse(json!({"sessionId": "c", "until": null})).unwrap();
+        let (doc, _) = t.later_by(later, lookout_by()).unwrap();
+        assert_eq!(
+            doc["later"]["c"]["reason"],
+            "You said the docs work is finished."
+        );
+        // The user's own changes carry none.
+        let doc = t
+            .later(parse(json!({"sessionId": "c", "until": now_ms() + 60_000})).unwrap())
+            .unwrap();
+        assert!(doc["later"]["c"].get("by").is_none());
+        // A reorder keeps it; an unpin and a restore drop the entry with it.
+        let doc = t
+            .reorder(parse(json!({"sessionIds": ["b"]})).unwrap())
+            .unwrap();
+        assert_eq!(doc["pinned"]["b"]["by"], BY_LOOKOUT);
+        let doc = t.unpin(target("b")).unwrap();
+        assert!(doc["pinned"].get("b").is_none());
+        let (doc, applied) = t.restore_by(target("a"), By::default()).unwrap();
+        assert!(applied && doc["done"].get("a").is_none());
+        // Re-applying the same change reports it did not apply.
+        assert!(!t.restore_by(target("a"), By::default()).unwrap().1);
+        // Read leniently: only `by: "lookout"` is kept, with a bounded
+        // reason; anything else is dropped, never refused.
+        let read = sanitize(&json!({"done": {
+            "x": {"at": 1, "by": "lookout", "reason": "r".repeat(MAX_REASON + 50)},
+            "y": {"at": 1, "by": "someone", "reason": "forged"},
+            "z": {"at": 1, "by": "lookout", "reason": 5},
+        }}));
+        assert!(
+            read["done"]["x"]["reason"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= MAX_REASON + 1
+        );
+        assert!(read["done"]["y"].get("by").is_none() && read["done"]["y"].get("reason").is_none());
+        assert!(read["done"]["z"]["by"] == BY_LOOKOUT && read["done"]["z"].get("reason").is_none());
+    }
+
+    #[test]
+    fn the_lookout_cannot_hide_a_lineage_that_may_wait_on_the_user() {
+        let t = SessionTriage::open(None, None);
+        t.observe(&row("root", "idle"));
+        t.observe(&child("w", "root", "approval"));
+        let error = t.done_by(target("root"), lookout_by()).unwrap_err();
+        assert!(error.to_string().contains("waits on the user"), "{error}");
+        let later: Later = parse(json!({"sessionId": "root", "until": null})).unwrap();
+        assert!(t.later_by(later, lookout_by()).is_err());
+        // The user may (a deliberate choice); only the Lookout is refused.
+        t.done(target("root")).unwrap();
+        // A worker that ended waiting does not hold its lineage.
+        let t = SessionTriage::open(None, None);
+        t.observe(&row("root", "idle"));
+        t.observe(&child("w", "root", "approval"));
+        t.observe(&json!({"sessionId": "w", "parentSessionId": "root", "mode": "stopped"}));
+        assert!(t.done_by(target("root"), lookout_by()).is_ok());
+    }
+
+    #[test]
+    fn the_needs_user_check_runs_inside_the_write() {
+        let t = std::sync::Arc::new(SessionTriage::open(None, None));
+        t.observe(&row("root", "idle"));
+        t.observe(&child("w", "root", "idle"));
+        // The Lookout's Done waits for the document while the worker starts
+        // asking: the check reads the state as it is once the write runs.
+        let held = t.document.lock().unwrap();
+        let writer = {
+            let t = t.clone();
+            std::thread::spawn(move || t.done_by(target("root"), lookout_by()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        t.observed
+            .lock()
+            .unwrap()
+            .note_row("w", &child("w", "root", "approval"));
+        drop(held);
+        let error = writer.join().unwrap().unwrap_err();
+        assert!(error.to_string().contains("waits on the user"), "{error}");
+        // The other order: Done lands first, then the request arrives and
+        // brings the lineage back.
+        let t = SessionTriage::open(None, None);
+        t.observe(&row("root", "idle"));
+        t.observe(&child("w", "root", "idle"));
+        t.done_by(target("root"), lookout_by()).unwrap();
+        assert!(t.observe(&child("w", "root", "approval")));
+        assert!(t.get()["done"].get("root").is_none());
+    }
+
+    #[test]
+    fn an_unknown_state_never_counts_as_not_waiting() {
+        // After a restart: rows read at startup carry their state.
+        let t = SessionTriage::open(None, None);
+        t.learn(&row("root", "stopped"));
+        t.learn(&child("w", "root", "approval"));
+        assert_eq!(t.hold("root"), Hold::NeedsUser);
+        t.learn(&row("quiet", "stopped"));
+        assert_eq!(t.hold("quiet"), Hold::Clear);
+        // A row that does not say its phase (still starting).
+        t.learn(&row("starting", "unknown"));
+        assert_eq!(t.hold("starting"), Hold::Unknown);
+        let error = t.done_by(target("starting"), lookout_by()).unwrap_err();
+        assert!(error.to_string().contains("cannot tell"), "{error}");
+        let doc = t.done_many(many(json!(["starting", "quiet"]))).unwrap();
+        assert_eq!(doc["applied"], json!(["quiet"]));
+        assert_eq!(
+            reasons(&doc),
+            vec![("starting".to_owned(), skip::UNKNOWN_STATE.to_owned())]
+        );
+        // The state map was reset past its bound: known sessions without a
+        // state are unknown, not fine.
+        t.observed.lock().unwrap().held.clear();
+        assert_eq!(t.hold("quiet"), Hold::Unknown);
+        // Past the bound on known sessions, nothing can be told.
+        let t = SessionTriage::open(None, None);
+        t.observe(&row("a", "idle"));
+        t.observed.lock().unwrap().known_full = true;
+        assert_eq!(t.hold("a"), Hold::Unknown);
+        let doc = t.done_many(many(json!(["a"]))).unwrap();
+        assert_eq!(
+            reasons(&doc),
+            vec![("a".to_owned(), skip::UNKNOWN_STATE.to_owned())]
+        );
     }
 }

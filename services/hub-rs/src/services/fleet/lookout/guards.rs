@@ -22,14 +22,38 @@ impl Window {
     /// Count one event at `now` unless `limit` were already counted in the
     /// past hour. Returns whether it was counted.
     pub fn admit(&mut self, now: i64, limit: usize) -> bool {
-        while self.at.front().is_some_and(|at| now - at >= HOUR_MS) {
-            self.at.pop_front();
-        }
+        self.expire(now);
         if self.at.len() >= limit {
             return false;
         }
         self.at.push_back(now);
         true
+    }
+
+    /// Whether one more event at `now` would be admitted (nothing counted).
+    pub fn has_room(&mut self, now: i64, limit: usize) -> bool {
+        self.expire(now);
+        self.at.len() < limit
+    }
+
+    /// When the next event will be admitted, when none would be at `now`.
+    pub fn next_free(&mut self, now: i64, limit: usize) -> Option<i64> {
+        self.expire(now);
+        (self.at.len() >= limit)
+            .then(|| self.at.get(self.at.len() - limit).copied().unwrap_or(now) + HOUR_MS)
+    }
+
+    /// Give back the event counted at `at` (it did not happen after all).
+    pub fn release(&mut self, at: i64) {
+        if let Some(index) = self.at.iter().rposition(|t| *t == at) {
+            self.at.remove(index);
+        }
+    }
+
+    fn expire(&mut self, now: i64) {
+        while self.at.front().is_some_and(|at| now - at >= HOUR_MS) {
+            self.at.pop_front();
+        }
     }
 
     fn newest(&self) -> i64 {

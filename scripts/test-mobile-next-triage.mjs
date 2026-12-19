@@ -356,7 +356,126 @@ localStorage.setItem('wks.mnext.sidebarView', 'triage');
 const fallback = await render();
 check('Triage chosen but no document held renders the Status view', fallback.html === without.html && fallback.segHidden === false);
 
+// ── 8. Rows the Lookout placed say so ─────────────────────────────────────
+{
+  const d = {
+    version: 1,
+    pinned: { p: { order: 0, at: 1, by: 'lookout', reason: '  You asked to keep it close ' }, u: { order: 1, at: 1 } },
+    later: { l: { until: null, at: 1, by: 'lookout', reason: 'x'.repeat(300) } },
+    done: { n: { at: 1, by: 'lookout' }, m: { at: 1, by: 'lookout', reason: 7 }, o: { at: 1, by: 'someone', reason: 'no' }, q: { at: 1, by: true } },
+    resurfaced: {},
+  };
+  check('a Lookout pin says so and why', S.lookoutNote('p', NOW, d) === 'Pinned by the Lookout: You asked to keep it close');
+  check('the user\'s own pin says nothing', S.lookoutNote('u', NOW, d) === '');
+  check('a Lookout Done without a reason', S.lookoutNote('n', NOW, d) === 'Moved by the Lookout');
+  check('a reason of another type is none', S.lookoutNote('m', NOW, d) === 'Moved by the Lookout');
+  check('another author, or a malformed one, says nothing', S.lookoutNote('o', NOW, d) === '' && S.lookoutNote('q', NOW, d) === '');
+  check('a long reason is cut to 200', S.lookoutNote('l', NOW, d) === 'Moved by the Lookout: ' + 'x'.repeat(200));
+  check('an unmarked root says nothing', S.lookoutNote('zz', NOW, d) === '');
+}
+
+// ── 9. The first tidy ─────────────────────────────────────────────────────
+const DAY = 86400000;
+const aged = (id, days, extra = {}) => ({ sessionId: id, provider: 'claude', mode: 'stopped', startedAt: new Date(NOW - (days + 1) * DAY).toISOString(), lastActivity: NOW - days * DAY, ...extra });
+const olds = (n) => Array.from({ length: n }, (_, i) => 'old' + i).sort();
+const tidyFleet = (n) => [
+  ...olds(n).map((id, i) => aged(id, 8 + i)),
+  aged('tpin', 9), aged('tlater', 9), aged('tdone', 9),
+  aged('tasking', 9, { mode: 'idle', pendingApproval: { tool: 'Bash' } }),
+  aged('tbusy', 9, { mode: 'working' }),
+  aged('trecent', 1),
+  aged('tparent', 9), aged('tkid', 2, { parentSessionId: 'tparent' }),
+];
+const tidyDoc = () => ({ ...empty(), version: 80,
+  pinned: { tpin: { order: 0, at: 1 }, lp: { order: 1, at: 1, by: 'lookout', reason: 'Keep an eye on it' } },
+  later: { tlater: { until: null, at: 1 } }, done: { tdone: { at: 1 } } });
+let skip = new Set();
+reply('sessionTriage.doneMany', (p) => {
+  const out = mutate(p, () => { for (const id of p.sessionIds) if (!skip.has(id)) doc.done[id] = { at: Date.now() }; });
+  return { ...out, applied: p.sessionIds.filter((id) => !skip.has(id)), skipped: p.sessionIds.filter((id) => skip.has(id)).map((id) => ({ sessionId: id, reason: 'pinned' })) };
+});
+reply('sessionTriage.restoreMany', (p) => mutate(p, () => { for (const id of p.sessionIds) { delete doc.done[id]; delete doc.later[id]; } }));
+const listed = () => [...S.sessions.values()].filter((s) => !S.isArchived(s.sessionId));
+const offered = () => { const r = S.firstTidyOffer(listed()); return r ? [...r].sort().join(',') : null; };
+localStorage.removeItem('wks.mnext.firstTidy');
+localStorage.setItem('wks.mnext.sidebarView', 'triage');
+S.sessions.clear();
+fleet = [...tidyFleet(5), aged('lp', 0)];
+doc = tidyDoc();
+// A token whose tier lacks the bulk move: not offered.
+helloMethods = ['sessions.snapshots', 'federation.peers', 'sessionTriage.get', 'sessionTriage.done', 'lookout.status'];
+await reconnect();
+check('tidy: the fleet and document are held', S.sessions.has('old0') && S.triage && S.triage.version === 80);
+check('tidy: not offered without sessionTriage.doneMany in the tier', offered() === null);
+helloMethods = [];
+await reconnect();
+check('tidy: five week-old idle lineages are offered, nothing else', offered() === olds(5).join(','), String(offered()));
+tri = await render();
+check('tidy: the card sits below the Lookout row', tri.html.includes('data-first-tidy') && tri.html.includes('5 sessions have been idle for more than a week. Move them to Done?') &&
+  (tri.html.indexOf('class="lookout') < 0 || tri.html.indexOf('class="lookout') < tri.html.indexOf('data-first-tidy')));
+check('tidy: a root the Lookout pinned says why on its row', /data-open="lp"[\s\S]*?<span class="l3" data-lookout-note>Pinned by the Lookout: Keep an eye on it<\/span>/.test(tri.html));
+check('tidy: the user\'s own pin has no such line', !/data-open="tpin"[^]*?<\/button>/.exec(tri.html)[0].includes('data-lookout-note'));
+check('tidy: four are not enough', S.firstTidyOffer(listed().filter((s) => s.sessionId !== 'old0')) === null);
+S.setSidebarView('status');
+check('tidy: not in the Status view', offered() === null && !(await render()).html.includes('data-first-tidy'));
+S.setSidebarView('triage');
+socket.onclose({ code: 1006 });
+await settle(10);
+check('tidy: not while disconnected', offered() === null);
+connect();
+await settle();
+check('tidy: back once connected', offered() === olds(5).join(','));
+// Move: one call with the roots; the hub skips one; Undo restores what it moved.
+skip = new Set(['old4']);
+tri = await render();
+await Promise.all([click(tri.list, { tidy: '' }), settle(100)]);
+const many = callsOf('sessionTriage.doneMany');
+check('tidy: Move sends doneMany with the root ids', many.length === 1 && [...many[0].params.sessionIds].sort().join(',') === olds(5).join(','), JSON.stringify(many.map((c) => c.params)));
+check('tidy: the document the hub answers is applied', !!S.triage.done.old0 && !S.triage.done.old4);
+check('tidy: the Undo names what moved', S.tidyUndo && S.tidyUndo.ids.join(',') === 'old0,old1,old2,old3' && S.movedText(S.tidyUndo.ids.length, S.tidyUndo.skipped) === 'Moved 4 (1 skipped)');
+check('tidy: without skips it says to Done', S.movedText(6, 0) === 'Moved 6 to Done');
+check('tidy: remembered on this device', localStorage.getItem('wks.mnext.firstTidy') === 'moved' && offered() === null);
+tri = await render();
+check('tidy: the Undo replaces the card', tri.html.includes('data-first-tidy-undo') && tri.html.includes('Moved 4 (1 skipped)') && !tri.html.includes('data-tidy-not-now'));
+await Promise.all([click(tri.list, { undoTidy: '' }), settle(100)]);
+const back = callsOf('sessionTriage.restoreMany');
+check('tidy: Undo sends restoreMany with the applied ids', back.length === 1 && back[0].params.sessionIds.join(',') === 'old0,old1,old2,old3' && !S.triage.done.old0 && S.tidyUndo === null);
+// The Undo lapses on its own.
+localStorage.removeItem('wks.mnext.firstTidy');
+skip = new Set();
+doc.done = { tdone: { at: 1 } }; doc.version++;
+await Promise.all([S.loadTriage(), settle()]);
+await Promise.all([S.runFirstTidy(olds(5)), settle(50)]);
+check('tidy: an Undo is offered', !!S.tidyUndo);
+await settle(10100);
+check('tidy: and lapses after ten seconds', S.tidyUndo === null);
+// Once per device: even with more to move, never again.
+fleet = [...tidyFleet(8), aged('lp', 0)];
+await reconnect();
+check('tidy: offered once per device', offered() === null);
+// Not now: remembered, and nothing sent.
+localStorage.removeItem('wks.mnext.firstTidy');
+doc = { ...tidyDoc(), version: S.triage.version + 1 };
+await Promise.all([S.loadTriage(), settle()]);
+check('tidy: offered again once forgotten', offered() === olds(8).join(','), String(offered()));
+n = calls.length;
+tri = await render();
+await click(tri.list, { tidyNotNow: '' });
+check('tidy: Not now is remembered and sends nothing', localStorage.getItem('wks.mnext.firstTidy') === 'dismissed' && offered() === null &&
+  !calls.slice(n).some((c) => /Many$/.test(c.method)));
+// A hub without the method: hidden for this connection, not remembered.
+localStorage.removeItem('wks.mnext.firstTidy');
+reply('sessionTriage.doneMany', () => { throw new Error('unknown method: sessionTriage.doneMany'); });
+const failed = await Promise.all([S.runFirstTidy(olds(8)), settle(50)]).then(([r]) => r);
+check('tidy: an older hub is reported and the offer leaves', /cannot move sessions to Done in bulk/.test(failed.err) && offered() === null && !localStorage.getItem('wks.mnext.firstTidy'));
+await reconnect();
+check('tidy: a reconnect asks again', offered() === olds(8).join(','));
+// Another failure says why and keeps the offer.
+reply('sessionTriage.doneMany', () => { throw new Error('the hub is busy'); });
+const busy = await Promise.all([S.runFirstTidy(olds(8)), settle(50)]).then(([r]) => r);
+check('tidy: a failed move says why and keeps the offer', busy.err === 'the hub is busy' && offered() === olds(8).join(','));
+
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row, Status view unchanged`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row, Status view unchanged, Lookout attribution, first tidy`);
 process.exit(0);

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::kernel::SessionId;
 use crate::sessions::sets::{ArchiveSet, Later, OpenSet, Pin, TriageSet, UnseenSet};
-use crate::sessions::state::{HiddenSessions, Uploaded};
+use crate::sessions::state::{HiddenSessions, Tidied, Uploaded};
 
 /// `{id: ms}` as a map. A value that is not an integer still lists the id
 /// (membership is what the sets mean) and reads as 0.
@@ -93,6 +93,21 @@ pub fn triage_set(value: &Value) -> Result<TriageSet> {
             .map(|(id, entry)| (SessionId::from(id.as_str()), entry))
     };
     let at = |entry: &Value| entry["at"].as_i64().unwrap_or(0);
+    // The Lookout's own entries: `by: "lookout"`, with a string reason of
+    // at most 200 characters (a longer one is cut; any other type is none).
+    let by_lookout = |key: &str| {
+        entries(key)
+            .filter(|(_, entry)| entry["by"].as_str() == Some("lookout"))
+            .map(|(id, entry)| {
+                let reason = entry["reason"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .map(|reason| reason.chars().take(200).collect::<String>());
+                (id, reason)
+            })
+            .collect()
+    };
     Ok(TriageSet {
         version: value["version"].as_i64().unwrap_or(0),
         pinned: entries("pinned")
@@ -124,6 +139,11 @@ pub fn triage_set(value: &Value) -> Result<TriageSet> {
         resurfaced: entries("resurfaced")
             .filter_map(|(id, at)| Some((id, at.as_i64()?)))
             .collect(),
+        by_lookout: crate::sessions::sets::LookoutMarks {
+            pinned: by_lookout("pinned"),
+            later: by_lookout("later"),
+            done: by_lookout("done"),
+        },
     })
 }
 
@@ -150,6 +170,21 @@ impl crate::requests::Reply for HiddenSessions {
                 .filter_map(|id| id.as_str().map(str::to_owned))
                 .collect(),
         ))
+    }
+}
+
+/// `sessionTriage.doneMany`: the roots it moved and how many it skipped.
+impl crate::requests::Reply for Tidied {
+    fn parse(reply: &Value) -> Option<Self> {
+        Some(Tidied {
+            applied: reply["applied"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect(),
+            skipped: reply["skipped"].as_array().map_or(0, Vec::len),
+        })
     }
 }
 

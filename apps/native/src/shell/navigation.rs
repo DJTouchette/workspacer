@@ -102,6 +102,10 @@ pub struct Settings {
     pub portrait_dock_share: f32,
     /// Status board or Triage list.
     pub sidebar_view: SidebarView,
+    /// The Triage view's one-time "move week-old idle sessions to Done"
+    /// offer was answered on this device (moved, or Not now): it is not
+    /// offered again.
+    pub first_tidy_decided: bool,
     pub vim_navigation: bool,
     /// Composer submit key: Enter sends and Shift+Enter adds a line, instead
     /// of the default Ctrl/Cmd+Enter to send and Enter for a new line.
@@ -171,6 +175,7 @@ impl Default for Settings {
             window_layout: WindowLayout::Auto,
             portrait_dock_share: PORTRAIT_DOCK_SHARE,
             sidebar_view: SidebarView::Status,
+            first_tidy_decided: false,
             vim_navigation: true,
             enter_sends: false,
             keep_running: false,
@@ -1001,6 +1006,31 @@ pub fn triage_sections(
     out
 }
 
+/// How long a lineage must have been quiet before the first tidy offers to
+/// move it to Done: a week.
+pub const FIRST_TIDY_IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// The fewest such lineages that make the first tidy worth offering.
+pub const FIRST_TIDY_MIN: usize = 5;
+
+/// The roots the first tidy would move to Done: lineages the Triage view
+/// lists under Idle (not pinned, set aside or done, no member working or
+/// needing the user) whose newest activity is more than
+/// [`FIRST_TIDY_IDLE_MS`] before `now`. A lineage with no known time is not
+/// taken to be old. In the Triage view's order.
+pub fn stale_idle_roots(sections: &[(SessionSection, Vec<TriageLineage>)], now: i64) -> Vec<usize> {
+    sections
+        .iter()
+        .filter(|(section, _)| *section == SessionSection::Idle)
+        .flat_map(|(_, lineages)| lineages)
+        .filter(|lineage| {
+            lineage
+                .resurfaced
+                .is_some_and(|at| at < now.saturating_sub(FIRST_TIDY_IDLE_MS))
+        })
+        .map(|lineage| lineage.rows[0].0)
+        .collect()
+}
+
 /// The session to open after `removed` leaves the sidebar: the nearest row
 /// below it that is still listed, else the nearest above, else whatever is
 /// listed first. `None` when nothing else is listed.
@@ -1414,6 +1444,39 @@ mod sidebar_tests {
         let woke = triage_sections(&sessions, &all, |_| false, |_| None, &set, 600);
         assert_eq!(woke[0].1[0].resurfaced, Some(500));
         assert_eq!(woke[0].1[0].later, None);
+    }
+    #[test]
+    fn the_first_tidy_takes_idle_lineages_quiet_for_a_week() {
+        let day = 24 * 60 * 60 * 1000;
+        let now = 30 * day;
+        let old = now - 8 * day;
+        let mut kid = timed("old-kid", "old-busy", "working", old, old);
+        kid.telemetry.completed_at_ms = None;
+        let sessions = vec![
+            timed("old", "", "stopped", old, old),
+            timed("recent", "", "stopped", old, now - day),
+            timed("old-busy", "", "stopped", old, old),
+            kid,
+            timed("old-pinned", "", "stopped", old, old),
+            timed("old-done", "", "stopped", old, old),
+            timed("young-child", "", "stopped", old, old),
+            timed("child", "young-child", "stopped", now - day, now - day),
+            session("timeless", ""),
+        ];
+        let set = triage(serde_json::json!({
+            "version": 1,
+            "pinned": {"old-pinned": {"order": 0, "at": 1}},
+            "done": {"old-done": {"at": 1}},
+        }));
+        let all: Vec<usize> = (0..sessions.len()).collect();
+        let sections = triage_sections(&sessions, &all, |_| false, |_| None, &set, now);
+        let roots: Vec<_> = stale_idle_roots(&sections, now)
+            .into_iter()
+            .map(|ix| sessions[ix].id.as_str())
+            .collect();
+        // A working member, a pin, a Done mark, a recent child and an
+        // unknown time each keep their lineage out.
+        assert_eq!(roots, ["old"]);
     }
     #[test]
     fn a_lineage_stays_whole_under_its_roots_triage() {

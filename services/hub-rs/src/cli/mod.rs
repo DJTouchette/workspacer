@@ -219,6 +219,10 @@ pub enum TokenCommand {
         /// to it (`peers.json`): see `token bind-peer`.
         #[arg(long)]
         peer: Option<String>,
+        /// The peers file `--peer` names a link in (default: `peers.json`
+        /// in the config directory).
+        #[arg(long,value_parser=clap::builder::OsStringValueParser::new().map(PathBuf::from))]
+        peers_file: Option<PathBuf>,
     },
     List,
     /// Say which linked hub holds a credential this hub minted: the hub this

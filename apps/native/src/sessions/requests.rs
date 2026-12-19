@@ -69,6 +69,20 @@ pub enum Request {
     ChangeTriage {
         change: TriageChange,
     },
+    /// Mark many lineages Done at once (`sessionTriage.doneMany`): the
+    /// Triage view's first tidy. The hub resolves each id to its root and
+    /// skips pinned roots and lineages waiting on the user; it answers the
+    /// document with the roots it `applied` and those it `skipped`, which an
+    /// undo restores. Never superseded.
+    DoneMany {
+        sessions: Vec<String>,
+    },
+    /// Bring many lineages back from Later and Done at once
+    /// (`sessionTriage.restoreMany`): the first tidy's Undo. Never
+    /// superseded.
+    RestoreMany {
+        sessions: Vec<String>,
+    },
     /// The Lookout's status (`lookout.status`): its Session and what its dot
     /// says. A hub without the Lookout refuses it, and the row stays hidden.
     Lookout,
@@ -284,6 +298,8 @@ impl Policy for Request {
             Self::MarkSeen { .. } => "session-seen",
             Self::Triage => "session-triage",
             Self::ChangeTriage { .. } => "session-triage-set",
+            Self::DoneMany { .. } => "session-tidy",
+            Self::RestoreMany { .. } => "session-tidy-undo",
             Self::Lookout => "lookout",
             Self::OpenLookout { .. } => "lookout-open",
             Self::CloseLookout => "lookout-close",
@@ -314,6 +330,8 @@ impl Policy for Request {
                 | Self::OpenLookout { .. }
                 | Self::CloseLookout
                 | Self::CleanupSessions { .. }
+                | Self::DoneMany { .. }
+                | Self::RestoreMany { .. }
                 | Self::SnoozeCleanup
                 | Self::UndoCleanup { .. }
                 | Self::TaskStop { .. }
@@ -331,6 +349,8 @@ impl Policy for Request {
             // Nor these, before shared triage.
             Self::Triage => Some(methods::SESSION_TRIAGE_GET),
             Self::ChangeTriage { change } => Some(change.method()),
+            Self::DoneMany { .. } => Some(methods::SESSION_TRIAGE_DONE_MANY),
+            Self::RestoreMany { .. } => Some(methods::SESSION_TRIAGE_RESTORE_MANY),
             // Nor these, before the Lookout.
             Self::Lookout => Some(methods::LOOKOUT_STATUS),
             Self::OpenLookout { .. } => Some(methods::LOOKOUT_OPEN),
@@ -426,6 +446,19 @@ impl Request {
             }
             Self::ChangeTriage { change } => {
                 triage_document(backend.call(change.method(), change.params()).await?)
+            }
+            Self::DoneMany { sessions } | Self::RestoreMany { sessions } => {
+                let method = self.method().unwrap_or(methods::SESSION_TRIAGE_DONE_MANY);
+                let params = json!({"sessionIds": sessions});
+                // No `ifVersion` is sent, so a conflict is not expected; a
+                // hub that reports one anyway gets one more try.
+                let value = match backend.call(method, params.clone()).await {
+                    Err(error) if triage_conflict(&format!("{error:#}")) => {
+                        backend.call(method, params).await?
+                    }
+                    reply => reply?,
+                };
+                triage_document(value)
             }
             Self::Lookout => {
                 let value = backend.call(methods::LOOKOUT_STATUS, json!({})).await?;
@@ -790,7 +823,10 @@ pub fn apply(
         Request::Unseen | Request::MarkSeen { .. } => {
             state.adopt_unseen_document(reply);
         }
-        Request::Triage | Request::ChangeTriage { .. } => {
+        Request::Triage
+        | Request::ChangeTriage { .. }
+        | Request::DoneMany { .. }
+        | Request::RestoreMany { .. } => {
             state.adopt_triage_document(reply);
         }
         Request::Lookout => {
@@ -935,6 +971,39 @@ mod tests {
             receipts,
             [(4, true, true), (5, true, true), (6, true, false)]
         );
+    }
+
+    #[test]
+    fn bulk_triage_names_its_methods_and_adopts_the_document_it_answers() {
+        let done = Request::DoneMany {
+            sessions: vec!["a".into(), "b".into()],
+        };
+        assert_eq!(done.key(), "session-tidy");
+        assert_eq!(done.method(), Some("sessionTriage.doneMany"));
+        assert!(done.never_superseded());
+        let restore = Request::RestoreMany {
+            sessions: vec!["a".into()],
+        };
+        assert_eq!(restore.key(), "session-tidy-undo");
+        assert_eq!(restore.method(), Some("sessionTriage.restoreMany"));
+        assert!(restore.never_superseded());
+        let mut state = SessionsState::default();
+        let reply = json!({
+            "version": 9,
+            "done": {"a": {"at": 1}},
+            "applied": ["a"],
+            "skipped": [{"sessionId": "b", "reason": "pinned"}],
+        });
+        let ok = Settled {
+            number: 1,
+            reply: &reply,
+            error: None,
+        };
+        assert!(apply(&done, &ok, &mut state).is_none());
+        assert_eq!(state.triage_set().unwrap().version, 9);
+        assert!(state.triage_set().unwrap().done.contains_key("a"));
+        let tidied = <crate::sessions::state::Tidied as Reply>::parse(&reply).unwrap();
+        assert_eq!((tidied.applied, tidied.skipped), (vec!["a".to_string()], 1));
     }
 
     #[test]

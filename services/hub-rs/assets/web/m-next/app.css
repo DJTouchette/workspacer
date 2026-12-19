@@ -153,6 +153,7 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .row .l2 .mdl { color: var(--wks-text); }
 .row .l2 .st { margin-left: auto; font-weight: 500; flex-shrink: 0; padding-left: 6px; }
 .row .cold { display: inline-flex; align-items: center; gap: 3px; color: var(--wks-accent); font-size: var(--wks-caption); font-weight: 600; }
+.row .l3 { display: block; margin-top: 2px; font-size: var(--wks-caption); color: var(--wks-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .when { font-size: var(--wks-caption); color: var(--wks-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
 /* Triage view: swipe actions, folding sections, the Lookout row */
 .rowwrap .acts.many button { width: 64px; }

@@ -10,7 +10,8 @@ import {
   keptSupported, canResume, usage, loadUsage, proposals, seeded,
   cleanupOffer, cleanupUndo, runCleanup, snoozeCleanup, undoCleanup,
   triageView, triageSections, lookoutRow, lookoutSession, ageLabel, untilLabel, canTriage, isPinned,
-  pinRoot, unpinRoot, doneRoot, restoreRoot, laterRoot, laterPresets, laterOf,
+  pinRoot, unpinRoot, doneRoot, restoreRoot, laterRoot, laterPresets, laterOf, lookoutNote,
+  firstTidyOffer, runFirstTidy, dismissFirstTidy, undoFirstTidy, tidyUndo, movedText,
 } from '../store.js';
 import { esc, ic, mark, spinner, brand, modelName, resetsIn } from '../util.js';
 import { notice, pick } from '../ui.js';
@@ -91,8 +92,9 @@ function tree(list, flt = filter) {
   return out;
 }
 
-/** `extra` (the Triage view only): `when`, line 1's time, and `acts`, the
- *  swipe actions in place of Archive. Without it the row is the Status
+/** `extra` (the Triage view only): `when`, line 1's time, `acts`, the
+ *  swipe actions in place of Archive, and `note`, a muted third line (why
+ *  the Lookout put the lineage here). Without it the row is the Status
  *  view's, unchanged. */
 function sessionRow(s, depth, extra) {
   const st = status(s);
@@ -110,7 +112,7 @@ function sessionRow(s, depth, extra) {
     <button class="row d${Math.min(depth, 3)}" data-open="${esc(s.sessionId)}" aria-label="${esc(titleOf(s))}, ${esc(st.label)}">
       <span class="l1"><span class="title">${esc(titleOf(s))}</span>${cold ? `<span class="cold">${ic('snowflake', 's12')}cold</span>` : ''}${lead}${when}</span>
       <span class="l2">${mark(providerOf(s))}<span class="${clay ? 't-clay' : 'mdl'}">${esc(model || (clay ? 'Claude' : providerOf(s)))}</span>${proj}${peer}
-        <span class="st t-${st.tone}">${esc(st.label)}</span></span>
+        <span class="st t-${st.tone}">${esc(st.label)}</span></span>${extra && extra.note ? `<span class="l3" data-lookout-note>${esc(extra.note)}</span>` : ''}
     </button>
   </div>`;
 }
@@ -165,12 +167,24 @@ function lookoutHtml() {
     ? `<button class="lookout" data-lookout="${esc(row.id)}" aria-label="Lookout, ${esc(row.text)}">${inner}${ic('chevron-right', 's16 muted')}</button>`
     : `<div class="lookout off" aria-label="Lookout, ${esc(row.text)}">${inner}</div>`;
 }
+/** The first tidy's one-time offer, or the Undo after it, below the
+ *  Lookout row. `list` is every listed session (whatever the search). */
+function firstTidyHtml(list, now) {
+  if (tidyUndo) {
+    return `<div class="card banner" data-first-tidy-undo>${ic('check', 's18 t-accent')}<div class="tx"><b>${esc(movedText(tidyUndo.ids.length, tidyUndo.skipped))}</b></div><button class="btn sm" data-undo-tidy>Undo</button></div>`;
+  }
+  const roots = firstTidyOffer(list, now);
+  if (!roots) return '';
+  return `<div class="card banner" data-first-tidy>${ic('inbox', 's18 t-accent')}<div class="tx"><b>${roots.length} sessions have been idle for more than a week. Move them to Done?</b>` +
+    `<span class="acts-inline"><button class="btn sm primary" data-tidy>Move to Done</button><button class="btn sm" data-tidy-not-now>Not now</button></span></div></div>`;
+}
 /** The Triage view's list: `list` is every visible session. */
 function triageHtml(list, now = Date.now()) {
   const own = lookoutSession();
-  const shown = lineageFilter(list.filter((s) => s.sessionId !== own), matchesQuery);
+  const mine = list.filter((s) => s.sessionId !== own);
+  const shown = lineageFilter(mine, matchesQuery);
   const sections = triageSections(shown, now);
-  const parts = [lookoutHtml()];
+  const parts = [lookoutHtml(), firstTidyHtml(mine, now)];
   if (!sections.length) {
     const msg = query ? ['No matching sessions', 'Try a different search.'] : ['No sessions yet', 'Start an agent with the button below.'];
     parts.push(`<div class="empty">${ic('inbox', 's20 muted')}<b>${esc(msg[0])}</b><p>${esc(msg[1])}</p></div>`);
@@ -192,7 +206,7 @@ function triageHtml(list, now = Date.now()) {
       for (const r of tree(lin.rows.map((x) => x.s), 'all')) {
         if (r.child) { parts.push(childRow(r.child, r.parent, r.depth)); continue; }
         const isRoot = r.s.sessionId === rootId;
-        parts.push(sessionRow(r.s, r.depth, isRoot ? { when, acts: local ? triageActs(rootId, lin.mark) : '' } : undefined));
+        parts.push(sessionRow(r.s, r.depth, isRoot ? { when, acts: local ? triageActs(rootId, lin.mark) : '', note: lookoutNote(rootId, now) } : undefined));
       }
     }
     if (sec.id === 'done' && sec.lineages.length > doneShown) {
@@ -320,6 +334,19 @@ export function mount(root, ctx) {
       try { await snoozeCleanup(); } catch (err) { notice('Could not snooze: ' + (err && err.message || err), 'error'); }
     } else if (t.dataset.undoCleanup !== undefined) {
       try { const n = await undoCleanup(); if (n) notice(`Restored ${n} session${n === 1 ? '' : 's'}`, 'success'); } catch (err) { notice('Undo failed: ' + (err && err.message || err), 'error'); }
+    }
+    else if (t.dataset.tidy !== undefined) {
+      const own = lookoutSession();
+      const roots = firstTidyOffer([...sessions.values()].filter((s) => !isArchived(s.sessionId) && s.sessionId !== own));
+      if (roots) {
+        const r = await runFirstTidy(roots);
+        if (r.err) notice('Could not move the sessions to Done: ' + r.err, 'error');
+        else if (!r.applied.length) notice(movedText(0, r.skipped));
+      }
+    } else if (t.dataset.tidyNotNow !== undefined) dismissFirstTidy();
+    else if (t.dataset.undoTidy !== undefined) {
+      const err = await undoFirstTidy();
+      if (err) notice('Could not bring the sessions back: ' + err, 'error');
     }
     else if (t.dataset.filter) { filter = t.dataset.filter; update(); }
     else if (t.dataset.lookout) ctx.go('#/s/' + encodeURIComponent(t.dataset.lookout));

@@ -346,6 +346,7 @@ fn tells_are_labelled_with_the_real_peer_bounded_and_rate_limited() {
             name: "desk-mini".into(),
             linked: false,
             credential: crate::auth::fingerprint(&desk.token)[..12].to_owned(),
+            ..Sender::default()
         }
     );
     assert!(
@@ -763,11 +764,15 @@ fn a_bound_credential_names_the_link_that_reaches_its_hub() {
         text.contains("call tell_peer_lookout with hub \"desk-mini\""),
         "{text}"
     );
-    // A label that matches a link still names it.
+    // A label that matches a link is not proof of which hub holds the
+    // credential: it is not used as a name.
     let lab = lookout.sender(&presenting(&for_lab.token));
-    assert_eq!((lab.name.as_str(), lab.linked), ("lab", true));
-    // A credential bound to a link this hub no longer has is not answerable
-    // by that name, whatever the name.
+    assert!(lab.name.starts_with("peer-") && !lab.linked, "{lab:?}");
+    let text = labelled_tell(&lab, 0, "hi");
+    assert!(text.contains("labelled \"lab\""), "{text}");
+    assert!(text.contains("ask the user which linked hub"), "{text}");
+    // A credential bound to a link named `lab` that now presents a different
+    // credential: that name now reaches a different hub, so it is not used.
     crate::auth::bind_peer(
         &tokens,
         &stranger.id(),
@@ -778,7 +783,28 @@ fn a_bound_credential_names_the_link_that_reaches_its_hub() {
     )
     .unwrap();
     let stale = lookout.sender(&presenting(&stranger.token));
-    assert_eq!((stale.name.as_str(), stale.linked), ("lab", false));
+    assert!(
+        stale.name.starts_with("peer-") && !stale.linked,
+        "{stale:?}"
+    );
+    let text = labelled_tell(&stale, 0, "hi");
+    assert!(
+        text.contains("bound to a link named \"lab\", which now reaches a different hub"),
+        "{text}"
+    );
+    // Bound to a link name this hub no longer has at all: named as bound,
+    // but not answerable on it.
+    crate::auth::bind_peer(
+        &tokens,
+        &stranger.id(),
+        Some(crate::auth::PeerLink {
+            name: "attic".into(),
+            credential: crate::auth::fingerprint("attic-out"),
+        }),
+    )
+    .unwrap();
+    let gone = lookout.sender(&presenting(&stranger.token));
+    assert_eq!((gone.name.as_str(), gone.linked), ("attic", false));
     // A credential this hub never minted falls back to its fingerprint.
     let unknown = lookout.sender(&presenting("never-minted"));
     assert!(unknown.name.starts_with("peer-") && !unknown.linked);
@@ -790,6 +816,15 @@ fn a_peer_cannot_claim_to_be_another_peer() {
     let tokens = dir.path().join("tokens.json");
     let for_desk = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "desk").unwrap();
     let for_lab = crate::auth::mint(&tokens, crate::auth::Scope::Operator, "lab").unwrap();
+    crate::auth::bind_peer(
+        &tokens,
+        &for_lab.id(),
+        Some(crate::auth::PeerLink {
+            name: "lab".into(),
+            credential: crate::auth::fingerprint("lab-out"),
+        }),
+    )
+    .unwrap();
     crate::auth::bind_peer(
         &tokens,
         &for_desk.id(),
@@ -964,6 +999,7 @@ fn the_lookout_never_hides_a_lineage_that_waits_on_the_user() {
     let (lookout, triage) = triaging();
     let me = caller(true, false);
     triage.observe(&json!({"sessionId": "root", "mode": "idle"}));
+    triage.observe(&json!({"sessionId": "w", "parentSessionId": "root", "mode": "approval"}));
     lookout.observe(&row("root", "idle", "Root"), "root");
     lookout.observe(&row("w", "approval", "Worker"), "root");
     for action in ["done", "later"] {
@@ -980,7 +1016,8 @@ fn the_lookout_never_hides_a_lineage_that_waits_on_the_user() {
 
 #[test]
 fn the_lookouts_triage_is_rate_limited() {
-    let (lookout, _) = triaging();
+    let (lookout, triage) = triaging();
+    triage.observe(&json!({"sessionId": "a", "mode": "idle"}));
     let me = caller(true, false);
     for i in 0..guards::TRIAGES_PER_HOUR {
         let action = if i % 2 == 0 { "pin" } else { "unpin" };
@@ -992,4 +1029,517 @@ fn the_lookouts_triage_is_rate_limited() {
         .triage(&me, act("pin", "a", Some("lookout-1")))
         .unwrap_err();
     assert!(error.to_string().contains("an hour"), "{error}");
+}
+
+// ---- Old sessions: the fleet picture, the first digest and catch-ups ----
+
+fn iso(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339()
+}
+
+/// A session row as the projection holds it, active `ago_ms` ago.
+fn session(id: &str, parent: Option<&str>, mode: &str, label: &str, ago_ms: i64) -> Value {
+    let mut row = json!({
+        "session_id": id, "sessionId": id, "mode": mode, "status": "running",
+        "updated_at": iso(now_ms() - ago_ms), "label": label, "cwd": "/work/app",
+        "provider": "claude",
+    });
+    if let Some(parent) = parent {
+        row["parentSessionId"] = json!(parent);
+    }
+    row
+}
+
+/// A recorded Lookout reading `rows`, with triage attached and told of
+/// every row (as the hub's startup read does).
+fn fleet_of(rows: Vec<Value>) -> (Arc<Lookout>, Arc<SessionTriage>, crate::services::Rows) {
+    let shared: crate::services::Rows = Arc::new(std::sync::RwLock::new(BTreeMap::new()));
+    let lookout = Lookout::open(None, None, None, None, Some(shared.clone()));
+    lookout
+        .record(Record {
+            session_id: "lookout-1".into(),
+            provider: "claude".into(),
+            ..Record::default()
+        })
+        .unwrap();
+    let triage = Arc::new(SessionTriage::open(None, None));
+    triage.set_lookout(lookout.clone());
+    lookout.attach_triage(triage.clone());
+    for row in rows {
+        add_row(&shared, &triage, row);
+    }
+    (lookout, triage, shared)
+}
+
+fn add_row(rows: &crate::services::Rows, triage: &SessionTriage, row: Value) {
+    triage.learn(&row);
+    let id = row["session_id"].as_str().unwrap().to_owned();
+    rows.write().unwrap().insert(SessionId::new(id), row);
+}
+
+fn entry<'a>(fleet: &'a Value, root: &str) -> Option<&'a Value> {
+    fleet
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["rootId"] == root)
+}
+
+#[test]
+fn the_fleet_picture_lists_every_local_lineage_by_its_state() {
+    let minute = 60_000;
+    let (lookout, triage, _) = fleet_of(vec![
+        session("idle", None, "idle", "Idle one", 10 * minute),
+        session("busy", None, "idle", "Planner", 30 * minute),
+        session("busy-w", Some("busy"), "working", "Worker", minute),
+        session("asks", None, "approval", "Asker", 5 * minute),
+        session("pinned", None, "idle", "Pinned", 50 * minute),
+        session("done", None, "idle", "Done", 60 * minute),
+        session("later", None, "idle", "Later", 70 * minute),
+        session("expired", None, "idle", "Expired", 80 * minute),
+        json!({"session_id": "lookout-1", "mode": "idle", "lookout": true}),
+        session(
+            "kid",
+            Some("lookout-1"),
+            "idle",
+            "Lookout's kid",
+            2 * minute,
+        ),
+        json!({"session_id": "peer-1", "mode": "idle", "hub": "desk", "label": "Peer"}),
+        session("hidden", None, "idle", "Archived", minute),
+        session("gone-root", None, "stopped", "Archived root", minute),
+        session("gone-w", Some("gone-root"), "idle", "Under it", minute),
+    ]);
+    triage.pin(parse_target("pinned")).unwrap();
+    triage.done(parse_target("done")).unwrap();
+    let future = now_ms() + 3_600_000;
+    for (id, until) in [("later", json!(future)), ("expired", json!(null))] {
+        triage
+            .later(serde_json::from_value(json!({"sessionId": id, "until": until})).unwrap())
+            .unwrap();
+    }
+    // A Later whose time has passed reads as not Later.
+    triage.document_for_tests(|doc| doc["later"]["expired"]["until"] = json!(1));
+    let archive =
+        Arc::new(crate::services::sessions::session_archive::SessionArchive::open(None, None));
+    archive
+        .set_ids(&["hidden".into(), "gone-root".into()], true)
+        .unwrap();
+    lookout.attach_fleet_view(picture::FleetView {
+        archive: Some(archive),
+        roster: None,
+    });
+    let briefing = lookout.briefing(&Briefing::default());
+    let fleet = &briefing["fleet"];
+    let roots: Vec<&str> = fleet
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["rootId"].as_str().unwrap())
+        .collect();
+    // Newest activity first; no Peer's, no archived lineage, not the
+    // Lookout; a session under the Lookout is its own root.
+    assert_eq!(
+        roots,
+        [
+            "busy", "kid", "asks", "idle", "pinned", "done", "later", "expired"
+        ]
+    );
+    assert_eq!(briefing["fleetTruncated"], false);
+    let busy = entry(fleet, "busy").unwrap();
+    assert_eq!(busy["state"], "working");
+    assert_eq!(busy["members"], 2);
+    assert_eq!(busy["label"], "Planner");
+    assert_eq!(busy["project"], "/work/app");
+    assert!(busy["lastAt"].as_i64().unwrap() > now_ms() - 2 * minute);
+    for (root, state) in [
+        ("asks", "needsYou"),
+        ("idle", "idle"),
+        ("pinned", "pinned"),
+        ("done", "done"),
+        ("later", "later"),
+        ("expired", "idle"),
+        ("kid", "idle"),
+    ] {
+        assert_eq!(entry(fleet, root).unwrap()["state"], state, "{root}");
+    }
+    // `lookout.ask` carries the same picture.
+    assert_eq!(lookout.answer(None)["fleet"], *fleet);
+}
+
+#[test]
+fn the_fleet_picture_follows_the_roster_and_is_capped() {
+    let mut rows: Vec<Value> = (0..picture::FLEET_MAX + 5)
+        .map(|i| session(&format!("s{i:03}"), None, "idle", "S", i as i64 * 1_000))
+        .collect();
+    // Stopped and not on the sidebar: the roster does not list it.
+    rows.push(session("closed", None, "stopped", "Closed", 0));
+    let (lookout, _, _) = fleet_of(rows);
+    lookout.attach_fleet_view(picture::FleetView {
+        archive: None,
+        roster: Some(crate::services::sessions::roster::Sources::default()),
+    });
+    let briefing = lookout.briefing(&Briefing::default());
+    let fleet = briefing["fleet"].as_array().unwrap();
+    assert_eq!(fleet.len(), picture::FLEET_MAX);
+    assert_eq!(briefing["fleetTruncated"], true);
+    assert_eq!(fleet[0]["rootId"], "s000");
+    assert!(entry(&briefing["fleet"], "closed").is_none());
+    assert_eq!(lookout.fleet().1, picture::FLEET_MAX + 5);
+}
+
+#[test]
+fn a_first_lookout_starts_with_the_fleet_once() {
+    let rows: Vec<Value> = (0..25)
+        .map(|i| {
+            session(
+                &format!("old-{i:02}"),
+                None,
+                "idle",
+                "Old ``` work",
+                i * 86_400_000,
+            )
+        })
+        .collect();
+    let (lookout, _, _) = fleet_of(rows);
+    assert!(!lookout.recorded().unwrap().baselined);
+    // Nothing happened since the hub started logging: the fleet alone.
+    let first = lookout.user_message("lookout-1", "hi").unwrap();
+    let lines: Vec<&str> = first.text.lines().collect();
+    assert_eq!(lines[0], DIGEST_HEADING);
+    assert_eq!(lines[1], "```lookout-digest");
+    assert!(
+        lines[2].starts_with("Fleet now (25 lineages"),
+        "{}",
+        first.text
+    );
+    let listed = lines.iter().filter(|l| l.starts_with("- ")).count();
+    assert_eq!(listed, picture::FLEET_DIGEST_LINES);
+    assert!(
+        first.text.contains("(and 5 more lineages"),
+        "{}",
+        first.text
+    );
+    assert!(
+        first
+            .text
+            .contains("[old-00] in app: idle, 1 session, last active")
+    );
+    // Labels cannot close the fence.
+    assert_eq!(first.text.matches("```").count(), 2, "{}", first.text);
+    assert!(first.text.ends_with("```\n\nhi"));
+    // Not delivered: still owed.
+    assert!(!lookout.recorded().unwrap().baselined);
+    lookout.delivered("lookout-1", first.seq);
+    assert!(lookout.recorded().unwrap().baselined);
+    assert_eq!(
+        lookout.user_message("lookout-1", "again").unwrap().text,
+        "again"
+    );
+    // With news, the fleet goes after it, in the same block.
+    let (lookout, _, _) = fleet_of(vec![session("a", None, "idle", "A", 0)]);
+    finish(&lookout, "b", "b", "B");
+    let text = lookout.user_message("lookout-1", "hi").unwrap().text;
+    let news = text.find("- B [b]").unwrap();
+    let fleet = text.find("Fleet now (").unwrap();
+    assert!(news < fleet && fleet < text.rfind("```").unwrap(), "{text}");
+}
+
+#[test]
+fn a_record_from_before_the_fleet_picture_is_not_baselined_again() {
+    let legacy: Record =
+        serde_json::from_value(json!({"sessionId": "lookout-1", "provider": "claude"})).unwrap();
+    assert!(legacy.baselined);
+    let first: Record = serde_json::from_value(
+        json!({"sessionId": "lookout-1", "provider": "claude", "baselined": false}),
+    )
+    .unwrap();
+    assert!(!first.baselined);
+    assert_eq!(serde_json::to_value(&legacy).unwrap()["baselined"], true);
+}
+
+#[derive(Default)]
+struct FakeSource {
+    messages: Mutex<BTreeMap<String, (String, String)>>,
+    calls: std::sync::atomic::AtomicUsize,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl picture::SummarySource for FakeSource {
+    fn final_message<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<(String, String)>> {
+        Box::pin(async move { self.messages.lock().unwrap().get(session).cloned() })
+    }
+
+    fn summarize<'a>(
+        &'a self,
+        _provider: &'a str,
+        prompt: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.prompts.lock().unwrap().push(prompt.to_owned());
+            Ok("The auth refactor landed; one worker wrote the tests.".to_owned())
+        })
+    }
+}
+
+fn catching_up() -> (Arc<Lookout>, Arc<FakeSource>) {
+    let (lookout, _, _) = fleet_of(vec![
+        session("auth", None, "stopped", "Auth refactor", 9 * 86_400_000),
+        session("auth-w1", Some("auth"), "stopped", "Tests", 8 * 86_400_000),
+        session("auth-w2", Some("auth"), "stopped", "Docs", 7 * 86_400_000),
+        session("other", None, "idle", "Other", 0),
+    ]);
+    let source = Arc::new(FakeSource::default());
+    for (id, reply) in [
+        ("auth", "Refactored the token store."),
+        ("auth-w1", "Wrote 40 tests."),
+        ("auth-w2", "Updated the guide."),
+    ] {
+        source
+            .messages
+            .lock()
+            .unwrap()
+            .insert(id.into(), ("do it".into(), reply.into()));
+    }
+    lookout.set_summary_source(source.clone());
+    (lookout, source)
+}
+
+fn catch(root: &str, session: Option<&str>) -> picture::CatchUp {
+    picture::CatchUp {
+        root_id: Some(root.into()),
+        caller_session_id: session.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn catch_up_summarises_an_old_lineage_once() {
+    let (lookout, source) = catching_up();
+    let me = caller(true, false);
+    // Any member names its lineage.
+    let reply = lookout
+        .catch_up(&me, catch("auth-w2", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(reply["rootId"], "auth");
+    assert_eq!(
+        reply["summary"],
+        "The auth refactor landed; one worker wrote the tests."
+    );
+    assert_eq!(reply["cached"], false);
+    let members: Vec<&str> = reply["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
+    // The root first, then its members, newest first.
+    assert_eq!(members, ["auth", "auth-w2", "auth-w1"]);
+    let prompt = source.prompts.lock().unwrap()[0].clone();
+    assert!(prompt.contains("[root \"Auth refactor\"]") && prompt.contains("Wrote 40 tests."));
+    // Stored as the lineage summary: the next ask costs no model call.
+    let again = lookout
+        .catch_up(&me, catch("auth", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(again["cached"], true);
+    assert_eq!(again["summary"], reply["summary"]);
+    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    // A newer finish makes it stale: it is written again, the old one as
+    // context.
+    finish(&lookout, "auth-w1", "auth", "Tests");
+    lookout
+        .catch_up(&me, catch("auth", Some("lookout-1")))
+        .await
+        .unwrap();
+    assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+    assert!(source.prompts.lock().unwrap()[1].contains("Previous summary of this lineage"));
+}
+
+#[tokio::test]
+async fn catch_up_answers_only_the_lookout_and_only_for_this_hubs_sessions() {
+    let (lookout, source) = catching_up();
+    let me = caller(true, false);
+    for (who, session) in [
+        (caller(true, false), Some("worker")),
+        (caller(true, false), None),
+        (caller(false, false), Some("lookout-1")),
+        (caller(true, true), Some("lookout-1")),
+    ] {
+        let error = lookout
+            .catch_up(&who, catch("auth", session))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("only the current Lookout"),
+            "{error}"
+        );
+    }
+    for (id, why) in [
+        ("hub:desk/auth", "Peer"),
+        ("desk/auth", "Peer"),
+        ("lookout-1", "its own session"),
+        ("nobody", "no session"),
+        ("", "requires"),
+    ] {
+        let error = lookout
+            .catch_up(&me, catch(id, Some("lookout-1")))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(why), "{id}: {error}");
+    }
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn catch_up_shares_the_summary_budget_and_the_one_at_a_time_slot() {
+    let (lookout, source) = catching_up();
+    let me = caller(true, false);
+    // One summary at a time: a catch-up waits, then says it is busy.
+    let permit = lookout.summarizing.acquire().await.unwrap();
+    let error = lookout
+        .catch_up(&me, catch("auth", Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("try again in a minute"),
+        "{error}"
+    );
+    drop(permit);
+    // A conversation the hub cannot read spends nothing.
+    source.messages.lock().unwrap().remove("other");
+    let error = lookout
+        .catch_up(&me, catch("other", Some("lookout-1")))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("cannot read a conversation"),
+        "{error}"
+    );
+    assert!(lookout.summary_budget.lock().unwrap().has_room(now_ms(), 1));
+    // The lineage summaries' hourly budget, spent: refused with when.
+    {
+        let mut budget = lookout.summary_budget.lock().unwrap();
+        for _ in 0..guards::SUMMARIES_PER_HOUR {
+            assert!(budget.admit(now_ms(), guards::SUMMARIES_PER_HOUR));
+        }
+    }
+    let error = lookout
+        .catch_up(&me, catch("auth", Some("lookout-1")))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("budget (60 an hour) is spent; try after "),
+        "{error}"
+    );
+    let at = error.rsplit("try after ").next().unwrap();
+    assert!(at.len() == 5 && at.as_bytes()[2] == b':', "{error}");
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_bulk_triage_is_one_event_with_its_count() {
+    let (lookout, triage, _) = fleet_of(vec![
+        session("a", None, "idle", "A", 0),
+        session("b", None, "idle", "B", 0),
+        session("a-kid", Some("lookout-1"), "idle", "Kid", 0),
+    ]);
+    let doc = triage
+        .done_many(
+            serde_json::from_value(json!({"sessionIds": ["a", "b", "lookout-1", "a-kid"]}))
+                .unwrap(),
+        )
+        .unwrap();
+    // The Lookout itself is never a lineage; a session under it is its own.
+    assert_eq!(doc["applied"], json!(["a", "b", "a-kid"]));
+    assert_eq!(doc["skipped"][0]["reason"], "lookout");
+    let briefing = lookout.briefing(&Briefing::default());
+    let triaged: Vec<&Value> = briefing["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "triaged")
+        .collect();
+    assert_eq!(triaged.len(), 1);
+    assert_eq!(triaged[0]["count"], 3);
+    assert_eq!(triaged[0]["action"], "done");
+    let text = lookout.user_message("lookout-1", "hi").unwrap().text;
+    assert!(text.contains("triaged (done 3 lineages)"), "{text}");
+}
+
+#[test]
+fn the_lookout_triages_only_sessions_this_hub_has() {
+    let (lookout, triage) = triaging();
+    let me = caller(true, false);
+    let error = lookout
+        .triage(&me, act("pin", "typo", Some("lookout-1")))
+        .unwrap_err();
+    assert!(error.to_string().contains("no session typo"), "{error}");
+    triage.observe(&json!({"sessionId": "typo", "mode": "idle"}));
+    lookout
+        .triage(&me, act("pin", "typo", Some("lookout-1")))
+        .unwrap();
+}
+
+#[test]
+fn only_a_change_that_applied_spends_the_lookouts_triage_budget() {
+    let (lookout, triage) = triaging();
+    triage.observe(&json!({"sessionId": "a", "mode": "idle"}));
+    let me = caller(true, false);
+    for _ in 0..guards::TRIAGES_PER_HOUR * 2 {
+        lookout
+            .triage(&me, act("pin", "a", Some("lookout-1")))
+            .unwrap();
+    }
+    // The pin and the reason it carries are on the document for the row.
+    let pinned = &triage.get()["pinned"]["a"];
+    assert_eq!(pinned["by"], "lookout");
+    assert_eq!(pinned["reason"], "You said the docs work is finished.");
+}
+
+#[test]
+fn the_lookouts_change_is_its_own_even_if_the_record_moved_meanwhile() {
+    let lookout = recorded();
+    // `lookout.triage` checked the caller against an earlier record.
+    lookout.triaged("a", "a", "done", false, Some("lookout-0"), Some("old"));
+    let events = lookout.briefing(&Briefing::default())["events"].clone();
+    assert_eq!(events[0]["by"], "lookout");
+    assert_eq!(lookout.status()["unread"], 0);
+}
+
+#[test]
+fn a_peer_is_not_told_who_triaged_or_why() {
+    let (lookout, triage) = triaging();
+    triage.observe(&json!({"sessionId": "a", "mode": "idle"}));
+    lookout
+        .triage(&caller(true, false), act("done", "a", Some("lookout-1")))
+        .unwrap();
+    let answer = lookout.answer(None);
+    let events = answer["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["kind"] == "triaged"));
+    assert!(
+        events
+            .iter()
+            .all(|e| e.get("by").is_none() && e.get("reason").is_none())
+    );
+    // This hub's own briefing keeps them.
+    let own = lookout.briefing(&Briefing::default());
+    assert!(
+        own["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["by"] == "lookout")
+    );
+}
+
+fn parse_target(id: &str) -> session_triage::Target {
+    serde_json::from_value(json!({"sessionId": id})).unwrap()
 }

@@ -96,6 +96,18 @@ pub struct TriageSet {
     pub done: BTreeMap<SessionId, i64>,
     /// Root → when the hub (or a restore) last brought it back (ms).
     pub resurfaced: BTreeMap<SessionId, i64>,
+    /// Entries the Lookout made (`by: "lookout"`), with the reason it gave.
+    /// The user's own entries carry no author.
+    pub by_lookout: LookoutMarks,
+}
+
+/// The pins, Later and Done marks the Lookout made, each with its reason
+/// (`None` when it gave none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LookoutMarks {
+    pub pinned: BTreeMap<SessionId, Option<String>>,
+    pub later: BTreeMap<SessionId, Option<String>>,
+    pub done: BTreeMap<SessionId, Option<String>>,
 }
 
 impl TriageSet {
@@ -129,6 +141,20 @@ impl TriageSet {
             .and_then(|later| later.until)
             .filter(|until| *until <= now);
         self.resurfaced.get(root).copied().max(expired)
+    }
+
+    /// "Moved by the Lookout: why" (or "Pinned by the Lookout: why"), when
+    /// the entry that decides `root`'s section now is one the Lookout made.
+    pub fn lookout_note(&self, root: &str, now: i64) -> Option<String> {
+        let (verb, reason) = match self.state(root, now)? {
+            Triage::Later(_) => ("Moved", self.by_lookout.later.get(root)?),
+            Triage::Done(_) => ("Moved", self.by_lookout.done.get(root)?),
+            Triage::Pinned(_) => ("Pinned", self.by_lookout.pinned.get(root)?),
+        };
+        Some(match reason {
+            Some(reason) => format!("{verb} by the Lookout: {reason}"),
+            None => format!("{verb} by the Lookout"),
+        })
     }
 
     /// The pinned roots in their order (ties by when pinned, then id).

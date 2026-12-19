@@ -549,3 +549,74 @@ fn another_machines_session_offers_no_triage(cx: &mut TestAppContext) {
         assert!(visual.debug_bounds(item).is_none(), "{item}");
     }
 }
+
+#[gpui::test]
+fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 3,
+        // d: pinned by the Lookout; a: done by the Lookout without a reason;
+        // b: the user's own Done.
+        "pinned": {"d": {"order": 0, "at": 1, "by": "lookout", "reason": "You asked to keep it close"}},
+        "done": {
+            "a": {"at": 1, "by": "lookout"},
+            "b": {"at": 1},
+        },
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.lookout_note("d").as_deref(),
+            Some("Pinned by the Lookout: You asked to keep it close")
+        );
+        assert_eq!(
+            this.lookout_note("a").as_deref(),
+            Some("Moved by the Lookout")
+        );
+        assert_eq!(this.lookout_note("b"), None, "the user's own mark");
+        assert_eq!(this.lookout_note("c"), None, "not a root");
+        assert_eq!(
+            this.row_triage("d", 0, None, false).1.as_deref(),
+            Some("by Lookout")
+        );
+        assert_eq!(this.row_triage("b", 0, None, false).1, None);
+        // A child row carries none of it.
+        assert_eq!(this.row_triage("d", 1, None, false).1, None);
+    });
+    // Malformed: another author, a reason of another type, a long reason.
+    let long = "x".repeat(300);
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 4,
+        "pinned": {"d": {"order": 0, "at": 1, "by": "someone"}},
+        "done": {
+            "a": {"at": 1, "by": "lookout", "reason": 7},
+            "b": {"at": 1, "by": true, "reason": "no"},
+        },
+        "later": {"c": {"until": null, "at": 1, "by": "lookout", "reason": long}},
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.lookout_note("d"), None);
+        assert_eq!(
+            this.lookout_note("a").as_deref(),
+            Some("Moved by the Lookout")
+        );
+        assert_eq!(this.lookout_note("b"), None);
+        let set = this.view.sessions.triage_set().unwrap();
+        assert_eq!(
+            set.by_lookout.later["c"].as_deref().map(str::len),
+            Some(200),
+            "cut to 200"
+        );
+    });
+    // The Status view keeps its own tags and says nothing of the author.
+    live(&workspace, &mut visual, view, SidebarView::Status);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.lookout_note("a"), None);
+        assert_eq!(
+            this.row_triage("a", 0, None, false).1.as_deref(),
+            Some("Done")
+        );
+    });
+}

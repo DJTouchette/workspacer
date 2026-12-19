@@ -12,6 +12,9 @@ const AGE_TICK_MS: i64 = 60_000;
 /// The longest single wait of the redraw clock.
 const MAX_CLOCK_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// Line 2's tag on a root the Lookout pinned, set aside or marked done.
+pub(in crate::ui) const LOOKOUT_TAG: &str = "by Lookout";
+
 /// The Triage view's window-local state.
 pub(in crate::ui) struct TriageUi {
     /// Later/Done sections opened here (both start collapsed).
@@ -211,9 +214,22 @@ impl Workspace {
             .state(root, wks_native::conversation::timing::now_ms())
     }
 
+    /// "Moved by the Lookout: why" for a root whose place the Lookout
+    /// decided (Triage view only; the user's own marks say nothing).
+    pub(in crate::ui) fn lookout_note(&self, root: &str) -> Option<String> {
+        if self.settings.sidebar_view != SidebarView::Triage {
+            return None;
+        }
+        self.view
+            .sessions
+            .triage_set()?
+            .lookout_note(root, wks_native::conversation::timing::now_ms())
+    }
+
     /// A session row's triage words: line 1's time (Triage view, roots),
-    /// the Status view's tag for a lineage set aside, and whether it offers
-    /// Mark done.
+    /// the tag on line 2 (the Status view's for a lineage set aside; the
+    /// Triage view's "by Lookout" on a root the Lookout placed, whose
+    /// tooltip says why), and whether it offers Mark done.
     pub(in crate::ui) fn row_triage(
         &self,
         root: &str,
@@ -243,11 +259,12 @@ impl Workspace {
             )),
             Some(RowTime::None) | None => None,
         };
+        let tag = (depth == 0 && self.lookout_note(root).is_some()).then(|| LOOKOUT_TAG.to_owned());
         let can_done = depth == 0
             && !remote
             && self.triage_available()
             && !matches!(state, Some(Triage::Done(_)));
-        (label, None, can_done)
+        (label, tag, can_done)
     }
 
     /// Move a listed pinned root one place up (`-1`) or down (`1`) among

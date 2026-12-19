@@ -1400,6 +1400,7 @@ impl Workspace {
                 )
             })
             .children(self.render_lookout_row(cx))
+            .children(self.render_first_tidy(cx))
             .when(no_visible_sessions, |d| {
                 d.child(
                     div()
@@ -1561,6 +1562,11 @@ impl Workspace {
                                     .map(|cold| cache::marker_tooltip(cold, now));
                                 let details = match &cold {
                                     Some(cold) => format!("{details}\n{cold}"),
+                                    None => details,
+                                };
+                                // Why the Lookout put this lineage here.
+                                let details = match this.lookout_note(&root_id).filter(|_| depth == 0) {
+                                    Some(note) => format!("{details}\n{note}"),
                                     None => details,
                                 };
                                 div()

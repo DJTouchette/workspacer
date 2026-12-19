@@ -695,6 +695,9 @@ pub struct Workspace {
     /// The Lookout row's window state: a started Lookout to open, its menu,
     /// and the open/close answers already handled.
     lookout: sessions::lookout::LookoutUi,
+    /// The Triage view's one-time tidy offer: its Undo, and the answers
+    /// already handled.
+    first_tidy: sessions::first_tidy::FirstTidyUi,
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
@@ -1097,6 +1100,7 @@ impl Workspace {
             sidebar_shape: Default::default(),
             triage: Default::default(),
             lookout: Default::default(),
+            first_tidy: Default::default(),
             seen_sent: None,
             projects_scroll: gpui::UniformListScrollHandle::new(),
             _focus_watch: focus_watch,
@@ -1603,6 +1607,7 @@ impl Workspace {
         self.view = view;
         self.sync_triage(cx);
         self.sync_lookout(cx);
+        self.sync_first_tidy(cx);
         self.open_pending_details(window, cx);
         self.sync_earlier(cx);
         self.sync_linked(window, cx);

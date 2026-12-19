@@ -88,16 +88,24 @@ This is shared **view state**, modelled on `sessionSeen`, `sessionArchive` and
   "version": 42,
   "pinned":     { "<rootId>": { "order": 0, "at": 1765000000000 } },
   "later":      { "<rootId>": { "until": 1765100000000, "at": 1765000000000 } }, // until null: by hand
-  "done":       { "<rootId>": { "at": 1765000000000 } },
+  "done":       { "<rootId>": { "at": 1765000000000, "by": "lookout", "reason": "…" } },
   "resurfaced": { "<rootId>": 1765050000000 } // kept 7 days, for sorting
 }
 ```
+
+An entry the Lookout wrote (`lookout.triage`) carries `by: "lookout"` and
+its `reason` (at most 200 characters); the user's entries carry neither.
+Clients show "Moved by the Lookout: <reason>" on those rows. Read
+leniently: any other `by`, or a reason that is not text, is dropped. An
+unpin or restore removes the entry, and its attribution with it; a reorder
+keeps it.
 
 Pinned can coexist with Later or Done. Clients apply Later (not expired) >
 Done > Pinned.
 
 - Methods: `sessionTriage.get`, `.pin`, `.unpin`, `.reorder`, `.later`, `.done`,
-  `.restore`. Event: `sessionTriage.changed` (the whole document, as
+  `.restore`, and the bulk `.doneMany` and `.restoreMany` (see *Old
+  sessions*). Event: `sessionTriage.changed` (the whole document, as
   `sessionSeen` does). Added through `hub-vocabulary.json` and the kernel
   vocabulary test.
 - **The hub owns resurfacing.** It sees Pending requests, failures and turn
@@ -347,13 +355,16 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.status` | view | — | `{sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
 | `lookout.open` | operator | `{provider?, model?}` | `{sessionId, started}`: resumes the recorded Lookout, or spawns one |
 | `lookout.close` | operator | — | `{closed}`: ends it and stops lineage summaries |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated}` |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated}` |
 | `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
-| `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated}`: this hub's newest events by lineage plus matching notes, for a Peer's Lookout |
+| `lookout.ask` | operator | `{question?}` | `{status, events, lineages, summaries, notes, notesTruncated, fleet, fleetTruncated}`: this hub's newest events by lineage, its fleet picture and matching notes, for a Peer's Lookout. Events carry no `by` or `reason` |
 | `lookout.tell` | operator | `{text, depth?}` | `{delivered}`: a Peer's Lookout messages this one (federated callers only) |
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
+| `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached}`; Lookout caller only (see *Old sessions*) |
+| `sessionTriage.doneMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the triage document plus `applied: [rootId…]`, `skipped: [{sessionId, rootId?, reason}]` |
+| `sessionTriage.restoreMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the same shape |
 
 - `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
   `needsYou` (a Pending request somewhere). It is computed by the hub from the
@@ -361,8 +372,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 - **Event log.** Persisted as `lookout-events.json`, kept 7 days and capped at
   2,000 entries, saved a moment after it changes (coalesced, never under
   the state lock) and on close and shutdown. Each entry is
-  `{seq, at, kind, sessionId, rootId, label?, project?, action?, by?,
-  reason?}`.
+  `{seq, at, kind, sessionId, rootId, label?, project?, action?, count?,
+  by?, reason?}`. A bulk triage call (`sessionTriage.doneMany` /
+  `.restoreMany`) is one `triaged` event with its `action` and `count`
+  (lineages changed), named after the first lineage; the digest shows it as
+  "triaged (done 37 lineages)".
   `by: "lookout"` marks a triage action the Lookout took itself
   (`lookout.triage`), with the `reason` it gave (at most 200 characters):
   logged, but never unread and never in its digest. An earlier file that carried a
@@ -415,6 +429,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - `ask_peer_lookout {hub, question?}`
   - `tell_peer_lookout {hub, text}`
   - `triage_lineage {action, sessionId, until?, reason?}`
+  - `catch_up_lineage {rootId}`
 
   They are ambient like every other tool. The handlers refuse callers that
   are not the current Lookout.
@@ -432,8 +447,16 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   `workspacer token bind-peer <id> <link>` or `token create --peer <link>`),
   resolved to whichever configured link presents the credential that was
   bound, so a renamed link still matches and another machine given the old
-  name does not; else the label the owner gave the credential (a link when
-  it equals a link's name); else `peer-<fingerprint>`. When the name is a
+  name does not (a binding whose name is now a link presenting a different
+  credential is not used: `peer-<fingerprint>`, with a note that the link
+  now reaches a different hub); else the label the owner gave the
+  credential, never linked, and not used when it is a link's name; else
+  `peer-<fingerprint>`. Only a live, dedicated credential can be bound: not
+  a paired device's, a session's (`session:`), a pairing's
+  (`Remote Control: `), one with a role, a facade or provider credential,
+  or an expired one. `token create --peer <link> [--peers-file]` mints and
+  binds in one store write, and `token list` shows each binding by the
+  link's current name, found by its credential. When the name is a
   linked peer the label says to answer with `tell_peer_lookout {hub:
   <name>}`; otherwise it says to ask the user which linked hub to answer
   on and gives the exact `workspacer token bind-peer <id> <linked hub>`
@@ -455,16 +478,29 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   `callerSessionId` as for notes. The given session is resolved to its
   lineage root by the same ancestry walk triage uses (a session under the
   Lookout is its own root). A Peer's (`hub:`-qualified) id and the
-  Lookout's own session are refused, and so are `done` and `later` on a
-  lineage a live member of which waits on the user. `until` goes with
+  Lookout's own session are refused, and so is an id this hub has no row
+  for (triage read none this run and the session rows hold none). `done`
+  and `later` are refused on a lineage a live member of which waits on the
+  user, and on one where the hub cannot tell (a member whose row has not
+  said its phase, or after the hub's tracking was reset past its bound).
+  That check runs inside the triage write, under the document lock,
+  against triage's own record of every session whose ancestry contains the
+  root (rows read at startup included), so a request that arrives
+  meanwhile is either seen by the check or sees the Done and resurfaces
+  it. `until` goes with
   `later` only (future, at most 400 days, or null). At most 60 changes an
-  hour. The change goes through `sessionTriage` like a client's: it bumps
+  hour, counting only changes that applied. The change goes through
+  `sessionTriage` like a client's: it bumps
   the version and publishes `sessionTriage.changed`, so every client shows
   it and the user can undo it from the row. It is logged as a `triaged`
-  event with `by: "lookout"` and the reason, which `lookout.briefing` shows;
-  the Lookout's unpin is logged too (the user's is not). The doctrine has
-  the Lookout tidy only when the user asks or has said it may, say what it
-  moved and why, and never hide a lineage that needs the user.
+  event with `by: "lookout"` and the reason, which `lookout.briefing` shows,
+  and the entry itself carries `by` and `reason` for the row; the
+  Lookout's unpin is logged too (the user's is not). The session checked
+  when the call came in is the author, even if the record changes before
+  the change is logged. The doctrine has the Lookout tidy only when the
+  user asks or has said it may, say in its reply what it moved and why
+  (the row shows the reason too), and never hide a lineage that needs the
+  user.
 - **Spawning.** The role is an internal launch flag (`lookout`), never a wire
   spawn key. Sessions the Lookout spawns get no `parentSessionId`: they
   belong to the user. Every launch (spawn, workflow dispatch, respawn, a
@@ -482,6 +518,65 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   summaryModel}`, all null by default. Null means: the manager provider and
   model for the Lookout, and the auto-title target for summaries. Whether
   the feature is on is "a Lookout is recorded", not a config key.
+
+## Old sessions
+
+The event log starts when the hub starts logging, so on day one the
+Lookout knows nothing about the sessions already there, and a long-time
+user switching to the Triage view finds a long Idle list. Three pieces
+cover that; none needs a model unless asked.
+
+- **Fleet picture.** `lookout.briefing` and `lookout.ask` carry
+  `fleet: [{rootId, label?, project?, state, lastAt?, members}]`, computed
+  on every read from the session rows, the roster (what the sidebar lists),
+  the archive and triage: local lineage roots only (never a Peer's, a
+  terminal shell's or the Lookout's own; a session under the Lookout is its
+  own root), a lineage only while it has a listed, non-archived member and
+  its root is not archived. `state` is the Triage view's section: `later`
+  (not expired) > `done` > `pinned`, then `needsYou` (a live member waits
+  on the user), `working` or `idle`. `members` counts its listed sessions
+  and `lastAt` is the newest row update. Newest activity first, at most 50;
+  `fleetTruncated` says there were more.
+- **First digest.** A Lookout opened with no prior record
+  (`baselined: false` on the record; a successor inherits its
+  predecessor's, and a record written before this field reads `true`) gets
+  a "Fleet now" block in its first "Since you last looked" digest, inside
+  the same fenced block after the events: at most 20 lineages, one line
+  each (`- label [rootId] in project: state, N sessions, last active 3d
+  ago`), the rest counted. It is sent even when nothing has happened yet.
+  Once that message is delivered the record says `baselined: true`.
+- **Catch-up.** `lookout.catchUp {rootId}` (tool `catch_up_lineage`,
+  Lookout-only like the other Lookout methods) summarises one lineage the
+  log has no current summary for. Any member names its lineage; it must
+  be a session this hub has (ended and kept ones included), never a Peer's
+  or the Lookout's own. A current summary (its `seq` at least the
+  lineage's newest logged `finished`) is returned at once (`cached:
+  true`), with no model call. Otherwise it reads the root's final message
+  (refused, spending nothing, when the hub cannot read the root's
+  conversation) and those of up to 7 members, newest activity first, with
+  the same caps, labels and `<<<`/`>>>` fencing as lineage summaries and
+  the previous summary as context, and has the summary model write it. It
+  shares the 60-an-hour summary budget (refused with "the summary budget
+  (60 an hour) is spent; try after HH:MM", hub local time) and the
+  one-at-a-time slot (it waits up to 60 s, then refuses as busy). The
+  result is stored as the lineage summary, so briefings and digests show
+  it. The doctrine has the Lookout read the fleet first and catch up only
+  on lineages the user asks about or that need attention, never in bulk.
+- **First tidy.** `sessionTriage.doneMany` and `.restoreMany` (triage
+  tier, `{sessionIds: 1..1000, ifVersion?}`) make one compare-and-swap
+  write and at most one `sessionTriage.changed`. Each id is resolved to
+  its lineage root as the Lookout counts roots. The reply is the new
+  document plus `applied` (roots changed, in order) and `skipped`
+  (`{sessionId, rootId?, reason}`, in the order given), with `reason` one
+  of `invalid` (not an id), `peer`, `unknown` (no row this hub run;
+  `restoreMany` still restores an entry the document holds), `lookout`,
+  `duplicate` (its lineage came earlier in the call), `pinned` and
+  `needsYou` and `unknownState` (`doneMany` only; checked inside the
+  write, as for `lookout.triage`), or `unchanged`. A version mismatch
+  refuses the whole call. Clients offer it once per device, when the user
+  switches to Triage and at least 5 lineages have been idle more than 7
+  days, are not pinned and do not need the user: "Mark N old lineages
+  Done?", with Undo through `restoreMany` of `applied`.
 
 ## Known gaps in the first build
 
@@ -516,8 +611,20 @@ Lookout (hub side):
   when their job fires. A Peer's sessions are never in this hub's lineages:
   a local session whose parent is a Peer's session is its own root here.
 - `sessionTriage.*` takes no caller session: only `lookout.triage` marks a
-  change as the Lookout's. The triage document itself records no author;
-  the attribution lives in the event log (7 days).
+  change as the Lookout's, on the entry (`by`, `reason`) and in the event
+  log (7 days).
+- `by: "lookout"` is attribution, not proof: the hub's own connections and
+  the facade's delegated one may assert any `callerSessionId`, so a Host
+  client could write as the Lookout. It tells the user who moved a row; it
+  is not an authorization boundary.
+- An older build (an earlier desktop release or hub) that rewrites
+  `tokens.json` may drop the `peerLink` binding; bind again with
+  `workspacer token bind-peer`. A binding whose link name now reaches a
+  different hub is not used: the Peer is named `peer-<fingerprint>` with a
+  note. A credential's label is never taken as a link's name.
+- The fleet picture's `needsYou` and the bulk skips read the hub's view of
+  each row; a session the hub has never read a row for this run is not in
+  the picture and is skipped as `unknown`.
 - The status notices a gone Lookout only when its Session is archived or
   forgotten (which clears the record). `lookout.open` resumes an ended one, or
   starts a new one when there is no launch record to resume.
