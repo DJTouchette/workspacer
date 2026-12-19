@@ -35,6 +35,9 @@ pub(crate) trait FleetHooks: Send + Sync {
     }
 }
 
+/// The sidebar rows the session projection does not hold, read on demand.
+pub(crate) type RetainedRows = Arc<dyn Fn() -> Vec<Value> + Send + Sync>;
+
 /// What the Lookout learns from Sessions: every local row (never a Peer's),
 /// the user's triage decisions and the hub's resurfacing, hidden sessions,
 /// and the user's own messages to the Lookout session. Every call may block
@@ -45,6 +48,12 @@ pub(crate) trait LookoutObserver: Send + Sync {
     fn observe(&self, row: &Value, root: &str);
     /// A row read at startup: remembered, never logged.
     fn learn(&self, row: &Value);
+    /// Where to read the sidebar rows the projection does not hold (stopped
+    /// sessions read from the engine's history), as `sessions.snapshots`
+    /// lists them.
+    fn attach_retained(&self, rows: RetainedRows) {
+        let _ = rows;
+    }
     /// A triage change to `id` (in the lineage of `root`): `resurfaced` when
     /// the hub brought it back, otherwise the `action` (`pin`, `unpin`,
     /// `later`, `done`, `restore`) of `by_session` (the Lookout's session

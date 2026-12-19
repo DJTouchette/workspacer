@@ -22,6 +22,7 @@ use crate::{
             session_archive::SessionArchive,
             session_open::idle_stopped,
             session_seen::{Phase, phase, row_id, valid_id},
+            snapshots::{SnapshotEnrichers, with_auto_title},
         },
         shell::{config::Config, provider_utilities},
     },
@@ -48,11 +49,13 @@ pub(crate) const CATCH_UP_WAIT: Duration = Duration::from_millis(200);
 /// A catch-up's model call, at most.
 const CATCH_UP_MODEL: Duration = Duration::from_secs(120);
 
-/// The roster inputs and the archive the fleet picture reads.
+/// The roster inputs and the archive the fleet picture reads, and the
+/// enrichers that give a stored row the name the sidebar shows.
 #[derive(Clone, Default)]
 pub(crate) struct FleetView {
     pub archive: Option<Arc<SessionArchive>>,
     pub roster: Option<roster::Sources>,
+    pub enrichers: Option<SnapshotEnrichers>,
 }
 
 /// What one local session row says, for the picture and catch-ups.
@@ -75,9 +78,12 @@ pub(crate) struct RowFacts {
 
 /// The fleet picture over `rows`: one entry per lineage root with a listed,
 /// non-archived member and a non-archived root, `{rootId, label?, project?,
-/// state, lastAt?, members}`, newest activity first. `state` is the Triage
-/// view's section: Later (not expired) > Done > Pinned, then `needsYou` (a
-/// live member waits on the user), `working` or `idle`.
+/// state, lastAt?, members, ended?}`, newest activity first. `state` is the
+/// Triage view's section: Later (not expired) > Done > Pinned, then
+/// `needsYou` (a live member waits on the user), `working` or `idle`. A
+/// stopped session never waits on the user nor works, so a lineage whose
+/// sessions all stopped (every one, after a hub restart) reads `idle`, and
+/// carries `ended: true`: it can be resumed, but nothing runs.
 pub(crate) fn picture(rows: &[RowFacts], triage: &Value, now: i64) -> Vec<Value> {
     #[derive(Default)]
     struct Group<'a> {
@@ -85,6 +91,8 @@ pub(crate) fn picture(rows: &[RowFacts], triage: &Value, now: i64) -> Vec<Value>
         last_at: Option<i64>,
         blocked: bool,
         working: bool,
+        /// A member is still running (not stopped).
+        live: bool,
         root: Option<&'a RowFacts>,
         first: Option<&'a RowFacts>,
     }
@@ -103,6 +111,7 @@ pub(crate) fn picture(rows: &[RowFacts], triage: &Value, now: i64) -> Vec<Value>
         group.last_at = group.last_at.max(row.last_at);
         group.blocked |= !row.ended && row.phase == Some(Phase::Blocked);
         group.working |= !row.ended && row.phase == Some(Phase::Working);
+        group.live |= !row.ended;
         if row.id == row.root {
             group.root = Some(row);
         }
@@ -142,6 +151,9 @@ pub(crate) fn picture(rows: &[RowFacts], triage: &Value, now: i64) -> Vec<Value>
             }
             if let Some(at) = group.last_at {
                 entry["lastAt"] = json!(at);
+            }
+            if !group.live {
+                entry["ended"] = json!(true);
             }
             (group.last_at, entry)
         })
@@ -186,8 +198,13 @@ pub(crate) fn fleet_lines(fleet: &[Value], total: usize, now: i64) -> Vec<String
         }
         let members = entry["members"].as_u64().unwrap_or(1);
         line.push_str(&format!(
-            ": {}, {members} session{}",
+            ": {}{}, {members} session{}",
             entry["state"].as_str().unwrap_or("idle"),
+            if entry["ended"] == true {
+                " (stopped)"
+            } else {
+                ""
+            },
             if members == 1 { "" } else { "s" }
         ));
         if let Some(at) = entry["lastAt"].as_i64() {
@@ -210,6 +227,9 @@ pub(crate) trait SummarySource: Send + Sync {
     /// The final message of `session`'s last turn, and the request before
     /// it; `None` when the hub cannot read its conversation.
     fn final_message<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<(String, String)>>;
+    /// The first request of `session`'s conversation: what it was started
+    /// to do; `None` when the hub cannot read it.
+    fn first_request<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>>;
     /// The summary model's answer to `prompt`, for a lineage whose agents
     /// run on `provider`.
     fn summarize<'a>(&'a self, provider: &'a str, prompt: &'a str)
@@ -231,6 +251,15 @@ impl SummarySource for HubSource {
             let message = Lookout::final_message(&client, session).await;
             client.close();
             message
+        })
+    }
+
+    fn first_request<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let client = Client::connect_service(&self.hub).await.ok()?;
+            let task = Lookout::first_request(&client, session).await;
+            client.close();
+            task
         })
     }
 
@@ -269,11 +298,13 @@ pub(crate) fn summary_target(config: Option<&Config>) -> (Option<String>, Option
     (pick("summaryProvider"), pick("summaryModel"))
 }
 
-/// `lookout.catchUp` parameters.
+/// `lookout.catchUp` parameters: the lineage by `rootId` or `sessionId`,
+/// exactly one.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CatchUp {
     pub root_id: Option<String>,
+    pub session_id: Option<String>,
     pub caller_session_id: Option<String>,
 }
 
@@ -330,32 +361,72 @@ impl Lookout {
         let at = time::OffsetDateTime::now_utc();
         let mut out = Vec::new();
         let mut parents: BTreeMap<String, String> = BTreeMap::new();
-        {
+        // Rows the projection stores without a name: named below, as the
+        // sidebar names them, once the rows' lock is released.
+        let mut unnamed: Vec<(usize, Value)> = Vec::new();
+        let mut take = |row: &Value| {
+            let Some(id) = row_id(row) else { return };
+            let view = SessionRow::new(row);
+            if view.is_remote() || row["lookout"] == true || lookout.as_deref() == Some(id) {
+                return;
+            }
+            if ctx.as_ref().is_some_and(|c| c.shells.contains(id)) {
+                return;
+            }
+            if let Some(parent) = view.parent().filter(|p| valid_id(p) && *p != id) {
+                parents.insert(id.to_owned(), parent.to_owned());
+            }
+            let label = text_of(row, &["label", "title", "name"]).map(|l| clip(l, 200));
+            if label.is_none() {
+                unnamed.push((out.len(), row.clone()));
+            }
+            out.push(RowFacts {
+                id: id.to_owned(),
+                root: String::new(),
+                label,
+                project: text_of(row, &["projectCwd", "cwd"]).map(|p| clip(p, 500)),
+                provider: text_of(row, &["provider"]).map(|p| clip(p, 40)),
+                last_at: millis(&row["updated_at"]).or_else(|| millis(&row["updatedAt"])),
+                phase: phase(row),
+                ended: roster::ended(row) && !idle_stopped(row),
+                listed: ctx.as_ref().is_none_or(|c| roster::listed(row, c, at)),
+                archived: archived.contains(id),
+            });
+        };
+        let resident: BTreeSet<String> = {
             let rows = rows.read().unwrap();
             for row in rows.values() {
-                let Some(id) = row_id(row) else { continue };
-                let view = SessionRow::new(row);
-                if view.is_remote() || row["lookout"] == true || lookout.as_deref() == Some(id) {
-                    continue;
-                }
-                if ctx.as_ref().is_some_and(|c| c.shells.contains(id)) {
-                    continue;
-                }
-                if let Some(parent) = view.parent().filter(|p| valid_id(p) && *p != id) {
-                    parents.insert(id.to_owned(), parent.to_owned());
-                }
-                out.push(RowFacts {
-                    id: id.to_owned(),
-                    root: String::new(),
-                    label: text_of(row, &["label", "title", "name"]).map(|l| clip(l, 200)),
-                    project: text_of(row, &["projectCwd", "cwd"]).map(|p| clip(p, 500)),
-                    provider: text_of(row, &["provider"]).map(|p| clip(p, 40)),
-                    last_at: millis(&row["updated_at"]).or_else(|| millis(&row["updatedAt"])),
-                    phase: phase(row),
-                    ended: roster::ended(row) && !idle_stopped(row),
-                    listed: ctx.as_ref().is_none_or(|c| roster::listed(row, c, at)),
-                    archived: archived.contains(id),
-                });
+                take(row);
+            }
+            rows.keys().map(ToString::to_string).collect()
+        };
+        // Sidebar sessions the projection does not hold (stopped sessions
+        // read from the engine's history, as after a restart), read with no
+        // lock held: the sidebar lists them, so the fleet does too.
+        for row in self.retained_rows() {
+            if row_id(&row).is_some_and(|id| !resident.contains(id)) {
+                take(&row);
+            }
+        }
+        // The stored row carries no launch label or automatic title: those
+        // are added as a row is published (which is where the event log
+        // learns its names), so name it the same way, else by the name
+        // this run last saw published.
+        for (index, row) in unnamed {
+            let row = match &view.enrichers {
+                Some(enrichers) => enrichers.apply(row),
+                None => row,
+            };
+            let row = with_auto_title(row);
+            out[index].label = text_of(&row, &["label", "title", "name"]).map(|l| clip(l, 200));
+        }
+        if out.iter().any(|facts| facts.label.is_none()) {
+            let state = self.state.lock().unwrap();
+            for facts in out.iter_mut().filter(|facts| facts.label.is_none()) {
+                facts.label = state
+                    .sessions
+                    .get(&facts.id)
+                    .and_then(|tracked| tracked.label.clone());
             }
         }
         let triage = self.triage.get();
@@ -399,17 +470,18 @@ impl Lookout {
     pub async fn catch_up(&self, caller: &Caller, params: CatchUp) -> Result<Value> {
         const METHOD: &str = "lookout.catchUp";
         let record = self.require_lookout(caller, params.caller_session_id.as_deref(), METHOD)?;
-        let id = params.root_id.as_deref().map(str::trim).unwrap_or("");
-        if id.is_empty() {
-            bail!("{METHOD} requires {{ rootId }}");
-        }
+        let id = super::lineage_param(
+            METHOD,
+            params.session_id.as_deref(),
+            params.root_id.as_deref(),
+        )?;
         if id.starts_with("hub:") || id.contains(['/', '\\']) {
             bail!(
                 "{METHOD}: a Peer's sessions are summarised on their own hub; ask its Lookout with ask_peer_lookout"
             );
         }
         if !valid_id(id) {
-            bail!("{METHOD}: invalid rootId");
+            bail!("{METHOD}: invalid session id");
         }
         let rows = self.local_rows();
         let known =
@@ -524,9 +596,17 @@ impl Lookout {
                 }
                 continue;
             };
+            // What the lineage is for: an old lineage's last reply alone
+            // rarely says.
+            let task = if index == 0 {
+                source.first_request(member).await
+            } else {
+                None
+            };
             let part = Part {
                 root: index == 0,
                 name: name.clone(),
+                task,
                 request,
                 reply,
             };

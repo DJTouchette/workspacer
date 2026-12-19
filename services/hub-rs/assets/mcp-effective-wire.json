@@ -1720,7 +1720,12 @@
         "kind": "object",
         "fields": {
           "rootId": {
-            "kind": "string"
+            "kind": "string",
+            "omit": "zero"
+          },
+          "sessionId": {
+            "kind": "string",
+            "omit": "zero"
           }
         }
       }
@@ -1737,8 +1742,13 @@
             "kind": "string",
             "omit": "zero"
           },
+          "rootId": {
+            "kind": "string",
+            "omit": "zero"
+          },
           "sessionId": {
-            "kind": "string"
+            "kind": "string",
+            "omit": "zero"
           },
           "until": {
             "kind": "number",

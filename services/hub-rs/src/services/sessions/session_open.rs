@@ -632,6 +632,25 @@ impl SessionOpen {
         *self.lookout.lock().unwrap() = Some(lookout);
     }
 
+    /// Rows read rather than observed (the projection at startup, or a
+    /// sidebar session read from the engine's history): triage and the
+    /// Lookout learn each one's parent and state, never as news. Blocks.
+    pub(crate) fn learn_rows(&self, rows: &[Value], shells: &BTreeSet<String>) {
+        let local = || {
+            rows.iter()
+                .filter(|row| !shells.contains(row_id(row).unwrap_or("")))
+                .filter(|row| !SessionRow::new(row).is_remote())
+        };
+        let triage = self.triage.lock().unwrap().clone();
+        if let Some(triage) = triage {
+            local().for_each(|row| triage.learn(row));
+        }
+        let lookout = self.lookout.lock().unwrap().clone();
+        if let Some(lookout) = lookout {
+            local().for_each(|row| lookout.learn(row));
+        }
+    }
+
     /// Fold one observed session row in. Returns whether the set changed.
     pub fn observe(&self, row: &Value, shells: &BTreeSet<String>) -> bool {
         self.observe_from(row, shells, false)
@@ -893,24 +912,7 @@ impl SessionOpen {
             };
             open.seed(&rows, &shells, time::OffsetDateTime::now_utc());
             // Every local row's parent and state, open or not, for triage.
-            let triage = open.triage.lock().unwrap().clone();
-            if let Some(triage) = triage {
-                for row in rows
-                    .iter()
-                    .filter(|row| !shells.contains(row_id(row).unwrap_or("")))
-                {
-                    triage.learn(row);
-                }
-            }
-            let lookout = open.lookout.lock().unwrap().clone();
-            if let Some(lookout) = lookout {
-                for row in rows
-                    .iter()
-                    .filter(|row| !shells.contains(row_id(row).unwrap_or("")))
-                {
-                    lookout.learn(row);
-                }
-            }
+            open.learn_rows(&rows, &shells);
             for row in &rows {
                 if classify(row, &shells) == Observation::Open {
                     open.observe(row, &shells);

@@ -353,6 +353,7 @@ impl Services {
             lookout.attach_fleet_view(fleet::lookout::picture::FleetView {
                 archive: view_sets.as_ref().map(|sets| sets.archive.clone()),
                 roster: Some(roster.clone()),
+                enrichers: Some(enrichers.clone()),
             });
         }
         let live_streams = host.engine.clone().map(|engine| {

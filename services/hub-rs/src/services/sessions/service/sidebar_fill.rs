@@ -70,14 +70,16 @@ impl Evicted {
 
     /// One pass: forget a 404 learned under an older sidebar, drop ids that
     /// left the sidebar or came back into memory, then read missing ones.
-    /// Transport errors are retried on the next pass.
+    /// Transport errors are retried on the next pass. Returns the rows this
+    /// pass read.
     pub(super) async fn fill<F, Fut>(
         &self,
         version: i64,
         open: &BTreeSet<String>,
         resident: &BTreeSet<String>,
         read: F,
-    ) where
+    ) -> Vec<Value>
+    where
         F: Fn(String) -> Fut,
         Fut: Future<Output = anyhow::Result<Value>>,
     {
@@ -97,7 +99,7 @@ impl Evicted {
             }
         }
         if reads.is_empty() {
-            return;
+            return Vec::new();
         }
         let results: Vec<(String, anyhow::Result<Value>)> = futures_util::stream::iter(reads)
             .map(|id| {
@@ -108,10 +110,13 @@ impl Evicted {
             .collect()
             .await;
         let mut rows = self.rows.write().unwrap();
+        let mut read_now = Vec::new();
         for (id, result) in results {
             match result {
                 Ok(row) if row["session_id"].as_str() == Some(id.as_str()) => {
-                    rows.insert(id, Some(super::snapshots::compat(row)));
+                    let row = super::snapshots::compat(row);
+                    read_now.push(row.clone());
+                    rows.insert(id, Some(row));
                 }
                 Ok(_) => {}
                 Err(error) if is_not_found(&error) => {
@@ -122,6 +127,7 @@ impl Evicted {
                 }
             }
         }
+        read_now
     }
 }
 

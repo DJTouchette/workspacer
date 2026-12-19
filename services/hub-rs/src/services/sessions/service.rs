@@ -66,7 +66,7 @@ struct Sessions {
     /// Tickets, pull requests and links attached to sessions (see `references`).
     references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
     /// Sidebar sessions claudemon evicted from memory (see `sidebar_fill`).
-    evicted: sidebar_fill::Evicted,
+    evicted: Arc<sidebar_fill::Evicted>,
 }
 
 pub(crate) async fn install(
@@ -122,6 +122,16 @@ pub(crate) async fn install(
         history: services.fleet_hooks.task_history(),
         enrichers: services.enrichers.clone(),
     });
+    // The Lookout's fleet picture lists what the sidebar lists, the rows
+    // read from the engine's history included.
+    if let Some(lookout) = service.fleet.lookout() {
+        let weak = Arc::downgrade(&service);
+        lookout.attach_retained(Arc::new(move || {
+            weak.upgrade()
+                .map(|service| service.retained_rows())
+                .unwrap_or_default()
+        }));
+    }
     let started = std::time::Instant::now();
     if let Some(lifecycle) = &service.lifecycle {
         lifecycle.reconcile().await?;
@@ -648,12 +658,42 @@ impl Sessions {
             .keys()
             .map(ToString::to_string)
             .collect();
-        self.evicted
+        let read = self
+            .evicted
             .fill(version, &ids, &resident, |id| async move {
                 self.request("GET", format!("/sessions/{}", segment(&id)?), None)
                     .await
             })
             .await;
+        // Triage and the Lookout learn them as they learn the projection's
+        // rows at startup: a stopped sidebar session is one this hub has,
+        // and plainly does not wait on the user.
+        if !read.is_empty() {
+            let open = open.clone();
+            let shells = self.roster.shells();
+            let _ = tokio::task::spawn_blocking(move || open.learn_rows(&read, &shells)).await;
+        }
+    }
+    /// Sidebar rows the projection does not hold (read from the engine's
+    /// history), as `sessions.snapshots` lists them before the roster
+    /// filter: never a closed (dismissed) session.
+    pub(crate) fn retained_rows(&self) -> Vec<Value> {
+        let resident: std::collections::BTreeSet<String> = self
+            .rows
+            .read()
+            .unwrap()
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        self.evicted
+            .listed(&resident)
+            .into_iter()
+            .filter(|row| {
+                SessionRow::new(row)
+                    .id_wire()
+                    .is_some_and(|id| self.dismissals.allows(id, &self.generation(id)))
+            })
+            .collect()
     }
     /// Re-read one session's projection. False means the refresh fell back to
     /// a full reseed, which already covers every other pending session.
@@ -890,28 +930,20 @@ impl Sessions {
     fn listed_rows(&self) -> Value {
         let ctx = self.roster.ctx();
         let now = time::OffsetDateTime::now_utc();
-        let (mut rows, resident): (Vec<Value>, std::collections::BTreeSet<String>) = {
-            let held = self.rows.read().unwrap();
-            (
-                held.values()
-                    .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
-                    .cloned()
-                    .collect(),
-                held.keys().map(ToString::to_string).collect(),
-            )
-        };
-        // Sidebar sessions the engine no longer holds in memory.
+        let mut rows: Vec<Value> = self
+            .rows
+            .read()
+            .unwrap()
+            .values()
+            .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
+            .cloned()
+            .collect();
+        // Sidebar sessions the engine no longer holds in memory (a closed,
+        // dismissed, session is never resurrected).
         rows.extend(
-            self.evicted
-                .listed(&resident)
+            self.retained_rows()
                 .into_iter()
-                .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now))
-                // A closed (dismissed) session is never resurrected.
-                .filter(|row| {
-                    crate::services::sessions::row::SessionRow::new(row)
-                        .id_wire()
-                        .is_some_and(|id| self.dismissals.allows(id, &self.generation(id)))
-                }),
+                .filter(|row| crate::services::sessions::roster::listed(row, &ctx, now)),
         );
         let mut rows: Vec<Value> = rows.into_iter().map(|row| self.enrich(row)).collect();
         rows.extend(self.remote_proxies.read().unwrap().values().cloned());
