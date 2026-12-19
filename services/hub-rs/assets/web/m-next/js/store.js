@@ -6,7 +6,7 @@
 //
 // Views never call the bus for data directly; they read here and call
 // `changed()` listeners via `onChange`.
-import { bus, call, can, on as onBus } from './bus.js';
+import { bus, call, can, isOperator, on as onBus } from './bus.js';
 import { basename, hash, errText } from './util.js';
 
 const listeners = new Set();
@@ -808,18 +808,19 @@ export async function restoreOnSend(id) {
   return err;
 }
 
-/** "Moved by the Lookout: why" ("Pinned by …" for a pin) when the entry
- *  that decides `root`'s place now is one the Lookout made (`by:
- *  "lookout"`); '' for the user's own marks. Lenient: another author, or a
- *  reason that is not a string, reads as none; a reason is cut to 200. */
-export function lookoutNote(root, now = Date.now(), doc = triage) {
+/** "Moved by Juno: why" ("Pinned by …" for a pin), `name` being the
+ *  assistant's display name, when the entry that decides `root`'s place now
+ *  is one the Lookout made (`by: "lookout"`); '' for the user's own marks.
+ *  Lenient: another author, or a reason that is not a string, reads as
+ *  none; a reason is cut to 200. */
+export function lookoutNote(root, now = Date.now(), doc = triage, name = assistantName()) {
   const mark = triageOf(root, now, doc);
   if (!mark) return '';
   const entry = doc[mark.kind === 'pinned' ? 'pinned' : mark.kind][root];
   if (!entry || typeof entry !== 'object' || entry.by !== 'lookout') return '';
   const verb = mark.kind === 'pinned' ? 'Pinned' : 'Moved';
   const reason = typeof entry.reason === 'string' ? entry.reason.trim().slice(0, 200) : '';
-  return reason ? `${verb} by the Lookout: ${reason}` : `${verb} by the Lookout`;
+  return reason ? `${verb} by ${name}: ${reason}` : `${verb} by ${name}`;
 }
 
 // ── First tidy ──────────────────────────────────────────────────────────
@@ -916,7 +917,7 @@ export const movedText = (n, skipped) => (skipped ? `Moved ${n} (${skipped} skip
 // The Lookout: one always-present companion session per hub. The phone shows
 // its status and opens its chat; it never starts one (lookout.open is not in
 // a phone's tier).
-export let lookout = null;              // {state, sessionId?, unread, counts}
+export let lookout = null;              // {state, name, sessionId?, unread, counts}
 let lookoutReadSeq = 0, lookoutEventSinceRead = false;
 function applyLookout(st) {
   if (!st || typeof st !== 'object' || typeof st.state !== 'string') return false;
@@ -939,19 +940,46 @@ export function loadLookout() {
 /** The Lookout's own session while one is recorded (hidden from the
  *  Triage view's sections: its row stands for it). */
 export const lookoutSession = () => (lookout && lookout.state !== 'off' && typeof lookout.sessionId === 'string' && lookout.sessionId) || '';
-/** The Lookout row: its dot tone and second line. */
+// "Lookout" is the role's internal name; users read the assistant's display
+// name (`agents.lookout.name`, sent as `lookout.status`'s `name`).
+export const DEFAULT_ASSISTANT_NAME = 'Juno';
+export const MAX_ASSISTANT_NAME = 24;
+/** The assistant's name as shown: trimmed, spaces collapsed, at most 24
+ *  characters; missing or blank reads as Juno. */
+export function assistantName(st = lookout) {
+  const raw = st && typeof st.name === 'string' ? st.name : '';
+  const name = raw.split(/\s+/).filter(Boolean).join(' ').slice(0, MAX_ASSISTANT_NAME).trim();
+  return name || DEFAULT_ASSISTANT_NAME;
+}
+/** Whether this token may rename the assistant: the hub has one, and the
+ *  token may save the hub's config (an operator, as for project pins). */
+export const canRenameAssistant = () => !!lookout && can('config.save') && isOperator();
+/** Save `agents.lookout.name` (blank: the default). Resolves '' or an
+ *  error text; the hub publishes the new name as `lookout.changed`. */
+export async function renameAssistant(raw) {
+  const name = String(raw || '').split(/\s+/).filter(Boolean).join(' ') || DEFAULT_ASSISTANT_NAME;
+  try {
+    const saved = await call('config.save', { agents: { lookout: { name } } });
+    const held = saved && saved.agents && saved.agents.lookout && saved.agents.lookout.name;
+    if (held !== name) return 'The hub did not save the name. Its config may be locked by another writer; try again.';
+    if (lookout) { lookout = { ...lookout, name }; changed(); }
+    return '';
+  } catch (e) { return errText(e); }
+}
+/** The Lookout row: the assistant's name, its dot tone and second line. */
 export function lookoutRow() {
   if (!lookout) return null;
   const id = lookoutSession();
+  const name = assistantName();
   const own = id && sessions.get(id);
-  if (own && isLive(own) && isBlocked(own)) return { id, state: 'needsYou', text: 'Needs your answer' };
+  if (own && isLive(own) && isBlocked(own)) return { id, name, state: 'needsYou', text: 'Needs your answer' };
   const counts = obj(lookout.counts);
   const n = (v) => Math.max(0, Number(v) || 0);
   switch (lookout.state) {
-    case 'idle': return { id, state: 'idle', text: 'Nothing new' };
-    case 'noticing': return { id, state: 'noticing', text: `${n(lookout.unread)} new` };
-    case 'needsYou': return { id, state: 'needsYou', text: `${n(counts.needsYou)} need you` };
-    default: return { id: '', state: 'off', text: 'Off' };
+    case 'idle': return { id, name, state: 'idle', text: 'Nothing new' };
+    case 'noticing': return { id, name, state: 'noticing', text: `${n(lookout.unread)} new` };
+    case 'needsYou': return { id, name, state: 'needsYou', text: `${n(counts.needsYou)} need you` };
+    default: return { id: '', name, state: 'off', text: 'Off' };
   }
 }
 

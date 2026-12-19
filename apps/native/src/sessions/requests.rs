@@ -464,7 +464,7 @@ impl Request {
                 let value = backend.call(methods::LOOKOUT_STATUS, json!({})).await?;
                 ensure!(
                     crate::wire::dto::lookout::status(&value).is_some(),
-                    "The hub returned no Lookout status."
+                    "The hub returned no status for the assistant."
                 );
                 Ok(value)
             }
@@ -478,17 +478,17 @@ impl Request {
                 }
                 let value = backend.call(methods::LOOKOUT_OPEN, params).await?;
                 crate::wire::dto::decode::Ack::parse(&value)
-                    .check("The hub did not start the Lookout.")?;
+                    .check("The hub did not start the assistant.")?;
                 ensure!(
                     <crate::sessions::lookout::LookoutOpened as Reply>::parse(&value).is_some(),
-                    "The hub did not say which session is the Lookout."
+                    "The hub did not say which session is the assistant."
                 );
                 Ok(value)
             }
             Self::CloseLookout => {
                 let value = backend.call(methods::LOOKOUT_CLOSE, json!({})).await?;
                 crate::wire::dto::decode::Ack::parse(&value)
-                    .check("The hub did not close the Lookout.")?;
+                    .check("The hub did not close the assistant.")?;
                 Ok(value)
             }
             Self::CleanupSessions { older_than_ms } => {

@@ -12,6 +12,9 @@
 //   - sending into a lineage marked Done brings it back; Later stays
 //   - the Lookout row's states, and its own session hidden from the
 //     sections in the Triage view only
+//   - the assistant's display name (`lookout.status`'s `name`, Juno when
+//     missing) on the row, its attribution lines and in search; renaming it
+//     through config.save where the token may
 //   - the Status view renders exactly what it rendered without triage
 process.env.TZ = 'UTC';
 import path from 'node:path';
@@ -30,6 +33,7 @@ const replies = new Map();     // method -> (params) => result (throw = error)
 const reply = (method, fn) => replies.set(method, fn);
 let socket = null;
 let helloMethods = [];
+let helloScope = 'triage';
 class FakeSocket {
   static CONNECTING = 0; static OPEN = 1; static CLOSED = 3;
   constructor() {
@@ -38,7 +42,7 @@ class FakeSocket {
     setTimeout(() => {
       this.readyState = 1;
       this.onopen && this.onopen();
-      this.frame({ op: 'hello', scope: 'triage', methods: helloMethods });
+      this.frame({ op: 'hello', scope: helloScope, methods: helloMethods });
     }, 0);
   }
   frame(f) { this.onmessage && this.onmessage({ data: JSON.stringify(f) }); }
@@ -260,7 +264,10 @@ await Promise.all([act.send('r3', 'nothing marked'), settle(200)]);
 check('sending into an unmarked lineage writes nothing', callsOf('sessionTriage.restore').length === n);
 
 // ── 6. The Lookout row ────────────────────────────────────────────────────
-check('off: informational only', JSON.stringify(S.lookoutRow()) === JSON.stringify({ id: '', state: 'off', text: 'Off' }));
+check('off: informational only', JSON.stringify(S.lookoutRow()) === JSON.stringify({ id: '', name: 'Juno', state: 'off', text: 'Off' }));
+check('no name reads as Juno', S.assistantName() === 'Juno' && S.assistantName(null) === 'Juno' &&
+  S.assistantName({ name: '   ' }) === 'Juno' && S.assistantName({ name: 7 }) === 'Juno');
+check('a name is trimmed, collapsed and capped', S.assistantName({ name: '  Iris   Two ' }) === 'Iris Two' && S.assistantName({ name: 'x'.repeat(40) }) === 'x'.repeat(24));
 event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 1 } });
 check('idle', S.lookoutRow().text === 'Nothing new' && S.lookoutRow().id === 'lk');
 event('lookout.changed', { state: 'noticing', sessionId: 'lk', unread: 3, counts: { needsYou: 0, working: 1 } });
@@ -335,6 +342,30 @@ await settle(20);
 tri = await render();
 check('an off Lookout is a plain row, nothing to tap', tri.html.includes('class="lookout off"') && !tri.html.includes('data-lookout=') && tri.html.includes('>Off<'));
 check('with the Lookout off its session is listed like any other', tri.html.includes('data-open="lk"'));
+check('the row is called Juno when the hub sends no name', tri.html.includes('<b>Juno</b>') && tri.html.includes('aria-label="Juno, Off"') && !tri.html.includes('<b>Lookout</b>'));
+event('lookout.changed', { state: 'idle', sessionId: 'lk', name: 'Iris', unread: 0, counts: { needsYou: 0, working: 0 } });
+await settle(20);
+tri = await render();
+check('a custom name is the row\'s label', tri.html.includes('<b>Iris</b>') && tri.html.includes('aria-label="Iris, Nothing new"'));
+const searched = async (text) => {
+  const root = stub();
+  const v = view.mount(root, { go() {} });
+  await settle(20);
+  const input = root.querySelector('input');
+  input.value = text;
+  input.oninput();
+  const html = root.querySelector('[data-list]').innerHTML;
+  input.value = '';
+  input.oninput();
+  v.destroy();
+  return html;
+};
+for (const q of ['iris', 'IR', 'lookout', 'Look']) check(`search "${q}" finds the row`, (await searched(q)).includes('class="lookout"'));
+check('a search for neither hides the row', !(await searched('juno')).includes('class="lookout"'));
+check('the attribution line names it', S.lookoutNote('zz') === '' &&
+  S.lookoutNote('p', NOW, { version: 1, pinned: { p: { order: 0, at: 1, by: 'lookout', reason: 'why' } }, later: {}, done: {}, resurfaced: {} }) === 'Pinned by Iris: why');
+// Renaming: an operator token that may save config; else read-only.
+check('no rename without config.save', S.canRenameAssistant() === false);
 event('lookout.changed', { state: 'idle', sessionId: 'lk', unread: 0, counts: { needsYou: 0, working: 0 } });
 // Swipe actions from the list reach the hub.
 n = callsOf('sessionTriage.done').length;
@@ -365,12 +396,12 @@ check('Triage chosen but no document held renders the Status view', fallback.htm
     done: { n: { at: 1, by: 'lookout' }, m: { at: 1, by: 'lookout', reason: 7 }, o: { at: 1, by: 'someone', reason: 'no' }, q: { at: 1, by: true } },
     resurfaced: {},
   };
-  check('a Lookout pin says so and why', S.lookoutNote('p', NOW, d) === 'Pinned by the Lookout: You asked to keep it close');
+  check('a Lookout pin says so and why', S.lookoutNote('p', NOW, d, 'Juno') === 'Pinned by Juno: You asked to keep it close');
   check('the user\'s own pin says nothing', S.lookoutNote('u', NOW, d) === '');
-  check('a Lookout Done without a reason', S.lookoutNote('n', NOW, d) === 'Moved by the Lookout');
-  check('a reason of another type is none', S.lookoutNote('m', NOW, d) === 'Moved by the Lookout');
+  check('a Lookout Done without a reason', S.lookoutNote('n', NOW, d, 'Juno') === 'Moved by Juno');
+  check('a reason of another type is none', S.lookoutNote('m', NOW, d, 'Juno') === 'Moved by Juno');
   check('another author, or a malformed one, says nothing', S.lookoutNote('o', NOW, d) === '' && S.lookoutNote('q', NOW, d) === '');
-  check('a long reason is cut to 200', S.lookoutNote('l', NOW, d) === 'Moved by the Lookout: ' + 'x'.repeat(200));
+  check('a long reason is cut to 200', S.lookoutNote('l', NOW, d, 'Juno') === 'Moved by Juno: ' + 'x'.repeat(200));
   check('an unmarked root says nothing', S.lookoutNote('zz', NOW, d) === '');
 }
 
@@ -413,7 +444,7 @@ check('tidy: five week-old idle lineages are offered, nothing else', offered() =
 tri = await render();
 check('tidy: the card sits below the Lookout row', tri.html.includes('data-first-tidy') && tri.html.includes('5 sessions have been idle for more than a week. Move them to Done?') &&
   (tri.html.indexOf('class="lookout') < 0 || tri.html.indexOf('class="lookout') < tri.html.indexOf('data-first-tidy')));
-check('tidy: a root the Lookout pinned says why on its row', /data-open="lp"[\s\S]*?<span class="l3" data-lookout-note>Pinned by the Lookout: Keep an eye on it<\/span>/.test(tri.html));
+check('tidy: a root the Lookout pinned says why on its row', /data-open="lp"[\s\S]*?<span class="l3" data-lookout-note>Pinned by Juno: Keep an eye on it<\/span>/.test(tri.html));
 check('tidy: the user\'s own pin has no such line', !/data-open="tpin"[^]*?<\/button>/.exec(tri.html)[0].includes('data-lookout-note'));
 check('tidy: four are not enough', S.firstTidyOffer(listed().filter((s) => s.sessionId !== 'old0')) === null);
 S.setSidebarView('status');
@@ -475,7 +506,35 @@ reply('sessionTriage.doneMany', () => { throw new Error('the hub is busy'); });
 const busy = await Promise.all([S.runFirstTidy(olds(8)), settle(50)]).then(([r]) => r);
 check('tidy: a failed move says why and keeps the offer', busy.err === 'the hub is busy' && offered() === olds(8).join(','));
 
+// ── 10. Renaming the assistant ────────────────────────────────────────────
+let config = { agents: { lookout: { name: 'Juno' } } };
+reply('config.save', (p) => {
+  const name = p && p.agents && p.agents.lookout && p.agents.lookout.name;
+  if (typeof name === 'string' && !/^[\p{L}\p{N}' -]{1,24}$/u.test(name)) throw new Error('agents.lookout.name: use 1 to 24 letters, digits, spaces, hyphens or apostrophes');
+  if (typeof name === 'string') config = { agents: { lookout: { name } } };
+  return JSON.parse(JSON.stringify(config));
+});
+helloMethods = ['sessions.snapshots', 'federation.peers', 'sessionTriage.get', 'lookout.status', 'config.save'];
+helloScope = 'operator';
+await reconnect();
+check('rename: an operator that may save config may rename it', S.canRenameAssistant() === true);
+n = callsOf('config.save').length;
+const renamed = await Promise.all([S.renameAssistant('  Ada   Byron '), settle(50)]).then(([r]) => r);
+const saves = callsOf('config.save').slice(n);
+check('rename: saves agents.lookout.name, collapsed', renamed === '' && saves.length === 1 && JSON.stringify(saves[0].params) === JSON.stringify({ agents: { lookout: { name: 'Ada Byron' } } }), JSON.stringify(saves.map((c) => c.params)));
+check('rename: shown at once', S.assistantName() === 'Ada Byron' && S.lookoutRow().name === 'Ada Byron');
+const blank = await Promise.all([S.renameAssistant('   '), settle(50)]).then(([r]) => r);
+check('rename: blank saves the default', blank === '' && callsOf('config.save').at(-1).params.agents.lookout.name === 'Juno' && S.assistantName() === 'Juno');
+const refused = await Promise.all([S.renameAssistant('<b>'), settle(50)]).then(([r]) => r);
+check('rename: the hub\'s refusal is said and nothing changes', /agents\.lookout\.name/.test(refused) && S.assistantName() === 'Juno', refused);
+reply('config.save', () => ({ agents: { lookout: { name: 'Juno' } } }));
+const skipped = await Promise.all([S.renameAssistant('Iris'), settle(50)]).then(([r]) => r);
+check('rename: a save the hub did not keep is reported', /did not save/.test(skipped) && S.assistantName() === 'Juno');
+helloScope = 'triage';
+await reconnect();
+check('rename: not from a narrower token', S.canRenameAssistant() === false);
+
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row, Status view unchanged, Lookout attribution, first tidy`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant`);
 process.exit(0);

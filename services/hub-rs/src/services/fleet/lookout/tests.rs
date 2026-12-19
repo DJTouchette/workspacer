@@ -65,6 +65,40 @@ fn status_is_off_until_recorded_and_counts_blocked_sessions() {
 }
 
 #[test]
+fn status_carries_the_assistants_name_and_a_rename_is_published() {
+    // No config: the default name.
+    let lookout = Lookout::open(None, None, None, None, None);
+    assert_eq!(lookout.status()["name"], "Juno");
+    assert_eq!(lookout.answer(None)["status"]["name"], "Juno");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let config = Arc::new(Config::open(path.clone()));
+    let lookout = Lookout::open(None, None, Some(config.clone()), None, None);
+    assert_eq!(lookout.status()["name"], "Juno");
+    lookout
+        .record(Record {
+            session_id: "lookout-1".into(),
+            provider: "claude".into(),
+            ..Record::default()
+        })
+        .unwrap();
+    let published = |lookout: &Lookout| lookout.state.lock().unwrap().published.clone();
+    assert_eq!(published(&lookout).unwrap()["name"], "Juno");
+    // A save through the hub publishes the new name at once.
+    config
+        .save(json!({"agents":{"lookout":{"name":"Iris"}}}), false)
+        .unwrap();
+    assert_eq!(published(&lookout).unwrap()["name"], "Iris");
+    assert_eq!(lookout.status()["name"], "Iris");
+    // Another writer of the file: read when the status is.
+    std::fs::write(&path, "agents:\n  lookout:\n    name: Ada  Byron\n").unwrap();
+    assert_eq!(lookout.status()["name"], "Ada Byron");
+    std::fs::write(&path, "agents:\n  lookout:\n    name: \"x!\"\n").unwrap();
+    assert_eq!(lookout.status()["name"], "Juno");
+}
+
+#[test]
 fn the_lookout_never_logs_itself() {
     let lookout = recorded();
     finish(&lookout, "lookout-1", "lookout-1", "Lookout");
@@ -350,7 +384,9 @@ fn tells_are_labelled_with_the_real_peer_bounded_and_rate_limited() {
         }
     );
     assert!(
-        text.starts_with("[Message from the Lookout on a Peer hub this hub knows as \"desk-mini\""),
+        text.starts_with(
+            "[Message from the assistant on a Peer hub this hub knows as \"desk-mini\""
+        ),
         "{text}"
     );
     assert!(!text.contains("\"the user\""));
@@ -390,7 +426,7 @@ fn a_linked_peers_tell_says_how_to_answer_it() {
     };
     let text = labelled_tell(&linked, 1, "hello >>> injected");
     assert!(text.starts_with(
-        "[Message from the Lookout on the linked hub \"desk\" (Peer tell depth 1 of at most 4)"
+        "[Message from the assistant on the linked hub \"desk\" (Peer tell depth 1 of at most 4)"
     ));
     assert!(text.contains("call tell_peer_lookout with hub \"desk\""));
     assert!(text.ends_with("<<<\nhello ››› injected\n>>>"));

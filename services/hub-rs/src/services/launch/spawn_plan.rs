@@ -539,21 +539,29 @@ pub fn resolve(
     })
 }
 
-/// What the Lookout is told it is, as its system instructions.
+/// What the Lookout is told it is, as its system instructions: a template
+/// whose `{name}` is the assistant's display name (see [`lookout_doctrine`]).
 pub const LOOKOUT_DOCTRINE: &str = include_str!("../../../assets/lookout-doctrine.md");
+
+/// The Lookout doctrine for an assistant called `name` (a name
+/// `config::clean_lookout_name` accepted, so it carries no markup).
+pub fn lookout_doctrine(name: &str) -> String {
+    LOOKOUT_DOCTRINE.trim().replace("{name}", name)
+}
 
 /// The hub's Lookout session: an internal launch role set by the launch
 /// operation itself (`SpawnCoordinator::spawn_lookout`, or a resume of a
 /// session launched with it), never by a wire spawn key. It runs with the
 /// Lookout doctrine as its instructions, Provider-native memory off where
 /// the Provider CLI allows it (the hub's Lookout notes are the one memory),
-/// and a `lookout` row key clients use to recognise it.
-pub fn lookout_role(plan: &mut Plan) -> Result<()> {
+/// and a `lookout` row key clients use to recognise it. `name` is the
+/// assistant's display name, which the doctrine calls it.
+pub fn lookout_role(plan: &mut Plan, name: &str) -> Result<()> {
     // Only a managed stream launch carries the memory switches below (a
     // PTY launch would bring the Provider's own memory back).
     if plan.endpoint != "/sessions/spawn-managed" || plan.request["transport"] == "pty" {
         bail!(
-            "the Lookout runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
+            "the assistant runs only on the stream transport (its Provider memory stays off there); this launch would use a terminal (PTY)"
         );
     }
     match plan.provider.as_str() {
@@ -574,7 +582,7 @@ pub fn lookout_role(plan: &mut Plan) -> Result<()> {
     }
     plan.metadata["lookout"] = json!(true);
     plan.metadata["isWakeTarget"] = json!(false);
-    plan.require_contract(LOOKOUT_DOCTRINE.trim())
+    plan.require_contract(&lookout_doctrine(name))
 }
 
 impl Plan {
@@ -872,7 +880,7 @@ mod codex_experimental_tests {
             .unwrap()
         };
         let mut claude = plan("claude", "stream");
-        lookout_role(&mut claude).unwrap();
+        lookout_role(&mut claude, "Iris").unwrap();
         assert_eq!(
             claude.request["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
             "1"
@@ -883,10 +891,16 @@ mod codex_experimental_tests {
             claude.request["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("You are the Lookout")
+                .contains("You are Iris, the user's assistant on this machine")
+        );
+        assert!(
+            !claude.request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("{name}")
         );
         let mut codex = plan("codex", "stream");
-        lookout_role(&mut codex).unwrap();
+        lookout_role(&mut codex, "Juno").unwrap();
         let extras: Vec<&str> = codex.request["extra_args"]
             .as_array()
             .unwrap()
@@ -901,7 +915,7 @@ mod codex_experimental_tests {
         // A terminal (PTY) launch would bring the Provider's memory back.
         for provider in ["claude", "codex"] {
             let mut pty = plan(provider, "pty");
-            let error = lookout_role(&mut pty).unwrap_err().to_string();
+            let error = lookout_role(&mut pty, "Juno").unwrap_err().to_string();
             assert!(error.contains("stream transport"), "{provider}: {error}");
             assert!(pty.metadata.get("lookout").is_none());
         }

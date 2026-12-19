@@ -545,7 +545,7 @@ impl SpawnCoordinator {
                 .as_ref()
                 .is_some_and(|prior| prior.metadata["lookout"] == true);
         if lookout && (remote.is_some() || fork.is_some()) {
-            bail!("the Lookout launches only on its own hub, never as a fork");
+            bail!("the assistant launches only on its own hub, never as a fork");
         }
         if let Some(previous) = &previous {
             let prior_integration = text(&previous.metadata["settings"], "launchIntegrationId");
@@ -762,7 +762,8 @@ impl SpawnCoordinator {
             // have changed the params.
             let mut plan=self.resolve(&params,&config,&id,fork.is_some())?;plan.request["cwd"]=json!(execution);
             if lookout {
-                spawn_plan::lookout_role(&mut plan)?;
+                let name = crate::services::shell::config::lookout_name(&config);
+                spawn_plan::lookout_role(&mut plan, &name)?;
             }
             // A fork resumes the SOURCE into this new session (claudemon's
             // spawn-managed `{resume, fork, fork_before}`); only a managed

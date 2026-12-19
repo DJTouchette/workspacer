@@ -17,7 +17,7 @@ fn roster_with_lookout() -> View {
     let mut view = state("a");
     Arc::make_mut(&mut view.sessions.roster).push(Session {
         id: "look".into(),
-        label: "Lookout".into(),
+        label: "Juno".into(),
         mode: Some("input".into()),
         lookout: true,
         ..Default::default()
@@ -302,13 +302,13 @@ fn a_failed_start_is_said_in_the_notice(cx: &mut TestAppContext) {
         .into(),
         loading: false,
         value: Arc::new(serde_json::Value::Null),
-        error: Some("no provider can run the Lookout".into()),
+        error: Some("no provider can run the assistant".into()),
     });
     live(&workspace, &mut visual, view, SidebarView::Triage);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.extras.notice,
-            "Could not start the Lookout: no provider can run the Lookout"
+            "Could not start Juno: no provider can run the assistant"
         );
     });
     assert_eq!(
@@ -653,7 +653,7 @@ fn a_start_is_given_up_after_its_timeout(cx: &mut TestAppContext) {
         .executor()
         .advance_clock(std::time::Duration::from_secs(61));
     redraw(&mut visual);
-    assert_eq!(notice(&workspace, &visual), "The Lookout did not start");
+    assert_eq!(notice(&workspace, &visual), "Juno did not start");
     assert_eq!(
         summary(&workspace, &visual).as_deref(),
         Some("Off — click to start")
@@ -877,7 +877,7 @@ fn a_failed_close_is_said_in_the_notice_and_a_hidden_row_drops_its_menu(cx: &mut
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
     assert_eq!(
         notice(&workspace, &visual),
-        "Could not close the Lookout: the hub is busy"
+        "Could not close Juno: the hub is busy"
     );
 
     // An open menu goes with its row.
@@ -889,4 +889,181 @@ fn a_failed_close_is_said_in_the_notice_and_a_hidden_row_drops_its_menu(cx: &mut
     workspace.read_with(&visual, |this, _| assert!(this.lookout.menu.is_some()));
     live(&workspace, &mut visual, view, SidebarView::Status);
     workspace.read_with(&visual, |this, _| assert!(this.lookout.menu.is_none()));
+}
+
+#[gpui::test]
+fn a_custom_name_is_what_the_row_rail_menu_and_notices_say(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster_with_lookout();
+    view.sessions.set_lookout(status(serde_json::json!({
+        "sessionId": "look", "state": "noticing", "unread": 3, "name": "Iris",
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    assert!(visual.debug_bounds("sidebar-lookout-name").is_some());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.assistant_name(), "Iris");
+        assert_eq!(this.lookout_rail_tip("3 new"), "Iris · 3 new");
+        assert_eq!(this.lookout_close_label(), "Close Iris");
+    });
+    view.put_request(RequestState {
+        number: 2,
+        request: SessionsRequest::CloseLookout.into(),
+        loading: false,
+        value: Arc::new(serde_json::Value::Null),
+        error: Some("the hub is busy".into()),
+    });
+    live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
+    assert_eq!(
+        notice(&workspace, &visual),
+        "Could not close Iris: the hub is busy"
+    );
+    // A rename on the hub arrives as `lookout.changed` and renames it all.
+    assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
+        "sessionId": "look", "state": "noticing", "unread": 3, "name": "Ada",
+    })));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.assistant_name(), "Ada");
+        assert_eq!(this.lookout_close_label(), "Close Ada");
+    });
+}
+
+#[gpui::test]
+fn a_status_without_a_name_reads_as_juno(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    // No status yet: the default.
+    workspace.read_with(&visual, |this, _| assert_eq!(this.assistant_name(), "Juno"));
+    for value in [
+        serde_json::json!({"sessionId": "look", "state": "idle"}),
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": ""}),
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": null}),
+    ] {
+        let mut view = roster_with_lookout();
+        view.sessions.set_lookout(status(value));
+        live(&workspace, &mut visual, view, SidebarView::Triage);
+        workspace.read_with(&visual, |this, _| {
+            assert_eq!(this.assistant_name(), "Juno");
+            assert_eq!(this.lookout_rail_tip("Nothing new"), "Juno · Nothing new");
+            assert_eq!(this.lookout_close_label(), "Close Juno");
+        });
+    }
+}
+
+#[gpui::test]
+fn a_search_finds_the_row_by_its_name_or_by_lookout(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster_with_lookout();
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": "Iris Two"}),
+    ));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    let search = |visual: &mut VisualTestContext, text: &'static str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.search
+                    .update(cx, |input, cx| input.set_value(text, window, cx))
+            })
+        });
+        redraw(visual);
+    };
+    let shown =
+        |visual: &VisualTestContext| workspace.read_with(visual, |this, cx| this.lookout_shown(cx));
+    for query in ["iris", "IRIS T", "two", "lookout", "look"] {
+        search(&mut visual, query);
+        assert!(shown(&visual), "{query}");
+    }
+    for query in ["juno", "alp"] {
+        search(&mut visual, query);
+        assert!(!shown(&visual), "{query}");
+    }
+}
+
+/// Settings → Appearance → "Assistant name": filled from the hub's name,
+/// saved as `agents.lookout.name` through the hub settings write.
+#[gpui::test]
+fn the_assistant_name_setting_saves_to_the_hub_config(cx: &mut TestAppContext) {
+    use wks_native::requests::ShellRequest;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(2400.)));
+    let mut view = roster_with_lookout();
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": "Iris"}),
+    ));
+    view.put_request(RequestState {
+        number: 1,
+        request: ShellRequest::HubSettings { set: None }.into(),
+        loading: false,
+        error: None,
+        value: Arc::new(wks_native::shell::hub_settings::hub_settings(
+            &serde_json::json!({}),
+        )),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(view.clone()), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(
+                crate::ui::shell::settings::SettingsSection::Appearance,
+                cx,
+            );
+        })
+    });
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("assistant-name-input").is_some());
+    let typed = |visual: &VisualTestContext| {
+        workspace.read_with(visual, |this, cx| {
+            this.extras.assistant_name.read(cx).value().to_string()
+        })
+    };
+    assert_eq!(typed(&visual), "Iris");
+    workspace.read_with(&visual, |this, _| assert!(this.assistant_name_writable()));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.extras.assistant_name.update(cx, |input, cx| {
+                input.set_value("  Ada   Byron ", window, cx)
+            })
+        })
+    });
+    let _ = effects(&mut commands);
+    click(&mut visual, "assistant-name-save");
+    let sent: Vec<_> = effects(&mut commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Request(ContextRequest::Shell(ShellRequest::HubSettings {
+                set: Some(change),
+            })) => Some(change),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].pointer, "/agents/lookout/name");
+    assert_eq!(sent[0].value, "Ada Byron");
+
+    // An edit in progress survives an unrelated status event...
+    assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
+        "sessionId": "look", "state": "noticing", "unread": 1, "name": "Iris",
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Status);
+    assert_eq!(typed(&visual), "  Ada   Byron ");
+    // ...and the hub's new name replaces it.
+    assert!(view.sessions.adopt_lookout_document(&serde_json::json!({
+        "sessionId": "look", "state": "noticing", "unread": 1, "name": "Ada Byron",
+    })));
+    live(&workspace, &mut visual, view.clone(), SidebarView::Status);
+    assert_eq!(typed(&visual), "Ada Byron");
+
+    // A hub without the Lookout: the field cannot save.
+    view.sessions.set_lookout(None);
+    live(&workspace, &mut visual, view, SidebarView::Status);
+    workspace.read_with(&visual, |this, _| assert!(!this.assistant_name_writable()));
+    let _ = effects(&mut commands);
+    visual.update(|_, cx| workspace.update(cx, |this, cx| this.save_assistant_name(cx)));
+    assert!(!effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Shell(ShellRequest::HubSettings {
+            set: Some(_)
+        }))
+    )));
 }

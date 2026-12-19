@@ -5,6 +5,32 @@
 //! [`crate::wire::dto::lookout`] parses the wire shapes.
 use crate::kernel::SessionId;
 
+/// The assistant's display name when the hub sends none (an older hub, or
+/// none configured). "Lookout" is the role's internal name; users read this.
+pub const DEFAULT_ASSISTANT_NAME: &str = "Juno";
+/// Longest name shown; the hub refuses longer ones, this only guards the UI.
+pub const MAX_ASSISTANT_NAME: usize = 24;
+
+/// A name as the UI shows it: trimmed, spaces collapsed, at most
+/// [`MAX_ASSISTANT_NAME`] characters; empty reads as
+/// [`DEFAULT_ASSISTANT_NAME`].
+pub fn assistant_name(raw: Option<&str>) -> String {
+    let name: String = raw
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_ASSISTANT_NAME)
+        .collect();
+    let name = name.trim_end();
+    if name.is_empty() {
+        DEFAULT_ASSISTANT_NAME.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
 /// What the Lookout's dot says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LookoutState {
@@ -39,8 +65,10 @@ pub struct LookoutCounts {
 }
 
 /// `lookout.status` (and each `lookout.changed`): the whole status.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LookoutStatus {
+    /// The assistant's display name (`agents.lookout.name`), never empty.
+    pub name: String,
     /// The recorded Lookout Session, if any.
     pub session_id: Option<SessionId>,
     pub state: LookoutState,
@@ -51,6 +79,21 @@ pub struct LookoutStatus {
     /// Fleet events since it last read them.
     pub unread: u64,
     pub counts: LookoutCounts,
+}
+
+impl Default for LookoutStatus {
+    fn default() -> Self {
+        Self {
+            name: DEFAULT_ASSISTANT_NAME.to_owned(),
+            session_id: None,
+            state: LookoutState::default(),
+            provider: None,
+            model: None,
+            last_turn_at: None,
+            unread: 0,
+            counts: LookoutCounts::default(),
+        }
+    }
 }
 
 impl LookoutStatus {
@@ -103,6 +146,15 @@ mod tests {
         assert_eq!(status(LookoutState::Idle, 0, 0).summary(), "Nothing new");
         assert_eq!(status(LookoutState::Noticing, 3, 1).summary(), "3 new");
         assert_eq!(status(LookoutState::NeedsYou, 3, 2).summary(), "2 need you");
+    }
+
+    #[test]
+    fn a_missing_or_blank_name_reads_as_juno() {
+        assert_eq!(LookoutStatus::default().name, "Juno");
+        assert_eq!(assistant_name(None), "Juno");
+        assert_eq!(assistant_name(Some("   ")), "Juno");
+        assert_eq!(assistant_name(Some("  Iris   Two ")), "Iris Two");
+        assert_eq!(assistant_name(Some(&"x".repeat(40))), "x".repeat(24));
     }
 
     #[test]

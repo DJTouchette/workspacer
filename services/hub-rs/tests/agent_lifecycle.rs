@@ -631,7 +631,7 @@ async fn the_lookout_role_is_a_top_level_row_flag_and_survives_a_restart() {
     let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
     // The Lookout runs only on the stream transport.
     let mut plan = spawn_plan::resolve(
-        &json!({"cwd":dir.path(),"transport":"stream","label":"Lookout"}),
+        &json!({"cwd":dir.path(),"transport":"stream","label":"Juno"}),
         &json!({}),
         None,
         dir.path(),
@@ -639,7 +639,7 @@ async fn the_lookout_role_is_a_top_level_row_flag_and_survives_a_restart() {
         false,
     )
     .unwrap();
-    spawn_plan::lookout_role(&mut plan).unwrap();
+    spawn_plan::lookout_role(&mut plan, "Juno").unwrap();
     service.launch(plan).await.unwrap();
     let row = service.enrich(json!({"sessionId":"child","mode":"input"}));
     assert_eq!(row["lookout"], true);

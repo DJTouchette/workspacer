@@ -568,17 +568,14 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
     workspace.read_with(&visual, |this, _| {
         assert_eq!(
             this.lookout_note("d").as_deref(),
-            Some("Pinned by the Lookout: You asked to keep it close")
+            Some("Pinned by Juno: You asked to keep it close")
         );
-        assert_eq!(
-            this.lookout_note("a").as_deref(),
-            Some("Moved by the Lookout")
-        );
+        assert_eq!(this.lookout_note("a").as_deref(), Some("Moved by Juno"));
         assert_eq!(this.lookout_note("b"), None, "the user's own mark");
         assert_eq!(this.lookout_note("c"), None, "not a root");
         assert_eq!(
             this.row_triage("d", 0, None, false).1.as_deref(),
-            Some("by Lookout")
+            Some("by Juno")
         );
         assert_eq!(this.row_triage("b", 0, None, false).1, None);
         // A child row carries none of it.
@@ -598,10 +595,7 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
     live(&workspace, &mut visual, view.clone(), SidebarView::Triage);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.lookout_note("d"), None);
-        assert_eq!(
-            this.lookout_note("a").as_deref(),
-            Some("Moved by the Lookout")
-        );
+        assert_eq!(this.lookout_note("a").as_deref(), Some("Moved by Juno"));
         assert_eq!(this.lookout_note("b"), None);
         let set = this.view.sessions.triage_set().unwrap();
         assert_eq!(
@@ -617,6 +611,33 @@ fn a_root_the_lookout_placed_says_so_and_why(cx: &mut TestAppContext) {
         assert_eq!(
             this.row_triage("a", 0, None, false).1.as_deref(),
             Some("Done")
+        );
+    });
+}
+
+#[gpui::test]
+fn a_root_the_assistant_placed_carries_its_custom_name(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = roster();
+    view.sessions
+        .set_lookout(wks_native::wire::dto::lookout::status(
+            &serde_json::json!({"state": "idle", "name": "Iris"}),
+        ));
+    view.sessions.set_triage(triage(serde_json::json!({
+        "version": 3,
+        "pinned": {"d": {"order": 0, "at": 1, "by": "lookout", "reason": "Keep it close"}},
+        "done": {"a": {"at": 1, "by": "lookout"}},
+    })));
+    live(&workspace, &mut visual, view, SidebarView::Triage);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.lookout_note("d").as_deref(),
+            Some("Pinned by Iris: Keep it close")
+        );
+        assert_eq!(this.lookout_note("a").as_deref(), Some("Moved by Iris"));
+        assert_eq!(
+            this.row_triage("d", 0, None, false).1.as_deref(),
+            Some("by Iris")
         );
     });
 }

@@ -740,6 +740,10 @@
       "queue": {
         "kind": "permission",
         "reason": "the work queue's admission limits (agent/shell slot counts, CPU/memory pressure ceilings, free-memory/disk floors) decide when queued agents and owner-approved shell items start on this host; a non-owner could otherwise loosen what the owner-only queue.setConfig guards, so the whole SECTION is stripped from a bus write"
+      },
+      "agents.lookout.name": {
+        "kind": "inert",
+        "reason": "the assistant's display name: a label shown in clients and substituted into the Lookout's doctrine and launch label. normalize_lookout_name refuses anything but 1 to 24 letters, digits, spaces, hyphens and apostrophes on save (load falls back to Juno), so it carries no markup, path or argv; it never becomes a filename or a command"
       }
     },
     "claude.profiles.add": {

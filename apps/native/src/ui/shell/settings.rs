@@ -509,6 +509,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Appearance,
+            "assistant-name",
+            "Assistant name",
+            "What the assistant at the top of the Triage view is called, everywhere you read it. Saved in the hub's shared settings, so every client of this hub uses it.",
+            "assistant name rename lookout juno companion triage helper",
+            Layout::Block,
+            self.render_assistant_name(cx),
+        ));
+        entries.push(Entry::new(
+            S::Appearance,
             "reduce-motion",
             "Reduce motion",
             "The title capsule reveals its actions and grows around notices at once, without springing into shape. Fades stay.",

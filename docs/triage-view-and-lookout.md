@@ -134,6 +134,36 @@ opposite end: **an agent that is just there**. You click it and ask "what's
 going on?", "what did the auth refactor end up doing?", "start two sessions to
 try X and Y", and it can answer because it is always watching.
 
+### Name
+
+"Lookout" is the **role**: the internal name for the bus methods
+(`lookout.*`), tools, files, code, the `lookout: true` row flag and the
+config section. Users never read it. They read the assistant's **display
+name**, `agents.lookout.name` in the hub's `config.yaml`, which defaults to
+**Juno**. The user can rename it (native Settings → Appearance → "Assistant
+name", or `/m-next` Settings for a token that may save config). A valid name
+is 1 to 24 letters, digits, spaces, hyphens or apostrophes, trimmed with
+spaces collapsed. A save with any other value is refused, and a bad value
+written by another writer reads as Juno. Blank or null resets it to Juno.
+
+- Every place a user reads about the Lookout says the name: the Triage
+  row's label, the rail tooltip ("Juno · 3 new"), "Close Juno", "Could not
+  start Juno: …", "Juno did not start", the row tag "by Juno" and its
+  tooltip "Moved by Juno: …" / "Pinned by Juno: …". Generic copy (tool
+  descriptions, Peer tell labels such as "Message from the assistant on …")
+  says "the assistant". The sidebar search matches the name or "lookout".
+- The doctrine (`assets/lookout-doctrine.md`) is a template ("You are
+  {name}, the user's assistant on this machine…"), filled in at each launch
+  and resume. The spawned session's label is the name.
+- **Renaming.** `lookout.status` reads the name from the config on every
+  call. A save through the hub's `config.save` publishes `lookout.changed`
+  at once with the new `name` (the config tells its observers after each
+  save). A write by another process (an older desktop app) shows on the
+  next status read or the next status change. A running Lookout keeps its
+  doctrine and label until the next `lookout.open`: a live session is
+  relabelled through `sessions.rename`, and a resumed one is resumed with
+  the new label and doctrine.
+
 ### What it is
 
 - A normal Session with a role flag (`role: "lookout"` in launch metadata),
@@ -297,8 +327,9 @@ are judgments written only by the Lookout.**
   `Status`. Uses the `WindowLayout` pattern with `#[serde(default)]` and the
   `segmented()` picker. `native-settings.json` is not covered by
   `contracts/config-lock.json`.
-- Hub `config.yaml`: `agents.lookout.{provider, model,
-  summaryProvider, summaryModel}`. On or off is not a key: the Lookout is on
+- Hub `config.yaml`: `agents.lookout.{name, provider, model,
+  summaryProvider, summaryModel}`. `name` is the display name (default
+  "Juno", see *Name*). On or off is not a key: the Lookout is on
   while one is recorded. **This file is under the config lock**, so the keys
   go through `services/hub-rs/src/services/shell/config.rs` (defaults in
   `assets/config-defaults.json`). The lock contract only pins the lock file
@@ -334,7 +365,8 @@ are judgments written only by the Lookout.**
 - **The Status view stays a live board.** It hides and re-sorts nothing and
   ignores pins, but shows a muted tag on rows that are Later or Done
   ("Later · 9:00", "Done"), so switching views never looks like lost triage.
-- **Names: Lookout and Triage.**
+- **Names: Lookout and Triage.** Lookout is the role; users see the
+  assistant's display name (default Juno, see *Name*).
 - **One Lookout per hub.** Nodes roll up into their hub's Lookout. Lookouts on
   Peer hubs converse through `lookout.ask`, routed over federation
   (`hub:<peer>/lookout.ask`): a question goes into the peer Lookout's
@@ -352,7 +384,7 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 
 | Method | Tier | Params | Returns |
 |---|---|---|---|
-| `lookout.status` | view | — | `{sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
+| `lookout.status` | view | — | `{name, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
 | `lookout.open` | operator | `{provider?, model?}` | `{sessionId, started}`: resumes the recorded Lookout, or spawns one |
 | `lookout.close` | operator | — | `{closed}`: ends it and stops lineage summaries |
 | `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated}` |
@@ -369,6 +401,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 - `state` is `off` (no Lookout), `idle`, `noticing` (unread events) or
   `needsYou` (a Pending request somewhere). It is computed by the hub from the
   roster and event log, so the dot costs no tokens.
+- `name` is always present: the assistant's display name
+  (`agents.lookout.name`, default "Juno"). `lookout.changed` carries the
+  same whole status, and is published when the name is saved through the
+  hub. Clients read a missing or blank `name` (an older hub) as "Juno".
+  `lookout.ask`'s `status` carries it too.
 - **Event log.** Persisted as `lookout-events.json`, kept 7 days and capped at
   2,000 entries, saved a moment after it changes (coalesced, never under
   the state lock) and on close and shutdown. Each entry is

@@ -522,3 +522,58 @@ async fn the_lookout_triages_lineages_through_the_bus() {
     client.close();
     shutdown(hub).await;
 }
+
+#[tokio::test]
+async fn a_rename_through_config_save_is_published_as_lookout_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::start(options(dir.path())).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let client = Client::connect(&handle).await.unwrap();
+    let status = client.call("lookout.status", json!({})).await.unwrap();
+    assert_eq!(status["name"], "Juno");
+    let mut events = client.events();
+    client
+        .topics(["lookout.changed".into()].into())
+        .await
+        .unwrap();
+    let saved = client
+        .call(
+            "config.save",
+            json!({"agents": {"lookout": {"name": "  Iris  "}}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["name"], "Iris");
+    let changed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.topic == "lookout.changed"
+                && let Some(data) = event.data.filter(|data| data["name"] == "Iris")
+            {
+                return data;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(changed["state"], "off");
+    let status = client.call("lookout.status", json!({})).await.unwrap();
+    assert_eq!(status["name"], "Iris");
+    // A name the hub will not show is refused, and changes nothing.
+    let refused = client
+        .call(
+            "config.save",
+            json!({"agents": {"lookout": {"name": "<b>hi</b>"}}}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("agents.lookout.name"),
+        "{refused:#}"
+    );
+    let status = client.call("lookout.status", json!({})).await.unwrap();
+    assert_eq!(status["name"], "Iris");
+    client.close();
+    shutdown(hub).await;
+}

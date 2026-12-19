@@ -143,17 +143,18 @@ impl TriageSet {
         self.resurfaced.get(root).copied().max(expired)
     }
 
-    /// "Moved by the Lookout: why" (or "Pinned by the Lookout: why"), when
-    /// the entry that decides `root`'s section now is one the Lookout made.
-    pub fn lookout_note(&self, root: &str, now: i64) -> Option<String> {
+    /// "Moved by Juno: why" (or "Pinned by Juno: why"), `name` being the
+    /// assistant's display name, when the entry that decides `root`'s
+    /// section now is one the Lookout made.
+    pub fn lookout_note(&self, root: &str, now: i64, name: &str) -> Option<String> {
         let (verb, reason) = match self.state(root, now)? {
             Triage::Later(_) => ("Moved", self.by_lookout.later.get(root)?),
             Triage::Done(_) => ("Moved", self.by_lookout.done.get(root)?),
             Triage::Pinned(_) => ("Pinned", self.by_lookout.pinned.get(root)?),
         };
         Some(match reason {
-            Some(reason) => format!("{verb} by the Lookout: {reason}"),
-            None => format!("{verb} by the Lookout"),
+            Some(reason) => format!("{verb} by {name}: {reason}"),
+            None => format!("{verb} by {name}"),
         })
     }
 

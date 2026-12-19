@@ -244,6 +244,11 @@ pub(in crate::ui) struct Extras {
     pub jira_jql: Entity<InputState>,
     pub jira_api: String,
     pub jira_applied: Option<wks_native::shell::hub_settings::JiraSettings>,
+    /// Settings' "Assistant name" field (`agents.lookout.name`), and the
+    /// hub's name last copied into it, so a status event never overwrites
+    /// an edit in progress unless the name itself changed.
+    pub assistant_name: Entity<InputState>,
+    pub assistant_name_applied: Option<String>,
     /// The hub's `agents.autoTitle` as last read or saved (see
     /// `features::title_settings`); `None` until read.
     pub titles: Option<std::sync::Arc<wks_native::sessions::titles::TitleSettings>>,
@@ -464,6 +469,11 @@ impl Extras {
             }),
             jira_api: String::new(),
             jira_applied: None,
+            assistant_name: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(wks_native::sessions::lookout::DEFAULT_ASSISTANT_NAME)
+            }),
+            assistant_name_applied: None,
             titles: None,
             titles_receipt: 0,
             terminal_shell: None,
@@ -801,6 +811,7 @@ impl Workspace {
         self.sync_archive(next, cx);
         self.sync_project_groups(next);
         self.sync_hosts(next, window, cx);
+        self.sync_assistant_name(next, window, cx);
         if self.settings.notifications
             && self.view.shell.connected
             && next.shell.connected

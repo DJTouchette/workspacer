@@ -418,7 +418,24 @@ impl Fixture {
                 if let Some(shell) = params.pointer("/terminal/shell") {
                     self.config["terminal"]["shell"] = shell.clone();
                 }
-                self.save_config(params)
+                // The assistant's name, as the hub stores it; a rename is
+                // published to every client as `lookout.changed`.
+                let renamed = params
+                    .pointer("/agents/lookout/name")
+                    .and_then(Value::as_str)
+                    .map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "));
+                if let Some(name) = &renamed {
+                    self.config["agents"]["lookout"]["name"] = json!(name);
+                }
+                let saved = self.save_config(params);
+                if renamed.is_some() {
+                    send(
+                        socket,
+                        event(events::LOOKOUT_CHANGED, self.lookout_status()),
+                    )
+                    .await?;
+                }
+                saved
             }
             methods::TERMINALS_SHELLS => json!({
                 "platform": "unix",
@@ -824,12 +841,17 @@ impl Fixture {
     /// events (or needing you, while the first session's approval waits).
     fn lookout_status(&self) -> Value {
         let needs_you = u64::from(self.pending);
+        let name = self.config["agents"]["lookout"]["name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Juno");
         let Some(id) = &self.lookout else {
-            return json!({"state": "off", "unread": 0,
+            return json!({"state": "off", "name": name, "unread": 0,
                 "counts": {"needsYou": needs_you, "working": u64::from(self.streaming)}});
         };
         json!({
             "sessionId": id,
+            "name": name,
             "state": if needs_you > 0 { "needsYou" } else { "noticing" },
             "provider": "claude",
             "model": "opus",
@@ -847,7 +869,7 @@ impl Fixture {
         let id = format!("fixture-lookout-{}", self.spawned.len() + 1);
         let row = json!({
             "sessionId": id,
-            "label": "Lookout",
+            "label": self.lookout_status()["name"],
             "lookout": true,
             "provider": "claude",
             "cwd": "/workspaces/project-0",

@@ -731,6 +731,87 @@ impl Workspace {
         );
     }
 
+    /// Copy the hub's assistant name (`lookout.status`'s `name`) into
+    /// Settings' field when it changes on the hub.
+    pub(in crate::ui) fn sync_assistant_name(
+        &mut self,
+        next: &View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = next.sessions.lookout().map(|status| status.name.clone()) else {
+            return;
+        };
+        if self.extras.assistant_name_applied.as_ref() == Some(&name) {
+            return;
+        }
+        self.extras
+            .assistant_name
+            .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+        self.extras.assistant_name_applied = Some(name);
+    }
+
+    /// The name field can save: the hub's settings are writable and it has
+    /// the Lookout.
+    pub(in crate::ui) fn assistant_name_writable(&self) -> bool {
+        self.hub_writable() && self.view.sessions.lookout().is_some()
+    }
+
+    /// Save Settings' "Assistant name" as `agents.lookout.name`, as the hub
+    /// stores it (trimmed, spaces collapsed; blank is the default). The hub
+    /// refuses a name it will not show, and says why under the field.
+    pub(in crate::ui) fn save_assistant_name(&mut self, cx: &mut Context<Self>) {
+        if !self.assistant_name_writable() {
+            return;
+        }
+        let typed = self.extras.assistant_name.read(cx).value().to_string();
+        let name = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = if name.is_empty() {
+            wks_native::sessions::lookout::DEFAULT_ASSISTANT_NAME.to_owned()
+        } else {
+            name
+        };
+        self.change_hub(HubChange::new("/agents/lookout/name", name), cx);
+    }
+
+    /// Settings' "Assistant name": a field and Save, with the hub's answer.
+    pub(in crate::ui) fn render_assistant_name(&self, cx: &mut Context<Self>) -> Div {
+        let writable = self.assistant_name_writable();
+        let note = if self.hub_value().is_some()
+            && self.view.shell.connected
+            && self.view.sessions.lookout().is_none()
+        {
+            Some(("This hub has no assistant.".to_owned(), chrome::Tone::Info))
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "assistant-name-input".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.extras.assistant_name).disabled(!writable)),
+                    )
+                    .child(
+                        self.primary_button("assistant-name-save", "Save", writable)
+                            .debug_selector(|| "assistant-name-save".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.save_assistant_name(cx))),
+                    ),
+            )
+            .when_some(self.hub_note(&["/agents/lookout"], note), |d, note| {
+                d.child(note.debug_selector(|| "assistant-name-status".into()))
+            })
+    }
+
     /// `tickets.jira`: site, email, token file, projects, API version and JQL.
     pub(in crate::ui) fn render_jira_settings(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();

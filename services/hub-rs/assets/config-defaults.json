@@ -217,6 +217,7 @@
       "minAgeHours": 1
     },
     "lookout": {
+      "name": "Juno",
       "provider": null,
       "model": null,
       "summaryProvider": null,

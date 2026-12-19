@@ -10,7 +10,7 @@ use gpui_component::tooltip::Tooltip;
 use wks_native::kernel::SessionId;
 use wks_native::requests::SessionsRequest;
 use wks_native::sessions::child_agents::Delegated;
-use wks_native::sessions::lookout::{LookoutState, LookoutStatus};
+use wks_native::sessions::lookout::{DEFAULT_ASSISTANT_NAME, LookoutState, LookoutStatus};
 use wks_native::shell::navigation::SidebarView;
 
 /// The Lookout row's height: a little under a session row's.
@@ -57,9 +57,28 @@ struct Pending {
 }
 
 impl Workspace {
+    /// The assistant's display name (`lookout.status`'s `name`): what every
+    /// user-facing word about the Lookout says. "Juno" until the hub says.
+    pub(in crate::ui) fn assistant_name(&self) -> String {
+        self.view
+            .sessions
+            .lookout()
+            .map_or_else(|| DEFAULT_ASSISTANT_NAME.to_owned(), |s| s.name.clone())
+    }
+
+    /// The collapsed rail mark's tooltip: "Juno · 3 new".
+    pub(in crate::ui) fn lookout_rail_tip(&self, summary: &str) -> String {
+        format!("{} · {summary}", self.assistant_name())
+    }
+
+    /// The row menu's one entry: "Close Juno".
+    pub(in crate::ui) fn lookout_close_label(&self) -> String {
+        format!("Close {}", self.assistant_name())
+    }
+
     /// Whether the sidebar shows the Lookout row: the Triage view, on a hub
     /// that has the Lookout, with no project or host filter, and a search
-    /// (if any) that matches "Lookout".
+    /// (if any) that matches the assistant's name or "lookout".
     pub(in crate::ui) fn lookout_shown(&self, cx: &App) -> bool {
         if self.settings.sidebar_view != SidebarView::Triage
             || self.view.sessions.lookout().is_none()
@@ -69,7 +88,9 @@ impl Workspace {
             return false;
         }
         let query = self.search.read(cx).value().trim().to_lowercase();
-        query.is_empty() || "lookout".contains(&query)
+        query.is_empty()
+            || "lookout".contains(&query)
+            || self.assistant_name().to_lowercase().contains(&query)
     }
 
     /// The Lookout row is a keyboard stop only while its Session is live:
@@ -220,7 +241,7 @@ impl Workspace {
             cx.background_executor().timer(START_TIMEOUT).await;
             let _ = this.update(cx, |this, cx| {
                 if this.lookout.pending.take().is_some() {
-                    this.extras.notice = "The Lookout did not start".into();
+                    this.extras.notice = format!("{} did not start", this.assistant_name());
                     cx.notify();
                 }
             });
@@ -269,7 +290,8 @@ impl Workspace {
             Some(seen) if open.number > seen && !open.loading => {
                 self.lookout.open_seen = Some(open.number);
                 if let Some(error) = open.failure() {
-                    self.extras.notice = format!("Could not start the Lookout: {error}");
+                    self.extras.notice =
+                        format!("Could not start {}: {error}", self.assistant_name());
                     self.lookout.pending = None;
                 } else if let Some(opened) = open.ready()
                     && let Some(pending) = self.lookout.pending.as_mut()
@@ -287,7 +309,8 @@ impl Workspace {
             Some(seen) if close.number > seen && !close.loading => {
                 self.lookout.close_seen = Some(close.number);
                 if let Some(error) = close.failure() {
-                    self.extras.notice = format!("Could not close the Lookout: {error}");
+                    self.extras.notice =
+                        format!("Could not close {}: {error}", self.assistant_name());
                 }
             }
             Some(_) => {}
@@ -392,7 +415,8 @@ impl Workspace {
                                                 } else {
                                                     FontWeight::MEDIUM
                                                 })
-                                                .child("Lookout"),
+                                                .debug_selector(|| "sidebar-lookout-name".into())
+                                                .child(status.name.clone()),
                                         )
                                         .when(working, |d| {
                                             d.child(
@@ -444,7 +468,7 @@ impl Workspace {
         let p = self.palette();
         let active = self.lookout_active();
         let state = self.lookout_dot_state(status);
-        let tip = format!("Lookout · {summary}");
+        let tip = self.lookout_rail_tip(&summary);
         Some(
             chrome::interactive_control(div().id("sidebar-lookout-rail"), p, true)
                 .debug_selector(|| "sidebar-lookout-rail".into())
@@ -478,7 +502,7 @@ impl Workspace {
         )
     }
 
-    /// The menu offers only Close Lookout, so it opens only while one is
+    /// The menu offers only "Close Juno", so it opens only while one is
     /// recorded (and this connection may close it).
     fn lookout_closable(&self) -> bool {
         !self.demo
@@ -531,7 +555,7 @@ impl Workspace {
                 "lookout-menu-close",
                 "lookout-menu-close".into(),
                 IconName::CircleX,
-                "Close Lookout",
+                self.lookout_close_label(),
                 true,
                 p,
             )

@@ -323,10 +323,72 @@ pub const LOOKOUT_SUMMARY_PROVIDERS: &[&str] = &[
     "pi",
 ];
 
+/// The assistant's display name when none is configured
+/// (`agents.lookout.name`). "Lookout" stays the role's internal name; this
+/// is what users read.
+pub const DEFAULT_LOOKOUT_NAME: &str = "Juno";
+/// Longest assistant name, in characters.
+pub const MAX_LOOKOUT_NAME: usize = 24;
+
+/// An assistant name as it is stored and shown: trimmed, runs of spaces
+/// collapsed to one, 1 to [`MAX_LOOKOUT_NAME`] characters of letters,
+/// digits, space, hyphen and apostrophe. `None` for anything else (empty
+/// included).
+pub fn clean_lookout_name(text: &str) -> Option<String> {
+    let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fits = (1..=MAX_LOOKOUT_NAME).contains(&name.chars().count());
+    let allowed = name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '\u{2019}'));
+    // A tab, newline or other separator inside the name is refused, not
+    // turned into a space.
+    let spaced = text.trim().chars().all(|c| !c.is_whitespace() || c == ' ');
+    (fits && allowed && spaced).then_some(name)
+}
+
+/// The assistant's display name in `config` (`agents.lookout.name`), or
+/// [`DEFAULT_LOOKOUT_NAME`] when it is missing or not a valid name.
+pub fn lookout_name(config: &Value) -> String {
+    config["agents"]["lookout"]["name"]
+        .as_str()
+        .and_then(clean_lookout_name)
+        .unwrap_or_else(|| DEFAULT_LOOKOUT_NAME.to_owned())
+}
+
+/// `agents.lookout.name`: the assistant's display name (see
+/// [`clean_lookout_name`]). Empty or null (in a patch: an explicit null)
+/// resets it to [`DEFAULT_LOOKOUT_NAME`]; any other invalid value is refused
+/// on save and replaced by the default on load.
+fn normalize_lookout_name(
+    section: &mut serde_json::Map<String, Value>,
+    source: &Value,
+    strict: bool,
+) -> Result<()> {
+    if source.get("name") == Some(&Value::Null) {
+        section.insert("name".into(), Value::Null);
+    }
+    let name = match section.get("name") {
+        None | Some(Value::Null) => DEFAULT_LOOKOUT_NAME.to_owned(),
+        Some(Value::String(text)) if text.trim().is_empty() => DEFAULT_LOOKOUT_NAME.to_owned(),
+        Some(Value::String(text)) => match clean_lookout_name(text) {
+            Some(name) => name,
+            None if strict => bail!(
+                "agents.lookout.name: use 1 to {MAX_LOOKOUT_NAME} letters, digits, spaces, hyphens or apostrophes"
+            ),
+            None => DEFAULT_LOOKOUT_NAME.to_owned(),
+        },
+        Some(_) if strict => bail!("agents.lookout.name must be a string or null"),
+        Some(_) => DEFAULT_LOOKOUT_NAME.to_owned(),
+    };
+    section.insert("name".into(), json!(name));
+    Ok(())
+}
+
 /// `agents.lookout.{provider, model, summaryProvider, summaryModel}`: each a
 /// non-empty string of at most 200 characters, or null (the default). An
 /// explicit null in a patch clears the key. A Provider outside its list is
-/// refused on save and dropped (null) on load.
+/// refused on save and dropped (null) on load. `name` is
+/// [`normalize_lookout_name`]'s.
 fn normalize_lookout(
     agents: &mut serde_json::Map<String, Value>,
     source: &Value,
@@ -340,6 +402,7 @@ fn normalize_lookout(
         *section = json!({});
     }
     let section = section.as_object_mut().unwrap();
+    normalize_lookout_name(section, source, strict)?;
     for (key, allowed) in [
         ("provider", Some(LOOKOUT_PROVIDERS)),
         ("model", None),
@@ -378,9 +441,14 @@ fn normalize_lookout(
     Ok(())
 }
 
+/// Called after a save through this process's [`Config::save`] wrote the
+/// file (never under the config's own lock).
+type Observer = Box<dyn Fn() + Send + Sync>;
+
 pub struct Config {
     path: PathBuf,
     state: Mutex<State>,
+    observers: Mutex<Vec<Observer>>,
 }
 struct State {
     current: Value,
@@ -433,7 +501,14 @@ impl Config {
         Self {
             path,
             state: Mutex::new(state),
+            observers: Mutex::new(Vec::new()),
         }
+    }
+    /// Run `observer` after each save through [`Config::save`]. Another
+    /// writer of the file (an older desktop app) calls nothing: readers that
+    /// must follow it read [`Config::get`] when they need the value.
+    pub fn on_save(&self, observer: impl Fn() + Send + Sync + 'static) {
+        self.observers.lock().unwrap().push(Box::new(observer));
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -519,7 +594,11 @@ impl Config {
         bail!("Configuration changed during workflow selection")
     }
     pub fn save(&self, partial: Value, owner: bool) -> Result<Value> {
-        self.save_using(partial, owner, || {}, write_config)
+        let saved = self.save_using(partial, owner, || {}, write_config)?;
+        for observer in self.observers.lock().unwrap().iter() {
+            observer();
+        }
+        Ok(saved)
     }
     fn save_using(
         &self,

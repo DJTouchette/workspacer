@@ -5,7 +5,8 @@ use workspacer_hub::{
         normalize_model_selection,
     },
     services::shell::config::{
-        Config, deep_merge, defaults, drop_host_trusted, merge_patch, strip_top_level_block,
+        Config, DEFAULT_LOOKOUT_NAME, clean_lookout_name, deep_merge, defaults, drop_host_trusted,
+        lookout_name, merge_patch, strip_top_level_block,
     },
 };
 
@@ -752,6 +753,85 @@ fn defaults_and_nullable_agent_preferences_survive_unrelated_saves() {
             .unwrap_err()
             .to_string()
             .contains("unsupported-context-window")
+    );
+}
+
+#[test]
+fn the_assistant_name_defaults_to_juno_and_is_normalized() {
+    assert_eq!(DEFAULT_LOOKOUT_NAME, "Juno");
+    assert_eq!(defaults()["agents"]["lookout"]["name"], "Juno");
+    assert_eq!(lookout_name(&defaults()), "Juno");
+    assert_eq!(lookout_name(&json!({})), "Juno");
+    // Trimmed, inner runs of spaces collapsed; letters of any script,
+    // digits, hyphens and apostrophes are kept.
+    assert_eq!(
+        clean_lookout_name("  Ada   Lovelace "),
+        Some("Ada Lovelace".into())
+    );
+    assert_eq!(clean_lookout_name("O'Neil-2"), Some("O'Neil-2".into()));
+    assert_eq!(clean_lookout_name("Zoë"), Some("Zoë".into()));
+    assert_eq!(clean_lookout_name(&"x".repeat(24)), Some("x".repeat(24)));
+    for bad in [
+        "",
+        "   ",
+        "Bob!",
+        "<b>",
+        "a\tb",
+        "line\nbreak",
+        "a_b",
+        "x".repeat(25).as_str(),
+    ] {
+        assert_eq!(clean_lookout_name(bad), None, "{bad:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let config = Config::open(path.clone());
+    assert_eq!(config.get()["agents"]["lookout"]["name"], "Juno");
+    // (Something else is set too: a save that would leave bare defaults
+    // over a populated file is refused by the writer.)
+    let saved = config
+        .save(
+            json!({"ui":{"fontSize":15},"agents":{"lookout":{"name":"  Iris  Two "}}}),
+            false,
+        )
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["name"], "Iris Two");
+    assert_eq!(
+        Config::open(path.clone()).get()["agents"]["lookout"]["name"],
+        "Iris Two"
+    );
+    // A bad name is refused on save, like the other agents.lookout keys,
+    // and nothing else in the patch is applied.
+    for bad in [json!("Bob!"), json!("x".repeat(25)), json!(7)] {
+        let refused = config
+            .save(
+                json!({"agents":{"lookout":{"name":bad},"worktreeRoot":"/x"}}),
+                false,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("agents.lookout.name"), "{refused}");
+    }
+    assert_eq!(config.get()["agents"]["lookout"]["name"], "Iris Two");
+    assert_eq!(config.get()["agents"]["worktreeRoot"], "");
+    // Empty, or an explicit null, resets it to the default.
+    let saved = config
+        .save(json!({"agents":{"lookout":{"name":"  "}}}), false)
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["name"], "Juno");
+    config
+        .save(json!({"agents":{"lookout":{"name":"Iris"}}}), false)
+        .unwrap();
+    let saved = config
+        .save(json!({"agents":{"lookout":{"name":null}}}), false)
+        .unwrap();
+    assert_eq!(saved["agents"]["lookout"]["name"], "Juno");
+    // A bad name another writer left in the file reads as the default.
+    std::fs::write(&path, "agents:\n  lookout:\n    name: \"<script>\"\n").unwrap();
+    assert_eq!(
+        Config::open(path).get()["agents"]["lookout"]["name"],
+        "Juno"
     );
 }
 

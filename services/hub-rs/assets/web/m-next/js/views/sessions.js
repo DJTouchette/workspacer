@@ -161,11 +161,12 @@ function triageActs(rootId, mark) {
 function lookoutHtml() {
   const row = lookoutRow();
   if (!row) return '';
-  if (query && !'lookout'.includes(query.toLowerCase())) return '';
-  const inner = `<span class="ldot ${row.state}"></span><span class="tx"><b>Lookout</b><span>${esc(row.text)}</span></span>`;
+  const q = query ? query.toLowerCase() : '';
+  if (q && !'lookout'.includes(q) && !row.name.toLowerCase().includes(q)) return '';
+  const inner = `<span class="ldot ${row.state}"></span><span class="tx"><b>${esc(row.name)}</b><span>${esc(row.text)}</span></span>`;
   return row.id
-    ? `<button class="lookout" data-lookout="${esc(row.id)}" aria-label="Lookout, ${esc(row.text)}">${inner}${ic('chevron-right', 's16 muted')}</button>`
-    : `<div class="lookout off" aria-label="Lookout, ${esc(row.text)}">${inner}</div>`;
+    ? `<button class="lookout" data-lookout="${esc(row.id)}" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}${ic('chevron-right', 's16 muted')}</button>`
+    : `<div class="lookout off" aria-label="${esc(row.name)}, ${esc(row.text)}">${inner}</div>`;
 }
 /** The first tidy's one-time offer, or the Undo after it, below the
  *  Lookout row. `list` is every listed session (whatever the search). */

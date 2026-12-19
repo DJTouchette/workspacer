@@ -7,11 +7,15 @@ use serde_json::Value;
 
 use super::decode::{lenient, non_empty, object};
 use crate::kernel::SessionId;
-use crate::sessions::lookout::{LookoutCounts, LookoutOpened, LookoutState, LookoutStatus};
+use crate::sessions::lookout::{
+    LookoutCounts, LookoutOpened, LookoutState, LookoutStatus, assistant_name,
+};
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StatusDto {
+    #[serde(default, deserialize_with = "lenient")]
+    name: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     session_id: Option<SessionId>,
     #[serde(default, deserialize_with = "lenient")]
@@ -47,6 +51,7 @@ pub fn status(value: &Value) -> Option<LookoutStatus> {
     let dto: StatusDto = object(value);
     let counts = dto.counts.unwrap_or_default();
     Some(LookoutStatus {
+        name: assistant_name(dto.name.as_deref()),
         session_id: non_empty(dto.session_id),
         state: dto
             .state
@@ -98,7 +103,7 @@ mod tests {
     #[test]
     fn a_full_status_reads_every_field() {
         let parsed = status(&json!({
-            "sessionId": "look-1", "state": "needsYou", "provider": "claude",
+            "sessionId": "look-1", "state": "needsYou", "provider": "claude", "name": "Iris",
             "model": "opus", "lastTurnAt": 1700, "unread": 4,
             "counts": {"needsYou": 2, "working": 3},
         }))
@@ -106,6 +111,7 @@ mod tests {
         assert_eq!(
             parsed,
             LookoutStatus {
+                name: "Iris".into(),
                 session_id: Some("look-1".into()),
                 state: LookoutState::NeedsYou,
                 provider: Some("claude".into()),
@@ -123,12 +129,13 @@ mod tests {
     #[test]
     fn missing_and_mistyped_fields_default_and_unknown_states_read_as_off() {
         let parsed = status(&json!({
-            "sessionId": "", "state": "dreaming", "unread": "lots",
+            "sessionId": "", "state": "dreaming", "unread": "lots", "name": 7,
             "counts": {"needsYou": -1}, "extra": true,
         }))
         .unwrap();
         assert_eq!(parsed, LookoutStatus::default());
         assert_eq!(status(&json!({})), Some(LookoutStatus::default()));
+        assert_eq!(status(&json!({"name": "  "})).unwrap().name, "Juno");
         assert_eq!(
             status(&json!({"state": "noticing", "counts": "none"}))
                 .unwrap()

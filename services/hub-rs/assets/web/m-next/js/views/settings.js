@@ -3,9 +3,10 @@
 // motion), Notifications (push prefs, shared with /m), Workspace (hub,
 // machine power, projects, jobs, briefs, history) and About.
 import { bus, can, isOperator, stopMachine, machineIdleText, reconnectNow } from '../bus.js';
-import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triageSupported } from '../store.js';
+import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triageSupported,
+  lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME } from '../store.js';
 import { esc, ic, errText } from '../util.js';
-import { notice, pick, ask } from '../ui.js';
+import { notice, pick, ask, sheet } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
 import * as push from '../push.js';
 
@@ -16,6 +17,31 @@ export function mount(root, ctx) {
   </div>`;
   const page = root.querySelector('[data-page]');
   root.querySelector('[data-back]').onclick = () => ctx.back();
+
+  // The assistant (the hub's Lookout role) by its name: renamed here where
+  // this token may save the hub's config, else read-only.
+  const assistantRow = () => {
+    if (!lookout) return '';
+    const name = esc(assistantName());
+    return canRenameAssistant()
+      ? `<button class="gi" data-assistant-name><span class="tx">Assistant<span class="s">Shown at the top of the Triage view, on every device</span></span><span class="v">${name} ${ic('chevron-right', 's14')}</span></button>`
+      : `<div class="gi" data-assistant-name-readonly><span class="tx">Assistant: ${name}<span class="s">Rename it in the desktop app</span></span></div>`;
+  };
+  const renameSheet = () => sheet(`<div class="sh"><h3>Assistant name</h3><button class="ibtn" data-close aria-label="Close">${ic('x', 's18')}</button></div>
+      <p class="sheet-body">Letters, digits, spaces, hyphens and apostrophes, up to ${MAX_ASSISTANT_NAME}. Leave it blank for Juno.</p>
+      <input class="input" data-assistant-input maxlength="${MAX_ASSISTANT_NAME}" value="${esc(assistantName())}" aria-label="Assistant name">
+      <div class="row2"><button class="btn block" data-close>Cancel</button><button class="btn block primary" data-assistant-save>Save</button></div>`, {
+    label: 'Assistant name',
+    bind(el, close) {
+      el.querySelector('[data-assistant-save]').onclick = async () => {
+        const err = await renameAssistant(el.querySelector('[data-assistant-input]').value);
+        if (err) { notice(err, 'error'); return; }
+        close();
+        notice(`Renamed to ${assistantName()}`);
+        update();
+      };
+    },
+  });
 
   const toggle = (on, attr, label) => `<button class="toggle${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attr}></button>`;
   function update() {
@@ -36,6 +62,7 @@ export function mount(root, ctx) {
         <div class="gi"><span class="tx">Reduce motion<span class="s">Sheets and the island change at once</span></span>${toggle(reduceMotion(), 'data-motion', 'Reduce motion')}</div>
         ${triageSupported ? `<div class="gi"><span class="tx">Sidebar view<span class="s">${sidebarView() === 'triage' ? 'Your pins, Later and Done, shared with your other devices' : 'What each session is doing right now'}</span></span>
           <span class="seg" role="radiogroup" aria-label="Sidebar view">${[['status', 'Status'], ['triage', 'Triage']].map(([v, label]) => `<button role="radio" aria-checked="${sidebarView() === v}" class="${sidebarView() === v ? 'on' : ''}" data-sidebar-view="${v}">${label}</button>`).join('')}</span></div>` : ''}
+        ${assistantRow()}
       </div>
 
       <div class="glabel">Notifications</div>
@@ -83,6 +110,7 @@ export function mount(root, ctx) {
       if (v) setTextSize(v);
     } else if (b.hasAttribute('data-motion')) setReduceMotion(!reduceMotion());
     else if (b.dataset.sidebarView) setSidebarView(b.dataset.sidebarView);
+    else if (b.hasAttribute('data-assistant-name')) renameSheet();
     else if (b.hasAttribute('data-enable')) notice((await push.ensurePush(false)) || 'Notifications on');
     else if (b.dataset.pref) push.savePrefs({ ...push.prefs, [b.dataset.pref]: !push.prefOn(b.dataset.pref) });
     else if (b.hasAttribute('data-after')) {

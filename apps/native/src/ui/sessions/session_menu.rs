@@ -220,7 +220,7 @@ pub(in crate::ui) fn menu_row(
     id: &'static str,
     selector: String,
     icon: IconName,
-    label: &'static str,
+    label: impl Into<SharedString>,
     danger: bool,
     p: Palette,
 ) -> Stateful<Div> {
@@ -241,7 +241,7 @@ pub(in crate::ui) fn menu_row(
                 .size(px(icon_size::MD))
                 .text_color(rgb(if danger { p.error } else { p.muted })),
         )
-        .child(div().flex_1().child(label))
+        .child(div().flex_1().child(label.into()))
 }
 
 /// A press outside the menu: `dismiss` closes it.
