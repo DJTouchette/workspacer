@@ -1,0 +1,19 @@
+# Railway service definition for the Workspacer remote host.
+# Everything Railway-specific lives here and in deploy/railway/.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/railway/Dockerfile"
+watchPatterns = ["services/hub-rs/**", "services/claudemon/**", "crates/**", "vendor/portable-pty/**", "contracts/**", "deploy/railway/**", "plugins/examples/**"]
+
+[deploy]
+# Serverless: sleep after ~10 min with no outbound packets, wake on the
+# next request. Workspacer's server mode goes quiet on purpose when idle.
+sleepApplication = true
+numReplicas = 1
+healthcheckPath = "/health"
+healthcheckTimeout = 300
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+# Time between SIGTERM and SIGKILL on a redeploy, so the backend can stop
+# sessions cleanly (they come back Paused and resumable).
+drainingSeconds = 60

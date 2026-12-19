@@ -148,6 +148,11 @@ pub struct ServeArgs {
     /// network in the clear.
     #[arg(long)]
     pub allow_insecure_remote: bool,
+    /// Run unattended: quiesce and stop sending when idle so a sleep-on-idle
+    /// platform can sleep, and pause quiet sessions aggressively. Also
+    /// `WKS_SERVER_MODE=1`. Tunables: `server:` in config.yaml.
+    #[arg(long)]
+    pub server_mode: bool,
 }
 impl Default for ServeArgs {
     fn default() -> Self {
@@ -186,6 +191,7 @@ impl Default for ServeArgs {
             tls_cert: None,
             tls_key: None,
             allow_insecure_remote: false,
+            server_mode: false,
         }
     }
 }

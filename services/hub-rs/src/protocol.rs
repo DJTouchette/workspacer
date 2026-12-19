@@ -112,6 +112,11 @@ pub struct Frame {
     pub provider_caller: Option<ProviderCaller>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub spawn_full_access: bool,
+    /// Hello only: this hub runs in server mode and sleeps when nothing is
+    /// attached, so a client detaches when idle and reads a failed dial as
+    /// the host waking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sleeps_when_idle: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

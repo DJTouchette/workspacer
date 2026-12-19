@@ -343,16 +343,13 @@ pub(super) async fn run(
         .map(PathBuf::from);
     options.uploads_to_worker = serve.uploads_to_worker
         || std::env::var("WKS_UPLOAD_PROVIDER").is_ok_and(|value| value == "worker");
-    options.machine_power_provider = if relay.is_some() {
+    options.machine_power_provider = None;
+    // Sleep-on-idle needs an engine to pause; a relay worker or a bare
+    // control plane has none of its own.
+    options.server_mode = if relay.is_some() || serve.hub_only {
         None
     } else {
-        match crate::services::topology::machine_power::standalone_from_environment() {
-            Ok(provider) => provider,
-            Err(_) => {
-                writeln!(err, "Machine power configuration invalid; stop disabled")?;
-                None
-            }
-        }
+        crate::services::topology::idle_host::Config::server_mode(serve.server_mode)?
     };
     options.control_plane_only = serve.hub_only;
     options.provider_relay = relay;

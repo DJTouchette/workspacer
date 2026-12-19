@@ -1,11 +1,12 @@
 //! Power of this host only. The embedding host must explicitly supply authority;
 //! neither OS detection nor inherited cloud variables enable library actions.
-mod fly;
+//! No cloud provider ships in this build: the Fly self-stop was removed with
+//! the Fly deployment. A host that sleeps by itself (Railway Serverless) uses
+//! `idle_host` instead, which never stops the machine through an API.
 use crate::services::topology::quiescence::{
     Evidence, Monitor, Reading, Tunables, power::PowerConfig, source::EvidenceSource,
 };
 use anyhow::{Result, bail};
-pub use fly::standalone_from_environment;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{

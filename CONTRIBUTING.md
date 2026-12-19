@@ -174,7 +174,7 @@ the life of the project — that is what `claudemon --version` prints, and
 exists. `services/hub-rs/Cargo.toml` and `apps/native/Cargo.toml` likewise
 have independent crate versions. Bumping any of them
 to match the release version would be a new claim, not a fix. Version strings in tests
-(for example `deploy/fly/test-fetch-release.sh`) are fixtures — arbitrary by design — and
+(for example the release-tag fixtures in the hub's tests) are fixtures — arbitrary by design — and
 must not be swept along with a bump.
 
 **Do sweep the prose for a version somebody guessed at.** Docs written before

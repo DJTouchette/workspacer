@@ -1,0 +1,70 @@
+---
+title: "Server mode (sleep-on-idle) and the Railway deploy profile"
+tags: [deploy, railway, server-mode, sleep, quiesce, idle, serverless, heartbeat, watchdog, session-pause]
+related_paths:
+  - "services/hub-rs/src/services/topology/idle_host.rs"
+  - "services/hub-rs/src/services/topology/idle_host_tests.rs"
+  - "services/hub-rs/src/services/sessions/mod.rs"
+  - "services/hub-rs/src/server.rs"
+  - "services/claudemon/src/session/store/lifecycle.rs"
+  - "services/hub-rs/assets/web/m-next/js/bus.js"
+  - "apps/native/src/wire/bus.rs"
+  - "apps/native/src/ui.rs"
+  - "deploy/railway/Dockerfile"
+  - "deploy/railway/entrypoint.sh"
+  - "railway.toml"
+owner: Damien Touchette
+last_reviewed: 2026-12-19
+---
+
+# Server mode and Railway
+
+## Split
+
+Everything behavioural is generic **server mode** in the hub; Railway is only
+a deploy profile (`deploy/railway/`, `railway.toml`) that sets
+`WKS_SERVER_MODE=1`, prepares the `/data` volume and seeds the host token.
+The Fly deployment (images, runbooks, the Fly self-stop power provider) was
+removed; the `nodes` registry's Fly wake for worker nodes remains.
+
+## Hub
+
+`serve --server-mode` / `WKS_SERVER_MODE` puts an `idle_host::Config` in
+`Options::server_mode`; topology installs `IdleHost` beside quiescence. It
+reuses `quiescence::evaluate` with an infinite client-idle window (any
+interactive client attached blocks), and maps blockers to ACTIVE /
+WAITING_ON_USER (only pending-approval/question) / IDLE. `peer-unreachable`
+never blocks. Unknown evidence is ACTIVE, never idle.
+
+Tunables are live settings: `server:` in config.yaml, `WKS_*` env overrides,
+invalid values fall back with a warning (never a crash). The same settings cap
+`sessions.idleShutdownMinutes` (`capped_idle_shutdown`): server mode can only
+make per-session pausing sooner, and turns it on even when config says 0.
+
+Quiesce: `EmbeddedClient::quiesce_sessions(include_waiting)` (claudemon's idle
+fence with zero age; Paused, `stop_reason: idle`), then a /proc reaper
+(TERM then KILL anything named `claude` or running the Claude Code npm package),
+then `disconnect_for_machine_stop`, then `idle-host.json` on the data dir.
+An inbound HTTP request (except `/health` and `/debug/quiesce-status`) wakes a
+quiesced host; work starting without one (a job) wakes it too.
+
+The hello frame carries `sleepsWhenIdle`, and so does `/health`, so clients can
+tell a sleeping host from a broken one.
+
+## Clients
+
+m-next: on hello `sleepsWhenIdle`, a page hidden 30 s detaches (no dialling
+while hidden); a failed dial reads "Waking remote host…" for 90 s.
+Native: `Client::set_detached`; the window inactive for 5 min sends
+`Command::Away(true)`; activation re-attaches. HTTP 502-504 on the handshake
+(or a timeout to a known sleeping host) is a `WAKING` reason with a 3 s
+backoff cap.
+
+## Gotchas
+
+- Replies are outbound packets: any scheduled poller (uptime monitor) keeps
+  Railway awake, even of `/health`.
+- Federation peers and nodes files hold sockets; don't configure them on a
+  sleeping host. The watchdog (`watchdogSeconds`) logs socket owners.
+- Only `stops_when_idle` adapters (Claude stream, Codex) are paused by the
+  session sweep; PTY sessions are reaped at quiesce and reopen from transcript.

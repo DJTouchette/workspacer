@@ -123,4 +123,4 @@ Packaged service and Electron ownership smokes supply separate artifact evidence
 Do not infer cross-platform execution from Linux results, or installed GUI
 behavior from a backend harness. The cutover ledger and exact CI/release receipts
 remain the authority for completed gates; this source review does not certify them.
-See [deployment](fly-node-deploy.md) for image and artifact contracts.
+See [server mode and Railway](server-mode-railway.md) for the cloud host image and `--server-mode`.

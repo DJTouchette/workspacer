@@ -852,6 +852,19 @@
     },
     {
       "server": "hub",
+      "pattern": "/debug/quiesce-status",
+      "file": "services/hub-rs/src/server.rs",
+      "verbs": {
+        "GET": "quiesce_status"
+      },
+      "proofs": {
+        "GET": "operator-authorized"
+      },
+      "disposition": "guarded",
+      "reason": "server mode's sleep diagnostics: phase, blockers, open sockets and process names. Host-pinned like every hub route, 404 when server mode is off, and 401 unless the caller presents the host token or an operator-tier scoped token. Excluded from wake-on-inbound so a status poll cannot itself wake a quiesced host"
+    },
+    {
+      "server": "hub",
       "pattern": "/icon-192.png",
       "file": "services/hub-rs/src/server/web.rs",
       "verbs": {

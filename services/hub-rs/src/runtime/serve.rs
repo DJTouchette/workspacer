@@ -73,6 +73,7 @@ pub(super) async fn run(
         mut federation,
         quiescence,
         quiescence_task: sampler_task,
+        idle_host,
         mut relay_owner,
         remote,
         upstream_caller,
@@ -221,6 +222,7 @@ pub(super) async fn run(
             }),
             tls: options.tls.clone(),
             behind_proxy: options.behind_proxy,
+            idle: idle_host.as_ref().map(|(owner, _)| owner.clone()),
         };
         let handle = handle.clone();
         let plugins = plugin_routes;
@@ -412,7 +414,7 @@ pub(super) async fn run(
                     let (closed, closing) = watch::channel(false);
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
-                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), ..Frame::op("hello") };
+                    let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), sleeps_when_idle:core.options.server_mode.is_some(), ..Frame::op("hello") };
                     core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
@@ -511,6 +513,10 @@ pub(super) async fn run(
     }
     quiescence.close();
     if let Some(task) = quiescence_task {
+        let _ = task.await;
+    }
+    if let Some((owner, task)) = idle_host {
+        owner.close();
         let _ = task.await;
     }
     if let Some(owner) = relay_owner {

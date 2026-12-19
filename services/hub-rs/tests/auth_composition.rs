@@ -4,10 +4,7 @@
 //! auth.rs and push/tests.rs; a closed
 //! entry here is bound to its exact pair and cannot exempt an unrelated pair.
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 use workspacer_hub::{
     Hub, Options,
     auth::{self, Scope},
@@ -190,32 +187,6 @@ fn composition_mutations_cannot_hide_in_a_closed_or_stale_exception() {
             .iter()
             .any(|e| e.contains("classification"))
     );
-}
-#[test]
-fn provider_runbooks_cannot_mint_a_node_on_the_human_operator_ladder() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mint =
-        regex::Regex::new(r"workspacer(?:-rust)? token create[^\n]*--scope\s+([a-z]+)[^\n]*")
-            .unwrap();
-    for line in [
-        "workspacer token create --label fly-node --scope operator",
-        "workspacer-rust token create --scope operator --label fly-node",
-    ] {
-        let row = mint.captures(line).unwrap();
-        assert!(row[0].contains("fly-node"));
-        assert_eq!(&row[1], "operator");
-    }
-    for file in ["deploy/fly/RUNBOOK.md", "deploy/fly/node/RUNBOOK.md"] {
-        let text = std::fs::read_to_string(root.join(file)).unwrap();
-        let mut found = 0;
-        for row in mint.captures_iter(&text) {
-            if row[0].contains("fly-node") {
-                found += 1;
-                assert_eq!(&row[1], "provider", "{file}: {}", &row[0]);
-            }
-        }
-        assert!(found > 0, "{file} omitted its provider mint instructions");
-    }
 }
 #[tokio::test]
 async fn triage_composition_is_real_authorization_but_does_not_grant_other_actors() {

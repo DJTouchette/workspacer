@@ -1,7 +1,7 @@
 // Chat: native's conversation in a phone. A title island at the top (tap it
 // for the session menu), the transcript, and a dock holding whatever needs
 // you (question / approval), the paused + cache-cold note, and the composer.
-import { bus, can, call } from '../bus.js';
+import { bus, can, call, offlineLabel } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
@@ -434,7 +434,7 @@ export function mount(root, ctx, sessionId) {
       : `<button class="send${hasText && !sending && !readOnly ? '' : ' off'}" data-send aria-label="${resumable ? 'Resume and send' : 'Send'}"${hasText && !sending && !readOnly ? '' : ' disabled'}>${sending ? spinner() : ic('arrow-up', 's18')}</button>`;
     // status line
     let line = '';
-    if (!bus.connected) line = `<span class="t-warning">Reconnecting…</span>`;
+    if (!bus.connected) line = `<span class="t-warning">${offlineLabel()}</span>`;
     else if (working) {
       // The turn started at the last message you sent, when the transcript
       // has it; otherwise when this phone first saw it working.

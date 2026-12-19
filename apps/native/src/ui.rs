@@ -259,6 +259,10 @@ type RowsSignature = (
 
 /// What the turn duration labels were built from: the rows and the
 /// selected session's completed turns.
+/// How long the window may sit in the background before the app counts as
+/// away and lets a sleep-on-idle host sleep.
+const AWAY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
 
 /// A session's sidebar children and the subagents inventory they came from.
@@ -702,6 +706,9 @@ pub struct Workspace {
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
     projects_scroll: gpui::UniformListScrollHandle,
+    /// Armed while the window is in the background: when it fires, the app
+    /// counts as away (see [`AWAY_AFTER`]). Dropping it cancels it.
+    away_timer: Option<gpui::Task<()>>,
     _focus_watch: Vec<gpui::Subscription>,
     /// The built-in palette in use, or the one a custom theme derives from
     /// (syntax colors and light/dark mode follow it).
@@ -1006,6 +1013,7 @@ impl Workspace {
         // Coming back to the window counts as looking at the open session.
         focus_watch.push(cx.observe_window_activation(window, |this, window, cx| {
             this.mark_viewed_seen(window, cx);
+            this.watch_away(window, cx);
             cx.notify()
         }));
         focus_watch.push(
@@ -1103,6 +1111,7 @@ impl Workspace {
             first_tidy: Default::default(),
             seen_sent: None,
             projects_scroll: gpui::UniformListScrollHandle::new(),
+            away_timer: None,
             _focus_watch: focus_watch,
             appearance: Appearance::default(),
             custom_themes: Default::default(),
@@ -1671,6 +1680,27 @@ impl Workspace {
             )),
             cx,
         );
+    }
+
+    /// Back in the window: attached. In the background for [`AWAY_AFTER`]:
+    /// away, which closes the connection to a hub that sleeps when idle
+    /// (every reply on an open socket keeps that host awake).
+    fn watch_away(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            self.away_timer = None;
+            self.command(Command::Away(false), cx);
+            return;
+        }
+        if self.away_timer.is_some() {
+            return;
+        }
+        self.away_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AWAY_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.away_timer = None;
+                this.command(Command::Away(true), cx);
+            });
+        }));
     }
 
     fn command(&mut self, command: Command, cx: &mut Context<Self>) {

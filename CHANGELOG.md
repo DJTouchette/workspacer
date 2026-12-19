@@ -9,6 +9,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Removed
+- The Fly.io deployment (`deploy/fly`: images, runbooks, the upgrade and
+  verification scripts) and the hub's Fly self-stop for `machine.stop`.
+  Worker nodes in a nodes file can still be woken through the Fly Machines API.
+
 ### Changed
 - Native app: the model, thinking level and access are one pill and one
   menu. New Agent's harness, model and access dropdowns became a popover
@@ -20,6 +25,17 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   running session, for its own harness, and applies each pick at once.
 
 ### Added
+- Server mode for an unattended remote host (`workspacer serve
+  --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
+  client is attached, the host pauses its sessions, stops every agent process
+  and sends nothing, so a platform that sleeps idle containers can sleep it.
+  The next request wakes it, and paused sessions resume from their
+  transcripts. Quiet sessions are also paused after 5 minutes while the host
+  is awake. Settings live under `server:` in config.yaml. An operator can see
+  the state and any socket still open at `/debug/quiesce-status`. The native
+  app and `/m-next` disconnect from such a host when you are away and show
+  "Waking remote host…" while it starts. A Railway deployment is in
+  `deploy/railway/`.
 - Switch provider inside one conversation: in a running Claude or Codex
   session's model menu, pick a model on the other provider and the
   conversation carries on there. The hub writes its digest of the session,

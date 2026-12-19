@@ -776,6 +776,45 @@ impl SessionStore {
     /// hybrid or fallback TUI the user may be typing into, which bypasses the
     /// activity clock), are never stopped here.
     pub fn stop_idle_sessions(&self, max_idle: std::time::Duration) -> Vec<String> {
+        self.stop_quiet_sessions(max_idle, false)
+    }
+
+    /// A session parked on the user: a permission prompt or a question, with
+    /// no background work or subagent still running behind it.
+    fn waiting_stoppable(state: &SessionState) -> bool {
+        state.pending().is_some()
+            && state.background_tasks == 0
+            && !state.compacting
+            && !state
+                .background_task_list
+                .iter()
+                .any(|task| task.is_running())
+            && !state
+                .subagents
+                .iter()
+                .any(|sub| sub.status == SubagentStatus::Running)
+            && crate::providers::adapter::session_adapter(state).stops_when_idle()
+    }
+
+    /// Host quiesce (a sleeping cloud host): stop every managed session that
+    /// [`Self::stop_idle_sessions`] would stop now, whatever its idle age,
+    /// and, with `include_waiting`, those blocked on a permission prompt or a
+    /// question too. Same fence and the same Paused (`stop_reason: "idle"`)
+    /// outcome, so each resumes from its transcript on its next message. A
+    /// pending decision is dropped with the process; the resumed turn asks
+    /// again. Sessions mid-turn are never touched.
+    pub fn quiesce_sessions(&self, include_waiting: bool) -> Vec<String> {
+        self.stop_quiet_sessions(std::time::Duration::ZERO, include_waiting)
+    }
+
+    fn stop_quiet_sessions(
+        &self,
+        max_idle: std::time::Duration,
+        include_waiting: bool,
+    ) -> Vec<String> {
+        let stoppable = |state: &SessionState| {
+            Self::idle_stoppable(state) || (include_waiting && Self::waiting_stoppable(state))
+        };
         let now = tokio::time::Instant::now();
         let due: Vec<(String, u64)> = self
             .managed_activity
@@ -804,7 +843,7 @@ impl SessionStore {
                         && self
                             .states
                             .get(&id)
-                            .is_some_and(|state| Self::idle_stoppable(&state));
+                            .is_some_and(|state| stoppable(&state));
                     // Untracked in the same step: nothing restarts the clock
                     // of a session that is already on its way down.
                     if stop {

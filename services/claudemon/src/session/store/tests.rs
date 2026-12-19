@@ -3370,3 +3370,27 @@ fn the_hook_feed_still_owns_a_pty_sessions_pending_slot() {
         other => panic!("the PTY hook feed must raise an approvable card, got {other:?}"),
     }
 }
+
+/// Host quiesce stops quiet sessions at any idle age, and the ones parked on
+/// the user only when asked to. A turn in flight is never touched.
+#[tokio::test(start_paused = true)]
+async fn quiesce_pauses_quiet_sessions_and_optionally_waiting_ones() {
+    let store = SessionStore::new();
+    let _quiet = idle_codex(&store, "quiet");
+    let _busy = idle_codex(&store, "busy");
+    store.set_managed_mode("busy", SessionMode::Responding, PendingWrite::Keep);
+    let _waiting = idle_codex(&store, "waiting");
+    store.set_managed_mode(
+        "waiting",
+        SessionMode::Approval,
+        PendingWrite::Park(PendingOwner::Primary, approval("Bash")),
+    );
+
+    assert_eq!(store.quiesce_sessions(false), vec!["quiet".to_string()]);
+    assert!(store.is_managed("waiting"), "kept: keepAwakeWhileWaiting");
+    assert!(store.is_managed("busy"));
+    assert_eq!(store.get("quiet").unwrap().stop_reason.as_deref(), Some("idle"));
+
+    assert_eq!(store.quiesce_sessions(true), vec!["waiting".to_string()]);
+    assert!(store.is_managed("busy"), "a turn in flight keeps its process");
+}

@@ -279,5 +279,41 @@ run = await storedRun('stored-busy', async (init) => init.method === 'POST'
   : { ok: false, status: 503, json: async () => ({}) });
 check('a stored token survives a hub that could not answer (503)', store.get('hubToken') === 'old-stored');
 
+// 9. A sleep-on-idle (server mode) hub: a failed dial reads as waking, the
+//    page detaches after 30s in the background and dials nothing while
+//    hidden, then reconnects on return.
+{
+mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 2_000_000 });
+globalThis.location = { search: '', hash: '', pathname: '/m-next/', protocol: 'https:', host: 'sleepy.example' };
+document.visibilityState = 'visible';
+const sleepy = await import(pathToFileURL(path.join(ROOT, 'services/hub-rs/assets/web/m-next/js/bus.js')).href + '?sleepy');
+sleepy.connect();
+const sleeper = sockets[sockets.length - 1];
+sleeper.open();
+sleeper.frame({ op: 'hello', scope: 'operator', methods: ['*'], sleepsWhenIdle: true });
+check('server mode is learned from the hello', sleepy.bus.sleepsWhenIdle === true);
+document.visibilityState = 'hidden';
+fire('document', 'visibilitychange');
+tick(29000);
+check('still attached before the detach delay', sleepy.bus.connected === true);
+tick(2000);
+check('detached after 30s hidden', sleepy.bus.connected === false && sleeper.closedByClient === true);
+const before = sockets.length;
+tick(60000);
+check('nothing dials while detached and hidden', sockets.length === before);
+document.visibilityState = 'visible';
+fire('document', 'visibilitychange');
+const back = sockets[sockets.length - 1];
+check('returning dials again', sockets.length === before + 1 && back.readyState === 0);
+back.drop(1006); // the platform answers 502 while the host cold-starts
+check('a failed dial to a sleeping host reads as waking', sleepy.bus.waking === true && sleepy.offlineLabel() === 'Waking remote host…');
+tick(1000);
+const again = sockets[sockets.length - 1];
+check('and keeps dialling', again !== back);
+again.open();
+mock.timers.reset();
+check('an open socket ends waking', sleepy.bus.waking === false && sleepy.bus.connected === true);
+}
+
 if (failures.length) { console.error('test-mobile-next-bus:\n  ' + failures.join('\n  ')); process.exit(1); }
-console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold');
+console.log('test-mobile-next-bus: stalled handshakes replaced one at a time, resume probe, zombie swap, backoff and pause hold, sleep-on-idle detach and waking');
