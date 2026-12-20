@@ -524,11 +524,39 @@ fn find_newest_first(dir: &Path, matches: &dyn Fn(&str) -> bool) -> Option<PathB
 /// Replay a whole rollout file into conversation items — the offline half of
 /// the tailer, for restoring a Stopped codex session's conversation after a
 /// daemon restart and pre-seeding a resume.
+///
+/// The file is read a row at a time, so a long rollout's text is never held
+/// whole beside the items built from it (a handoff of a stopped session reads
+/// the whole rollout, uncached). The items themselves are all returned: the
+/// handoff brief walks them backwards for its tail and across all of them for
+/// its spine and file lists, and a resume seeds every one.
+///
+/// As a whole-file read did, a file that cannot be read to its end, or that
+/// is not UTF-8, replays as nothing rather than as a part.
 pub fn replay_conversation(path: &Path) -> Vec<ConversationItem> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
-    replay_rows(text.lines())
+    let mut reader = std::io::BufReader::new(file);
+    let mut items = Vec::new();
+    let mut row = Vec::new();
+    loop {
+        row.clear();
+        match reader.read_until(b'\n', &mut row) {
+            Ok(0) => return items,
+            Ok(_) => {}
+            Err(_) => return Vec::new(),
+        }
+        let Ok(text) = std::str::from_utf8(&row) else {
+            return Vec::new();
+        };
+        // `str::lines` semantics: the newline and a carriage return before it
+        // are not part of the row.
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        items.extend(replay_rows(std::iter::once(text)));
+    }
 }
 
 fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
@@ -1017,6 +1045,52 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], ConversationItem::UserMessage { text, .. } if text == "hi"));
         assert!(matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "OK"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Read a row at a time, a rollout replays exactly as its whole text
+    /// split into lines did: CRLF rows, blank rows, a bad row, no final
+    /// newline; and a file that is not UTF-8 still replays as nothing.
+    #[test]
+    fn replay_conversation_reads_rows_as_the_whole_text_did() {
+        use crate::session::conversation::ConversationItem;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-replay-rows-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-07-10-rows.jsonl");
+        let said = |role: &str, kind: &str, text: &str| {
+            item(json!({ "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] }))
+            .to_string()
+        };
+        let body = format!(
+            "{}\r\n\r\n{{not json\n{}\n\n{}",
+            said("user", "input_text", "one"),
+            said("assistant", "output_text", "two"),
+            said("user", "input_text", "three"),
+        );
+        std::fs::write(&path, &body).unwrap();
+        let texts = |items: &[ConversationItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| match item {
+                    ConversationItem::UserMessage { text, .. }
+                    | ConversationItem::AssistantText { text, .. } => text.clone(),
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        let streamed = replay_conversation(&path);
+        assert_eq!(texts(&streamed), ["one", "two", "three"]);
+        assert_eq!(texts(&streamed), texts(&replay_rows(body.lines())));
+
+        let mut bytes = body.into_bytes();
+        bytes.extend_from_slice(b"\n\xff\xfe\n");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(replay_conversation(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
