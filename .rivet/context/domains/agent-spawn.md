@@ -158,7 +158,8 @@ session to resume, or focusing its composer, asks the hub to start the
 - **SessionStart hooks:** a session with one configured (`--settings`, user,
   project, managed or plugin settings; `session_start_hook`) is not
   pre-warmed (`reason: "session-start-hook"`). It is never started with its
-  hooks suppressed.
+  hooks suppressed. Checked against the real CLI (2.1.353): a SessionStart
+  hook runs as the `--resume` CLI starts, before any input.
 - **Side effects a pre-warm that is discarded still has:**
   - a CLI process starts and exits;
   - a credential is minted and then revoked;
@@ -167,8 +168,15 @@ session to resume, or focusing its composer, asks the hub to start the
   - skill bundles are materialized;
   - the cli_version probe runs.
 
-  Whether `claude --resume` writes to the transcript before any input was
-  not verified against a real CLI.
+  Checked against the real CLI (2.1.353): an idle `--resume` CLI writes
+  nothing to the transcript. On a clean exit (stdin closed, or SIGTERM) it
+  appends a `cost-state` record, even with no turn taken. A pre-warm is
+  therefore discarded with SIGKILL, which writes nothing.
+- **Measured savings** (this container, haiku, small session): a cold
+  resume took 1.0-1.05 s from spawn to the first stream frame, about 0.3 s
+  of it CLI boot to `initialize`. A pre-warmed one took 0.6-0.66 s from the
+  message, with `initialize` answering in 6-7 ms. The saving is the boot,
+  which grows with plugins, MCP servers and the machine.
 - **Timing (`spawn-timing`):**
   - engine: `prewarm_spawned`, `prewarm_adopted` (`warm_age_ms`),
     `provider_initialized` (`prewarmed=`), and `first_reply` (message sent to
