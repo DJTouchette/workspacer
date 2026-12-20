@@ -1954,3 +1954,89 @@ async fn a_rename_reaches_disk_and_the_toast_says_so() {
         "the rename did not survive a reload"
     );
 }
+
+/// A window snapshot whose first item is not the log's first: `older` texts
+/// stand for retained history above it.
+fn window(texts: &[&str], window_first_seq: u64) -> Box<serde_json::Value> {
+    let items: Vec<serde_json::Value> = texts
+        .iter()
+        .map(|t| serde_json::json!({ "kind": "user_message", "text": t }))
+        .collect();
+    Box::new(serde_json::json!({
+        "items": items,
+        "seq": window_first_seq + texts.len() as u64 - 1,
+        "first_seq": 1,
+        "window_first_seq": window_first_seq,
+    }))
+}
+
+#[tokio::test]
+async fn a_chat_opens_on_one_page_and_scrolling_up_at_the_top_asks_for_more() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+
+    // The first page starts past the log's first item: there is more above.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newer"], 40),
+    });
+    assert!(app.chat_has_older());
+    app.chat_follow = false;
+    app.chat_scroll = 3;
+    app.chat_total = 20;
+
+    // Not at the top yet: an upward scroll only scrolls.
+    press(&mut app, 'k');
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(app.older_loading.is_none());
+
+    app.chat_scroll = 0;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.conv_limit("s1"),
+        CONVERSATION_PAGE * 2,
+        "the read is repeated with twice the limit"
+    );
+    assert_eq!(app.older_loading, Some(("s1".to_string(), 20)));
+
+    // A second press while that read is out asks for nothing more.
+    press(&mut app, 'k');
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+
+    // The wider snapshot lands: the view keeps its distance from the bottom,
+    // and a snapshot reaching the first item ends the paging.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+    });
+    assert_eq!(app.chat_restore, Some(20));
+    assert!(app.older_loading.is_none());
+    assert!(!app.chat_has_older());
+    app.chat_restore = None;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.conv_limit("s1"),
+        CONVERSATION_PAGE * 2,
+        "nothing older to ask for"
+    );
+}
+
+#[tokio::test]
+async fn a_whole_read_or_an_old_daemon_offers_no_older_page() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    // No window fields at all: an old daemon that ignored `limit`.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: snapshot(&["all of it"]),
+    });
+    assert!(!app.chat_has_older());
+    app.chat_follow = false;
+    press(&mut app, 'k');
+    assert!(app.older_loading.is_none());
+}

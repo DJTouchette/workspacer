@@ -792,3 +792,64 @@ fn rendering_survives_an_empty_fleet() {
     assert!(!s[0].trim().is_empty(), "header still draws with no agents");
     assert!(!s[(H - 1) as usize].trim().is_empty(), "footer still draws");
 }
+
+/// Older history arriving above the view must not move what the user is
+/// reading: the renderer keeps the distance from the bottom.
+#[test]
+fn older_history_arriving_keeps_the_view_on_the_same_lines() {
+    let page = |from: usize, to: usize, window_first: u64| {
+        let items: Vec<serde_json::Value> = (from..to)
+            .map(|i| serde_json::json!({ "kind": "user_message", "text": format!("line {i}") }))
+            .collect();
+        serde_json::json!({
+            "items": items, "seq": to as u64, "first_seq": 1,
+            "window_first_seq": window_first,
+        })
+    };
+    let mut app = test_app();
+    app.all_agents = vec![serde_json::from_value(serde_json::json!({
+        "session_id": "s1", "mode": "input", "transport": "stream",
+    }))
+    .unwrap()];
+    app.agents = app.all_agents.clone();
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    app.workspaces.insert(
+        "s1".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "s1".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.seed_fold("s1", &page(60, 100, 60));
+    app.chat_follow = false;
+    app.chat_scroll = 0;
+    let before = screen(&mut app);
+    assert!(
+        before.iter().any(|row| row.contains("earlier messages")),
+        "a windowed transcript says there is more above: {before:#?}"
+    );
+    let shown = |rows: &[String]| -> Vec<String> {
+        rows.iter()
+            .filter(|row| row.contains("line "))
+            .map(|row| row.trim().trim_matches('│').trim().to_string())
+            .collect()
+    };
+    let first_before = shown(&before).first().cloned().expect("a line is shown");
+
+    // What `AppMsg::Transcript` does for a scroll-up read, then the draw.
+    app.chat_restore = Some(app.chat_total - app.chat_scroll);
+    app.seed_fold("s1", &page(1, 100, 1));
+    app.transcript_cache = None;
+    let after = screen(&mut app);
+    assert!(
+        shown(&after).contains(&first_before),
+        "the line at the top of the view is still on screen: {after:#?}"
+    );
+    assert!(app.chat_scroll > 0, "the view sits below the new history");
+    assert!(!after.iter().any(|row| row.contains("earlier messages")));
+}

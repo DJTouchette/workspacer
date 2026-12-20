@@ -177,6 +177,9 @@ impl App {
         let tx = self.tx.clone();
         let reopen = self.chat_session_id();
         let reopen_hub = reopen.as_deref().and_then(|id| self.hub_of(id));
+        let limit = reopen
+            .as_deref()
+            .map_or(crate::app::CONVERSATION_PAGE, |id| self.conv_limit(id));
         let bus = self.bus.clone();
         tokio::spawn(async move {
             match drv
@@ -201,7 +204,8 @@ impl App {
                             }
                             (Some(_), None) => {}
                             (None, _) => {
-                                crate::app::tasks::fetch_transcript(&cm, &tx, reopen_sid).await
+                                crate::app::tasks::fetch_transcript(&cm, &tx, reopen_sid, limit)
+                                    .await
                             }
                         }
                     }

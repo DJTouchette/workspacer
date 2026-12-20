@@ -69,6 +69,13 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     let total = head_len + tail.len();
     let viewport = rows[0].height.saturating_sub(2) as usize;
     let max_scroll = total.saturating_sub(viewport);
+    // Older history just arrived above the view: stay on the same lines.
+    if let Some(from_bottom) = app.chat_restore.take() {
+        if !app.chat_follow {
+            app.chat_scroll = total.saturating_sub(from_bottom);
+        }
+    }
+    app.chat_total = total;
     let scroll = if app.chat_follow {
         max_scroll
     } else {
@@ -201,6 +208,13 @@ pub(super) fn transcript_committed_lines(app: &App, width: usize) -> Vec<Line<'s
     // Assistant turn headers name the actual backend (claude / codex / …).
     let agent_label = agent_label(app);
     let mut run: Vec<ToolRow> = Vec::new();
+    if app.chat_has_older() {
+        out.push(Line::from(Span::styled(
+            "↑ earlier messages: scroll up to load",
+            Style::default().fg(t.dim),
+        )));
+        out.push(Line::from(""));
+    }
     for turn in app.turns() {
         let tool_only = turn.role == Role::Assistant
             && !turn.parts.is_empty()

@@ -836,6 +836,9 @@ pub struct ConvFold {
     /// `App::transcript_cache`.
     commits: u64,
     plan: Option<Plan>,
+    /// The last snapshot was a window that starts after the log's first
+    /// retained item, so older history exists that this fold does not hold.
+    older: bool,
 }
 
 impl Turn {
@@ -859,7 +862,14 @@ impl ConvFold {
             seq: 0,
             commits: 0,
             plan: None,
+            older: false,
         }
+    }
+
+    /// Whether the daemon retains history older than what this fold holds
+    /// (the fold was seeded from the newest page of a longer log).
+    pub fn has_older(&self) -> bool {
+        self.older
     }
 
     pub fn turns(&self) -> &[Turn] {
@@ -952,6 +962,14 @@ impl ConvFold {
         //
         // `count` remains the fallback for a daemon too old to send `seq`.
         self.seq = v.get("seq").and_then(|s| s.as_u64()).unwrap_or(count);
+        // A window that starts past the first retained item leaves older
+        // history on the daemon. Either field missing (an old daemon, a whole
+        // read) means there is nothing to page back to.
+        let seq_of = |key: &str| v.get(key).and_then(|s| s.as_u64());
+        self.older = matches!(
+            (seq_of("window_first_seq"), seq_of("first_seq")),
+            (Some(window), Some(first)) if window > first
+        );
     }
 
     /// Apply one `conversation.delta` frame.
@@ -966,6 +984,8 @@ impl ConvFold {
             self.clear();
             self.apply_items(items);
             self.seq = seq;
+            // A rebuilt log arrives whole in its reset frame.
+            self.older = false;
             return true;
         }
         // Already seen (a reconnect replays the tail) — not a gap, just old.

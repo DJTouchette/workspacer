@@ -114,6 +114,17 @@ impl Claudemon {
             .await
     }
 
+    /// The newest `limit` items of a session's conversation, in the same shape
+    /// as [`Self::conversation`]. The reply's `window_first_seq` exceeding its
+    /// `first_seq` says older retained items exist; a daemon too old to know
+    /// `limit` ignores it and answers whole, which reads as "nothing older".
+    pub async fn conversation_window(&self, session_id: &str, limit: usize) -> Result<Value> {
+        self.get_json(&format!(
+            "/sessions/{session_id}/conversation?limit={limit}"
+        ))
+        .await
+    }
+
     /// The session's current mode (unknown/input/responding/approval/...), or
     /// None if it can't be read. Used to wait until a fresh agent is ready.
     pub async fn session_mode(&self, session_id: &str) -> Option<SessionMode> {

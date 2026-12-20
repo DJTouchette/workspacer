@@ -169,7 +169,51 @@ impl App {
         }
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
-        tokio::spawn(async move { fetch_transcript(&cm, &tx, session_id).await });
+        let limit = self.conv_limit(&session_id);
+        tokio::spawn(async move { fetch_transcript(&cm, &tx, session_id, limit).await });
+    }
+
+    /// How many of a session's newest items its transcript reads ask for:
+    /// one page, until the user has scrolled up for more.
+    pub(in crate::app) fn conv_limit(&self, session_id: &str) -> usize {
+        self.conv_limits
+            .get(session_id)
+            .copied()
+            .unwrap_or(CONVERSATION_PAGE)
+    }
+
+    /// Whether the open chat's daemon holds history above what is shown.
+    pub fn chat_has_older(&self) -> bool {
+        self.chat_session_id()
+            .and_then(|sid| self.folds.get(sid.as_str()))
+            .is_some_and(|f| f.has_older())
+    }
+
+    /// Read the history above the open chat's window: the same read with twice
+    /// the limit, so the fold is rebuilt in order (a tool result attaches to a
+    /// call that may sit in the older page). The view stays on the lines it
+    /// showed: the distance from the bottom is restored once the wider
+    /// snapshot lands (see `chat_restore`).
+    pub(in crate::app) fn load_older(&mut self) {
+        let Some(sid) = self.chat_session_id() else {
+            return;
+        };
+        // A peer's conversation arrives whole over its federation link.
+        if self.chat_mode != ChatMode::Transcript
+            || self.is_remote_session(&sid)
+            || !self.chat_has_older()
+        {
+            return;
+        }
+        // One read in flight per session, shared with the gap resync.
+        if !self.begin_resync(&sid) {
+            return;
+        }
+        let limit = self.conv_limit(&sid).saturating_mul(2);
+        self.conv_limits
+            .insert(SessionId::from(sid.as_str()), limit);
+        self.older_loading = Some((sid.clone(), self.chat_total));
+        self.load_transcript(sid);
     }
 
     pub(in crate::app) fn maybe_load_transcript(&self) {

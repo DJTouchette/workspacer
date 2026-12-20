@@ -51,12 +51,17 @@ pub(super) async fn fetch_projects(bus: &BusClient, tx: &UnboundedSender<AppMsg>
 /// the steady state is the delta feed, not this. The fold does the folding, so
 /// the raw payload travels and the transport-specific coalescing is decided
 /// there (the fold knows its session's transport).
+///
+/// Only the newest `limit` items are read: a chat opens on its tail, and a
+/// long conversation's whole history is neither parsed nor wrapped until the
+/// user scrolls up to it (see `App::load_older`).
 pub(super) async fn fetch_transcript(
     cm: &Claudemon,
     tx: &UnboundedSender<AppMsg>,
     session_id: String,
+    limit: usize,
 ) {
-    if let Ok(v) = cm.conversation(&session_id).await {
+    if let Ok(v) = cm.conversation_window(&session_id, limit).await {
         let _ = tx.send(AppMsg::Transcript {
             session_id: session_id.into(),
             snapshot: Box::new(v),

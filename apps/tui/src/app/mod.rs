@@ -31,6 +31,11 @@ mod state;
 pub use state::*;
 use state::{fuzzy_match, TOAST_TTL};
 
+/// Items a transcript read asks for until the user scrolls up for more. A
+/// chat opens on its tail, so this bounds what is fetched, folded and wrapped
+/// however long the conversation is.
+pub(crate) const CONVERSATION_PAGE: usize = 400;
+
 mod agents;
 mod cleanup;
 mod nodes;
@@ -242,6 +247,17 @@ pub struct App {
     /// Cleared by [`App::invalidate_transcript_cache`] whenever the inputs
     /// change; the renderer refills it when the width differs.
     pub transcript_cache: Option<TranscriptCache>,
+    /// Per-session item limit for transcript reads, once the user has asked
+    /// for more than the first page (see [`App::load_older`]).
+    pub conv_limits: std::collections::HashMap<SessionId, usize>,
+    /// The session whose older history is being read, with how many lines the
+    /// transcript had when it was asked for.
+    pub older_loading: Option<(String, usize)>,
+    /// Lines the transcript had at the last draw (committed plus live tail).
+    pub chat_total: usize,
+    /// Set when a wider snapshot landed for the open chat: the distance from
+    /// the bottom the view should keep. The renderer applies and clears it.
+    pub chat_restore: Option<usize>,
     /// Top-line offset of the transcript viewport. Authoritative after each
     /// render, which clamps it to the content height. `usize` on purpose: a
     /// very long transcript can wrap to more than `u16::MAX` lines.
@@ -344,6 +360,10 @@ impl App {
             runs: std::collections::HashMap::new(),
             resyncing: std::collections::HashMap::new(),
             transcript_cache: None,
+            conv_limits: std::collections::HashMap::new(),
+            older_loading: None,
+            chat_total: 0,
+            chat_restore: None,
             chat_scroll: 0,
             chat_follow: false,
             insert_mode: false,
@@ -448,7 +468,18 @@ impl App {
             } => {
                 self.resyncing.remove(&session_id);
                 self.adopt_snapshot(session_id.as_str(), &snapshot);
-                if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
+                let open = self.chat_session_id().as_deref() == Some(session_id.as_str());
+                // The wider read a scroll-up asked for: keep the view on the
+                // lines it showed rather than jumping to the new top.
+                let widened = self
+                    .older_loading
+                    .take_if(|(sid, _)| sid.as_str() == session_id.as_str());
+                if let Some((_, total)) = widened {
+                    if open && !self.chat_follow {
+                        self.chat_restore = Some(total.saturating_sub(self.chat_scroll));
+                    }
+                }
+                if open {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
                 }
@@ -843,6 +874,9 @@ impl App {
         // A remote chat's transcript refetch rides the federation link, not
         // claudemon (which has never heard of the session).
         let reopen_hub = reopen.as_deref().and_then(|sid| self.hub_of(sid));
+        let limit = reopen
+            .as_deref()
+            .map_or(CONVERSATION_PAGE, |sid| self.conv_limit(sid));
         let bus = self.bus.clone();
         tokio::spawn(async move {
             match fut.await {
@@ -856,7 +890,7 @@ impl App {
                                     .await;
                             }
                             (Some(_), None) => {} // remote without a bus: nothing to refetch
-                            (None, _) => fetch_transcript(&cm, &tx, sid).await,
+                            (None, _) => fetch_transcript(&cm, &tx, sid, limit).await,
                         }
                     }
                 }

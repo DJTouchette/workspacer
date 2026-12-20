@@ -295,6 +295,11 @@ impl App {
             }
             ScrollUp => {
                 self.chat_follow = false;
+                // Scrolling up against the top of a windowed transcript asks
+                // the daemon for the history above it.
+                if self.chat_scroll == 0 {
+                    self.load_older();
+                }
                 self.chat_scroll = self.chat_scroll.saturating_sub(n);
             }
             Approve => self.approve("yes", "Approved"),
@@ -402,6 +407,7 @@ impl App {
         let drv = self.driver_for(sid.as_str());
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
+        let limit = self.conv_limit(sid.as_str());
         tokio::spawn(async move {
             let remote = drv.hub.is_some();
             match drv.message(sid.as_str(), &text).await {
@@ -423,7 +429,8 @@ impl App {
                             .await;
                         }
                     } else {
-                        crate::app::tasks::fetch_transcript(&cm, &tx, sid.into_string()).await;
+                        crate::app::tasks::fetch_transcript(&cm, &tx, sid.into_string(), limit)
+                            .await;
                     }
                 }
                 Err(e) => {
