@@ -324,5 +324,38 @@ fn turn_history_is_read_and_saved_off_the_ui_thread(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 2);
     workspace.read_with(&visual, |this, _| assert!(this.local_notice.is_empty()));
+
+    // Another turn ends in the last view before the app quits: the writer
+    // never gets to run, and the turn is saved on the way out all the same.
+    let later = |mode: &str| {
+        let mut view = showing(mode);
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 2,
+            first_seq: 1,
+            items: vec![
+                Item {
+                    kind: "assistant_text".into(),
+                    text: "Finished.".into(),
+                    ..Default::default()
+                },
+                Item {
+                    kind: "assistant_text".into(),
+                    text: "Finished again.".into(),
+                    ..Default::default()
+                },
+            ],
+        });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(later("responding")), window, cx);
+            this.update_view(Arc::new(later("input")), window, cx);
+            assert_eq!(this.turn_clocks["a"].completed.len(), 3);
+            assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 2);
+            this.flush_turn_saves();
+            assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 3);
+        })
+    });
     let _ = std::fs::remove_dir_all(&dir);
 }

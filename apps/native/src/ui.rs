@@ -840,7 +840,8 @@ pub struct Workspace {
     /// Completed-turn histories to write, each a clock's own copy: one
     /// background writer takes them in order, so the window never waits on
     /// the disk and two saves of a file never cross.
-    timing_saves: async_channel::Sender<(std::path::PathBuf, TurnClock)>,
+    timing_saves: timing::SaveQueue,
+    timing_wake: async_channel::Sender<()>,
     _timing_writer: Task<()>,
     /// Hands terminal output to its views as it arrives, at most once a
     /// frame, without a view republish.
@@ -997,13 +998,15 @@ impl Workspace {
                 }
             }
         });
-        let (timing_saves, timing_queue) =
-            async_channel::unbounded::<(std::path::PathBuf, TurnClock)>();
+        let timing_saves = timing::SaveQueue::default();
+        let (timing_wake, timing_woken) = async_channel::bounded::<()>(1);
+        let timing_queue = timing_saves.clone();
         let timing_writer = cx.spawn(async move |this, cx| {
-            while let Ok((path, clock)) = timing_queue.recv().await {
+            while timing_woken.recv().await.is_ok() {
+                let queue = timing_queue.clone();
                 let saved = cx
                     .background_executor()
-                    .spawn(async move { clock.save(&path) })
+                    .spawn(async move { queue.flush() })
                     .await;
                 if let Err(error) = saved
                     && this
@@ -1075,7 +1078,14 @@ impl Workspace {
                 }
             });
         }));
+        // The background writer does not outlive the app: a turn that ended
+        // in the last view before quitting is written here, on the way out.
+        focus_watch.push(cx.on_app_quit(|this, _| {
+            this.flush_turn_saves();
+            std::future::ready(())
+        }));
         focus_watch.push(cx.on_release(|this, cx| {
+            this.flush_turn_saves();
             // A popped-out file viewer or terminal never outlives its workspace.
             this.close_popout_window(cx);
             this.close_terminal_popout(cx);
@@ -1226,6 +1236,7 @@ impl Workspace {
             selection_requested: false,
             _updates: updates,
             timing_saves,
+            timing_wake,
             _timing_writer: timing_writer,
             _terminal_wake: terminal_wake,
             #[cfg(feature = "ui-tests")]
@@ -1635,10 +1646,12 @@ impl Workspace {
                 {
                     // Written by the background writer; a failure comes
                     // back as a notice.
-                    let _ = self.timing_saves.try_send((
+                    self.timing_saves.push(
                         timing::history_path(path, &self.project_scope, session.id.as_str()),
                         clock.clone(),
-                    ));
+                    );
+                    // Full means the writer is already due to wake.
+                    let _ = self.timing_wake.try_send(());
                 }
             }
         }
@@ -1740,6 +1753,14 @@ impl Workspace {
 
     /// Read `session`'s saved turn history off the UI thread and fold it
     /// into its clock when it arrives (unless the clock was dropped since).
+    /// Write the finished turns still queued for the background writer,
+    /// now: the window (or the app) is going away.
+    fn flush_turn_saves(&self) {
+        if let Err(error) = self.timing_saves.flush() {
+            eprintln!("Could not save completed timing: {error}");
+        }
+    }
+
     fn load_turn_history(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(settings) = &self.settings_path else {
             return;

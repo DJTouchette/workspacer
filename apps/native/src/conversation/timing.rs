@@ -293,6 +293,53 @@ impl TurnClock {
     }
 }
 
+/// Finished turns waiting to be written to their history files, in the
+/// order they ended. Written by a background task as they arrive, and by
+/// [`Self::flush`] on the way out of the app: a queued save is taken off
+/// only by whoever holds the writing lock, so a flush returns with every
+/// save queued before it on disk, including one a writer had begun.
+#[derive(Clone, Default)]
+pub struct SaveQueue(std::sync::Arc<SaveQueueState>);
+
+#[derive(Default)]
+struct SaveQueueState {
+    pending: std::sync::Mutex<VecDeque<(PathBuf, TurnClock)>>,
+    writing: std::sync::Mutex<()>,
+}
+
+impl SaveQueue {
+    pub fn push(&self, path: PathBuf, clock: TurnClock) {
+        self.0
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back((path, clock));
+    }
+
+    /// Write every queued save, oldest first. Blocks on a write under way.
+    /// Every save is attempted; the first failure is what comes back.
+    pub fn flush(&self) -> anyhow::Result<()> {
+        let _writing = self.0.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut outcome = Ok(());
+        loop {
+            let next = self
+                .0
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front();
+            let Some((path, clock)) = next else {
+                return outcome;
+            };
+            if let Err(error) = clock.save(&path)
+                && outcome.is_ok()
+            {
+                outcome = Err(error);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +526,40 @@ mod tests {
         session.mode = Some("idle".into());
         clock.update(&session, Some(&t), true, base + 200_000);
         assert!(clock.latest_completion().is_none());
+    }
+    #[test]
+    fn queued_saves_are_written_in_order_and_a_flush_leaves_none_behind() {
+        let dir = std::env::temp_dir().join(format!("native-save-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("a.json");
+        let clock = |ended_ms| {
+            let mut clock = TurnClock::default();
+            clock.completed.push_back(CompletedTurn {
+                started_ms: 100,
+                ended_ms,
+                stopped: false,
+            });
+            clock
+        };
+        let queue = SaveQueue::default();
+        queue.push(path.clone(), clock(150));
+        queue.push(path.clone(), clock(170));
+        queue.push(dir.join("b.json"), clock(900));
+        queue.push(path.clone(), clock(190));
+        assert!(!path.exists(), "nothing is written by queueing");
+        queue.clone().flush().unwrap();
+        let saved = TurnClock::load(&path).unwrap().completed;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].ended_ms, 190, "the last save queued is the last written");
+        assert!(dir.join("b.json").exists());
+        assert!(queue.0.pending.lock().unwrap().is_empty());
+
+        // One that cannot be written does not stop the ones behind it.
+        std::fs::write(dir.join("blocked"), b"").unwrap();
+        queue.push(dir.join("blocked").join("c.json"), clock(1));
+        queue.push(path.clone(), clock(210));
+        assert!(queue.flush().is_err());
+        assert_eq!(TurnClock::load(&path).unwrap().completed[0].ended_ms, 210);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
