@@ -33,22 +33,63 @@ impl Frame {
 
 /// The model alias table is one per process, and every connection in this
 /// binary forgets its guessed names. A test that reads those names holds
-/// this alone ([`Hub::alone`]); every other hub shares it, so none connects
-/// while such a test runs.
+/// it alone ([`Hub::alone`]); every other test that connects shares it, so
+/// none connects while such a test runs. That is every test here that
+/// connects anything: through [`Hub`], or with [`alias_turn`] when it
+/// serves its own socket.
 static ALIAS_TABLE: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> =
     std::sync::LazyLock::new(Default::default);
 
 #[allow(dead_code)]
-enum AliasTurn {
+enum AliasGuard {
     Shared(tokio::sync::OwnedRwLockReadGuard<()>),
     Alone(tokio::sync::OwnedRwLockWriteGuard<()>),
+}
+
+/// One test's turn at the alias table, shared by every hub it makes: a
+/// second hub in the same test never waits for the lock again (behind a
+/// test queued for it alone, that wait would be on itself).
+struct AliasTurn {
+    alone: bool,
+    _guard: AliasGuard,
+}
+
+thread_local! {
+    /// The turn the test on this thread holds. Each test runs on its own
+    /// current-thread runtime, so its hubs (and tasks) share this thread.
+    static TURN: std::cell::RefCell<std::sync::Weak<AliasTurn>> =
+        std::cell::RefCell::new(std::sync::Weak::new());
+}
+
+/// This test's turn at the alias table: the one it already holds, or a
+/// new one once no test that holds it alone (`alone`: once none holds it
+/// at all) is connected.
+async fn alias_turn(alone: bool) -> Arc<AliasTurn> {
+    if let Some(turn) = TURN.with(|held| held.borrow().upgrade()) {
+        assert!(
+            turn.alone || !alone,
+            "Hub::alone must be the first hub of its test: this test already shares the alias table, and waiting to hold it alone would wait on itself"
+        );
+        return turn;
+    }
+    let guard = if alone {
+        AliasGuard::Alone(ALIAS_TABLE.clone().write_owned().await)
+    } else {
+        AliasGuard::Shared(ALIAS_TABLE.clone().read_owned().await)
+    };
+    let turn = Arc::new(AliasTurn {
+        alone,
+        _guard: guard,
+    });
+    TURN.with(|held| *held.borrow_mut() = Arc::downgrade(&turn));
+    turn
 }
 
 struct Hub {
     config: Config,
     frames: mpsc::Receiver<Frame>,
     task: tokio::task::JoinHandle<()>,
-    _aliases: AliasTurn,
+    _aliases: Arc<AliasTurn>,
 }
 impl Drop for Hub {
     fn drop(&mut self) {
@@ -57,21 +98,19 @@ impl Drop for Hub {
 }
 impl Hub {
     async fn new() -> Self {
-        let turn = AliasTurn::Shared(ALIAS_TABLE.clone().read_owned().await);
-        Self::serving(false, turn).await
+        Self::serving(false, alias_turn(false).await).await
     }
     /// Serves every accepted client at once, for several controllers on one hub.
     async fn shared() -> Self {
-        let turn = AliasTurn::Shared(ALIAS_TABLE.clone().read_owned().await);
-        Self::serving(true, turn).await
+        Self::serving(true, alias_turn(false).await).await
     }
     /// A hub for a test that reads the process-wide alias names: no other
-    /// test in this binary is connected while it lives.
+    /// test in this binary is connected while it lives. It must be the
+    /// test's first hub (a later one shares its turn).
     async fn alone() -> Self {
-        let turn = AliasTurn::Alone(ALIAS_TABLE.clone().write_owned().await);
-        Self::serving(false, turn).await
+        Self::serving(false, alias_turn(true).await).await
     }
-    async fn serving(concurrent: bool, aliases: AliasTurn) -> Self {
+    async fn serving(concurrent: bool, aliases: Arc<AliasTurn>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config =
             Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
@@ -204,6 +243,48 @@ fn session(id: &str) -> Value {
 }
 fn snapshot(seq: u64, text: &str) -> Value {
     json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":text}]})
+}
+
+/// A second hub in one test shares the turn the first took at the alias
+/// table: it never waits for the lock again, even behind a test queued to
+/// hold it alone (which waits for this one, so that wait would never end).
+#[tokio::test]
+async fn a_second_hub_in_a_test_shares_its_turn_at_the_alias_table() {
+    let first = Hub::new().await;
+    let (queued, waiting) = std::sync::mpsc::channel();
+    let alone = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let _ = queued.send(());
+                let _turn = alias_turn(true).await;
+            });
+    });
+    waiting.recv().unwrap();
+    // Until that test's wait for the table alone is queued behind this one.
+    timeout(DEADLINE, async {
+        while ALIAS_TABLE.try_read().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the other test queued");
+    let second = timeout(DEADLINE, Hub::shared())
+        .await
+        .expect("a second hub does not wait on its own test");
+    drop((first, second));
+    alone.join().unwrap();
+}
+
+/// A test that needs the alias table alone asks for it first: asked after
+/// a shared hub, it fails at once and says so instead of waiting forever.
+#[tokio::test]
+#[should_panic(expected = "Hub::alone must be the first hub of its test")]
+async fn a_hub_alone_after_a_shared_one_fails_fast() {
+    let _shared = Hub::new().await;
+    let _alone = Hub::alone().await;
 }
 
 #[tokio::test]
@@ -1069,6 +1150,7 @@ async fn a_newer_rewind_preview_supersedes_one_in_flight_but_a_real_rewind_is_ne
 
 #[tokio::test]
 async fn demo_fixture_completes_a_streaming_send_round_trip() {
+    let _aliases = alias_turn(false).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
     let server = tokio::spawn(wks_native::dev::fixture_hub::serve(listener, 100, 100));
@@ -1358,6 +1440,7 @@ async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
 // Tungstenite requires this unboxed HTTP response as its handshake callback error.
 #[allow(clippy::result_large_err)]
 async fn authentication_failure_is_visible_without_disclosing_the_credential() {
+    let _aliases = alias_turn(false).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config::new(
         format!("ws://{}/bus", listener.local_addr().unwrap()),
@@ -1393,6 +1476,7 @@ async fn authentication_failure_is_visible_without_disclosing_the_credential() {
 
 #[tokio::test]
 async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
+    let _aliases = alias_turn(false).await;
     use std::sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -3251,6 +3335,7 @@ async fn foreign_ui_requests_cannot_navigate_the_local_workspace() {
 
 #[tokio::test]
 async fn power_close_before_and_after_hello_requires_explicit_resume_and_never_replays() {
+    let _aliases = alias_turn(false).await;
     use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
     for hello in [false, true] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5308,6 +5393,7 @@ async fn project_groups_list_watch_save_and_remove() {
 /// same reason instead of the hub's per-method "unknown method".
 #[tokio::test]
 async fn a_hub_of_another_protocol_is_named_and_gets_no_calls() {
+    let _aliases = alias_turn(false).await;
     for (hello, words) in [
         (
             json!({"op":"hello","scope":"operator"}),
