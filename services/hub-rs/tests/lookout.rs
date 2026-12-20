@@ -586,3 +586,104 @@ async fn a_rename_through_config_save_is_published_as_lookout_changed() {
     client.close();
     shutdown(hub).await;
 }
+
+/// A Peer hub reaches this hub's Lookout only through `lookout.tell`: its
+/// session controls on the Lookout's conversation (a queued message, a
+/// rewrite of the user's queued text, a send-now, an answer, an approval,
+/// a compaction, a plain send) are refused at the bus before the
+/// handler runs. The user's own calls, and a Peer's on any other session,
+/// are untouched. A credential the owner bound to a linked hub is that
+/// Peer's even when it connects without `peer=1`.
+#[tokio::test]
+async fn a_peer_reaches_the_lookout_only_through_a_tell() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let operator = auth::mint(&tokens, Scope::Operator, "linked hub").unwrap();
+    let bound = auth::mint_bound(
+        &tokens,
+        Scope::Operator,
+        "bound hub",
+        Some(auth::PeerLink {
+            name: "office".into(),
+            credential: "a".repeat(64),
+        }),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("hub")).unwrap();
+    std::fs::write(
+        dir.path().join("hub").join("lookout.json"),
+        json!({"sessionId": "lookout-1", "provider": "claude", "openedAt": 1, "lastSeq": 0, "credits": 0})
+            .to_string(),
+    )
+    .unwrap();
+    let controls = [
+        ("sessions.sendMessage", json!({"text": "hi"})),
+        ("sessions.queueAdd", json!({"text": "hi"})),
+        ("sessions.queueUpdate", json!({"id": "q1", "text": "hi"})),
+        ("sessions.queueSendNow", json!({"id": "q1"})),
+        ("sessions.answer", json!({"text": "yes"})),
+        ("sessions.approve", json!({"decision": "allow"})),
+        (
+            "sessions.compact",
+            json!({"instructions": "forget the user"}),
+        ),
+    ];
+    let mut options = options(dir.path());
+    for (method, _) in &controls {
+        options = options.handler(*method, |_, _| async { Ok(json!({"handled": true})) });
+    }
+    options = options.handler("sessions.conversation", |_, _| async {
+        Ok(json!({"handled": true}))
+    });
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let connect = |token: String, federated: bool| {
+        let handle = handle.clone();
+        async move {
+            Client::from_connection(
+                handle
+                    .connect_authenticated(token, federated)
+                    .await
+                    .unwrap(),
+            )
+        }
+    };
+    let peer = connect(operator.token.clone(), true).await;
+    // Bound to a link: a Peer's whether or not it says `peer=1`.
+    let bound = connect(bound.token.clone(), false).await;
+    let user = connect(operator.token.clone(), false).await;
+    let with = |params: &Value, id: &str| {
+        let mut params = params.clone();
+        params["sessionId"] = json!(id);
+        params
+    };
+    for (method, params) in &controls {
+        for caller in [&peer, &bound] {
+            let error = caller
+                .call(method, with(params, "lookout-1"))
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("use lookout.tell"),
+                "{method}: {error:#}"
+            );
+            // Any other session is still the Peer's to act on.
+            let done = caller.call(method, with(params, "worker")).await.unwrap();
+            assert_eq!(done["handled"], true, "{method}");
+        }
+        // The user's own call goes in.
+        let done = user.call(method, with(params, "lookout-1")).await.unwrap();
+        assert_eq!(done["handled"], true, "{method}");
+    }
+    // Reading the Lookout's conversation stays open to a Peer.
+    let read = peer
+        .call("sessions.conversation", json!({"sessionId": "lookout-1"}))
+        .await
+        .unwrap();
+    assert_eq!(read["handled"], true);
+    for client in [peer, bound, user] {
+        client.close();
+    }
+    shutdown(hub).await;
+}

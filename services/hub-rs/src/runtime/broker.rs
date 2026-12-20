@@ -843,6 +843,14 @@ impl Core {
             );
             return;
         }
+        // A Peer hub reaches this hub's Lookout only through `lookout.tell`:
+        // its session controls and launches that would act on one of the
+        // Lookout's conversations are refused before the handler runs
+        // (`sessions::peer_lookout`), in the call's own task.
+        let peer_guarded = (qualified.is_none()
+            && admission_identity.federated
+            && crate::services::sessions::peer_lookout::guards(bare))
+        .then(|| bare.to_owned());
         let handler: Option<Handler> = if paired_spawn {
             let paired = self.remote.paired.clone().unwrap();
             Some(Arc::new(move |caller, params| {
@@ -870,6 +878,24 @@ impl Core {
             }))
         } else {
             self.registrar.get(&frame.method).cloned()
+        };
+        let handler = match (handler, peer_guarded) {
+            (Some(handler), Some(method)) => {
+                let fleet = self.services.fleet_hooks.clone();
+                let rows = self.services.session_snapshots.clone();
+                Some(Arc::new(move |caller, params: Value| {
+                    match crate::services::sessions::peer_lookout::check(
+                        fleet.as_ref(),
+                        &rows,
+                        &method,
+                        &params,
+                    ) {
+                        Ok(()) => handler(caller, params),
+                        Err(error) => Box::pin(async move { Err(error) }),
+                    }
+                }) as Handler)
+            }
+            (handler, _) => handler,
         };
         let provider = if handler.is_some() {
             None

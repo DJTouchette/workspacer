@@ -477,27 +477,6 @@ fn users_own(params: &SendMessage, peer: bool) -> bool {
         )
 }
 
-/// A Peer hub's send to one of the Lookout's conversations (the current one,
-/// or any a reset replaced, resumed or not) is refused: it would land
-/// unlabelled, read as the user's own words. A Peer's one way in is
-/// `lookout.tell`, which labels and fences it and holds it to the depth and
-/// hourly limits. `marked`: whether the session's row says it is a Lookout.
-/// Anyone else's send (the user's, an agent's, the hub's own delivery of a
-/// tell) is not this check's to refuse.
-fn may_send(
-    peer: bool,
-    id: &str,
-    lookout: Option<&dyn crate::services::sessions::fleet_hooks::LookoutObserver>,
-    marked: impl FnOnce() -> bool,
-) -> Result<()> {
-    if peer && (lookout.is_some_and(|lookout| lookout.is_conversation(id)) || marked()) {
-        bail!(
-            "sessions.sendMessage: a Peer hub may not message this hub's Lookout; use lookout.tell (tell_peer_lookout)"
-        );
-    }
-    Ok(())
-}
-
 fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str>) -> bool {
     from_session_id.is_none() && caller_session_id.is_none_or(|caller| caller.trim().is_empty())
 }
@@ -772,15 +751,18 @@ impl Sessions {
     /// `sessions.sendMessage`. `peer`: a Peer hub sent it (federated).
     async fn send(self: Arc<Self>, params: SendMessage, peer: bool) -> Result<Value> {
         let id = session(&params.session_id)?;
-        // Before anything is confined, routed or delivered.
-        let marked = || {
-            self.rows
-                .read()
-                .unwrap()
-                .get(id)
-                .is_some_and(|row| row["lookout"] == true)
-        };
-        may_send(peer, id, self.fleet.lookout().as_deref(), marked)?;
+        // Before anything is confined, routed or delivered: a Peer reaches
+        // the Lookout only through `lookout.tell` (see `peer_lookout`; the
+        // broker refused this already, and this send path is checked again
+        // where it acts).
+        let lookout = self.fleet.lookout();
+        crate::services::sessions::peer_lookout::refuse(
+            peer,
+            methods::SESSIONS_SEND_MESSAGE,
+            id,
+            lookout.as_deref(),
+            || crate::services::sessions::peer_lookout::marked(&self.rows, id),
+        )?;
         // Validated in `params`; absent (or null) is a plain steer.
         let delivery = params
             .delivery
@@ -1182,51 +1164,6 @@ mod tests {
         let plain = send(json!({"sessionId": "lookout-1", "text": "hi"}));
         assert!(users_own(&plain, false));
         assert!(!users_own(&plain, true));
-    }
-
-    #[test]
-    fn a_peer_reaches_the_lookout_only_through_a_tell() {
-        use crate::services::sessions::fleet_hooks::{LookoutDelivery, LookoutObserver};
-        /// The current conversation, and one a reset replaced.
-        struct Conversations;
-        impl LookoutObserver for Conversations {
-            fn observe(&self, _: &Value, _: &str) {}
-            fn learn(&self, _: &Value) {}
-            fn triaged(
-                &self,
-                _: &str,
-                _: &str,
-                _: &str,
-                _: bool,
-                _: Option<&str>,
-                _: Option<&str>,
-            ) {
-            }
-            fn forget(&self, _: &[String]) {}
-            fn user_message(&self, _: &str, _: &str) -> Option<LookoutDelivery> {
-                None
-            }
-            fn delivered(&self, _: &str, _: i64, _: &str) {}
-            fn is_conversation(&self, id: &str) -> bool {
-                matches!(id, "lookout-now" | "lookout-before")
-            }
-        }
-        let lookout: &dyn LookoutObserver = &Conversations;
-        let (marked, plain) = (|| true, || false);
-        for id in ["lookout-now", "lookout-before"] {
-            let error = may_send(true, id, Some(lookout), plain).unwrap_err();
-            assert!(error.to_string().contains("lookout.tell"), "{error}");
-            // The user's own message (and an agent's, and the hub's
-            // delivery of a tell) still goes in.
-            assert!(may_send(false, id, Some(lookout), plain).is_ok());
-            assert!(may_send(false, id, Some(lookout), marked).is_ok());
-        }
-        // A row marked as a Lookout, whatever the record says.
-        assert!(may_send(true, "worker", Some(lookout), marked).is_err());
-        assert!(may_send(true, "worker", None, marked).is_err());
-        // Any other session is the Peer's to message, as before.
-        assert!(may_send(true, "worker", Some(lookout), plain).is_ok());
-        assert!(may_send(true, "lookout-now", None, plain).is_ok());
     }
 
     #[test]

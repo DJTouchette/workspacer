@@ -738,11 +738,31 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - Each Peer credential gets at most 20 tells an hour.
 
   Text from a Peer is labelled as Peer data and fenced in the delivered
-  message. `lookout.tell` is a Peer's only way into the Lookout: a Peer's
-  `sessions.sendMessage` to any of the Lookout's conversations (the current
-  one, one a reset replaced, resumed or not, or a row marked `lookout`) is
-  refused and points it at `lookout.tell`, which is labelled, fenced and
-  held to the depth and hourly limits. And federation is one hop at the
+  message. `lookout.tell` is a Peer's only way into the Lookout. "The
+  Lookout's conversations" are the current one, any a reset replaced
+  (resumed or not), and any row marked `lookout`. A Peer (a federated
+  caller) may not act on one of them with any `sessions.*` method that is
+  not a read: not `sessions.sendMessage`, not the message queue
+  (`queueAdd`, a `queueUpdate` rewriting the user's queued text,
+  `queueSendNow`, nor reordering or clearing it), not `answer`, `approve`,
+  `gate`, `compact`, `rewindFiles`, `revert`, `restoreCheckpoint`,
+  terminal input, a model, effort or permission change, a rename or a
+  close; a `sessions.*` method added later is refused there too unless it
+  is added to the reads. Nor may it resume one (`launch.spawn
+  {resumeSessionId}`, whose message would be the Lookout's unlabelled
+  first turn) or fork one (`launch.fork`). Each is refused at the bus
+  before its handler runs, pointing at `lookout.tell`
+  (`sessions::peer_lookout`); `sessions.sendMessage` and the spawn
+  coordinator check again where they act (the spawn coordinator by the
+  launch record's `lookout` mark). The reads stay open (`snapshot`,
+  `snapshots`, `conversation`, `transcript`, `subagentConversation`,
+  `taskOutput`, `checkpoints`, `turnDiff`, `mcpStatus`, `pullRequest`,
+  `references`, `recent`, `history`, `search`, `kept`, `orphans`,
+  `forDirectory`): the `sessions.*` feed already reaches a Peer. The
+  user's own calls, an agent's and the hub's own delivery of a tell are
+  untouched, and so is a Peer's call on any other session. A credential
+  the owner bound to a link (`peerLink`) is that Peer's however it
+  connects: it is federated even without `peer=1`. And federation is one hop at the
   bus: a federated caller's qualified call (`hub:<peer>/<method>`, any
   method) is refused (`a peer hub may not relay federated calls`), so a
   Peer cannot have this hub tell or ask a third hub as itself, spend this
@@ -1051,6 +1071,15 @@ Lookout (hub side):
   it is the sender a worker declares for itself (one on a Peer hub names
   its session there), so it is a label, not proof. A Peer can still name a local session in it when messaging an
   ordinary session; it cannot reach the Lookout that way (refused above).
+- Whether a caller is a Peer is the connection's `peer=1` flag, except
+  for a credential bound to a link, which is always a Peer's. An unbound
+  credential minted for a Peer, or this hub's host credential given to a
+  linked hub, cannot be told apart from a local client when its holder
+  leaves out `peer=1`: it then acts as the user would, Lookout included.
+  Bind every credential a Peer holds (`workspacer token bind-peer`). The
+  other way round, any credential that says `peer=1` may call
+  `lookout.tell`; only a bound credential or a linked peer is named as a
+  hub, and an owner's label names one only on a dedicated credential.
 - `lookout.changed` is not published for a change in `counts.working`
   alone more than once per 10 s, and not at all while no Lookout is
   recorded; `lookout.status` is always current.

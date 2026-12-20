@@ -24,6 +24,7 @@ pub mod kept_sessions;
 pub mod live_controls;
 pub mod live_streams;
 pub mod message_queue;
+pub(crate) mod peer_lookout;
 pub mod roster;
 pub mod row;
 pub mod service;

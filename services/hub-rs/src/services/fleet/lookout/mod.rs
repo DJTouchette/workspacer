@@ -1882,7 +1882,12 @@ impl Lookout {
                 };
             }
         }
-        if let Some(name) = record.and_then(|record| hub_name(&record.label)) {
+        // Only a dedicated credential's label names a hub: a session's,
+        // pairing's or role credential's label is the hub's own wording.
+        if let Some(name) = record
+            .filter(crate::auth::Record::is_dedicated)
+            .and_then(|record| hub_name(&record.label))
+        {
             // A label is the owner's free text, never proof of which hub
             // holds the credential: one that names a link is not used.
             if has_link(&name) {
