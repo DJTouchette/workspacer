@@ -255,6 +255,9 @@ pub(crate) struct ControllerLoop {
     /// number of the one whose reply was last applied.
     pub(crate) fleet_reads: u64,
     pub(crate) fleet_landed: u64,
+    /// The reply last applied listed every session (it was not cut at the
+    /// most rows held): only such a reply says a session left.
+    pub(crate) fleet_whole: bool,
     /// Read the roster again once the read in flight lands: something
     /// changed after that read was asked for.
     pub(crate) fleet_again: bool,
@@ -389,6 +392,7 @@ impl ControllerLoop {
             fleet_pending: false,
             fleet_reads: 0,
             fleet_landed: 0,
+            fleet_whole: true,
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeSet::new(),

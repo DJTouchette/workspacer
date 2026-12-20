@@ -785,6 +785,18 @@ mod republish_tests {
         ctl.reconcile_messages();
         assert_eq!(bubbles(&ctl), 1, "listed and running");
 
+        // A reply cut at the most rows held (peers' relayed rows filling
+        // it) leaves it out without saying it left.
+        let mut cut: Vec<Value> = (0..MAX_SESSIONS)
+            .map(|n| json!({"sessionId":format!("p{n}"),"hub":"peer","mode":"input"}))
+            .collect();
+        cut.push(json!({"sessionId":proposed.as_str(),"mode":"working","transport":"stream"}));
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(Value::Array(cut))))
+            .await;
+        ctl.reconcile_messages();
+        assert_eq!(bubbles(&ctl), 1, "a cut reply says nothing left");
+
         ctl.fetch_fleet();
         ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
         ctl.reconcile_messages();

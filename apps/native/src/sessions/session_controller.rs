@@ -31,13 +31,14 @@ impl ControllerLoop {
         // hub took a resume (it refreshes the row behind its answer).
         let sessions = &self.sessions;
         let landed = self.fleet_landed;
+        let whole = self.fleet_whole;
         self.view.sessions.pending_messages.retain_mut(|pending| {
             if !(pending.launch && pending.accepted) {
                 return true;
             }
             let current = pending.after_roster.is_none_or(|begun| landed > begun);
             match sessions.get(&pending.session) {
-                None => !(current && pending.listed),
+                None => !(whole && current && pending.listed),
                 Some(row) if row.stopped() => !(pending.up || (current && !pending.resumed)),
                 Some(row) => {
                     pending.up |= !row.starting();
@@ -402,6 +403,12 @@ impl ControllerLoop {
         let again = std::mem::take(&mut self.fleet_again);
         self.log_first_reply("fleet", self.last_fleet);
         self.view.sessions.loading = false;
+        // A reply of more rows than are held is cut: it lists only some.
+        let whole = result
+            .as_ref()
+            .ok()
+            .and_then(Value::as_array)
+            .is_none_or(|rows| rows.len() <= MAX_SESSIONS);
         match result.map(|reply| crate::wire::dto::session::roster_rows(reply, MAX_SESSIONS)) {
             Ok(Some(rows)) => {
                 if self.view.shell.notice.starts_with("Sessions unavailable:") {
@@ -435,8 +442,7 @@ impl ControllerLoop {
                     .chain(self.fleet_overlay.keys().cloned())
                     .collect();
                 let landed = self.fleet_landed;
-                // A reply cut at the most rows held lists only some.
-                let whole = rows.len() < MAX_SESSIONS;
+                self.fleet_whole = whole;
                 self.view.sessions.pending_messages.retain_mut(|pending| {
                     if !(pending.launch && pending.accepted) {
                         return true;
