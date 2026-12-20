@@ -9,6 +9,7 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod idle;
 mod replay;
 mod rows;
 mod tail;
@@ -26,6 +27,7 @@ use tokio::sync::broadcast;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
+pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
 pub(crate) use replay::{cached_replay, remember_replay};
 pub use replay::{
     items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
@@ -33,6 +35,8 @@ pub use replay::{
 };
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, sidechain_usage_from_row, ApiErrorMarking};
+/// A replayed file's (path, length, mtime).
+pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
 
@@ -426,9 +430,9 @@ pub struct ConversationStore {
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
-    /// Per session with no live log, the name of that stretch without one
-    /// (see [`Self::idle_epoch`]). Dropped when a log of the session's ends.
-    idle: Arc<DashMap<String, u64>>,
+    /// The file each session's last read with no live log replayed, for the
+    /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
+    idle: idle::IdleMemo,
 }
 
 impl ConversationStore {
@@ -438,29 +442,47 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             preambles: Arc::new(DashMap::new()),
-            idle: Arc::new(DashMap::new()),
+            idle: idle::IdleMemo::default(),
         }
     }
 
-    /// A name for the stretch during which `session_id` has had no live log,
-    /// or `None` while it has one. Two answers are equal only when no log of
-    /// the session's ended between them, and a log that began since still
-    /// lives, so [`Self::position`] answers for it instead. A reader that read
-    /// the session's history with no live log, and is told the same name at
-    /// a later (or earlier) moment with still no live log, therefore knows no
-    /// log came and went in between: whatever is appended next arrives in a
-    /// new log's first, `reset`, delta. Drawn from the same sequence as log
-    /// epochs, so it is unique across engine restarts too.
-    pub fn idle_epoch(&self, session_id: &str) -> Option<u64> {
+    /// The name of what a conversation read of `session_id` would serve now
+    /// with no live log, or `None` when it has a live log or the engine
+    /// cannot say. Equal to the `idle_epoch` of an earlier (or later) such
+    /// read only when the row facts and the replayed file's (path, length,
+    /// mtime) are the same, so when that read served what one now would; a
+    /// log that begins afterwards arrives as its first, `reset`, delta. See
+    /// the `idle` module.
+    ///
+    /// Only a session a read has replayed a file for can be named: the memo
+    /// holds that file's path, never the choice a read would make.
+    pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
         if self.logs.contains_key(session_id) {
             return None;
         }
-        Some(
-            *self
-                .idle
-                .entry(session_id.to_string())
-                .or_insert_with(|| LogEpoch::default().0),
-        )
+        let facts = RowFacts::of(store, session_id);
+        let path = self.idle.path(session_id)?;
+        let source = idle::stamp(std::path::Path::new(&path))?;
+        // A log that began after the check above makes this name moot: the
+        // ready then reports that log, and its first fragment follows.
+        Some(idle_name(session_id, &facts, &source))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_memo_len(&self) -> usize {
+        self.idle.len()
+    }
+
+    /// A read with no live log served a replay of `source` with the row as
+    /// `facts`: remember the file for the `ready`, and name the reply.
+    pub fn note_replayed(
+        &self,
+        session_id: &str,
+        facts: &RowFacts,
+        source: &replay::ReplayKey,
+    ) -> u64 {
+        self.idle.note(session_id, &source.0);
+        idle_name(session_id, facts, source)
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -688,11 +710,7 @@ impl ConversationStore {
     /// reclaimed instead of living for the daemon's lifetime. Late `/conversation`
     /// snapshot requests after this simply return None (the session is gone).
     pub fn forget(&self, session_id: &str) {
-        // A log ending is what makes "no live log" a different stretch from
-        // the one before the log began (see `idle_epoch`).
-        if self.logs.remove(session_id).is_some() {
-            self.idle.remove(session_id);
-        }
+        self.logs.remove(session_id);
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
     }

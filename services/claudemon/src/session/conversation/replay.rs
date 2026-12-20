@@ -161,6 +161,9 @@ pub struct ReplayedLog {
     preambles: Preambles,
     /// These items are only the end of a longer transcript.
     tail: bool,
+    /// The file they were replayed from, as it was just before the read
+    /// (see [`super::replay_stamp`]).
+    source: Option<ReplayKey>,
 }
 
 impl ReplayedLog {
@@ -169,7 +172,19 @@ impl ReplayedLog {
             items,
             preambles,
             tail: false,
+            source: None,
         }
+    }
+
+    /// The same log, replayed from the file `source` names.
+    pub fn from_source(mut self, source: Option<ReplayKey>) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// The file these items were replayed from, when known.
+    pub fn source(&self) -> Option<&ReplayKey> {
+        self.source.as_ref()
     }
 
     /// The same log, marked as the end of a transcript whose earlier part

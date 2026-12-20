@@ -64,6 +64,11 @@ impl SessionStore {
             .fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The latest spawn generation claimed for `session_id`, 0 for none.
+    pub fn spawn_generation(&self, session_id: &str) -> u64 {
+        self.generations.get(session_id).map_or(0, |g| *g)
+    }
+
     /// Whether `generation` is still the live one for this session. False once a
     /// restart has claimed a newer one — the caller is a previous lifetime and
     /// must not touch shared state.

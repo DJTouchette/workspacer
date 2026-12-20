@@ -223,14 +223,21 @@ impl EmbeddedClient {
             .map(|store| store.position(session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
-    /// The name of `session`'s current stretch without a live log, `None`
-    /// while it has one (see `ConversationStore::idle_epoch`).
+    /// The name of what a conversation read of `session` would serve now with
+    /// no live log, `None` while it has one or when the engine cannot say
+    /// (see `ConversationStore::idle_epoch`).
     pub fn conversation_idle_epoch(&self, session: &str) -> Result<Option<u64>> {
+        let sessions = self
+            .store
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
         self.conversations
             .lock()
             .unwrap()
             .as_ref()
-            .map(|store| store.idle_epoch(session))
+            .map(|store| store.idle_epoch(&sessions, session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
     /// Leave agents running under shims when this engine next shuts down in

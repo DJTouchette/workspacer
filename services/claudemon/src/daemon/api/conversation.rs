@@ -417,6 +417,14 @@ impl Retained {
         }
     }
 
+    /// The file a replay was read from, as it was just before the read.
+    pub(super) fn replayed_from(&self) -> Option<&crate::session::conversation::ReplayKeyOf> {
+        match self {
+            Self::Live(_) => None,
+            Self::Replayed(log) => log.source(),
+        }
+    }
+
     /// The conversation's earlier part exists but was not read: this is a
     /// view of its end (a long Codex rollout's tail).
     pub(super) fn omits_older(&self) -> bool {
@@ -532,8 +540,12 @@ async fn replayed_conversation(
             }
             // Only the end of a long one: served, never stored. A resume
             // finds no log and seeds the whole rollout; a fork replays it.
-            Some(CodexView::Tail(items)) if !items.is_empty() => {
-                return Retained::Replayed(ReplayedLog::new(items, preambles).tail_of_longer());
+            Some(CodexView::Tail(items, source)) if !items.is_empty() => {
+                return Retained::Replayed(
+                    ReplayedLog::new(items, preambles)
+                        .tail_of_longer()
+                        .from_source(source),
+                );
             }
             _ => {}
         }
@@ -548,9 +560,12 @@ async fn replayed_conversation(
         }) {
             let adapter = session_adapter(&state);
             if let Some(path) = adapter.source_transcript(&state).await {
+                let source = stamp_of(&path).await;
                 let items = adapter.replay_transcript_shared(&path).await;
                 if !items.is_empty() {
-                    return Retained::Replayed(ReplayedLog::new(items, preambles));
+                    return Retained::Replayed(
+                        ReplayedLog::new(items, preambles).from_source(source),
+                    );
                 }
             }
         }
@@ -590,19 +605,34 @@ async fn replayed_conversation(
             let Some(path) = path else {
                 return Retained::Live(conv.clone());
             };
+            let source = stamp_of(&path).await;
             let items = adapter.replay_transcript_shared(&path).await;
             if !items.is_empty() {
-                return Retained::Replayed(ReplayedLog::new(items, preambles));
+                return Retained::Replayed(ReplayedLog::new(items, preambles).from_source(source));
             }
         }
     }
     Retained::Live(conv.clone())
 }
 
-/// A stopped Codex session's rollout as its view reads it.
+/// A stopped Codex session's rollout as its view reads it. A tail carries
+/// the rollout's (path, length, mtime) from before it was read.
 enum CodexView {
     Whole(Vec<ConversationItem>),
-    Tail(std::sync::Arc<Vec<ConversationItem>>),
+    Tail(
+        std::sync::Arc<Vec<ConversationItem>>,
+        Option<crate::session::conversation::ReplayKeyOf>,
+    ),
+}
+
+/// The (path, length, mtime) of a file about to be replayed (blocking fs,
+/// off the runtime).
+async fn stamp_of(path: &std::path::Path) -> Option<crate::session::conversation::ReplayKeyOf> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || crate::session::conversation::replay_stamp(&path))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Read `path` for a view (blocking). A tail is kept in the replay cache
@@ -610,25 +640,19 @@ enum CodexView {
 /// every poll of the view would otherwise read and parse it again.
 fn codex_view(path: &std::path::Path) -> CodexView {
     use crate::session::conversation::{cached_replay, remember_replay};
-    let key = std::fs::metadata(path).ok().and_then(|meta| {
-        Some((
-            path.to_string_lossy().into_owned(),
-            meta.len(),
-            meta.modified().ok()?,
-        ))
-    });
+    let key = crate::session::conversation::replay_stamp(path);
     if let Some(items) = key.as_ref().and_then(cached_replay) {
-        return CodexView::Tail(items);
+        return CodexView::Tail(items, key);
     }
     let recent = crate::providers::codex_rollout::replay_recent(path);
     if recent.whole {
         return CodexView::Whole(recent.items);
     }
     let items = std::sync::Arc::new(recent.items);
-    if let Some(key) = key {
+    if let Some(key) = key.clone() {
         remember_replay(key, recent.bytes, items.clone());
     }
-    CodexView::Tail(items)
+    CodexView::Tail(items, key)
 }
 
 /// The launch preambles known for `id`: the live registry's, else the
@@ -667,6 +691,10 @@ pub(super) async fn get_conversation(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
+    // What decides the file a replay reads, taken before it is chosen: the
+    // name of a replayed reply (`idle_epoch`) must not claim a row that
+    // changed while the read was being served.
+    let facts = crate::session::conversation::RowFacts::of(&store, &id);
     // Replay before either projection, without first cloning the full log.
     let source = retained_conversation(&store, &conv, &db, &id).await;
     let source = &source;
@@ -679,10 +707,9 @@ pub(super) async fn get_conversation(
     let Some(mut window) =
         source.snapshot_window(&id, q.since, q.before, q.limit.filter(|limit| *limit > 0))
     else {
+        // Nothing replayed, so nothing named: a reader cannot be told that a
+        // file which was not there still is not, and reads again after ready.
         let mut reply = json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] });
-        if let Some(idle) = conv.idle_epoch(&id) {
-            reply["idle_epoch"] = json!(idle);
-        }
         if q.clip.is_some() {
             // Nothing to cut, said as plainly as for a full window: a reply
             // without the list reads as an engine that ignored `clip`.
@@ -731,11 +758,16 @@ pub(super) async fn get_conversation(
     // same `seq` in the same epoch from one after the log was rebuilt.
     if let Some(epoch) = window.epoch {
         reply["epoch"] = json!(epoch);
-    } else if let Some(idle) = conv.idle_epoch(&id) {
-        // Read with no live log (a stopped session's replay): the stretch it
-        // was read in, so a `ready` naming the same one says nothing was
-        // missed. Absent if a log began while this read was being served.
-        reply["idle_epoch"] = json!(idle);
+    } else if let Some(replayed) = source.replayed_from() {
+        // Read with no live log (a stopped session's replay): what it served,
+        // named by the row facts and the file's (path, length, mtime), so a
+        // `ready` naming the same says a read now would serve the same.
+        // Absent if a log began while this read was being served (a ready
+        // then reports that log instead).
+        let idle = conv.note_replayed(&id, &facts, replayed);
+        if !conv.has_conversation(&id) {
+            reply["idle_epoch"] = json!(idle);
+        }
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
@@ -1689,47 +1721,131 @@ mod tests {
         assert!(v.get("epoch").is_none());
     }
 
-    /// A read with no live log names the stretch it was read in. The name
-    /// holds until a log of the session's has come and gone, and a live log's
-    /// read never carries it.
-    #[tokio::test]
-    async fn a_read_with_no_live_log_names_that_stretch() {
-        let state = test_state();
-        let idle_of =
-            |body: Vec<u8>| serde_json::from_slice::<Value>(&body).unwrap()["idle_epoch"].as_u64();
-        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
-        let first = idle_of(body).expect("an empty read with no log names the stretch");
-        assert_eq!(state.conv.idle_epoch("idle-1"), Some(first));
-        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
-        assert_eq!(
-            idle_of(body),
-            Some(first),
-            "the same stretch, the same name"
-        );
-        let (_, body) = request(state.clone(), get("/sessions/idle-2/conversation")).await;
-        assert_ne!(idle_of(body), Some(first), "another session, another name");
+    fn idle_of(body: &[u8]) -> Option<u64> {
+        serde_json::from_slice::<Value>(body).unwrap()["idle_epoch"].as_u64()
+    }
 
-        // A log begins: reads name its epoch, and nothing says idle.
+    /// A read with no live log that replayed nothing names nothing: the reader
+    /// cannot be told a file that was not there still is not.
+    #[tokio::test]
+    async fn a_read_that_replayed_nothing_names_nothing() {
+        let state = test_state();
+        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
+        assert_eq!(idle_of(&body), None);
+        assert_eq!(state.conv.idle_epoch(&state.store, "idle-1"), None);
+    }
+
+    /// A replayed read names what it served; a ready asked at another moment
+    /// names the same only while the row facts and the file are the same.
+    #[tokio::test]
+    async fn a_replayed_read_and_a_ready_agree_only_on_the_same_content() {
+        let (_dir, path) = crate::session::conversation::tests::transcript_fixture(
+            &crate::session::conversation::tests::two_turn_rows(),
+        );
+        let state = test_state();
+        hydrate_ended(&state, "ended-1", path.clone());
+        let (_, body) = request(state.clone(), get("/sessions/ended-1/conversation")).await;
+        let read = idle_of(&body).expect("a replayed read is named");
+        assert_eq!(
+            state.conv.idle_epoch(&state.store, "ended-1"),
+            Some(read),
+            "nothing changed: the ready names the same"
+        );
+        let (_, body) = request(state.clone(), get("/sessions/ended-1/conversation")).await;
+        assert_eq!(idle_of(&body), Some(read), "and so does a second read");
+
+        // The transcript grows with no live log (appended by hand, a late
+        // flush): a read now would serve more, so the ready differs.
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"user","message":{"role":"user","content":"one more"}})
+        )
+        .unwrap();
+        drop(file);
+        let after = state.conv.idle_epoch(&state.store, "ended-1");
+        assert!(after.is_some() && after != Some(read), "{after:?}");
+
+        // A live log begins: reads name its epoch, and nothing says idle.
         state.conv.push(
-            "idle-1",
+            "ended-1",
             vec![ConversationItem::AssistantText {
                 text: "hello".into(),
                 timestamp: None,
             }],
         );
-        assert_eq!(state.conv.idle_epoch("idle-1"), None);
-        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
+        assert_eq!(state.conv.idle_epoch(&state.store, "ended-1"), None);
+        let (_, body) = request(state.clone(), get("/sessions/ended-1/conversation")).await;
         let live = serde_json::from_slice::<Value>(&body).unwrap();
         assert!(live["epoch"].is_u64() && live.get("idle_epoch").is_none());
+    }
 
-        // The log ends: what follows is another stretch.
-        state.conv.forget("idle-1");
-        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
-        let second = idle_of(body).expect("idle again");
-        assert_ne!(second, first, "a log came and went in between");
-        // Forgetting a session that has no log ends nothing.
-        state.conv.forget("idle-1");
-        assert_eq!(state.conv.idle_epoch("idle-1"), Some(second));
+    /// The finding's interleaving: a stopped session is read and named; it is
+    /// resumed, read again with no log yet (served empty), and its process
+    /// dies before any log exists. The ready after that must not name what
+    /// either earlier read named, or a reader would keep an empty (or stale)
+    /// chat.
+    #[tokio::test]
+    async fn a_resume_that_dies_before_its_log_renames_the_idle_reply() {
+        let (_dir, path) = crate::session::conversation::tests::transcript_fixture(
+            &crate::session::conversation::tests::two_turn_rows(),
+        );
+        let state = test_state();
+        hydrate_ended(&state, "ended-2", path);
+        let (_, body) = request(state.clone(), get("/sessions/ended-2/conversation")).await;
+        let stopped = idle_of(&body).expect("named");
+
+        // Resumed: a new spawn generation, a non-stopped row, no log yet.
+        state.store.claim_generation("ended-2");
+        state.store.set_managed_mode(
+            "ended-2",
+            crate::session::SessionMode::Unknown,
+            crate::session::PendingWrite::Keep,
+        );
+        assert_ne!(
+            state.conv.idle_epoch(&state.store, "ended-2"),
+            Some(stopped),
+            "a resumed row is not the stopped one"
+        );
+        let (_, body) = request(state.clone(), get("/sessions/ended-2/conversation")).await;
+        let resumed = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(resumed["items"], json!([]));
+        assert_eq!(idle_of(&body), None, "an empty reply is never named");
+
+        // The process dies before any log: stopped again, same file.
+        state.store.set_managed_mode(
+            "ended-2",
+            crate::session::SessionMode::Stopped,
+            crate::session::PendingWrite::Keep,
+        );
+        let ready = state.conv.idle_epoch(&state.store, "ended-2");
+        assert!(ready.is_some());
+        assert_ne!(
+            ready,
+            Some(stopped),
+            "a resume came and went: the reader reads again"
+        );
+        // A read now names what the ready names.
+        let (_, body) = request(state.clone(), get("/sessions/ended-2/conversation")).await;
+        assert_eq!(idle_of(&body), ready);
+    }
+
+    /// Only the file each session last replayed is remembered, for at most a
+    /// bounded number of sessions.
+    #[tokio::test]
+    async fn the_idle_memo_is_bounded() {
+        let state = test_state();
+        let facts = crate::session::conversation::RowFacts::of(&state.store, "x");
+        let source = ("/nowhere".to_string(), 1, std::time::SystemTime::UNIX_EPOCH);
+        for i in 0..3000 {
+            state.conv.note_replayed(&format!("s-{i}"), &facts, &source);
+        }
+        assert!(state.conv.idle_memo_len() <= 1024);
     }
 
     /// Viewing a stopped session whose rollout is longer than the view reads

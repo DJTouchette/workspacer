@@ -8,16 +8,27 @@
 //!   last item and the log life that sequence counts in. A sequence restarts
 //!   when a log is rebuilt (a revert, a new transcript), so `seq` alone does
 //!   not identify a position; the pair does.
-//! - With no live log (a stopped session, read back from its file) it carries
-//!   `seq: 0` and `idle_epoch`: the name of that stretch without a log, which
-//!   changes whenever a log of the session's ends.
+//! - With no live log it carries `seq: 0`, and `idle_epoch` when the engine
+//!   can name what a conversation read would serve at the barrier: a replay
+//!   of a file, named by the session row's facts (resident, stopped, spawn
+//!   generation, recorded transcript, provider, transport) and the file's
+//!   (path, length, mtime). A read with no live log that replayed a file
+//!   carries the same name for what it served, so equal names mean equal
+//!   replies. A read that replayed nothing, and a ready for a session no read
+//!   has replayed a file for (or that the engine's bounded memo dropped),
+//!   carry none.
 //!
-//! A consumer need not read again after a ready when its own completed read
-//! named the same `epoch` and `seq`, or the same `idle_epoch`: nothing was
-//! appended between the two, whichever came first, and whatever is appended
-//! next follows the ready (for a log that begins later, as its first, `reset`,
-//! fragment). In every other case, a ready naming neither among them, it
-//! reads as it always has.
+//! The client rule: after a completed read and a ready for the same session,
+//! whichever came first, the reader skips reading again only when
+//!
+//! - both carry `epoch`, and they are equal, and so are their `seq`; or
+//! - neither carries `epoch`, both carry `idle_epoch`, and they are equal.
+//!
+//! Then nothing was appended between the two, and whatever is appended next
+//! follows the ready (for a log that begins later, as its first, `reset`,
+//! fragment). In every other case, including a missing name on either side
+//! or a read that carried `epoch` against a ready that did not, it reads
+//! again.
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -71,8 +82,9 @@ trait Source: Send + Sync + 'static {
     /// was subscribed: the sequence of its last item and the epoch that
     /// sequence counts in (`(0, None)`: no live log). `None`: unknown.
     fn position(&self, session: &str) -> Option<Position>;
-    /// The name of `session`'s current stretch without a live log, `None`
-    /// while it has one or when the engine cannot say.
+    /// The name of what a read of `session` with no live log would serve now
+    /// (see the module doc), `None` while it has a live log or when the
+    /// engine cannot say.
     fn idle_epoch(&self, _session: &str) -> Option<u64> {
         None
     }
@@ -694,9 +706,9 @@ mod tests {
         service.set_demand("sessions.conversation.s1", true);
         assert!(service.state.lock().unwrap().wanted.is_empty());
     }
-    /// With no live log, ready names the stretch without one, so a consumer
-    /// that read the session's history in that same stretch need not read it
-    /// again. A live log's ready never carries the name.
+    /// With no live log, ready carries the engine's name for what a read would
+    /// serve, so a consumer whose read carried the same need not read again.
+    /// A live log's ready never carries the name.
     #[tokio::test]
     async fn ready_names_the_stretch_with_no_live_log() {
         let source = FixtureSource::new(8, vec![]);
