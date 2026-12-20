@@ -2583,3 +2583,47 @@ async fn paging_up_is_capped() {
     assert!(app.older_loading.is_none(), "nothing wider is asked for");
     assert_eq!(app.conv_limit("s1"), crate::app::CONVERSATION_LIMIT_MAX);
 }
+
+/// A terminal launch still being answered can neither be attached to nor
+/// typed into from the palette: its keystrokes would go to an id the daemon
+/// may not know. Once confirmed, attach works.
+#[tokio::test]
+async fn a_launch_in_flight_cannot_be_attached_to_or_inserted_into() {
+    let mut app = test_app();
+    let (cm, mut rx) = recording_claudemon().await;
+    app.claudemon = cm;
+    app.transport = crate::config::Transport::Pty;
+    app.spawn_agent_in(
+        "/w".into(),
+        crate::profiles::Profile::default_profile(),
+        None,
+        None,
+    );
+    let proposed = starting_id(&app);
+    assert_eq!(app.chat_mode, ChatMode::Terminal, "a terminal row");
+    assert_eq!(app.open_session_id().as_deref(), Some(proposed.as_str()));
+
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(!app.term_attached(), "attach waits for the launch");
+    assert!(app.toast().is_some_and(|t| t.contains("still starting")));
+    app.toast = None;
+    app.run_palette_action(PaletteAction::Insert("a snippet".into()));
+    assert!(app.toast().is_some_and(|t| t.contains("still starting")));
+    // Even attached by some other path, no keystroke is sent under it.
+    app.term_attached = true;
+    key(&mut app, crossterm::event::KeyCode::Char('y'));
+    assert!(!app.term_attached);
+    let early = requests(&mut rx).await;
+    assert!(
+        early.iter().all(|l| !l.contains(&proposed)),
+        "nothing names the proposed id but the spawn: {early:?}"
+    );
+
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd(&proposed, "/w", "input")]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed: proposed.clone(),
+        session_id: proposed.as_str().into(),
+    });
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.term_attached(), "attached once the launch is confirmed");
+}

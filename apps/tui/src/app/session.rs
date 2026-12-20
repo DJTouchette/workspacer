@@ -234,10 +234,11 @@ impl App {
         self.fold_fleet();
         if shown {
             // The user may be mid-word in this chat: the confirmation moves or
-            // warms it without leaving insert mode, scrolling or dropping the
-            // echo of a held message.
+            // warms it without leaving insert mode or the terminal, scrolling
+            // or dropping the echo of a held message.
             let kept = (
                 self.insert_mode,
+                self.term_attached,
                 self.chat_scroll,
                 self.chat_follow,
                 self.pending_echo.take(),
@@ -253,6 +254,7 @@ impl App {
             }
             (
                 self.insert_mode,
+                self.term_attached,
                 self.chat_scroll,
                 self.chat_follow,
                 self.pending_echo,

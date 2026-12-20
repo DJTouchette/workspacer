@@ -328,6 +328,9 @@ impl App {
                     self.set_toast("open an agent's terminal to insert");
                     return;
                 };
+                if self.blocked_by_launch(&sid) {
+                    return;
+                }
                 let drv = self.driver();
                 let bytes = bracketed_paste(&body);
                 self.set_toast("Inserted");

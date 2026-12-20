@@ -284,8 +284,13 @@ impl App {
                 }
             }
             Attach => {
-                if self.open_session_id().is_some() {
-                    self.term_attached = true;
+                // Not to a launch still being answered: its keystrokes would
+                // go to an id the daemon may not know, or may confirm under
+                // another.
+                if let Some(sid) = self.open_session_id() {
+                    if !self.blocked_by_launch(&sid) {
+                        self.term_attached = true;
+                    }
                 }
             }
             InsertMode => self.insert_mode = true,

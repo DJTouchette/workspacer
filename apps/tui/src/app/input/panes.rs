@@ -214,6 +214,12 @@ impl App {
         let Some(sid) = self.open_session_id() else {
             return;
         };
+        // Attach is refused during a launch; should a view still be attached
+        // to one, nothing is typed into an id the daemon may not know.
+        if self.blocked_by_launch(&sid) {
+            self.term_attached = false;
+            return;
+        }
         let Some(bytes) = crate::terminal::encode_key(&key) else {
             return;
         };
