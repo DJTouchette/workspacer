@@ -324,6 +324,9 @@ fn never_told(records: &[crate::agent_shim::Record]) -> bool {
 struct Reattach {
     records: Vec<Record>,
     replayed: Option<oneshot::Sender<()>>,
+    /// The shim reported a write to the agent's stdin missing from `records`
+    /// (see [`crate::agent_shim::AgentProcess::stdin_unjournaled`]).
+    stdin_unjournaled: bool,
 }
 
 /// Pick up an agent a previous engine left running under an agent shim:
@@ -349,6 +352,7 @@ pub fn reattach<P: Preset>(
                 let reattach = Reattach {
                     records,
                     replayed: Some(replayed),
+                    stdin_unjournaled: agent.stdin_unjournaled(),
                 };
                 drive(
                     store.clone(),
@@ -1792,7 +1796,14 @@ async fn drive<P: Preset>(
     // coming up and that write. Replaying an empty conversation and then
     // waiting would leave it silent for good, so it is driven as the fresh
     // agent it is; whoever waits on the replay is told once it is under way.
+    // A journal that lost a write to the agent proves nothing of the kind:
+    // that write may have been `initialize`, and a second one would start a
+    // second session in it, so such a journal is replayed as it stands.
     let (reattach, mut untold) = match reattach {
+        Some(found) if never_told(&found.records) && found.stdin_unjournaled => {
+            tracing::warn!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent's journal is missing a write to it; not initializing it again");
+            (Some(found), None)
+        }
         Some(found) if never_told(&found.records) => {
             tracing::info!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent was never initialized; starting its session");
             (None, found.replayed)
@@ -1849,6 +1860,7 @@ async fn drive<P: Preset>(
     if let Some(Reattach {
         records,
         replayed: waiter,
+        ..
     }) = reattach
     {
         replay = crate::agent_shim::journal_lines(records).into();
@@ -2148,6 +2160,161 @@ pub async fn probe_session(
 mod reattach_tests {
     use super::never_told;
     use crate::agent_shim::{Record, Stream};
+
+    /// The smallest preset the driver loop runs: the agent is whatever the
+    /// test spawns, so `command` is never used.
+    struct TestPreset {
+        run: super::Run,
+    }
+
+    impl super::Preset for TestPreset {
+        fn label(&self) -> &str {
+            "test-acp"
+        }
+        fn provider(&self) -> super::Provider {
+            super::Provider::Acp
+        }
+        fn run(&self) -> &super::Run {
+            &self.run
+        }
+        fn command(&self) -> super::Command {
+            super::Command::new("false")
+        }
+        fn shim_record(&self) -> super::EngineRecord {
+            super::EngineRecord {
+                session_id: self.run.session_id.clone(),
+                provider: "acp".into(),
+                transport: "acp".into(),
+                config: serde_json::Value::Null,
+            }
+        }
+        fn sidecar(&self) -> super::Sidecar {
+            super::Sidecar::agent("test-acp-reattach")
+        }
+        fn mcp_servers(&self, _caps: &super::AgentCaps) -> serde_json::Value {
+            serde_json::json!([])
+        }
+        fn resolve_mode(
+            &self,
+            requested: &str,
+            _modes: &super::ModeCatalog,
+        ) -> Result<super::ModeTarget, String> {
+            Err(format!("no modes: {requested}"))
+        }
+        fn observed_mode(&self, mode_id: &str, _yolo: bool, _modes: &super::ModeCatalog) -> String {
+            mode_id.to_string()
+        }
+    }
+
+    /// What the reattaching driver loop itself writes to an agent, given the
+    /// journal the previous engine left, and whether it told the waiter the
+    /// replay was done: run against a child that records its stdin and says
+    /// nothing.
+    #[cfg(unix)]
+    async fn written_on_reattach(
+        records: Vec<Record>,
+        stdin_unjournaled: bool,
+    ) -> (Vec<serde_json::Value>, bool) {
+        let dir = crate::testtmp::dir().join(format!("acp-reattach-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = dir.join("stdin.jsonl");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat > \"$1\"")
+            .arg("sh")
+            .arg(&sink)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let agent = crate::agent_shim::AgentProcess::spawn(&mut cmd, None)
+            .await
+            .unwrap();
+        let preset = std::sync::Arc::new(TestPreset {
+            run: super::Run {
+                session_id: format!("acp-reattach-{}", uuid::Uuid::new_v4()),
+                cwd: dir.to_string_lossy().to_string(),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                resume: None,
+                require_resume: false,
+                yolo: false,
+                facade: Default::default(),
+            },
+        });
+        let store = crate::session::SessionStore::new();
+        store.register_managed(
+            &preset.run.session_id,
+            &preset.run.cwd,
+            super::Provider::Acp,
+        );
+        let conv = crate::session::ConversationStore::new();
+        let (replayed, done) = tokio::sync::oneshot::channel();
+        let driver = tokio::spawn(super::drive(
+            store,
+            conv,
+            preset,
+            agent,
+            Some(super::Reattach {
+                records,
+                replayed: Some(replayed),
+                stdin_unjournaled,
+            }),
+        ));
+        let told = matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), done).await,
+            Ok(Ok(()))
+        );
+        let read = || -> Vec<serde_json::Value> {
+            std::fs::read_to_string(&sink)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut lines = read();
+        while lines.is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            lines = read();
+        }
+        // And longer still, so a second copy would be seen.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let lines = read();
+        driver.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        (lines, told)
+    }
+
+    fn initializes(lines: &[serde_json::Value]) -> usize {
+        lines
+            .iter()
+            .filter(|line| line["method"] == "initialize")
+            .count()
+    }
+
+    /// The driver loop, not just the journal's verdict: an agent the previous
+    /// engine never wrote to is sent `initialize` once and its waiter is told;
+    /// one that was written to is sent none; and one whose journal lost a
+    /// write to it is sent none either, its waiter still told.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reattaching_acp_driver_initializes_only_an_agent_that_never_was() {
+        let (untold, told) = written_on_reattach(vec![], false).await;
+        assert_eq!(initializes(&untold), 1, "sent once: {untold:?}");
+        assert!(told, "the waiter is told once the agent is under way");
+
+        let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+        let (written, told) =
+            written_on_reattach(vec![record(Stream::Stdin, handshake)], false).await;
+        assert_eq!(initializes(&written), 0, "not sent again: {written:?}");
+        assert!(told);
+
+        let (unreliable, told) = written_on_reattach(vec![], true).await;
+        assert_eq!(initializes(&unreliable), 0, "not risked: {unreliable:?}");
+        assert!(told);
+    }
 
     fn record(stream: Stream, data: &str) -> Record {
         Record {

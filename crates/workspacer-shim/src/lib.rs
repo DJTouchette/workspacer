@@ -116,6 +116,12 @@ pub enum FromShim {
         /// A terminal agent's current window size, `[cols, rows]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<[u16; 2]>,
+        /// Something was written to the agent's stdin that the journal does
+        /// not hold (its append failed), so the replay's stdin records are
+        /// not everything the agent was sent. Absent from a shim that
+        /// predates the field, which reads as false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdin_unjournaled: bool,
     },
     /// A journal record. During replay this includes stdin records; once
     /// live, only stdout and stderr. `at` is the record's journal offset.
@@ -245,6 +251,45 @@ pub mod journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The journal-loss report is optional both ways: a shim that predates
+    /// it reads as "nothing lost", and a shim that lost nothing says nothing
+    /// an older engine could trip on.
+    #[test]
+    fn a_welcome_reports_lost_stdin_only_when_there_is_some() {
+        let old: FromShim =
+            serde_json::from_str(r#"{"t":"welcome","proto":1,"shim_pid":2,"child_pid":3,"end":0}"#)
+                .unwrap();
+        assert!(matches!(
+            old,
+            FromShim::Welcome {
+                stdin_unjournaled: false,
+                ..
+            }
+        ));
+        let quiet = FromShim::Welcome {
+            proto: 1,
+            shim_pid: 2,
+            child_pid: 3,
+            end: 0,
+            size: None,
+            stdin_unjournaled: false,
+        };
+        assert!(!serde_json::to_string(&quiet)
+            .unwrap()
+            .contains("stdin_unjournaled"));
+        let lost = FromShim::Welcome {
+            proto: 1,
+            shim_pid: 2,
+            child_pid: 3,
+            end: 0,
+            size: None,
+            stdin_unjournaled: true,
+        };
+        let line = serde_json::to_string(&lost).unwrap();
+        assert!(line.contains(r#""stdin_unjournaled":true"#));
+        assert_eq!(serde_json::from_str::<FromShim>(&line).unwrap(), lost);
+    }
 
     #[test]
     fn messages_round_trip_as_tagged_lines() {

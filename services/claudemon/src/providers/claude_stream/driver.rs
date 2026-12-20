@@ -487,6 +487,10 @@ pub(super) fn shim_record(cfg: &SpawnConfig) -> EngineRecord {
 pub(super) struct Reattach {
     pub(super) records: Vec<Record>,
     pub(super) replayed: Option<tokio::sync::oneshot::Sender<()>>,
+    /// The shim reported a write to the CLI's stdin missing from `records`
+    /// (see [`crate::agent_shim::AgentProcess::stdin_unjournaled`]): a
+    /// journal without the handshake then does not prove it was never sent.
+    pub(super) stdin_unjournaled: bool,
 }
 
 /// The driver loop, for a CLI this engine just spawned or one it reattached
@@ -620,7 +624,12 @@ pub(super) async fn drive(
         background_tasks::end_all(tasks, unix_ms())
     });
 
-    if let Some(Reattach { records, replayed }) = reattach {
+    if let Some(Reattach {
+        records,
+        replayed,
+        stdin_unjournaled,
+    }) = reattach
+    {
         let started = std::time::Instant::now();
         let count = records.len();
         let initialized = replay_journal(
@@ -647,7 +656,11 @@ pub(super) async fn drive(
             parked = parked.len(),
             "claude stream: reattached and replayed the shim journal"
         );
-        if !initialized {
+        if !initialized && stdin_unjournaled {
+            // The journal lost a write to the CLI, which may have been the
+            // handshake: a second one could start a second session in it.
+            tracing::warn!(session = %session_id, "claude stream: the reattached CLI's journal is missing a write to it; not initializing it again");
+        } else if !initialized {
             // The engine that started this CLI stopped before its driver
             // sent the handshake: a resume starts its CLI while the history
             // is still being read, and an engine can shut down in between,
@@ -921,6 +934,7 @@ pub fn reattach_session(
                 let reattach = Reattach {
                     records,
                     replayed: Some(replayed),
+                    stdin_unjournaled: group.stdin_unjournaled(),
                 };
                 // The fold starts empty: the replay rebuilds this life's tasks.
                 drive(

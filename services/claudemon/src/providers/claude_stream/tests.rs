@@ -2480,7 +2480,7 @@ mod replay {
     /// previous engine left: the driver loop itself is run against a child
     /// that records its stdin and says nothing.
     #[cfg(unix)]
-    async fn written_on_reattach(records: Vec<Record>) -> Vec<Value> {
+    async fn written_on_reattach(records: Vec<Record>, stdin_unjournaled: bool) -> Vec<Value> {
         let dir = crate::testtmp::dir().join(format!("reattach-init-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sink = dir.join("stdin.jsonl");
@@ -2523,6 +2523,7 @@ mod replay {
                 Some(Reattach {
                     records,
                     replayed: Some(replayed),
+                    stdin_unjournaled,
                 }),
                 std::time::Instant::now(),
             )
@@ -2569,13 +2570,18 @@ mod replay {
                 })
                 .count()
         };
-        let untold = written_on_reattach(vec![]).await;
+        let untold = written_on_reattach(vec![], false).await;
         assert_eq!(handshakes(&untold), 1, "sent once: {untold:?}");
 
         let handshake = json!({ "type": "control_request", "request_id": "wks-1",
             "request": { "subtype": "initialize", "hooks": null } });
-        let told = written_on_reattach(vec![sent(handshake)]).await;
+        let told = written_on_reattach(vec![sent(handshake)], false).await;
         assert_eq!(handshakes(&told), 0, "not sent again: {told:?}");
+
+        // A journal that lost a write to the CLI may have lost the handshake:
+        // no stdin records then prove nothing, and none is sent.
+        let unreliable = written_on_reattach(vec![], true).await;
+        assert_eq!(handshakes(&unreliable), 0, "not risked: {unreliable:?}");
     }
 
     #[test]

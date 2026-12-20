@@ -228,6 +228,9 @@ mod shim {
         stdin: Option<mpsc::Sender<StdinOp>>,
         /// A terminal agent's window size.
         size: Option<(u16, u16)>,
+        /// A write to the agent's stdin went out without its journal record
+        /// (see [`FromShim::Welcome`]'s `stdin_unjournaled`).
+        stdin_unjournaled: bool,
     }
 
     struct Shared {
@@ -326,6 +329,7 @@ mod shim {
                     finishing: false,
                     stdin: None,
                     size: args.pty,
+                    stdin_unjournaled: false,
                 }),
                 changed: Condvar::new(),
             });
@@ -618,13 +622,18 @@ mod shim {
 
         // Take over from any earlier client before replaying, so its frames
         // stop and the journal end we report is final for phase one.
-        let (id, end, size) = {
+        let (id, end, size, stdin_unjournaled) = {
             let mut state = shared.lock();
             if let Some(old) = state.client.take() {
                 let _ = old.stream.shutdown(std::net::Shutdown::Both);
             }
             state.next_client += 1;
-            (state.next_client, state.end, state.size)
+            (
+                state.next_client,
+                state.end,
+                state.size,
+                state.stdin_unjournaled,
+            )
         };
         send(
             &mut stream,
@@ -634,6 +643,7 @@ mod shim {
                 child_pid: shared.child_pid as u32,
                 end,
                 size: size.map(|(cols, rows)| [cols, rows]),
+                stdin_unjournaled,
             },
         )?;
         if from > end {
@@ -704,6 +714,9 @@ mod shim {
                         continue;
                     };
                     if let Err(error) = append(&mut state, Stream::Stdin, &data) {
+                        // The agent still gets it: a later engine must be
+                        // told its replay of what was sent is incomplete.
+                        state.stdin_unjournaled = true;
                         log(format_args!("journal write failed: {error}"));
                     }
                     let _ = stdin.send(StdinOp::Write(data));

@@ -325,6 +325,18 @@ impl AgentProcess {
         !matches!(self, AgentProcess::Group(_))
     }
 
+    /// Whether the shim this agent was reattached through reported a write
+    /// to the agent's stdin that its journal does not hold. Then a journal
+    /// with no stdin records does not prove nothing was sent: a driver must
+    /// not take it as an agent that was never initialized. False for an
+    /// agent not under a shim, and from a shim that predates the report.
+    pub fn stdin_unjournaled(&self) -> bool {
+        match self {
+            AgentProcess::Group(_) => false,
+            AgentProcess::Shim(shim) => shim.stdin_unjournaled(),
+        }
+    }
+
     /// The shim connection, when this agent runs under one.
     pub fn into_shim(self) -> Option<shim::ShimProcess> {
         match self {
@@ -699,6 +711,9 @@ pub mod shim {
         child_pid: u32,
         /// A terminal agent's window size when connected.
         size: Option<(u16, u16)>,
+        /// The shim said a write to the agent's stdin is missing from its
+        /// journal, so the replay's stdin records are not all it was sent.
+        stdin_unjournaled: bool,
         commands: mpsc::UnboundedSender<ToShim>,
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
@@ -719,6 +734,11 @@ pub mod shim {
         /// A terminal agent's window size as of connecting.
         pub fn size(&self) -> Option<(u16, u16)> {
             self.size
+        }
+
+        /// See [`super::AgentProcess::stdin_unjournaled`].
+        pub fn stdin_unjournaled(&self) -> bool {
+            self.stdin_unjournaled
         }
 
         /// Replace what a later engine reads to drive this agent (something
@@ -1060,6 +1080,7 @@ pub mod shim {
     struct Handshake {
         child_pid: u32,
         size: Option<(u16, u16)>,
+        stdin_unjournaled: bool,
         replay: Vec<Record>,
         stream: SyncStream,
         /// Bytes read past the end of the replay: the first live frames.
@@ -1111,13 +1132,18 @@ pub mod shim {
             }
             Ok(Some(serde_json::from_str(line.trim())?))
         };
-        let (child_pid, size) = match next()? {
+        let (child_pid, size, stdin_unjournaled) = match next()? {
             Some(FromShim::Welcome {
                 proto,
                 child_pid,
                 size,
+                stdin_unjournaled,
                 ..
-            }) if proto == PROTOCOL => (child_pid, size.map(|[cols, rows]| (cols, rows))),
+            }) if proto == PROTOCOL => (
+                child_pid,
+                size.map(|[cols, rows]| (cols, rows)),
+                stdin_unjournaled,
+            ),
             Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
             other => bail!("unexpected first message from the agent shim: {other:?}"),
         };
@@ -1138,6 +1164,7 @@ pub mod shim {
         Ok(Handshake {
             child_pid,
             size,
+            stdin_unjournaled,
             replay,
             stream,
             leftover,
@@ -1166,6 +1193,7 @@ pub mod shim {
         let Handshake {
             child_pid,
             size,
+            stdin_unjournaled,
             mut replay,
             stream,
             leftover,
@@ -1199,6 +1227,7 @@ pub mod shim {
                 dir: found.dir.clone(),
                 child_pid,
                 size,
+                stdin_unjournaled,
                 commands,
                 exit,
                 io: Some(AgentIo {
