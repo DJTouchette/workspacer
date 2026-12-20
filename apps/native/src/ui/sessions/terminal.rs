@@ -827,7 +827,9 @@ impl Workspace {
         // A terminal asked for while its session was only shown as starting:
         // the launch has its receipt, so it opens now, in the folder the
         // agent runs in. A refused launch has no session to open one for.
+        // One sent again with no id keeps it until that receipt.
         if self.view.launch.shown.is_none()
+            && self.launch_held.is_none()
             && let Some(wanted) = self.terminal.deferred.take()
             && self.terminal.open
             && let Some(session) = self.selected_session().cloned()

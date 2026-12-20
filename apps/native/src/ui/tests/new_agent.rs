@@ -1368,6 +1368,141 @@ fn a_terminal_asked_for_while_a_launch_starts_opens_on_its_receipt(cx: &mut Test
     assert!(!stray);
 }
 
+/// A receipt for the launch, as the controller publishes it.
+fn receipt(view: &mut View, number: u64, session: Option<&str>, error: Option<&str>) {
+    view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+        number,
+        session: session.map(Into::into),
+        error: error.map(Into::into),
+        unsent_message: None,
+    });
+}
+
+/// The user types in a starting thread, asks for its terminal, then picks
+/// another session before the hub answers with an id of its own: the text
+/// and the terminal follow the launch to that id all the same.
+#[gpui::test]
+fn what_was_typed_and_a_terminal_follow_a_launch_the_user_left(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as T;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                Arc::new(launched("proposed", "/work/project", true)),
+                window,
+                cx,
+            );
+            this.show_terminal(window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("and then", window, cx));
+            let mut elsewhere = launched("proposed", "/work/project", true);
+            elsewhere.sessions.selected = Some("a".into());
+            this.update_view(Arc::new(elsewhere), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "");
+        })
+    });
+    while commands.try_recv().is_ok() {}
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut confirmed = launched("real", "/trees/project/fix", false);
+            receipt(&mut confirmed, 1, Some("real"), None);
+            this.update_view(Arc::new(confirmed), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "and then");
+            assert!(!this.drafts.contains_key("proposed"), "{:?}", this.drafts);
+        })
+    });
+    let opened = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Terminal(T::Open { agent, cwd, .. })
+                if agent == "real" && cwd == "/trees/project/fix"
+        )
+    });
+    assert!(opened, "the terminal asked for opens on the real session");
+}
+
+/// The id shown is refused as already in use and another proposed, then
+/// the launch goes out with no id at all: what was typed follows each id
+/// and lands on the session the hub names.
+#[gpui::test]
+fn what_was_typed_follows_a_launch_proposed_again_or_sent_with_no_id(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(launched("one", "/work/project", true)), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("typed", window, cx));
+            this.update_view(Arc::new(launched("two", "/work/project", true)), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
+            assert!(!this.drafts.contains_key("one"));
+            // Sent again with no id: what was open before is open again.
+            let mut out = state("a");
+            out.launch.creating = true;
+            this.update_view(Arc::new(out), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "");
+            let mut confirmed = launched("real", "/work/project", false);
+            receipt(&mut confirmed, 1, Some("real"), None);
+            this.update_view(Arc::new(confirmed), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
+            assert!(!this.drafts.contains_key("two"), "{:?}", this.drafts);
+        })
+    });
+}
+
+/// A refused launch goes back to its form: what was typed in the thread it
+/// opened early comes back there too, after the first message.
+#[gpui::test]
+fn what_was_typed_in_a_refused_launch_returns_to_the_form(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                Arc::new(launched("proposed", "/work/project", true)),
+                window,
+                cx,
+            );
+            this.composer
+                .update(cx, |input, cx| input.set_value("and then", window, cx));
+            let mut refused = state("a");
+            receipt(&mut refused, 1, None, Some("Launch failed"));
+            this.update_view(Arc::new(refused), window, cx);
+            assert!(this.new_session, "back on the form");
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "Hello\nand then");
+            assert!(!this.drafts.contains_key("proposed"));
+        })
+    });
+}
+
+/// A launch confirmed under the id it was shown with leaves the composer
+/// as it was: the text and the caret in it.
+#[gpui::test]
+fn a_launch_confirmed_as_shown_leaves_the_caret_where_it_was(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                Arc::new(launched("proposed", "/work/project", true)),
+                window,
+                cx,
+            );
+            this.composer.update(cx, |input, cx| {
+                input.set_value("and then", window, cx);
+                input.set_cursor_position(gpui_component::input::Position::new(0, 4), window, cx);
+            });
+            assert_eq!(this.composer.read(cx).cursor(), 4);
+            let mut confirmed = launched("proposed", "/work/project", false);
+            receipt(&mut confirmed, 1, Some("proposed"), None);
+            this.update_view(Arc::new(confirmed), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "and then");
+            assert_eq!(this.composer.read(cx).cursor(), 4, "the caret stays");
+        })
+    });
+}
+
 /// Going back to the New Agent form while a launch is on its way stays on
 /// the form: the conversation the launch opened is not forced back.
 #[gpui::test]

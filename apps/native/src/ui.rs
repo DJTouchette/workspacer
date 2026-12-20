@@ -834,6 +834,10 @@ pub struct Workspace {
     /// receipt (the controller showed the session under a proposed id): a
     /// refusal goes back to the New Agent form.
     launch_opened: bool,
+    /// A launch shown ahead of its receipt, until this window has seen its
+    /// answer: the id what was typed for it (and a terminal asked for on
+    /// it) is held under, which may since have been taken off screen.
+    launch_held: Option<wks_native::kernel::SessionId>,
     /// This window's launch or resume, until its receipt (`perf::SPAWN`).
     spawn_wait: wks_native::shell::perf::Wait,
     follow: bool,
@@ -1234,6 +1238,7 @@ impl Workspace {
             resume_draft: None,
             open_wait: Default::default(),
             launch_opened: false,
+            launch_held: None,
             spawn_wait: Default::default(),
             follow: true,
             demo,
@@ -1329,6 +1334,23 @@ impl Workspace {
         };
     }
 
+    /// What was typed in the conversation of a launch the hub refused goes
+    /// back to the New Agent form, after the first message it still holds.
+    fn return_launch_draft(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = typed.trim_end();
+        if typed.trim().is_empty() {
+            return;
+        }
+        let prompt = self.prompt.read(cx).value().to_string();
+        let prompt = if prompt.trim().is_empty() {
+            typed.to_owned()
+        } else {
+            format!("{}\n{typed}", prompt.trim_end())
+        };
+        self.prompt
+            .update(cx, |input, cx| input.set_value(prompt, window, cx));
+    }
+
     pub fn open_session(&mut self, session: Option<String>) {
         self.requested_session = session;
     }
@@ -1339,38 +1361,67 @@ impl Workspace {
         // it was shown with or one the hub named instead. Nothing was read
         // for it while the hub might not know it; it is real now, so
         // everything a switch to a session reads is read as for a switch.
-        // What was typed in its composer meanwhile is that session's draft:
-        // it stays in the composer, and moves with the session to an id the
-        // hub chose (a draft left under the proposed id is no one's).
+        // What was typed in its composer meanwhile is that session's draft,
+        // and a terminal asked for meanwhile is that session's terminal:
+        // both are held under the id shown and follow the launch wherever
+        // it goes, whatever is selected by then. To an id proposed again,
+        // or the id the hub chose; while it is out again with no id, they
+        // wait under the one shown last; a refused launch hands what was
+        // typed back to the form, after its first message.
         let mut launch_landed = false;
-        if let Some(shown) = self.view.launch.shown.clone()
-            && view.launch.shown.is_none()
-            && self.view.sessions.selected.as_ref() == Some(&shown)
-        {
-            let landed = view
-                .launch
-                .spawn_receipt
-                .as_ref()
-                .filter(|receipt| {
-                    receipt.number > self.last_spawn_receipt && receipt.error.is_none()
-                })
-                .and_then(|receipt| receipt.session.clone())
-                .filter(|id| view.sessions.selected.as_ref() == Some(id))
-                .or_else(|| (view.sessions.selected.as_ref() == Some(&shown)).then_some(shown));
-            if let Some(id) = landed {
-                let typed = self.composer.read(cx).value().to_string();
-                if typed.trim().is_empty() {
-                    self.drafts.remove(id.as_str());
+        let fresh_receipt = view
+            .launch
+            .spawn_receipt
+            .as_ref()
+            .filter(|receipt| receipt.number > self.last_spawn_receipt);
+        if let Some(from) = self.launch_held.clone() {
+            let to = match &view.launch.shown {
+                Some(again) if *again != from => Some(Some(again.clone())),
+                Some(_) => None,
+                None => match fresh_receipt {
+                    Some(receipt) if receipt.error.is_none() => receipt.session.clone().map(Some),
+                    Some(_) => Some(None),
+                    // Confirmed in a view this window did not see the
+                    // receipt of: under the id shown, which is open.
+                    None if view.sessions.selected.as_ref() == Some(&from) => {
+                        Some(Some(from.clone()))
+                    }
+                    // Out again with no id proposed: wait for its receipt.
+                    None => None,
+                },
+            };
+            if let Some(to) = to {
+                let open = self.view.sessions.selected.as_ref() == Some(&from);
+                let held = self.drafts.remove(from.as_str());
+                let typed = if open {
+                    self.composer.read(cx).value().to_string()
                 } else {
-                    self.drafts.insert(id.to_string(), typed);
+                    held.unwrap_or_default()
+                };
+                match &to {
+                    Some(id) => {
+                        if typed.trim().is_empty() {
+                            self.drafts.remove(id.as_str());
+                        } else {
+                            self.drafts.insert(id.to_string(), typed);
+                        }
+                        launch_landed = view.launch.shown.is_none();
+                    }
+                    None => self.return_launch_draft(&typed, window, cx),
                 }
-                // A terminal asked for meanwhile is this session's.
-                if self.terminal.deferred.is_some() {
-                    self.terminal.deferred = Some(id.clone());
+                if self.terminal.deferred.as_ref() == Some(&from) {
+                    self.terminal.deferred = to.clone();
                 }
-                Arc::make_mut(&mut self.view).sessions.selected = None;
-                launch_landed = true;
+                // The composer shows the draft wherever it went; nothing
+                // is saved under the id that was shown.
+                if open {
+                    Arc::make_mut(&mut self.view).sessions.selected = None;
+                }
+                self.launch_held = to.filter(|id| view.launch.shown.as_ref() == Some(id));
             }
+        }
+        if self.launch_held.is_none() {
+            self.launch_held = view.launch.shown.clone();
         }
         // This window's own launch opens its conversation as soon as the
         // controller shows the session, not at the receipt. Once: a user
@@ -1539,8 +1590,12 @@ impl Workspace {
                 .and_then(|id| self.drafts.get(id.as_str()))
                 .cloned()
                 .unwrap_or_default();
-            self.composer
-                .update(cx, |input, cx| input.set_value(draft, window, cx));
+            // Unchanged (a launch that landed with what was typed in its
+            // composer), it is left as it is: the caret stays put.
+            if self.composer.read(cx).value().as_ref() != draft.as_str() {
+                self.composer
+                    .update(cx, |input, cx| input.set_value(draft, window, cx));
+            }
             self.list.reset(view.conversation.transcript.rows.len());
             self.chat.restored = false;
             self.chat.wanted.clear();
