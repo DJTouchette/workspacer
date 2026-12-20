@@ -320,6 +320,19 @@ fn never_told(records: &[crate::agent_shim::Record]) -> bool {
         .any(|record| record.stream == crate::agent_shim::Stream::Stdin)
 }
 
+/// Whether the agent ever answered a request in the journal: a stdout line
+/// that is a JSON-RPC response (`id` with `result` or `error`).
+fn ever_answered(records: &[crate::agent_shim::Record]) -> bool {
+    crate::agent_shim::journal_lines(records.to_vec())
+        .into_iter()
+        .filter(|(stream, _)| *stream == crate::agent_shim::Stream::Stdout)
+        .filter_map(|(_, line)| serde_json::from_slice::<Value>(&line).ok())
+        .any(|value| {
+            value.get("id").is_some()
+                && (value.get("result").is_some() || value.get("error").is_some())
+        })
+}
+
 /// A reattached shim's journal, and who waits for it to be replayed.
 struct Reattach {
     records: Vec<Record>,
@@ -367,6 +380,9 @@ pub fn reattach<P: Preset>(
         };
         if let Err(err) = result {
             tracing::warn!(?err, session = %session_id, agent = preset.label(), "ACP reattach ended with error");
+            // Said on the session too, as a launch's failure is: a reattach
+            // that ends without a word leaves a row that looks merely idle.
+            report_failure(&store, &conv, &session_id, preset.label(), &err);
         }
         let _ = store.deregister_managed(&session_id, generation);
     });
@@ -1798,11 +1814,29 @@ async fn drive<P: Preset>(
     // agent it is; whoever waits on the replay is told once it is under way.
     // A journal that lost a write to the agent proves nothing of the kind:
     // that write may have been `initialize`, and a second one would start a
-    // second session in it, so such a journal is replayed as it stands.
+    // second session in it. Only an agent that never answered anything
+    // cannot have acted on it: that one is started afresh. One that did
+    // answer holds a session this engine cannot place (no request of ours
+    // is on record), and replaying it would leave the session silent for
+    // good, never ready and never timed out: it is ended, and said so.
     let (reattach, mut untold) = match reattach {
+        Some(found)
+            if never_told(&found.records)
+                && found.stdin_unjournaled
+                && !ever_answered(&found.records) =>
+        {
+            tracing::warn!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent's journal is missing a write to it, but the agent never answered one; starting its session");
+            (None, found.replayed)
+        }
         Some(found) if never_told(&found.records) && found.stdin_unjournaled => {
-            tracing::warn!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent's journal is missing a write to it; not initializing it again");
-            (Some(found), None)
+            drop(io.stdin);
+            drop(io.stdout);
+            let teardown = agent.shutdown(CLOSE_GRACE).await;
+            tracing::warn!(session = %session_id, agent = %preset.label(), ?teardown, "ACP: the reattached agent's journal is missing a write to it; stopped");
+            anyhow::bail!(
+                "{} was left running by the previous engine, but its record lost a message sent to it, so its session could not be picked up; it was stopped — start the session again",
+                preset.label()
+            );
         }
         Some(found) if never_told(&found.records) => {
             tracing::info!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent was never initialized; starting its session");
@@ -2214,7 +2248,7 @@ mod reattach_tests {
     async fn written_on_reattach(
         records: Vec<Record>,
         stdin_unjournaled: bool,
-    ) -> (Vec<serde_json::Value>, bool) {
+    ) -> (Vec<serde_json::Value>, bool, Option<String>) {
         let dir = crate::testtmp::dir().join(format!("acp-reattach-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sink = dir.join("stdin.jsonl");
@@ -2282,9 +2316,19 @@ mod reattach_tests {
         // And longer still, so a second copy would be seen.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let lines = read();
-        driver.abort();
+        // How the loop ended, if it did: still running is `None`.
+        let ended = if driver.is_finished() {
+            Some(match driver.await {
+                Ok(Ok(())) => "ok".to_string(),
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(err) => format!("panicked: {err}"),
+            })
+        } else {
+            driver.abort();
+            None
+        };
         let _ = std::fs::remove_dir_all(&dir);
-        (lines, told)
+        (lines, told, ended)
     }
 
     fn initializes(lines: &[serde_json::Value]) -> usize {
@@ -2301,19 +2345,57 @@ mod reattach_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_reattaching_acp_driver_initializes_only_an_agent_that_never_was() {
-        let (untold, told) = written_on_reattach(vec![], false).await;
+        let (untold, told, ended) = written_on_reattach(vec![], false).await;
         assert_eq!(initializes(&untold), 1, "sent once: {untold:?}");
         assert!(told, "the waiter is told once the agent is under way");
+        assert_eq!(ended, None, "and it runs on");
 
         let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
-        let (written, told) =
+        let (written, told, ended) =
             written_on_reattach(vec![record(Stream::Stdin, handshake)], false).await;
         assert_eq!(initializes(&written), 0, "not sent again: {written:?}");
         assert!(told);
+        assert_eq!(ended, None);
+    }
 
-        let (unreliable, told) = written_on_reattach(vec![], true).await;
-        assert_eq!(initializes(&unreliable), 0, "not risked: {unreliable:?}");
+    /// A journal that lost a write to the agent: if the agent never answered
+    /// anything, the lost write cannot have started a session, so it is
+    /// started afresh; if it did answer, the session it holds cannot be
+    /// placed, and the loop ends at once with a reason instead of replaying
+    /// into a session that is never ready and never times out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reattached_acp_journal_that_lost_a_write_never_leaves_it_silent() {
+        let (quiet, told, ended) = written_on_reattach(vec![], true).await;
+        assert_eq!(initializes(&quiet), 1, "never answered: started: {quiet:?}");
         assert!(told);
+        assert_eq!(ended, None);
+
+        let answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n";
+        let (answered, told, ended) =
+            written_on_reattach(vec![record(Stream::Stdout, answer)], true).await;
+        assert_eq!(initializes(&answered), 0, "not risked: {answered:?}");
+        assert!(!told, "no replay is reported done");
+        let ended = ended.expect("the loop ends instead of waiting for good");
+        assert!(
+            ended.contains("could not be picked up"),
+            "with a reason: {ended}"
+        );
+    }
+
+    #[test]
+    fn ever_answered_reads_only_responses_on_stdout() {
+        use super::ever_answered;
+        assert!(!ever_answered(&[]));
+        assert!(!ever_answered(&[record(
+            Stream::Stdout,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{}}\n"
+        )]));
+        assert!(!ever_answered(&[record(Stream::Stdout, "a banner\n")]));
+        assert!(ever_answered(&[record(
+            Stream::Stdout,
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":1}}\n"
+        )]));
     }
 
     fn record(stream: Stream, data: &str) -> Record {
