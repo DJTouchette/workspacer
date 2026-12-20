@@ -1662,6 +1662,84 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
     assert!(!conv.has_conversation("never-seen"));
 }
 
+/// A resume starts its CLI while the prior history is still being read, but
+/// the driver takes input only once that history is in the log: the message
+/// that resumes the session lands after it, never ahead of it or in its
+/// place (the seed only fills an empty log).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
+    use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
+    let (_transcript, path) = transcript_fixture(&two_turn_rows());
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-seed-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let log = dir.0.join("stdin.jsonl");
+    let bin = write_logging_stub(&dir.0, &log);
+    let sid = "resumed-live";
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.hydrate(vec![crate::store::RestoredSession {
+        id: sid.into(),
+        cwd: Some(dir.0.to_string_lossy().into_owned()),
+        tool_calls: 0,
+        created_at: 1000,
+        last_event_at: 2000,
+        user_prompt_count: 1,
+        model: None,
+        requested_model: None,
+        requested_selection: None,
+        transcript_path: Some(path),
+        config_root: None,
+        provider: None,
+        transport: None,
+    }]);
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: Some(sid.to_string()),
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    assert!(settles(|| store.is_managed(sid)).await);
+    // The driver is taking input, so the history is already there.
+    let (seeded, items) = conv.snapshot(sid).expect("history seeded before input");
+    let history = serde_json::to_string(&items).unwrap();
+    assert!(history.contains("pick this up later"));
+    assert!(matches!(
+        store.submit_message(sid, "carry on from there".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    assert!(settles(|| conv.snapshot(sid).is_some_and(|(seq, _)| seq > seeded)).await);
+    let (_, after) = conv.snapshot(sid).unwrap();
+    assert_eq!(
+        serde_json::to_string(&after[..items.len()]).unwrap(),
+        history,
+        "the prior history stays first, untouched"
+    );
+    assert!(matches!(
+        &after[items.len()],
+        ConversationItem::UserMessage { text, .. } if text == "carry on from there"
+    ));
+    // The CLI was started for a resume of this very session.
+    assert!(settles(|| !logged(&log).is_empty()).await);
+    store.terminate_managed(sid);
+}
+
 /// Idle shutdown end to end through the real driver: the quiet session's
 /// CLI is wound down, the row ends Stopped with `stop_reason: "idle"`
 /// (Paused, resumable), and a process the CLI started — an MCP server, a

@@ -81,16 +81,34 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
     let generation = store.claim_generation(&cfg.session_id);
     tokio::spawn(async move {
         let session_id = cfg.session_id.clone();
-        let tasks = if cfg.resume.is_some() {
-            let started = std::time::Instant::now();
-            let tasks = seed_resumed_history(&store, &conv, &session_id).await;
-            tracing::info!(session = %session_id, provider = "claude", stage = "history_seeded",
-                elapsed_ms = started.elapsed().as_millis() as u64, "spawn-timing");
-            tasks
-        } else {
-            TaskFold::default()
+        // A resume's history is read while its CLI boots: the process start
+        // is the long pole, and the seed (a tail replay plus a walk of the
+        // whole transcript for task state) used to run ahead of it. The
+        // driver still starts only once both are done, so the history is in
+        // the log, and the task fold whole, before the first frame is read
+        // or the queued message is sent: nothing this life says can land
+        // ahead of, or be replayed into, the history it follows.
+        let seed = cfg.resume.is_some().then(|| {
+            let (store, conv, session_id) = (store.clone(), conv.clone(), session_id.clone());
+            tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let tasks = seed_resumed_history(&store, &conv, &session_id).await;
+                tracing::info!(session = %session_id, provider = "claude", stage = "history_seeded",
+                    elapsed_ms = started.elapsed().as_millis() as u64, "spawn-timing");
+                tasks
+            })
+        });
+        let startup_started = std::time::Instant::now();
+        let spawned = spawn_cli(&cfg).await;
+        let tasks = match seed {
+            Some(seed) => seed.await.unwrap_or_default(),
+            None => TaskFold::default(),
         };
-        if let Err(err) = run_session(&store, &conv, cfg, tasks).await {
+        let result = match spawned {
+            Ok(group) => drive(&store, &conv, &cfg, group, tasks, None, startup_started).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = result {
             tracing::warn!(?err, session = %session_id, "claude stream session ended with error");
         }
         // Child gone → a Stopped, resumable row (same lifecycle as PTY spawns).
@@ -375,14 +393,10 @@ pub(super) fn insert_after_fixed_head(argv: &mut Vec<String>, flags: Vec<String>
     argv.splice(at..at, flags);
 }
 
-pub(super) async fn run_session(
-    store: &SessionStore,
-    conv: &ConversationStore,
-    cfg: SpawnConfig,
-    seeded_tasks: TaskFold,
-) -> anyhow::Result<()> {
-    let startup_started = std::time::Instant::now();
-    let mut argv = build_argv(&cfg);
+/// Start the CLI for `cfg`: version-gated flags, environment, and its own
+/// process group (under an agent shim when shims are on).
+async fn spawn_cli(cfg: &SpawnConfig) -> anyhow::Result<AgentProcess> {
+    let mut argv = build_argv(cfg);
     // ONE `--version` probe per spawn (`cli_version`: cached per resolved
     // binary, negative-cached, single-flight) decides every version-gated
     // flag. Gated flags go right after the fixed head, found by name, so
@@ -423,20 +437,10 @@ pub(super) async fn run_session(
         .no_console_window();
     // Under an agent shim when shims are on, so the CLI survives this engine
     // restarting (see `crate::agent_shim`); otherwise directly.
-    let record = shim_record(&cfg);
-    let group = AgentProcess::spawn(&mut command, Some(&record))
+    let record = shim_record(cfg);
+    AgentProcess::spawn(&mut command, Some(&record))
         .await
-        .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))?;
-    drive(
-        store,
-        conv,
-        &cfg,
-        group,
-        seeded_tasks,
-        None,
-        startup_started,
-    )
-    .await
+        .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))
 }
 
 /// What a later engine needs to drive this session's CLI again: its launch
