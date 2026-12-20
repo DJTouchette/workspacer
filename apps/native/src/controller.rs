@@ -32,7 +32,6 @@ use crate::requests::{
 };
 use crate::{
     conversation::transcript::Delta,
-    conversation::transcript::Transcript,
     launch::{Catalog, CatalogKey},
     sessions::session::Session,
     wire::backend::Backend,
@@ -305,8 +304,13 @@ pub(crate) struct ControllerLoop {
     /// read the same one changes nothing and republishes nothing.
     pub(crate) child_seen: Option<(u64, usize)>,
     pub(crate) last_child: Instant,
-    pub(crate) held_parent: Option<(SessionId, Held)>,
+    /// Settled transcripts of sessions shown earlier in this connection
+    /// (least recently shown first): picking one again shows it at once.
+    pub(crate) held_sessions: VecDeque<(SessionId, Held)>,
     pub(crate) held_children: VecDeque<(ChildTarget, Held)>,
+    /// The connection epoch the transcript on screen was read in: one left
+    /// over from an earlier connection is never held as this one's.
+    pub(crate) transcript_epoch: u64,
     pub(crate) shells: BTreeMap<String, Shell>,
     /// Shell ids replaced or ended in this run; their rows stay hidden.
     pub(crate) retired_shells: BTreeSet<String>,
@@ -370,8 +374,9 @@ impl ControllerLoop {
             child_pending: false,
             child_seen: None,
             last_child: Instant::now(),
-            held_parent: None,
+            held_sessions: VecDeque::new(),
             held_children: VecDeque::new(),
+            transcript_epoch: 0,
             shells: BTreeMap::new(),
             retired_shells: BTreeSet::new(),
             shell_generation: 0,
@@ -769,6 +774,10 @@ impl ControllerLoop {
         // instead of blanking a reply mid-stream.
         let keep =
             id.is_some() && self.view.sessions.selected == id && self.view.sessions.child.is_none();
+        if !keep {
+            // Leaving a settled conversation: keep it for a quick way back.
+            self.hold_transcript();
+        }
         self.selection += 1;
         self.view.sessions.selected = id;
         self.view.sessions.child = None;
@@ -789,16 +798,28 @@ impl ControllerLoop {
                 abort.abort();
             }
         }
+        // A conversation shown earlier in this connection comes back at once,
+        // with the pages the user had loaded; the read below still runs and
+        // folds into it with the same identity-stable keys as a reseed.
+        let mut held = false;
         if !keep {
-            self.view.conversation.transcript = Transcript::default();
-            self.conversation_limit = CONVERSATION_PAGE;
+            let back = self.take_held(None);
+            held = back.is_some();
+            if let Some(back) = &back {
+                self.transcript_epoch = back.epoch;
+            }
+            self.conversation_limit = back.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
+            self.view.conversation.transcript = back.map(|h| h.transcript).unwrap_or_default();
         }
         self.view.conversation.loading = self.view.sessions.selected.is_some()
+            && !held
             && self.view.conversation.transcript.rows.is_empty();
         self.view.conversation.loading_older = false;
         self.conversation_pending = false;
         self.remote_was_busy = false;
-        self.remote_resync = false;
+        // A linked machine's held rows are reconciled by the whole window,
+        // not polled from a cursor that may be long out of date.
+        self.remote_resync = held;
         self.push_ready = false;
         self.buffered.clear();
         self.subscribe().await;
@@ -821,6 +842,8 @@ impl ControllerLoop {
             FollowUp::Forgotten(id) => {
                 if self.sessions.get(id.as_str()).is_some_and(Session::stopped) {
                     self.sessions.remove(id.as_str());
+                    self.held_sessions
+                        .retain(|(held, _)| held.as_str() != id.as_str());
                     self.fleet_dirty = true;
                 }
             }

@@ -321,6 +321,43 @@ mod republish_tests {
         assert_eq!(name(), "Haiku");
     }
 
+    /// Held transcripts are bounded by how many there are and by their
+    /// retained text; the least recently shown go first.
+    #[test]
+    fn held_transcripts_are_capped_by_count_and_bytes() {
+        use crate::conversation::conversation_controller::{
+            MAX_HELD_BYTES, MAX_HELD_SESSIONS, trim_held,
+        };
+        use crate::conversation::transcript::Transcript;
+        let held = |bytes: usize| {
+            let mut transcript = Transcript::default();
+            transcript.bytes = bytes;
+            Held {
+                epoch: 1,
+                transcript,
+                limit: CONVERSATION_PAGE,
+            }
+        };
+        let mut sessions: VecDeque<(SessionId, Held)> = (0..MAX_HELD_SESSIONS + 3)
+            .map(|n| (format!("s{n}").as_str().into(), held(10)))
+            .collect();
+        trim_held(&mut sessions, MAX_HELD_SESSIONS);
+        assert_eq!(sessions.len(), MAX_HELD_SESSIONS);
+        assert_eq!(sessions.front().unwrap().0, "s3", "oldest dropped first");
+
+        let big = MAX_HELD_BYTES / 2 - 1;
+        let mut sessions: VecDeque<(SessionId, Held)> = ["a", "b", "c"]
+            .into_iter()
+            .map(|id| (id.into(), held(big)))
+            .collect();
+        trim_held(&mut sessions, MAX_HELD_SESSIONS);
+        let kept = sessions
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(kept, ["b", "c"], "the byte budget drops the oldest");
+    }
+
     /// What the user's own action waits on (the conversation picked, its
     /// first rows, a launch's receipt) is published at once; streaming
     /// output and reconciling reads still wait for the frame tick.

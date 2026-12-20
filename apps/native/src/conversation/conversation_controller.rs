@@ -11,20 +11,34 @@ use crate::kernel::methods;
 use crate::sessions::state::ChildTarget;
 use crate::wire::dto::conversation::PageHeader;
 
-/// A transcript left by a parent/child switch in this connection epoch. Going
-/// back shows it at once while the usual fenced read reconciles it in place.
+/// A settled transcript left by a switch (to another session, or between a
+/// parent and its subagent) in this connection epoch. Going back shows it at
+/// once while the usual fenced read reconciles it in place.
 pub(crate) struct Held {
     pub(crate) epoch: u64,
     pub(crate) transcript: Transcript,
-    /// The parent's conversation window, so its reconciling read keeps any
+    /// A session's conversation window, so its reconciling read keeps any
     /// pages the user had loaded.
     pub(crate) limit: usize,
 }
 
 /// Children held for quick return (newest last), and their retained text.
 pub(crate) const MAX_HELD_CHILDREN: usize = 8;
+/// Sessions held for quick return (most recently shown last).
+pub(crate) const MAX_HELD_SESSIONS: usize = 16;
 
+/// The retained text of the held children, and separately of the held
+/// sessions.
 pub(crate) const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Drop the oldest held transcripts until `held` fits its count and bytes.
+pub(crate) fn trim_held<K>(held: &mut std::collections::VecDeque<(K, Held)>, count: usize) {
+    while held.len() > count
+        || held.iter().map(|(_, h)| h.transcript.bytes).sum::<usize>() > MAX_HELD_BYTES
+    {
+        held.pop_front();
+    }
+}
 
 impl ControllerLoop {
     pub(crate) fn child_running(&self) -> bool {
@@ -91,9 +105,15 @@ impl ControllerLoop {
             && self.view.sessions.selected.as_ref() != Some(&target.parent)
         {
             self.select(Some(target.parent.clone())).await;
+            // The parent's own held rows, if that just showed them, stay
+            // held for the way back from its child.
+            self.hold_transcript();
         }
         let entering = target.is_some();
         let held = self.take_held(target.as_ref());
+        if let Some(held) = &held {
+            self.transcript_epoch = held.epoch;
+        }
         self.selection += 1;
         self.view.sessions.child = target;
         self.child_seen = None;
@@ -116,9 +136,13 @@ impl ControllerLoop {
         self.urgent = true;
     }
 
-    /// Keep the settled transcript being left by a parent/child switch.
+    /// Keep the settled transcript being left by a switch. One still
+    /// loading, never read, or read on an earlier connection is not kept.
     pub(crate) fn hold_transcript(&mut self) {
-        if self.view.conversation.loading || self.view.conversation.transcript.seq.is_none() {
+        if self.view.conversation.loading
+            || self.view.conversation.transcript.seq.is_none()
+            || self.transcript_epoch != self.epoch
+        {
             return;
         }
         let held = Held {
@@ -129,43 +153,37 @@ impl ControllerLoop {
         match self.view.sessions.child.clone() {
             None => {
                 if let Some(id) = self.view.sessions.selected.clone() {
-                    self.held_parent = Some((id, held));
+                    self.held_sessions.retain(|(key, _)| *key != id);
+                    self.held_sessions.push_back((id, held));
+                    trim_held(&mut self.held_sessions, MAX_HELD_SESSIONS);
                 }
             }
             Some(child) => {
                 self.held_children.retain(|(key, _)| *key != child);
                 self.held_children.push_back((child, held));
-                while self.held_children.len() > MAX_HELD_CHILDREN
-                    || self
-                        .held_children
-                        .iter()
-                        .map(|(_, h)| h.transcript.bytes)
-                        .sum::<usize>()
-                        > MAX_HELD_BYTES
-                {
-                    self.held_children.pop_front();
-                }
+                trim_held(&mut self.held_children, MAX_HELD_CHILDREN);
             }
         }
     }
 
-    /// The held transcript for the parent (`None`) or child about to show,
-    /// only from this connection epoch and only for that exact owner.
+    /// The held transcript for the selected session (`None`) or the child
+    /// about to show, only from this connection epoch and only for that
+    /// exact owner.
     pub(crate) fn take_held(&mut self, target: Option<&ChildTarget>) -> Option<Held> {
         let epoch = self.epoch;
         self.held_children.retain(|(_, h)| h.epoch == epoch);
-        let held = match target {
+        self.held_sessions.retain(|(_, h)| h.epoch == epoch);
+        match target {
             Some(target) => {
                 let ix = self.held_children.iter().position(|(k, _)| k == target)?;
                 self.held_children.remove(ix).map(|(_, h)| h)
             }
-            None => self
-                .held_parent
-                .take()
-                .filter(|(id, _)| self.view.sessions.selected.as_ref() == Some(id))
-                .map(|(_, h)| h),
-        };
-        held.filter(|h| h.epoch == epoch)
+            None => {
+                let id = self.view.sessions.selected.as_ref()?;
+                let ix = self.held_sessions.iter().position(|(k, _)| k == id)?;
+                self.held_sessions.remove(ix).map(|(_, h)| h)
+            }
+        }
     }
 
     pub(crate) fn older_pending(&self) -> bool {
@@ -365,6 +383,7 @@ impl ControllerLoop {
                     .conversation
                     .transcript
                     .snapshot_for_transport(snapshot, false);
+                self.transcript_epoch = self.epoch;
                 if self
                     .view
                     .shell
@@ -462,6 +481,7 @@ impl ControllerLoop {
                     }
                     None => transcript.snapshot_page(snapshot, window_first_seq, streaming),
                 }
+                self.transcript_epoch = self.epoch;
                 if self
                     .view
                     .shell

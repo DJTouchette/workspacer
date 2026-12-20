@@ -684,6 +684,118 @@ async fn returning_to_a_parent_or_child_shows_it_at_once_and_still_reconciles() 
     assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
 }
 
+/// A session shown earlier in this connection comes back at once (no
+/// loader), with the pages the user had loaded, and is still reconciled by
+/// the usual read. One never settled, or from an earlier connection, is not.
+#[tokio::test]
+async fn returning_to_a_session_shows_its_held_rows_at_once_and_still_reconciles() {
+    let texts = |v: &View| {
+        v.conversation
+            .transcript
+            .rows
+            .iter()
+            .map(|r| r.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b"), session("c")]))
+        .await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(read.value["params"]["sessionId"], "a");
+    read.result(page(400, 201, 200)).await;
+    let v = view(&controller, |v| v.conversation.transcript.rows.len() == 200).await;
+    assert!(v.conversation.transcript.has_older);
+    // One older page, so the window held is wider than a fresh open's.
+    controller.command(Command::LoadOlder).unwrap();
+    let older = hub.frame("call", Some("sessions.conversation")).await;
+    older.result(older_page(400, 1, 200, 201)).await;
+    view(&controller, |v| v.conversation.transcript.rows.len() == 400).await;
+
+    // Never shown before: a loader until its read lands.
+    controller.command(Command::Select("b".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("b")).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(3, "Session B"))
+        .await;
+    view(&controller, |v| texts(v) == ["Session B"]).await;
+
+    // Left while still loading: nothing of "c" is held.
+    controller.command(Command::Select("c".into())).unwrap();
+    let unanswered = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(unanswered.value["params"]["sessionId"], "c");
+
+    // Back to "a": its rows show before the hub answers.
+    controller.command(Command::Select("a".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("a")).await;
+    assert!(!v.conversation.loading, "a held session shows no loader");
+    assert_eq!(v.conversation.transcript.rows.len(), 400);
+    let keys = v
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|r| r.key)
+        .collect::<Vec<_>>();
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(read.value["params"]["sessionId"], "a");
+    assert_eq!(
+        read.value["params"]["limit"], 400,
+        "the reconciling read keeps the pages loaded"
+    );
+    // The answer for "c" lands late and is fenced out.
+    unanswered.result(snapshot(9, "Session C")).await;
+    read.result(page(401, 2, 400)).await;
+    let v = view(&controller, |v| {
+        v.conversation.transcript.seq == Some(401) && !v.conversation.loading
+    })
+    .await;
+    assert!(!texts(&v).contains(&"Session C".to_owned()));
+    assert_eq!(v.conversation.transcript.rows.len(), 400);
+    assert_eq!(v.conversation.transcript.rows[399].text, "message 401");
+    assert_eq!(
+        v.conversation.transcript.rows[398].key, keys[399],
+        "rows keep their identity through the reconciling read"
+    );
+
+    // "c" was never settled, so it loads again; "b" is still held.
+    controller.command(Command::Select("c".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("c")).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(snapshot(9, "Session C")).await;
+    view(&controller, |v| texts(v) == ["Session C"]).await;
+    controller.command(Command::Select("b".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("b")).await;
+    assert!(!v.conversation.loading);
+    assert_eq!(texts(&v), ["Session B"]);
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    read.result(snapshot(3, "Session B")).await;
+
+    // Held rows never outlive their connection.
+    read.send.send(Message::Close(None)).await.unwrap();
+    view(&controller, |v| !v.shell.connected).await;
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b"), session("c")]))
+        .await;
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(3, "Session B"))
+        .await;
+    view(&controller, |v| {
+        v.shell.connected && texts(v) == ["Session B"]
+    })
+    .await;
+    controller.command(Command::Select("a".into())).unwrap();
+    let v = view(&controller, |v| v.selected_id() == Some("a")).await;
+    assert!(v.conversation.loading && v.conversation.transcript.rows.is_empty());
+}
+
 #[tokio::test]
 async fn controller_reconciles_snapshot_races_gaps_and_stale_selection() {
     let mut hub = Hub::new().await;

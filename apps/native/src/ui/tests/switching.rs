@@ -90,6 +90,45 @@ fn switching_paints_the_new_transcript_in_its_first_frame(cx: &mut TestAppContex
     );
 }
 
+/// A session held by the controller arrives with its rows in the same view
+/// as the switch: the window paints them in that frame, at the tail, with no
+/// loader, and never the previous session's text under the same row keys.
+#[gpui::test]
+fn switching_to_a_held_session_paints_its_rows_in_the_first_frame(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let long = (1..=40)
+        .map(|n| format!("Paragraph {n} of Beta's report."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let mut alpha = state("a");
+    alpha.conversation.transcript = replies(&["Alpha reply.".into()]);
+    let mut beta = state("b");
+    beta.conversation.transcript = replies(&["Earlier.".into(), long]);
+    let mut show = |view: View| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("state-conversation-loading").is_none());
+        visual
+            .debug_bounds("chat-content-column")
+            .expect("the newest row painted")
+            .size
+            .height
+    };
+    let short = show(alpha.clone());
+    let tall = show(beta);
+    assert!(
+        tall > short * 10.,
+        "Beta painted Alpha's text: {tall:?} vs {short:?}"
+    );
+    let back = show(alpha);
+    assert_eq!(back, short);
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.follow && this.chat.restored, "landed on the latest");
+    });
+}
+
 fn dense(count: usize, tag: &str) -> Transcript {
     let mut transcript = Transcript::default();
     let items = wks_native::dev::fixture_hub::dense_items(count, tag)
