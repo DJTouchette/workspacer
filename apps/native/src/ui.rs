@@ -709,6 +709,8 @@ pub struct Workspace {
     /// Armed while the window is in the background: when it fires, the app
     /// counts as away (see [`AWAY_AFTER`]). Dropping it cancels it.
     away_timer: Option<gpui::Task<()>>,
+    /// The app told the controller it is away; coming back says so once.
+    away_sent: bool,
     _focus_watch: Vec<gpui::Subscription>,
     /// The built-in palette in use, or the one a custom theme derives from
     /// (syntax colors and light/dark mode follow it).
@@ -1112,6 +1114,7 @@ impl Workspace {
             seen_sent: None,
             projects_scroll: gpui::UniformListScrollHandle::new(),
             away_timer: None,
+            away_sent: false,
             _focus_watch: focus_watch,
             appearance: Appearance::default(),
             custom_themes: Default::default(),
@@ -1688,7 +1691,11 @@ impl Workspace {
     fn watch_away(&mut self, window: &Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
             self.away_timer = None;
-            self.command(Command::Away(false), cx);
+            // Only a return from away reconnects: every other activation
+            // (an alert, a click back from another app) sends nothing.
+            if std::mem::take(&mut self.away_sent) {
+                self.command(Command::Away(false), cx);
+            }
             return;
         }
         if self.away_timer.is_some() {
@@ -1705,6 +1712,7 @@ impl Workspace {
                         return false;
                     }
                     this.away_timer = None;
+                    this.away_sent = true;
                     this.command(Command::Away(true), cx);
                     true
                 });
