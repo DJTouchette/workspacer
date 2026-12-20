@@ -189,6 +189,18 @@ impl ControllerLoop {
         }
         self.action_number += 1;
         let number = self.action_number;
+        // A launch shown ahead of its receipt: the hub may not know the
+        // session yet, so nothing about it is sent, and the caller is told.
+        if self.launching(&session) {
+            self.view.sessions.receipt = Some(ActionReceipt {
+                number,
+                session,
+                action,
+                error: Some(STILL_STARTING.into()),
+            });
+            self.dirty = true;
+            return;
+        }
         let valid = self.view.shell.connected
             && self.view.sessions.selected.as_ref() == Some(&session)
             && self.view.may_call(action.method())

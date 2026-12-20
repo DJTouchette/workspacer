@@ -30,6 +30,17 @@ pub enum Request {
 pub const EARLIER_PART_ITEMS: usize = 400;
 
 impl Policy for Request {
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::History { session } => vec![session.as_str()],
+            Self::SubagentHistory { session, .. } => vec![session.as_str()],
+            Self::Earlier { session, parts } => std::iter::once(session)
+                .chain(parts)
+                .map(|id| id.as_str())
+                .collect(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::History { .. } => "history",

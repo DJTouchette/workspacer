@@ -743,6 +743,71 @@ mod republish_tests {
         assert!(ctl.view.sessions.pending_messages.is_empty());
     }
 
+    /// Nothing about a launch shown ahead of its receipt reaches the hub:
+    /// a read is not made, a change the user asked for settles as refused,
+    /// a write that names other sessions too goes ahead for those alone,
+    /// and a control on the row answers with a receipt.
+    #[tokio::test]
+    async fn nothing_is_asked_of_a_launch_the_hub_may_not_know_yet() {
+        use crate::requests::SessionsRequest as R;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(
+            epoch,
+            Ok(json!([{"sessionId":"a","mode":"input","transport":"stream"}])),
+        ))
+        .await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        let id = proposed.to_string();
+
+        // A read: not made, and nothing is left loading.
+        ctl.request(R::Checkpoints {
+            session: id.clone(),
+        });
+        assert!(ctl.view.status("checkpoints").is_none());
+
+        // A change the user asked for: settled as refused.
+        ctl.request(R::SetArchive {
+            session: id.clone(),
+            archived: true,
+        });
+        let archive = ctl.view.status("archive-set").expect("settled");
+        assert!(!archive.loading);
+        assert_eq!(archive.error, Some(STILL_STARTING));
+
+        // A write naming others too: sent for the others.
+        ctl.request(R::DoneMany {
+            sessions: vec![id.clone(), "a".into()],
+        });
+        let tidy = ctl.view.status("session-tidy").expect("sent");
+        assert!(tidy.loading);
+        let sent = ctl.view.slot("session-tidy").and_then(|slot| slot.request());
+        assert!(
+            matches!(&sent, Some(ContextRequest::Sessions(R::DoneMany { sessions })) if sessions == &["a"]),
+            "{sent:?}"
+        );
+
+        // A control on the row itself.
+        ctl.act(proposed.clone(), Action::Rename("Mine".into()));
+        let receipt = ctl.view.sessions.receipt.as_ref().expect("answered");
+        assert_eq!(receipt.error.as_deref(), Some(STILL_STARTING));
+        assert!(!ctl.view.shell.busy, "nothing was sent");
+
+        // Nor a terminal: no shell under an id the hub may replace.
+        ctl.handle_command(Command::Terminal(
+            crate::sessions::terminal::Command::Open {
+                agent: id.clone(),
+                cwd: "/work/project".into(),
+                cols: 80,
+                rows: 24,
+            },
+        ))
+        .await;
+        assert!(!ctl.shells.contains_key(&id));
+    }
+
     /// The user picks another session while a new one is starting: its
     /// placeholder row stays through a roster read that cannot list it yet,
     /// even when a fork has since taken the slot that kept it, and the

@@ -197,7 +197,14 @@ impl ControllerLoop {
             self.view.conversation.loading_older = false;
             return;
         }
-        let Some(id) = self.view.sessions.selected.clone() else {
+        let Some(id) = self
+            .view
+            .sessions
+            .selected
+            .clone()
+            // A launch shown ahead of its receipt has nothing to page.
+            .filter(|id| !self.launching(id))
+        else {
             self.view.conversation.loading_older = false;
             return;
         };

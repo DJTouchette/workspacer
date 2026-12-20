@@ -96,6 +96,10 @@ pub const CONVERSATION_PAGE: usize = 200;
 pub const IMAGES_AS_MARKERS: &str =
     "Images were sent as file paths; the agent reads them from disk.";
 
+/// Said when something is asked of a launch shown ahead of its receipt.
+pub(crate) const STILL_STARTING: &str =
+    "This session is still starting; nothing was sent. Try again once it is up.";
+
 pub enum Command {
     /// Consume a rendered UI intent; this does not acknowledge a remote tool.
     ConsumeUiRequest(u64),
@@ -726,14 +730,35 @@ impl ControllerLoop {
     }
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
-        let request = request.into();
+        let mut request = request.into();
         // Nothing can be asked about a launch shown ahead of its receipt:
-        // the hub may not know the session yet. The window asks again when
-        // the receipt makes it real.
+        // the hub may not know the session yet. A write that names other
+        // sessions too goes ahead for those. A read (and the mark that the
+        // user looked) is simply not made: the window asks again when the
+        // receipt makes the session real. A change the user asked for
+        // settles as refused, the way any refused change does.
         if let Some(shown) = &self.launch_shown
-            && format!("{request:?}").contains(shown.session.as_str())
+            && request.sessions().contains(&shown.session.as_str())
         {
-            return;
+            let asked = (request.never_superseded() || request.queued())
+                && !matches!(
+                    request,
+                    ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
+                );
+            match request.clone().without_session(shown.session.as_str()) {
+                Some(rest) => request = rest,
+                None => {
+                    if asked {
+                        self.action_number += 1;
+                        let number = self.action_number;
+                        if let Some(slot) = self.view.slot_mut(request.key()) {
+                            slot.finish(number, request, &Value::Null, Some(STILL_STARTING.into()));
+                        }
+                        self.dirty = true;
+                    }
+                    return;
+                }
+            }
         }
         if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
             &request

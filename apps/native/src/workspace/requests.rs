@@ -348,6 +348,19 @@ pub enum Request {
 }
 
 impl Policy for Request {
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::PrLink { session, .. }
+            | Self::AttachReference { session, .. }
+            | Self::DetachReference { session, .. }
+            | Self::TurnChanges { session, .. }
+            | Self::CardDiff { session, .. }
+            | Self::FilePreview { session, .. }
+            | Self::SaveFile { session, .. } => vec![session.as_str()],
+            _ => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::Projects => "projects",

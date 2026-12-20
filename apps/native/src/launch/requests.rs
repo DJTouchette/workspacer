@@ -48,6 +48,13 @@ pub enum Request {
 }
 
 impl Policy for Request {
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::Fork { session, .. } => vec![session.as_str()],
+            _ => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::Setup { .. } => "setup",
