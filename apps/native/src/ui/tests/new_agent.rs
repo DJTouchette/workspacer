@@ -1026,6 +1026,7 @@ fn a_launch_opens_its_conversation_before_the_receipt_and_returns_to_the_form_if
         view.sessions.selected = Some("proposed".into());
         view.launch.creating = creating;
         view.launch.shown = creating.then(|| "proposed".into());
+        view.launch.shown_number = 1;
         view
     };
     let submit = |visual: &mut gpui::VisualTestContext| {
@@ -1107,7 +1108,9 @@ fn a_launch_opens_its_conversation_before_the_receipt_and_returns_to_the_form_if
     while next_effect(&mut commands).is_some() {}
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.update_view(Arc::new(shown(true)), window, cx);
+            let mut second = shown(true);
+            second.launch.shown_number = 2;
+            this.update_view(Arc::new(second), window, cx);
             assert!(!this.new_session);
             let mut refused = state("a");
             refused.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
@@ -1164,6 +1167,7 @@ fn text_typed_while_a_launch_starts_moves_to_the_id_the_hub_chose(cx: &mut TestA
         view.sessions.selected = Some(id.into());
         view.launch.creating = shown;
         view.launch.shown = shown.then(|| id.into());
+        view.launch.shown_number = 1;
         view
     };
     visual.update(|window, cx| {
@@ -1224,6 +1228,7 @@ fn a_launch_on_its_way_holds_back_only_its_own_conversation(cx: &mut TestAppCont
         });
         view.launch.creating = true;
         view.launch.shown = Some("proposed".into());
+        view.launch.shown_number = 1;
         view
     };
     visual.update(|window, cx| {
@@ -1287,6 +1292,7 @@ fn launched(id: &str, cwd: &str, shown: bool) -> View {
     view.sessions.selected = Some(id.into());
     view.launch.creating = shown;
     view.launch.shown = shown.then(|| id.into());
+    view.launch.shown_number = 1;
     view
 }
 
@@ -1346,11 +1352,9 @@ fn a_terminal_asked_for_while_a_launch_starts_opens_on_its_receipt(cx: &mut Test
     submit_launch(&workspace, &mut visual, &mut commands);
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.update_view(
-                Arc::new(launched("proposed", "/work/project", true)),
-                window,
-                cx,
-            );
+            let mut second = launched("proposed", "/work/project", true);
+            second.launch.shown_number = 2;
+            this.update_view(Arc::new(second), window, cx);
             this.show_terminal(window, cx);
             let mut refused = state("a");
             refused.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
@@ -1447,6 +1451,41 @@ fn what_was_typed_follows_a_launch_proposed_again_or_sent_with_no_id(cx: &mut Te
             this.update_view(Arc::new(confirmed), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "typed");
             assert!(!this.drafts.contains_key("two"), "{:?}", this.drafts);
+        })
+    });
+}
+
+/// One view can carry a launch's receipt and the next launch shown: what
+/// was typed for the first lands on its session, not on the second.
+#[gpui::test]
+fn a_receipt_coalesced_with_the_next_launch_keeps_each_ones_draft(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(launched("one", "/work/project", true)), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("first", window, cx));
+            // Launch 1's receipt and launch 2, shown, in one view.
+            let mut next = launched("two", "/work/project", true);
+            next.launch.shown_number = 2;
+            Arc::make_mut(&mut next.sessions.roster).push(Session {
+                id: "real".into(),
+                label: "New".into(),
+                ..Default::default()
+            });
+            receipt(&mut next, 1, Some("real"), None);
+            this.update_view(Arc::new(next.clone()), window, cx);
+            assert_eq!(this.drafts.get("real").map(String::as_str), Some("first"));
+            assert!(!this.drafts.contains_key("one"));
+            assert_eq!(this.composer.read(cx).value().as_ref(), "", "two's own");
+            this.composer
+                .update(cx, |input, cx| input.set_value("second", window, cx));
+            let mut confirmed = launched("real2", "/work/project", false);
+            receipt(&mut confirmed, 2, Some("real2"), None);
+            this.update_view(Arc::new(confirmed), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "second");
+            assert_eq!(this.drafts.get("real").map(String::as_str), Some("first"));
         })
     });
 }

@@ -391,6 +391,10 @@ impl ControllerLoop {
     /// Open a launch shown early: selected, with nothing to load.
     async fn open_launch(&mut self, id: &SessionId) {
         self.view.launch.shown = Some(id.clone());
+        self.view.launch.shown_number = self
+            .launch_shown
+            .as_ref()
+            .map_or(0, |shown| shown.number);
         self.select(Some(id.clone())).await;
         self.view.conversation.loading = false;
     }

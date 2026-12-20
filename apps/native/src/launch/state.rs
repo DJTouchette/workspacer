@@ -24,6 +24,9 @@ pub struct LaunchState {
     /// this client proposed: selected, but not yet known to exist. Cleared
     /// by the receipt, which confirms it, renames it or takes it back.
     pub shown: Option<crate::kernel::SessionId>,
+    /// The number of the launch `shown` is (its receipt's `number`): the
+    /// same when its id is proposed again, another for the next launch.
+    pub shown_number: u64,
     pub spawn_receipt: Option<SpawnReceipt>,
     /// The handoff in flight (at most one per connection).
     pub handoff: Option<handoff::Progress>,

@@ -842,7 +842,7 @@ pub struct Workspace {
     /// A launch shown ahead of its receipt, until this window has seen its
     /// answer: the id what was typed for it (and a terminal asked for on
     /// it) is held under, which may since have been taken off screen.
-    launch_held: Option<wks_native::kernel::SessionId>,
+    launch_held: Option<(wks_native::kernel::SessionId, u64)>,
     /// This window's launch or resume, until its receipt (`perf::SPAWN`).
     spawn_wait: wks_native::shell::perf::Wait,
     follow: bool,
@@ -1379,18 +1379,32 @@ impl Workspace {
             .spawn_receipt
             .as_ref()
             .filter(|receipt| receipt.number > self.last_spawn_receipt);
-        if let Some(from) = self.launch_held.clone() {
-            let to = match &view.launch.shown {
-                Some(again) if *again != from => Some(Some(again.clone())),
-                Some(_) => None,
-                None => match fresh_receipt {
-                    Some(receipt) if receipt.error.is_none() => receipt.session.clone().map(Some),
-                    Some(_) => Some(None),
-                    // Confirmed in a view this window did not see the
-                    // receipt of: under the id shown, which is open.
-                    None if view.sessions.selected.as_ref() == Some(&from) => {
+        if let Some((from, number)) = self.launch_held.clone() {
+            // The same launch (its id proposed again) keeps its number; one
+            // coalesced into the same view as this launch's receipt has
+            // the next.
+            let shown = view
+                .launch
+                .shown
+                .as_ref()
+                .filter(|_| view.launch.shown_number == number);
+            let to = match fresh_receipt.filter(|receipt| receipt.number == number) {
+                Some(receipt) if receipt.error.is_none() => receipt.session.clone().map(Some),
+                Some(_) => Some(None),
+                None => match shown {
+                    Some(again) if *again != from => Some(Some(again.clone())),
+                    Some(_) => None,
+                    // Settled in a view this window did not see the receipt
+                    // of: under the id shown, if that is still listed.
+                    None if view.sessions.selected.as_ref() == Some(&from)
+                        || view.launch.shown.is_some()
+                            && view.sessions.roster.iter().any(|s| s.id == from) =>
+                    {
                         Some(Some(from.clone()))
                     }
+                    // Another launch is out, so this one settled; no id to
+                    // follow: what was typed goes back to the form.
+                    None if view.launch.shown.is_some() => Some(None),
                     // Out again with no id proposed: wait for its receipt.
                     None => None,
                 },
@@ -1403,6 +1417,7 @@ impl Workspace {
                 } else {
                     held.unwrap_or_default()
                 };
+                let again = to.as_ref().is_some_and(|id| shown == Some(id));
                 match &to {
                     Some(id) => {
                         if typed.trim().is_empty() {
@@ -1410,7 +1425,7 @@ impl Workspace {
                         } else {
                             self.drafts.insert(id.to_string(), typed);
                         }
-                        launch_landed = view.launch.shown.is_none();
+                        launch_landed = !again;
                     }
                     None => self.return_launch_draft(&typed, window, cx),
                 }
@@ -1422,11 +1437,15 @@ impl Workspace {
                 if open {
                     Arc::make_mut(&mut self.view).sessions.selected = None;
                 }
-                self.launch_held = to.filter(|id| view.launch.shown.as_ref() == Some(id));
+                self.launch_held = to.filter(|_| again).map(|id| (id, number));
             }
         }
         if self.launch_held.is_none() {
-            self.launch_held = view.launch.shown.clone();
+            self.launch_held = view
+                .launch
+                .shown
+                .clone()
+                .map(|id| (id, view.launch.shown_number));
         }
         // This window's own launch opens its conversation as soon as the
         // controller shows the session, not at the receipt. Once: a user
