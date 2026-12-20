@@ -209,6 +209,7 @@ impl ReplayedLog {
         .min(end);
         super::ConversationWindow {
             seq: len as u64,
+            epoch: None,
             first_seq: if len == 0 { 0 } else { 1 },
             window_first_seq: (start < end).then_some(start as u64 + 1),
             items: self.stripped(session_id, self.items[start..end].to_vec()),

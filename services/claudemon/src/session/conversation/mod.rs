@@ -56,6 +56,9 @@ const RECENT_SCAN: usize = 200;
 #[derive(Debug, Clone)]
 pub struct ConversationWindow {
     pub seq: u64,
+    /// The log's [`LogEpoch`]; `None` for a read-only replay, which is no
+    /// live log and has no sequence space a stream continues.
+    pub epoch: Option<u64>,
     pub first_seq: u64,
     /// Sequence of `items[0]`; `None` when the window is empty.
     pub window_first_seq: Option<u64>,
@@ -242,10 +245,36 @@ pub struct ConversationDelta {
     /// items since the log was (re)built). Clients detect gaps by checking
     /// `seq == last_seq + items.len()` and resync from the snapshot endpoint.
     pub seq: u64,
+    /// Which sequence space `seq` counts in: see [`LogEpoch`].
+    pub epoch: u64,
     /// True when the log was rebuilt from scratch (transcript replaced or
     /// truncated). Clients must discard prior state and adopt `items` wholesale.
     pub reset: bool,
     pub items: Vec<ConversationItem>,
+}
+
+/// One life of a log's sequence space. `seq` restarts whenever a log is
+/// rebuilt (a transcript replaced, a Codex revert, a session forgotten and
+/// seen again), so two readers holding the same `seq` agree on what the log
+/// holds only when they also hold the same epoch. Within one epoch the log
+/// only grows, and every change advances `seq`.
+///
+/// Unique across logs and across engine restarts: a counter that starts at
+/// this process's start time in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogEpoch(u64);
+
+impl Default for LogEpoch {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(|| {
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |since| since.as_micros() as u64);
+            AtomicU64::new(started.max(1))
+        });
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 #[derive(Default)]
@@ -260,6 +289,8 @@ struct TailLog {
     side: std::collections::HashMap<String, SideCursor>,
     items: Vec<ConversationItem>,
     seq: u64,
+    /// The sequence space `seq` currently counts in; new with every rebuild.
+    epoch: LogEpoch,
     /// The sequence each retained item carries — parallel to `items`.
     ///
     /// `seq` counts everything ever pushed, including fragments coalesced into
@@ -320,6 +351,7 @@ impl TailLog {
         self.items.clear();
         self.item_seqs.clear();
         self.seq = 0;
+        self.epoch = LogEpoch::default();
         self.history_truncated = false;
         // Sub-agent usage was cleared with the items — rewind those cursors so
         // the next subagent pass re-emits it into the new log.
@@ -486,6 +518,7 @@ impl ConversationStore {
             .min(end);
             ConversationWindow {
                 seq: l.seq,
+                epoch: Some(l.epoch.0),
                 first_seq: l.first_seq(),
                 window_first_seq: (start < end).then(|| l.item_seqs[start]),
                 items: l.items[start..end].to_vec(),
@@ -539,6 +572,12 @@ impl ConversationStore {
         self.logs.get(session_id).map_or(0, |log| log.seq)
     }
 
+    /// Where a session's live log stands: the sequence of its last item and
+    /// the epoch that sequence counts in. `None` with no live log.
+    pub fn position(&self, session_id: &str) -> Option<(u64, u64)> {
+        self.logs.get(session_id).map(|log| (log.seq, log.epoch.0))
+    }
+
     pub fn has_conversation(&self, session_id: &str) -> bool {
         self.logs
             .get(session_id)
@@ -578,6 +617,7 @@ impl ConversationStore {
             ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
+                epoch: log.epoch.0,
                 reset,
                 items,
             }
@@ -604,9 +644,12 @@ impl ConversationStore {
             let kept = log.items.len() as u64;
             log.seq = kept;
             log.item_seqs = (1..=kept).collect();
+            // The same count may come round again with different items.
+            log.epoch = LogEpoch::default();
             ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
+                epoch: log.epoch.0,
                 reset: true,
                 items: log.items.clone(),
             }

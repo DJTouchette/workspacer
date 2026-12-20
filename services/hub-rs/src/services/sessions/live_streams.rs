@@ -36,13 +36,18 @@ pub struct Delivery {
     kind: Kind,
     data: Value,
 }
+/// A log's last sequence and the epoch it counts in. The epoch is what makes
+/// "same `seq`" mean "same log": a rebuilt log (a revert, a new transcript)
+/// restarts its sequence and can pass through the same number again.
+type Position = (u64, Option<u64>);
 trait Source: Send + Sync + 'static {
     fn conversations(&self) -> Result<broadcast::Receiver<ConversationDelta>>;
     fn status_lines(&self) -> Result<broadcast::Receiver<StatusLineUpdate>>;
     fn available(&self) -> bool;
-    /// The sequence of the last item in `session`'s live log (0: none),
-    /// read after [`Self::conversations`] was subscribed. `None`: unknown.
-    fn seq(&self, session: &str) -> Option<u64>;
+    /// Where `session`'s live log stands, read after [`Self::conversations`]
+    /// was subscribed: the sequence of its last item and the epoch that
+    /// sequence counts in (`(0, None)`: no live log). `None`: unknown.
+    fn position(&self, session: &str) -> Option<Position>;
 }
 struct EngineSource(EmbeddedClient);
 impl Source for EngineSource {
@@ -58,8 +63,9 @@ impl Source for EngineSource {
             claudemon::daemon::embedded::Status::Ready(_)
         )
     }
-    fn seq(&self, session: &str) -> Option<u64> {
-        self.0.conversation_seq(session).ok()
+    fn position(&self, session: &str) -> Option<Position> {
+        let position = self.0.conversation_position(session).ok()?;
+        Some(position.map_or((0, None), |(seq, epoch)| (seq, Some(epoch))))
     }
 }
 struct Demand {
@@ -244,8 +250,13 @@ impl LiveStreams {
                 }
                 demand.active = true;
                 let mut ready = json!({"session_id":delivery.session,"ready":true});
-                if let Some(seq) = delivery.data.as_u64() {
+                // Both or neither: a reader may skip its read only when the
+                // log it read stands at this sequence in this epoch.
+                if let Some(seq) = delivery.data["seq"].as_u64() {
                     ready["seq"] = json!(seq);
+                    if let Some(epoch) = delivery.data["epoch"].as_u64() {
+                        ready["epoch"] = json!(epoch);
+                    }
                 }
                 Some(Event::new(
                     format!("{PREFIX}{}", delivery.session),
@@ -263,7 +274,12 @@ impl LiveStreams {
     }
     /// `seq`: where the live log stood, such that every fragment past it is
     /// still to come through [`Self::run`]'s loop (so behind this ready).
-    fn pending_ready(&self, id: &str, generation: u64, seq: Option<u64>) -> Option<Delivery> {
+    fn pending_ready(
+        &self,
+        id: &str,
+        generation: u64,
+        position: Option<Position>,
+    ) -> Option<Delivery> {
         let mut state = self.state.lock().unwrap();
         if state.closed || !state.subscribed {
             return None;
@@ -281,7 +297,7 @@ impl LiveStreams {
             session: id.into(),
             generation,
             kind: Kind::Ready,
-            data: seq.map_or(Value::Null, Value::from),
+            data: position.map_or(Value::Null, |(seq, epoch)| json!({"seq":seq,"epoch":epoch})),
         })
     }
     fn invalidate_stream(&self) {
@@ -322,8 +338,8 @@ impl LiveStreams {
             // engine stream is already subscribed (a ready is only pending
             // then), so anything pushed after this answer is forwarded after
             // this ready.
-            let seq = self.source.seq(&id);
-            if let Some(delivery) = self.pending_ready(&id, generation, seq) {
+            let position = self.source.position(&id);
+            if let Some(delivery) = self.pending_ready(&id, generation, position) {
                 self.send(hub, delivery).await?;
             }
         }
@@ -381,7 +397,7 @@ impl LiveStreams {
                 // This fragment goes out right behind its ready: the log stood
                 // just short of it (a reset starts the log over).
                 let before=if delta.reset{0}else{delta.seq.saturating_sub(delta.items.len() as u64)};
-                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(before)){self.send(&hub,ready).await?;}
+                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some((before,Some(delta.epoch)))){self.send(&hub,ready).await?;}
                 let delivery=Delivery{session:delta.session_id.clone(),generation,kind:Kind::Delta,data:serde_json::to_value(delta)?};self.send(&hub,delivery).await?;
                }
               },
@@ -443,14 +459,18 @@ mod tests {
         fn available(&self) -> bool {
             true
         }
-        fn seq(&self, session: &str) -> Option<u64> {
-            self.seqs.lock().unwrap().get(session).copied()
+        fn position(&self, session: &str) -> Option<Position> {
+            let seq = self.seqs.lock().unwrap().get(session).copied()?;
+            Some((seq, Some(EPOCH)))
         }
     }
+    /// The one log life these fixtures speak for.
+    const EPOCH: u64 = 5;
     fn delta(id: &str, seq: u64, text: &str) -> ConversationDelta {
         ConversationDelta {
             session_id: id.into(),
             seq,
+            epoch: EPOCH,
             reset: seq == 1,
             items: vec![ConversationItem::AssistantText {
                 text: text.into(),
@@ -630,7 +650,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             next(&mut events).await.data.unwrap(),
-            json!({"session_id":"s1","ready":true,"seq":7})
+            json!({"session_id":"s1","ready":true,"seq":7,"epoch":EPOCH})
         );
         // The engine's answer is unknown for s2: ready as it always was.
         client
@@ -660,6 +680,9 @@ mod tests {
         let _ = source.delta.send(ConversationDelta {
             session_id: "s2".into(),
             seq: 12,
+            // The log was rebuilt since the engine was last asked: the ready
+            // this fragment brings names the fragment's own epoch.
+            epoch: EPOCH + 1,
             reset: false,
             items: vec![
                 ConversationItem::AssistantText {
@@ -674,7 +697,7 @@ mod tests {
         });
         assert_eq!(
             next(&mut events).await.data.unwrap(),
-            json!({"session_id":"s2","ready":true,"seq":10})
+            json!({"session_id":"s2","ready":true,"seq":10,"epoch":EPOCH + 1})
         );
         assert_eq!(next(&mut events).await.data.unwrap()["seq"], 12);
         client.close();

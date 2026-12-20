@@ -1851,3 +1851,56 @@ async fn transcript_parent_names_the_entry_before_a_message() {
         "only user messages are fork points"
     );
 }
+
+/// `seq` restarts when a log is rebuilt and can pass through a number it
+/// held before, with other items behind it. The epoch is what tells the two
+/// apart: it changes with every rebuild and never within one life.
+#[test]
+fn a_rebuilt_log_counts_in_a_new_epoch_even_at_the_same_sequence() {
+    let conv = ConversationStore::new();
+    assert_eq!(conv.position("s"), None, "no live log, no position");
+    conv.push("s", vec![user_with("u1", "first")]);
+    conv.push("s", vec![assistant("one")]);
+    conv.push("s", vec![user_with("u2", "second")]);
+    conv.push("s", vec![assistant("two")]);
+    let (seq, epoch) = conv.position("s").unwrap();
+    assert_eq!(seq, 4);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!((window.seq, window.epoch), (4, Some(epoch)));
+
+    // Growing the log keeps its epoch; the deltas carry it.
+    let mut rx = conv.subscribe();
+    conv.push("s", vec![assistant("three")]);
+    assert_eq!(conv.position("s"), Some((5, epoch)));
+    assert_eq!(rx.try_recv().unwrap().epoch, epoch);
+
+    // A revert drops the second turn, and the thread then refills to the
+    // very sequence a reader held before: a different log all the same.
+    assert!(conv.truncate_before_user("s", "u2"));
+    let reset = rx.try_recv().unwrap();
+    assert!(reset.reset);
+    assert_ne!(reset.epoch, epoch);
+    conv.push("s", vec![user_with("u3", "other")]);
+    conv.push("s", vec![assistant("reply")]);
+    conv.push("s", vec![assistant("more")]);
+    let (again, reverted) = conv.position("s").unwrap();
+    assert_eq!(again, 5, "the same count as before the revert");
+    assert_ne!(reverted, epoch);
+    assert_eq!(reverted, reset.epoch, "one epoch for the rebuilt log");
+
+    // Forgotten and seen again: a new life, a new epoch.
+    conv.forget("s");
+    assert_eq!(conv.position("s"), None);
+    conv.push("s", vec![user_with("u1", "first")]);
+    let (_, reborn) = conv.position("s").unwrap();
+    assert!(reborn != epoch && reborn != reverted);
+
+    // A transcript rebuild (the tailer's reset) is a new epoch too.
+    conv.logs.get_mut("s").unwrap().reset_log();
+    assert_ne!(conv.position("s").unwrap(), (0, reborn));
+    assert_eq!(conv.position("s").unwrap().0, 0);
+
+    // A read-only replay is no live log: it names no epoch.
+    let replayed = ReplayedLog::new(Arc::new(vec![assistant("old")]), Default::default());
+    assert_eq!(replayed.snapshot_window("s", None, None, None).epoch, None);
+}

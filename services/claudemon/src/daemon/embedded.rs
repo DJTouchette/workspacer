@@ -213,6 +213,16 @@ impl EmbeddedClient {
             .map(|store| store.seq(session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// [`Self::conversation_seq`] with the epoch that sequence counts in
+    /// (see `ConversationWindow::epoch`); `None` with no live log.
+    pub fn conversation_position(&self, session: &str) -> Result<Option<(u64, u64)>> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.position(session))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
     /// Leave agents running under shims when this engine next shuts down in
     /// an orderly way (an update restart); a later engine reattaches to them.
     /// Without shims (see [`crate::agent_shim`]) agents stop as always.

@@ -679,6 +679,11 @@ pub(super) async fn get_conversation(
         "window_first_seq": window.window_first_seq,
         "items": window.items,
     });
+    // A live log's sequence space, so a reader can tell a `ready` naming the
+    // same `seq` in the same epoch from one after the log was rebuilt.
+    if let Some(epoch) = window.epoch {
+        reply["epoch"] = json!(epoch);
+    }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
     }
@@ -1571,6 +1576,31 @@ mod tests {
         codex_rollout::forget_thread(&sid);
         codex_rollout::forget_thread(&sid_live);
         let _ = std::fs::remove_dir_all(&codex_home);
+    }
+
+    /// A read of a live log names the epoch its `seq` counts in, which is
+    /// what a `ready` is compared against.
+    #[tokio::test]
+    async fn a_live_logs_read_names_its_epoch() {
+        let state = test_state();
+        state.conv.push(
+            "epoch-live",
+            vec![ConversationItem::AssistantText {
+                text: "hello".into(),
+                timestamp: None,
+            }],
+        );
+        let (seq, epoch) = state.conv.position("epoch-live").unwrap();
+        let (status, body) = request(state.clone(), get("/sessions/epoch-live/conversation")).await;
+        assert_eq!(status, StatusCode::OK);
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], seq);
+        assert_eq!(v["epoch"], epoch);
+        // No log at all: nothing to name.
+        let (_, body) = request(state, get("/sessions/epoch-none/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(v["seq"], 0);
+        assert!(v.get("epoch").is_none());
     }
 
     /// Viewing a stopped session whose rollout is longer than the view reads

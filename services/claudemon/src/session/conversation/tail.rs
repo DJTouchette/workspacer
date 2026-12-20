@@ -275,6 +275,7 @@ pub(super) async fn tail_one(
         ConversationDelta {
             session_id: session_id.to_string(),
             seq: entry.seq,
+            epoch: entry.epoch.0,
             reset,
             items,
         }
@@ -426,6 +427,7 @@ pub(super) async fn tail_subagents(
         ConversationDelta {
             session_id: session_id.to_string(),
             seq: entry.seq,
+            epoch: entry.epoch.0,
             reset: false,
             items,
         }
