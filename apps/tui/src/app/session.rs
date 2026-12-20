@@ -18,6 +18,11 @@ impl App {
         };
         let sequenced = fold.apply_delta(delta.seq, delta.reset, &delta.items);
         fold.note_epoch(delta.reset, delta.epoch);
+        if delta.reset {
+            // A rebuilt log: what the user scrolled up through is gone, so
+            // reads start again from one page.
+            self.reset_read_limits(sid.as_str());
+        }
         if !sequenced {
             // At most one resync in flight per session — see `resyncing`.
             if self.begin_resync(sid.as_str()) {
@@ -432,6 +437,21 @@ impl App {
             self.drafts
                 .insert(session_id.to_string(), join(text, typed));
             false
+        }
+    }
+
+    /// Back to one page for `session_id`'s reads: its chat was closed or its
+    /// log rebuilt. Limits only grow while the chat is read, so without this
+    /// one deep scroll would make every later read of it as large.
+    pub(in crate::app) fn reset_read_limits(&mut self, session_id: &str) {
+        self.conv_limits.remove(session_id);
+        self.read_limits.remove(session_id);
+        if self
+            .older_loading
+            .as_ref()
+            .is_some_and(|(sid, _)| sid == session_id)
+        {
+            self.older_loading = None;
         }
     }
 

@@ -2754,3 +2754,88 @@ async fn a_launch_in_flight_cannot_be_attached_to_or_inserted_into() {
     key(&mut app, crossterm::event::KeyCode::Enter);
     assert!(app.term_attached(), "attached once the launch is confirmed");
 }
+
+/// A scroll-up read that lands after another chat took the scroll-up slot
+/// still raises its session's limit, so later reads of it are adopted (a
+/// narrower one would be dropped, and the chat would freeze at the next
+/// delta gap).
+#[tokio::test]
+async fn a_wider_read_landing_after_another_chat_paged_raises_its_limit() {
+    let mut app = app_paging_up();
+    app.set_agents(vec![agent_stream("s1"), agent_stream("s2")]);
+    app.focus_agent("s2".into());
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s2".into(),
+        snapshot: window(&["b"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    app.chat_follow = false;
+    app.chat_scroll = 0;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.older_loading,
+        Some(("s2".to_string(), CONVERSATION_PAGE * 2))
+    );
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+    // A later read of s1, at its limit, is adopted and frees its slot.
+    let held = app.folds.get("s1").map(|f| f.commits());
+    assert!(app.begin_resync("s1"));
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer", "newest"], 1),
+        limit: Some(app.conv_limit("s1")),
+    });
+    assert!(!app.resyncing.contains_key("s1"));
+    assert!(
+        app.folds.get("s1").map(|f| f.commits()) > held,
+        "the read is adopted"
+    );
+    // A narrower read that is dropped still frees the slot.
+    assert!(app.begin_resync("s1"));
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newest"], 3),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(!app.resyncing.contains_key("s1"));
+}
+
+/// Limits grow only while a chat is read: closing it, or its log being
+/// rebuilt, starts its reads from one page again.
+#[tokio::test]
+async fn read_limits_reset_when_the_chat_closes_or_its_log_is_rebuilt() {
+    let mut app = app_paging_up();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+    app.close_chat();
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(!app.read_limits.contains_key("s1"));
+
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 4),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 4);
+    app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+        session_id: "s1".into(),
+        seq: 1,
+        reset: true,
+        items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
+        epoch: Some(9),
+    })));
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(!app.read_limits.contains_key("s1"));
+}

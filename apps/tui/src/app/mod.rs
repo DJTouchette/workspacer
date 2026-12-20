@@ -543,6 +543,9 @@ impl App {
                 let limit = limit.unwrap_or(usize::MAX);
                 // A read asked before a wider one landed would put back the
                 // narrower window: what the fold holds is newer and wider.
+                // The read is over either way: its slot is free, so the next
+                // delta gap reads again rather than waiting out the timeout.
+                self.resyncing.remove(&session_id);
                 if self
                     .read_limits
                     .get(session_id.as_str())
@@ -550,14 +553,18 @@ impl App {
                 {
                     return;
                 }
-                self.resyncing.remove(&session_id);
                 // The read a scroll-up asked for, and not some narrower read
                 // that was already out when it was asked.
                 let widened = self
                     .older_loading
                     .take_if(|(sid, asked)| sid.as_str() == session_id.as_str() && limit >= *asked)
                     .is_some();
-                if widened {
+                // Every later read of this session asks for at least what the
+                // fold now holds, or it would be dropped above. Raised for any
+                // wider read adopted, not only the one `older_loading` names:
+                // that slot is one for all sessions, and a scroll-up in
+                // another chat takes it while this one's read is out.
+                if limit != usize::MAX && limit > self.conv_limit(session_id.as_str()) {
                     self.conv_limits.insert(session_id.clone(), limit);
                 }
                 self.read_limits.insert(session_id.clone(), limit);

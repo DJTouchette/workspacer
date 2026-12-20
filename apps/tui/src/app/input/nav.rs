@@ -262,6 +262,12 @@ impl App {
     // ── window splits (panes) ─────────────────────────────────────────────
 
     pub(in crate::app) fn close_chat(&mut self) {
+        // The chats closed read one page again when next opened.
+        let mut closed: Vec<String> = self.tiles.clone();
+        closed.extend(self.chat_session_id());
+        for sid in closed {
+            self.reset_read_limits(&sid);
+        }
         // Leave the terminal warm in the background so coming back is instant.
         self.view = View::List;
         self.chat_mode = ChatMode::Terminal;
