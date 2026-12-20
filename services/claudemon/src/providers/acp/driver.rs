@@ -2342,6 +2342,79 @@ mod reattach_tests {
         stdout_incomplete: bool,
         stdout_unjournaled: bool,
     ) -> (Vec<serde_json::Value>, bool, Option<String>) {
+        let Reattached {
+            driver,
+            done,
+            dir,
+            sink,
+            ..
+        } = reattached(
+            records,
+            stdin_unjournaled,
+            stdout_incomplete,
+            stdout_unjournaled,
+        )
+        .await;
+        let told = matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), done).await,
+            Ok(Ok(()))
+        );
+        let read = || -> Vec<serde_json::Value> {
+            std::fs::read_to_string(&sink)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut lines = read();
+        while lines.is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            lines = read();
+        }
+        // And longer still, so a second copy would be seen.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let lines = read();
+        let ended = ended(driver).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        (lines, told, ended)
+    }
+
+    /// How a driver loop ended, if it did: still running is `None` (and it
+    /// is stopped).
+    #[cfg(unix)]
+    async fn ended(driver: tokio::task::JoinHandle<anyhow::Result<()>>) -> Option<String> {
+        if driver.is_finished() {
+            Some(match driver.await {
+                Ok(Ok(())) => "ok".to_string(),
+                Ok(Err(err)) => format!("{err:#}"),
+                Err(err) => format!("panicked: {err}"),
+            })
+        } else {
+            driver.abort();
+            None
+        }
+    }
+
+    /// A driver loop reattaching to a child that records its stdin (to
+    /// `sink`) and says nothing.
+    #[cfg(unix)]
+    struct Reattached {
+        store: crate::session::SessionStore,
+        session_id: String,
+        driver: tokio::task::JoinHandle<anyhow::Result<()>>,
+        done: tokio::sync::oneshot::Receiver<()>,
+        dir: std::path::PathBuf,
+        sink: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    async fn reattached(
+        records: Vec<Record>,
+        stdin_unjournaled: bool,
+        stdout_incomplete: bool,
+        stdout_unjournaled: bool,
+    ) -> Reattached {
         let dir = crate::testtmp::dir().join(format!("acp-reattach-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sink = dir.join("stdin.jsonl");
@@ -2378,8 +2451,9 @@ mod reattach_tests {
         );
         let conv = crate::session::ConversationStore::new();
         let (replayed, done) = tokio::sync::oneshot::channel();
+        let session_id = preset.run.session_id.clone();
         let driver = tokio::spawn(super::drive(
-            store,
+            store.clone(),
             conv,
             preset,
             agent,
@@ -2391,39 +2465,14 @@ mod reattach_tests {
                 stdout_unjournaled,
             }),
         ));
-        let told = matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), done).await,
-            Ok(Ok(()))
-        );
-        let read = || -> Vec<serde_json::Value> {
-            std::fs::read_to_string(&sink)
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect()
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        let mut lines = read();
-        while lines.is_empty() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            lines = read();
+        Reattached {
+            store,
+            session_id,
+            driver,
+            done,
+            dir,
+            sink,
         }
-        // And longer still, so a second copy would be seen.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let lines = read();
-        // How the loop ended, if it did: still running is `None`.
-        let ended = if driver.is_finished() {
-            Some(match driver.await {
-                Ok(Ok(())) => "ok".to_string(),
-                Ok(Err(err)) => format!("{err:#}"),
-                Err(err) => format!("panicked: {err}"),
-            })
-        } else {
-            driver.abort();
-            None
-        };
-        let _ = std::fs::remove_dir_all(&dir);
-        (lines, told, ended)
     }
 
     fn initializes(lines: &[serde_json::Value]) -> usize {
@@ -2553,6 +2602,49 @@ mod reattach_tests {
         )
         .await;
         assert_eq!(ended, None, "the user is being asked");
+    }
+
+    /// Once the user answers a parked permission, the agent gets a full idle
+    /// window again before a request whose answer may be lost is given up
+    /// on: the time spent waiting on the user is not counted against it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_answer_deadline_restarts_in_full_after_the_user_answers() {
+        let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+        let asks = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"t\"},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}\n";
+        let Reattached {
+            store,
+            session_id,
+            driver,
+            done,
+            dir,
+            ..
+        } = reattached(
+            vec![
+                record(Stream::Stdin, handshake),
+                record(Stream::Stdout, asks),
+            ],
+            false,
+            true,
+            true,
+        )
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), done)
+            .await
+            .unwrap()
+            .unwrap();
+        // Asked for longer than the idle limit (300 ms here).
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(!driver.is_finished(), "not given up on while asked");
+        assert!(store.submit_managed_decision(&session_id, true));
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!driver.is_finished(), "a full window after the answer");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let ended = ended(driver)
+            .await
+            .expect("given up on after a full window");
+        assert!(ended.contains("not on record"), "{ended}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
