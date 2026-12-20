@@ -2452,6 +2452,52 @@ async fn a_new_session_opens_on_its_first_message_before_the_hub_answers() {
     );
 }
 
+/// The hub's own snapshot can say a launched session is working before the
+/// launch's receipt arrives. The receipt then adds only what it knows (the
+/// worktree the agent runs in): the row does not read Starting again.
+#[tokio::test]
+async fn a_receipt_does_not_take_a_launched_row_back_to_starting() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([])).await;
+    view(&controller, |v| v.shell.connected).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    view(&controller, |v| v.launch.shown.is_some()).await;
+    fleet
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":proposed,"mode":"working","transport":"stream",
+                "cwd":"/work/project","label":"My session"}),
+        )
+        .await;
+    let working = |v: &View| {
+        v.sessions
+            .roster
+            .iter()
+            .any(|s| s.id == proposed.as_str() && s.working())
+    };
+    view(&controller, working).await;
+    spawn
+        .result(json!({"sessionId":proposed,"messageQueued":true,
+            "worktree":{"projectCwd":"/work/project","executionCwd":"/trees/project/fix",
+                "requested":true,"allocated":true,"fallback":false,"branch":"wks/fix"}}))
+        .await;
+    let confirmed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let row = confirmed
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == proposed.as_str())
+        .expect("its row");
+    assert!(row.working() && !row.starting(), "still what the hub said");
+    assert_eq!(row.cwd.as_str(), "/trees/project/fix", "where it runs");
+}
+
 /// A refused launch takes back what it showed: the row and the bubble go,
 /// and the conversation that was open before is open again.
 #[tokio::test]

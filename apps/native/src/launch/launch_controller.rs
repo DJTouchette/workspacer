@@ -835,9 +835,17 @@ impl ControllerLoop {
                             }
                         }
                     }
-                    // What the receipt knows that the row shown did not (the
-                    // worktree the agent runs in).
-                    self.upsert_patch(&row);
+                    // What the receipt knows that the row shown did not: the
+                    // worktree the agent runs in. Nothing else of the row is
+                    // touched: a snapshot may already have moved it on, and
+                    // the receipt's own mode is only "not known yet".
+                    if self.sessions.contains_key(&id) {
+                        self.upsert_patch(&SessionPatch {
+                            session_id: Some(id.clone()),
+                            cwd: Some(cwd.as_str().into()),
+                            ..Default::default()
+                        });
+                    }
                 }
                 // Preserve the acknowledged identity across an older fleet read.
                 if !self.sessions.contains_key(&id) {
