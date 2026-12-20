@@ -565,13 +565,41 @@ impl ControllerLoop {
                 // after observing the reset rather than overwrite newer
                 // state with the reset's earlier retained window.
                 if self.resync_after_read {
-                    // Only a reset hides the live transcript; an
-                    // overflowed buffer re-reads behind the stream. A
-                    // conversation that has shown nothing yet (`ready`
-                    // overtook its first read) is still loading: the read
-                    // it now waits on is the one whose rows go out at once,
-                    // and no empty settled view is shown in between.
+                    // A conversation that has shown nothing yet, whose first
+                    // read a `ready` (or a long run of deltas) overtook
+                    // with no reset seen: the snapshot is a true reading of
+                    // this log, at worst short of what came since. Its rows
+                    // go out now, and the read after the barrier reconciles
+                    // behind them like any other, instead of the reader
+                    // waiting a second round trip on a loader.
                     let unseeded = was_loading && self.view.conversation.transcript.seq.is_none();
+                    if unseeded && !self.reset_pending && since.is_none() {
+                        let streaming = self.streaming();
+                        self.view.conversation.transcript.snapshot_page(
+                            snapshot,
+                            window_first_seq,
+                            streaming,
+                        );
+                        self.transcript_epoch = self.epoch;
+                        self.log_epoch = read_at.map(|(_, epoch)| epoch);
+                        if self
+                            .view
+                            .shell
+                            .notice
+                            .starts_with("Conversation unavailable:")
+                        {
+                            self.view.shell.notice.clear();
+                        }
+                        self.urgent = true;
+                        self.fetch_conversation();
+                        return true;
+                    }
+                    // Only a reset hides the live transcript; an
+                    // overflowed buffer re-reads behind the stream. An
+                    // unseeded conversation behind a reset is still
+                    // loading: the read it now waits on is the one whose
+                    // rows go out at once, and no empty settled view is
+                    // shown in between.
                     self.view.conversation.loading = self.reset_pending || unseeded;
                     self.urgent |= was_loading && !self.view.conversation.loading;
                     self.fetch_conversation();

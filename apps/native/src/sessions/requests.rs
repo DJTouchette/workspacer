@@ -309,7 +309,9 @@ impl Request {
             (!rest.is_empty()).then_some(rest)
         };
         match self {
-            Self::DoneMany { sessions } => rest(sessions).map(|sessions| Self::DoneMany { sessions }),
+            Self::DoneMany { sessions } => {
+                rest(sessions).map(|sessions| Self::DoneMany { sessions })
+            }
             Self::RestoreMany { sessions } => {
                 rest(sessions).map(|sessions| Self::RestoreMany { sessions })
             }

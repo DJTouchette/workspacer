@@ -1335,12 +1335,13 @@ fn a_terminal_asked_for_while_a_launch_starts_opens_on_its_receipt(cx: &mut Test
                 if agent == "real" && cwd == "/trees/project/fix"
         )
     });
-    assert!(opened, "it opens where the agent runs once the session is real");
+    assert!(
+        opened,
+        "it opens where the agent runs once the session is real"
+    );
 
     // A refused launch has no session to open a terminal for.
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| this.hide_terminal(window, cx))
-    });
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.hide_terminal(window, cx)));
     while commands.try_recv().is_ok() {}
     submit_launch(&workspace, &mut visual, &mut commands);
     visual.update(|window, cx| {
@@ -1362,9 +1363,8 @@ fn a_terminal_asked_for_while_a_launch_starts_opens_on_its_receipt(cx: &mut Test
             assert!(this.terminal.deferred.is_none());
         })
     });
-    let stray = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
-        matches!(c, Command::Terminal(T::Open { agent, .. }) if agent == "proposed")
-    });
+    let stray = std::iter::from_fn(|| commands.try_recv().ok())
+        .any(|c| matches!(c, Command::Terminal(T::Open { agent, .. }) if agent == "proposed"));
     assert!(!stray);
 }
 

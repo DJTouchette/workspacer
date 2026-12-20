@@ -462,19 +462,23 @@ mod republish_tests {
         );
     }
 
-    /// The hub's `ready` can overtake a conversation's first read, whose
-    /// snapshot is then set aside for one read after the barrier. Nothing
-    /// was shown yet, so the loader stays (no empty settled conversation in
-    /// between) and the rows of that second read still go out at once.
+    /// The hub's `ready` can overtake a conversation's first read. No reset
+    /// was seen, so that read's snapshot is a true (if possibly short)
+    /// reading: its rows go out at once, with no empty settled conversation
+    /// first, and the read after the barrier reconciles behind them. Behind
+    /// a reset the snapshot may be the old log's: the loader stays until the
+    /// read after it.
     #[tokio::test]
-    async fn ready_overtaking_the_first_read_keeps_the_loader_until_rows_arrive() {
+    async fn ready_overtaking_the_first_read_shows_its_rows_and_reconciles_behind() {
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
-        ctl.event(data(
-            "sessions.snapshot",
-            json!({"sessionId":"a","mode":"input","transport":"stream"}),
-        ))
-        .await;
+        for id in ["a", "b"] {
+            ctl.event(data(
+                "sessions.snapshot",
+                json!({"sessionId":id,"mode":"input","transport":"stream"}),
+            ))
+            .await;
+        }
         ctl.handle_command(Command::Select("a".into())).await;
         assert!(ctl.view.conversation.loading && ctl.conversation_pending);
         assert!(ctl.take_urgent());
@@ -484,27 +488,54 @@ mod republish_tests {
             json!({"session_id":"a","ready":true}),
         ))
         .await;
-        let read = |ctl: &ControllerLoop, seq: u64| {
+        let read = |ctl: &ControllerLoop, seq: u64, texts: &[&str]| {
+            // Alternating speakers, so each is a row of its own.
+            let items: Vec<Value> = texts
+                .iter()
+                .enumerate()
+                .map(|(n, text)| {
+                    let kind = if n % 2 == 0 {
+                        "assistant_text"
+                    } else {
+                        "user_message"
+                    };
+                    json!({"kind":kind,"text":text})
+                })
+                .collect();
             Completion::Conversation(
                 ctl.epoch,
                 ctl.selection,
-                Ok(
-                    json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":"Hello"}]}),
-                ),
+                Ok(json!({"seq":seq,"first_seq":1,"items":items})),
             )
         };
-        let first = read(&ctl, 1);
+        let first = read(&ctl, 1, &["Hello"]);
         ctl.complete(first).await;
-        assert!(
-            ctl.view.conversation.loading,
-            "still waiting on the read after the barrier"
-        );
-        assert!(ctl.view.conversation.transcript.rows.is_empty());
-        assert!(ctl.conversation_pending, "which is under way");
-        assert!(!ctl.take_urgent(), "nothing new to show");
+        assert!(!ctl.view.conversation.loading, "its rows are shown");
+        assert_eq!(ctl.view.conversation.transcript.rows.len(), 1);
+        assert!(ctl.take_urgent(), "at once");
+        assert!(ctl.conversation_pending, "and read again behind them");
 
-        let second = read(&ctl, 1);
+        let second = read(&ctl, 2, &["Hello", "More"]);
         ctl.complete(second).await;
+        assert_eq!(ctl.view.conversation.transcript.rows.len(), 2);
+        assert!(!ctl.conversation_pending);
+        assert!(!ctl.take_urgent(), "a reconciling read");
+
+        // Behind a reset the first snapshot is not shown.
+        ctl.handle_command(Command::Select("b".into())).await;
+        ctl.take_urgent();
+        ctl.event(data(
+            "sessions.conversation.b",
+            json!({"session_id":"b","reset":true,"seq":0,"items":[]}),
+        ))
+        .await;
+        let stale = read(&ctl, 1, &["Old log"]);
+        ctl.complete(stale).await;
+        assert!(ctl.view.conversation.loading, "still waiting");
+        assert!(ctl.view.conversation.transcript.rows.is_empty());
+        assert!(ctl.conversation_pending && !ctl.take_urgent());
+        let fresh = read(&ctl, 1, &["New log"]);
+        ctl.complete(fresh).await;
         assert!(!ctl.view.conversation.loading);
         assert_eq!(ctl.view.conversation.transcript.rows.len(), 1);
         assert!(ctl.take_urgent(), "the rows the loader was waiting on");
@@ -696,7 +727,10 @@ mod republish_tests {
             Err(anyhow!("codex is not installed")),
         ))
         .await;
-        assert!(ctl.sessions[&SessionId::from("a")].stopped(), "paused again");
+        assert!(
+            ctl.sessions[&SessionId::from("a")].stopped(),
+            "paused again"
+        );
         // The read asked while the hub still listed it Starting.
         let epoch = ctl.epoch;
         ctl.complete(Completion::Fleet(
@@ -783,7 +817,10 @@ mod republish_tests {
         });
         let tidy = ctl.view.status("session-tidy").expect("sent");
         assert!(tidy.loading);
-        let sent = ctl.view.slot("session-tidy").and_then(|slot| slot.request());
+        let sent = ctl
+            .view
+            .slot("session-tidy")
+            .and_then(|slot| slot.request());
         assert!(
             matches!(&sent, Some(ContextRequest::Sessions(R::DoneMany { sessions })) if sessions == &["a"]),
             "{sent:?}"
@@ -818,7 +855,8 @@ mod republish_tests {
         ctl.event(Event::Connected).await;
         let epoch = ctl.epoch;
         let listed = json!([{"sessionId":"a","mode":"input","transport":"stream"}]);
-        ctl.complete(Completion::Fleet(epoch, Ok(listed.clone()))).await;
+        ctl.complete(Completion::Fleet(epoch, Ok(listed.clone())))
+            .await;
         ctl.handle_command(Command::Create(launch(None))).await;
         let number = ctl.action_number;
         let proposed = ctl.view.launch.shown.clone().expect("shown early");
