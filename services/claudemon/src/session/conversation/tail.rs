@@ -19,9 +19,10 @@ use super::{ConversationDelta, ConversationStore, SideCursor};
 const TAIL_INTERVAL: Duration = Duration::from_millis(400);
 pub(super) const MAX_TAIL_READ_BYTES: u64 = 256 * 1024;
 const TAIL_CONCURRENCY: usize = 8;
-/// How long one session may keep reading in a single pass while it is behind
-/// (see [`tail_catching_up`]). Under the tick interval, so a pass that is all
-/// catch-up still ends before the next one is due.
+/// How long a pass may spend reading on for sessions that are behind (see
+/// [`tail_catching_up`]), shared by every session in the pass. Under the tick
+/// interval, so a pass with any number of sessions behind still ends close to
+/// when the next one is due.
 const CATCH_UP_BUDGET: Duration = Duration::from_millis(250);
 const SIDE_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const SIDE_IDLE_INTERVAL: Duration = Duration::from_secs(5);
@@ -69,50 +70,7 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             let targets = sessions.list_where(|state| {
                 needs_tail_pass(state, now, || conv.logs.contains_key(&state.session_id))
             });
-            futures::stream::iter(targets).for_each_concurrent(TAIL_CONCURRENCY, |mut state| {
-                let sessions = &sessions;
-                let conv = &conv;
-                async move {
-                let Some(path) = (if state.transcript_path.is_some() { state.transcript_path.clone() } else { crate::session::claude_subagents::discover_parent(&state).await }) else { return; };
-                if state.mode == SessionMode::Stopped {
-                    let age = time::OffsetDateTime::now_utc() - state.updated_at;
-                    if age.whole_seconds() > STOPPED_DRAIN_SECS {
-                        // Past the drain window the session is done. Drop its
-                        // in-memory transcript log (the biggest per-session
-                        // allocation) so it doesn't live for the daemon's life —
-                        // it's re-derivable from the on-disk JSONL, and the delta
-                        // stream is finished. Idempotent.
-                        // Bounded reads may still be draining a resumed large
-                        // transcript; don't discard its unread final chunks.
-                        let backlog = conv.logs.get(&state.session_id).is_some_and(|log|
-                            log.main_backlog || log.side.values().any(|cursor| cursor.backlog));
-                        if stopped_drain_finished(age.whole_seconds(), backlog) {
-                            conv.forget(&state.session_id);
-                            return;
-                        }
-                    }
-                }
-                // Stream driver owns the parent conversation. Artifact discovery
-                // must not replay it over the live driver log.
-                if state.transport != Transport::Stream {
-                    if let Err(err) = tail_catching_up(sessions, conv, &state.session_id, &path, CATCH_UP_BUDGET).await {
-                        tracing::debug!(?err, session = %state.session_id, "transcript tail failed");
-                    }
-                }
-                let scan_children = conv.logs.get(&state.session_id).is_none_or(|log| log.side_scanned_at.is_none_or(|at| at.elapsed() >= SIDE_SCAN_INTERVAL));
-                if scan_children && state.provider.is_claude() {
-                    // `state` is this pass's own copy: nothing below reads its
-                    // transcript path, and the enrich reads only its id, epoch
-                    // and children — so no second clone of the whole session.
-                    state.transcript_path = Some(path.clone());
-                    let children = crate::session::claude_subagents::artifacts(&state).await.unwrap_or_default();
-                    sessions.enrich_claude_artifacts(&state, &path, children);
-                }
-                if let Err(err) = tail_subagents(conv, &state.session_id, &path).await {
-                    tracing::debug!(?err, session = %state.session_id, "subagent tail failed");
-                }
-                }
-            }).await;
+            tail_pass(&sessions, &conv, targets, started + CATCH_UP_BUDGET).await;
             if started.elapsed() > TAIL_INTERVAL {
                 tracing::warn!(
                     duration_ms = started.elapsed().as_millis(),
@@ -121,6 +79,97 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             }
         }
     });
+}
+
+/// One tail pass over `targets`, at most [`TAIL_CONCURRENCY`] at once.
+///
+/// Every session gets its bounded read; a session still behind after it
+/// reads on only until `deadline`, which the whole pass shares, so the
+/// pass's catch-up costs at most that much however many sessions are behind.
+/// Sessions that are not behind go first: their reads are what live readers
+/// wait on, and a catch-up must not hold a slot ahead of them.
+pub(super) async fn tail_pass(
+    sessions: &SessionStore,
+    conv: &ConversationStore,
+    mut targets: Vec<SessionState>,
+    deadline: std::time::Instant,
+) {
+    order_for_pass(conv, &mut targets);
+    futures::stream::iter(targets)
+        .for_each_concurrent(TAIL_CONCURRENCY, |state| {
+            tail_session(sessions, conv, state, deadline)
+        })
+        .await;
+}
+
+/// Sessions that are not behind first; within each group the store's order
+/// is kept.
+pub(super) fn order_for_pass(conv: &ConversationStore, targets: &mut [SessionState]) {
+    targets.sort_by_key(|state| {
+        conv.logs
+            .get(&state.session_id)
+            .is_some_and(|log| log.main_backlog)
+    });
+}
+
+/// One session's share of a tail pass (see [`tail_pass`]).
+async fn tail_session(
+    sessions: &SessionStore,
+    conv: &ConversationStore,
+    mut state: SessionState,
+    deadline: std::time::Instant,
+) {
+    let Some(path) = (if state.transcript_path.is_some() {
+        state.transcript_path.clone()
+    } else {
+        crate::session::claude_subagents::discover_parent(&state).await
+    }) else {
+        return;
+    };
+    if state.mode == SessionMode::Stopped {
+        let age = time::OffsetDateTime::now_utc() - state.updated_at;
+        if age.whole_seconds() > STOPPED_DRAIN_SECS {
+            // Past the drain window the session is done. Drop its
+            // in-memory transcript log (the biggest per-session
+            // allocation) so it doesn't live for the daemon's life —
+            // it's re-derivable from the on-disk JSONL, and the delta
+            // stream is finished. Idempotent.
+            // Bounded reads may still be draining a resumed large
+            // transcript; don't discard its unread final chunks.
+            let backlog = conv.logs.get(&state.session_id).is_some_and(|log| {
+                log.main_backlog || log.side.values().any(|cursor| cursor.backlog)
+            });
+            if stopped_drain_finished(age.whole_seconds(), backlog) {
+                conv.forget(&state.session_id);
+                return;
+            }
+        }
+    }
+    // Stream driver owns the parent conversation. Artifact discovery
+    // must not replay it over the live driver log.
+    if state.transport != Transport::Stream {
+        if let Err(err) = tail_catching_up(sessions, conv, &state.session_id, &path, deadline).await
+        {
+            tracing::debug!(?err, session = %state.session_id, "transcript tail failed");
+        }
+    }
+    let scan_children = conv.logs.get(&state.session_id).is_none_or(|log| {
+        log.side_scanned_at
+            .is_none_or(|at| at.elapsed() >= SIDE_SCAN_INTERVAL)
+    });
+    if scan_children && state.provider.is_claude() {
+        // `state` is this pass's own copy: nothing below reads its
+        // transcript path, and the enrich reads only its id, epoch
+        // and children — so no second clone of the whole session.
+        state.transcript_path = Some(path.clone());
+        let children = crate::session::claude_subagents::artifacts(&state)
+            .await
+            .unwrap_or_default();
+        sessions.enrich_claude_artifacts(&state, &path, children);
+    }
+    if let Err(err) = tail_subagents(conv, &state.session_id, &path).await {
+        tracing::debug!(?err, session = %state.session_id, "subagent tail failed");
+    }
 }
 
 /// One tail pass for a session, continued while it is behind.
@@ -132,23 +181,23 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
 /// and `/conversation` served its oldest part meanwhile. The reads are still
 /// from the top and in order, because the plan, task and background-task
 /// folds are built from every row; only the waiting between them goes.
-/// `budget` bounds one session's share of a pass, so the others still run
-/// and the next tick carries on where this one stopped.
+/// The first read always happens; reading on stops at `deadline`, the pass's
+/// shared catch-up budget, so the others still run and the next tick carries
+/// on where this one stopped.
 pub(super) async fn tail_catching_up(
     store: &SessionStore,
     conv: &ConversationStore,
     session_id: &str,
     path: &str,
-    budget: Duration,
+    deadline: std::time::Instant,
 ) -> std::io::Result<()> {
-    let started = std::time::Instant::now();
     loop {
         tail_one(store, conv, session_id, path).await?;
         let behind = conv
             .logs
             .get(session_id)
             .is_some_and(|log| log.main_backlog);
-        if !behind || started.elapsed() >= budget {
+        if !behind || std::time::Instant::now() >= deadline {
             return Ok(());
         }
         // Let the other sessions' passes and the runtime's other work in.

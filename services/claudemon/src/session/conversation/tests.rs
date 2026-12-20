@@ -1,6 +1,6 @@
 use super::tail::{
-    needs_tail_pass, stopped_drain_finished, tail_catching_up, tail_one, tail_subagents,
-    MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
+    needs_tail_pass, order_for_pass, stopped_drain_finished, tail_catching_up, tail_one, tail_pass,
+    tail_subagents, MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
 };
 use super::tasks::parse_created_task_id;
 use super::*;
@@ -298,7 +298,7 @@ async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
     let path = path.to_string_lossy().to_string();
 
     // With no time to spare a pass is one bounded read, as before.
-    tail_catching_up(&store, &conv, "long", &path, std::time::Duration::ZERO)
+    tail_catching_up(&store, &conv, "long", &path, std::time::Instant::now())
         .await
         .unwrap();
     assert_eq!(conv.logs.get("long").unwrap().offset, MAX_TAIL_READ_BYTES);
@@ -309,7 +309,7 @@ async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
         &conv,
         "long",
         &path,
-        std::time::Duration::from_secs(30),
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
     )
     .await
     .unwrap();
@@ -1979,4 +1979,88 @@ fn a_rebuilt_log_counts_in_a_new_epoch_even_at_the_same_sequence() {
     // A read-only replay is no live log: it names no epoch.
     let replayed = ReplayedLog::new(Arc::new(vec![assistant("old")]), Default::default());
     assert_eq!(replayed.snapshot_window("s", None, None, None).epoch, None);
+}
+
+/// A transcript several bounded reads long, for the pass tests.
+fn long_transcript(dir: &std::path::Path, name: &str) -> String {
+    let path = dir.join(format!("{name}.jsonl"));
+    let filler = "z".repeat(40 * 1024);
+    let rows = 3 * MAX_TAIL_READ_BYTES as usize / filler.len();
+    let mut body = String::new();
+    for at in 0..rows {
+        body += &(json!({ "type": "user", "message": { "role": "user", "content": format!("{at} {filler}") } })
+            .to_string()
+            + "\n");
+    }
+    std::fs::write(&path, &body).unwrap();
+    path.to_string_lossy().to_string()
+}
+
+fn pass_target(store: &SessionStore, id: &str, path: &str) -> crate::session::SessionState {
+    store.register_managed(id, "/project", "claude");
+    let mut state = store.get(id).unwrap();
+    state.transcript_path = Some(path.to_string());
+    state.transport = crate::session::Transport::Pty;
+    state
+}
+
+/// The catch-up budget is the pass's, not each session's: once it is spent,
+/// every session still gets its one bounded read and no more, however many
+/// are behind.
+#[tokio::test]
+async fn a_spent_pass_budget_leaves_each_session_one_read() {
+    let dir = crate::testtmp::dir().join(format!("tail-pass-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let targets: Vec<_> = (0..12)
+        .map(|i| {
+            let id = format!("behind-{i}");
+            let path = long_transcript(&dir, &id);
+            pass_target(&store, &id, &path)
+        })
+        .collect();
+
+    tail_pass(&store, &conv, targets.clone(), std::time::Instant::now()).await;
+    for target in &targets {
+        let log = conv.logs.get(&target.session_id).unwrap();
+        assert_eq!(log.offset, MAX_TAIL_READ_BYTES, "{}", target.session_id);
+        assert!(log.main_backlog);
+    }
+
+    // With time to spare the same pass reads them all to the end.
+    tail_pass(
+        &store,
+        &conv,
+        targets.clone(),
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+    )
+    .await;
+    for target in &targets {
+        assert!(!conv.logs.get(&target.session_id).unwrap().main_backlog);
+    }
+}
+
+/// Sessions that are behind wait for the ones that are not.
+#[tokio::test]
+async fn a_pass_serves_sessions_that_are_not_behind_first() {
+    let dir = crate::testtmp::dir().join(format!("tail-order-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let path = long_transcript(&dir, "a");
+    let a = pass_target(&store, "a", &path);
+    tail_catching_up(&store, &conv, "a", &path, std::time::Instant::now())
+        .await
+        .unwrap();
+    assert!(conv.logs.get("a").unwrap().main_backlog);
+    let b = pass_target(&store, "b", &path);
+    let c = pass_target(&store, "c", &path);
+
+    let mut targets = vec![a, b, c];
+    order_for_pass(&conv, &mut targets);
+    let order: Vec<_> = targets.iter().map(|t| t.session_id.as_str()).collect();
+    assert_eq!(order, ["b", "c", "a"]);
 }
