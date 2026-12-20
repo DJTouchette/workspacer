@@ -223,6 +223,16 @@ impl EmbeddedClient {
             .map(|store| store.position(session))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// The name of `session`'s current stretch without a live log, `None`
+    /// while it has one (see `ConversationStore::idle_epoch`).
+    pub fn conversation_idle_epoch(&self, session: &str) -> Result<Option<u64>> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.idle_epoch(session))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
     /// Leave agents running under shims when this engine next shuts down in
     /// an orderly way (an update restart); a later engine reattaches to them.
     /// Without shims (see [`crate::agent_shim`]) agents stop as always.

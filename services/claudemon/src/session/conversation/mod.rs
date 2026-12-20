@@ -426,6 +426,9 @@ pub struct ConversationStore {
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
+    /// Per session with no live log, the name of that stretch without one
+    /// (see [`Self::idle_epoch`]). Dropped when a log of the session's ends.
+    idle: Arc<DashMap<String, u64>>,
 }
 
 impl ConversationStore {
@@ -435,7 +438,29 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             preambles: Arc::new(DashMap::new()),
+            idle: Arc::new(DashMap::new()),
         }
+    }
+
+    /// A name for the stretch during which `session_id` has had no live log,
+    /// or `None` while it has one. Two answers are equal only when no log of
+    /// the session's ended between them, and a log that began since still
+    /// lives, so [`Self::position`] answers for it instead. A reader that read
+    /// the session's history with no live log, and is told the same name at
+    /// a later (or earlier) moment with still no live log, therefore knows no
+    /// log came and went in between: whatever is appended next arrives in a
+    /// new log's first, `reset`, delta. Drawn from the same sequence as log
+    /// epochs, so it is unique across engine restarts too.
+    pub fn idle_epoch(&self, session_id: &str) -> Option<u64> {
+        if self.logs.contains_key(session_id) {
+            return None;
+        }
+        Some(
+            *self
+                .idle
+                .entry(session_id.to_string())
+                .or_insert_with(|| LogEpoch::default().0),
+        )
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -663,7 +688,11 @@ impl ConversationStore {
     /// reclaimed instead of living for the daemon's lifetime. Late `/conversation`
     /// snapshot requests after this simply return None (the session is gone).
     pub fn forget(&self, session_id: &str) {
-        self.logs.remove(session_id);
+        // A log ending is what makes "no live log" a different stretch from
+        // the one before the log began (see `idle_epoch`).
+        if self.logs.remove(session_id).is_some() {
+            self.idle.remove(session_id);
+        }
         // A later replay or resume reads them back from the store.
         self.preambles.remove(session_id);
     }

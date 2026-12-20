@@ -640,6 +640,9 @@ pub(super) async fn get_conversation(
         source.snapshot_window(&id, q.since, q.before, q.limit.filter(|limit| *limit > 0))
     else {
         let mut reply = json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] });
+        if let Some(idle) = conv.idle_epoch(&id) {
+            reply["idle_epoch"] = json!(idle);
+        }
         if q.clip.is_some() {
             // Nothing to cut, said as plainly as for a full window: a reply
             // without the list reads as an engine that ignored `clip`.
@@ -688,6 +691,11 @@ pub(super) async fn get_conversation(
     // same `seq` in the same epoch from one after the log was rebuilt.
     if let Some(epoch) = window.epoch {
         reply["epoch"] = json!(epoch);
+    } else if let Some(idle) = conv.idle_epoch(&id) {
+        // Read with no live log (a stopped session's replay): the stretch it
+        // was read in, so a `ready` naming the same one says nothing was
+        // missed. Absent if a log began while this read was being served.
+        reply["idle_epoch"] = json!(idle);
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
@@ -1633,6 +1641,49 @@ mod tests {
         let v = serde_json::from_slice::<Value>(&body).unwrap();
         assert_eq!(v["seq"], 0);
         assert!(v.get("epoch").is_none());
+    }
+
+    /// A read with no live log names the stretch it was read in. The name
+    /// holds until a log of the session's has come and gone, and a live log's
+    /// read never carries it.
+    #[tokio::test]
+    async fn a_read_with_no_live_log_names_that_stretch() {
+        let state = test_state();
+        let idle_of =
+            |body: Vec<u8>| serde_json::from_slice::<Value>(&body).unwrap()["idle_epoch"].as_u64();
+        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
+        let first = idle_of(body).expect("an empty read with no log names the stretch");
+        assert_eq!(state.conv.idle_epoch("idle-1"), Some(first));
+        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
+        assert_eq!(
+            idle_of(body),
+            Some(first),
+            "the same stretch, the same name"
+        );
+        let (_, body) = request(state.clone(), get("/sessions/idle-2/conversation")).await;
+        assert_ne!(idle_of(body), Some(first), "another session, another name");
+
+        // A log begins: reads name its epoch, and nothing says idle.
+        state.conv.push(
+            "idle-1",
+            vec![ConversationItem::AssistantText {
+                text: "hello".into(),
+                timestamp: None,
+            }],
+        );
+        assert_eq!(state.conv.idle_epoch("idle-1"), None);
+        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
+        let live = serde_json::from_slice::<Value>(&body).unwrap();
+        assert!(live["epoch"].is_u64() && live.get("idle_epoch").is_none());
+
+        // The log ends: what follows is another stretch.
+        state.conv.forget("idle-1");
+        let (_, body) = request(state.clone(), get("/sessions/idle-1/conversation")).await;
+        let second = idle_of(body).expect("idle again");
+        assert_ne!(second, first, "a log came and went in between");
+        // Forgetting a session that has no log ends nothing.
+        state.conv.forget("idle-1");
+        assert_eq!(state.conv.idle_epoch("idle-1"), Some(second));
     }
 
     /// Viewing a stopped session whose rollout is longer than the view reads

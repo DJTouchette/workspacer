@@ -1,11 +1,23 @@
 //! Engine-owned conversation fragments and status lines on the shared bus.
 //! Ready is a broker-committed generation barrier, not a subscribe acknowledgement.
 //!
-//! Ready carries `seq` when the engine can say where the session's live log
-//! stood at the barrier: every fragment past it follows on this topic. A
-//! consumer whose own read ended at exactly that sequence has missed nothing
-//! and need not read again; any other consumer (or a ready without `seq`)
-//! reads as before.
+//! Ready says where the session's log stood at the barrier, when the engine
+//! can say; every fragment past that point follows on this topic.
+//!
+//! - With a live log it carries `seq` and `epoch`: the sequence of the log's
+//!   last item and the log life that sequence counts in. A sequence restarts
+//!   when a log is rebuilt (a revert, a new transcript), so `seq` alone does
+//!   not identify a position; the pair does.
+//! - With no live log (a stopped session, read back from its file) it carries
+//!   `seq: 0` and `idle_epoch`: the name of that stretch without a log, which
+//!   changes whenever a log of the session's ends.
+//!
+//! A consumer need not read again after a ready when its own completed read
+//! named the same `epoch` and `seq`, or the same `idle_epoch`: nothing was
+//! appended between the two, whichever came first, and whatever is appended
+//! next follows the ready (for a log that begins later, as its first, `reset`,
+//! fragment). In every other case, a ready naming neither among them, it
+//! reads as it always has.
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -59,6 +71,11 @@ trait Source: Send + Sync + 'static {
     /// was subscribed: the sequence of its last item and the epoch that
     /// sequence counts in (`(0, None)`: no live log). `None`: unknown.
     fn position(&self, session: &str) -> Option<Position>;
+    /// The name of `session`'s current stretch without a live log, `None`
+    /// while it has one or when the engine cannot say.
+    fn idle_epoch(&self, _session: &str) -> Option<u64> {
+        None
+    }
 }
 struct EngineSource(EmbeddedClient);
 impl Source for EngineSource {
@@ -77,6 +94,9 @@ impl Source for EngineSource {
     fn position(&self, session: &str) -> Option<Position> {
         let position = self.0.conversation_position(session).ok()?;
         Some(position.map_or((0, None), |(seq, epoch)| (seq, Some(epoch))))
+    }
+    fn idle_epoch(&self, session: &str) -> Option<u64> {
+        self.0.conversation_idle_epoch(session).ok()?
     }
 }
 struct Demand {
@@ -267,6 +287,9 @@ impl LiveStreams {
                     ready["seq"] = json!(seq);
                     if let Some(epoch) = delivery.data["epoch"].as_u64() {
                         ready["epoch"] = json!(epoch);
+                    } else if let Some(idle) = delivery.data["idle_epoch"].as_u64() {
+                        // No live log at the barrier: which such stretch.
+                        ready["idle_epoch"] = json!(idle);
                     }
                 }
                 Some(Event::new(
@@ -290,6 +313,7 @@ impl LiveStreams {
         id: &str,
         generation: u64,
         position: Option<Position>,
+        idle_epoch: Option<u64>,
     ) -> Option<Delivery> {
         let mut state = self.state.lock().unwrap();
         if state.closed || !state.subscribed {
@@ -308,7 +332,11 @@ impl LiveStreams {
             session: id.into(),
             generation,
             kind: Kind::Ready,
-            data: position.map_or(Value::Null, |(seq, epoch)| json!({"seq":seq,"epoch":epoch})),
+            data: position.map_or(Value::Null, |(seq, epoch)| {
+                // An idle name speaks only for a barrier with no live log.
+                let idle = idle_epoch.filter(|_| epoch.is_none());
+                json!({"seq":seq,"epoch":epoch,"idle_epoch":idle})
+            }),
         })
     }
     fn invalidate_stream(&self) {
@@ -350,7 +378,13 @@ impl LiveStreams {
             // then), so anything pushed after this answer is forwarded after
             // this ready.
             let position = self.source.position(&id);
-            if let Some(delivery) = self.pending_ready(&id, generation, position) {
+            // Asked after the position: a log that began in between leaves
+            // this name standing, and its first fragment follows the ready.
+            let idle = match position {
+                Some((_, None)) => self.source.idle_epoch(&id),
+                _ => None,
+            };
+            if let Some(delivery) = self.pending_ready(&id, generation, position, idle) {
                 self.send(hub, delivery).await?;
             }
         }
@@ -407,7 +441,7 @@ impl LiveStreams {
                if let Some(generation)=generation {
                 // This fragment goes out right behind its ready: the log stood
                 // just short of it (a reset starts the log over).
-                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(stood_before(&delta))){self.send(&hub,ready).await?;}
+                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(stood_before(&delta)),None){self.send(&hub,ready).await?;}
                 let delivery=Delivery{session:delta.session_id.clone(),generation,kind:Kind::Delta,data:serde_json::to_value(delta)?};self.send(&hub,delivery).await?;
                }
               },
@@ -442,6 +476,8 @@ mod tests {
         seqs: Mutex<BTreeMap<String, u64>>,
         /// A session's log epoch when it is not [`EPOCH`].
         epochs: Mutex<BTreeMap<String, u64>>,
+        /// Sessions with no live log, and what the engine calls that stretch.
+        idle: Mutex<BTreeMap<String, u64>>,
     }
     impl FixtureSource {
         fn new(capacity: usize, initial: Vec<ConversationDelta>) -> Arc<Self> {
@@ -454,6 +490,7 @@ mod tests {
                 starts: AtomicUsize::new(0),
                 seqs: Mutex::default(),
                 epochs: Mutex::default(),
+                idle: Mutex::default(),
             })
         }
     }
@@ -472,7 +509,13 @@ mod tests {
         fn available(&self) -> bool {
             true
         }
+        fn idle_epoch(&self, session: &str) -> Option<u64> {
+            self.idle.lock().unwrap().get(session).copied()
+        }
         fn position(&self, session: &str) -> Option<Position> {
+            if self.idle.lock().unwrap().contains_key(session) {
+                return Some((0, None));
+            }
             let seq = self.seqs.lock().unwrap().get(session).copied()?;
             let epoch = self.epochs.lock().unwrap().get(session).copied();
             Some((seq, Some(epoch.unwrap_or(EPOCH))))
@@ -630,7 +673,7 @@ mod tests {
         service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
         let old = service.state.lock().unwrap().wanted["s1"].generation;
-        let old_ready = service.pending_ready("s1", old, None).unwrap();
+        let old_ready = service.pending_ready("s1", old, None, None).unwrap();
         service.set_demand("sessions.conversation.s1", false);
         service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
@@ -638,7 +681,9 @@ mod tests {
         assert_ne!(old, replacement);
         assert!(service.accept_delivery(old_ready).is_none());
         assert!(!service.state.lock().unwrap().wanted["s1"].active);
-        let current = service.pending_ready("s1", replacement, None).unwrap();
+        let current = service
+            .pending_ready("s1", replacement, None, None)
+            .unwrap();
         assert_eq!(
             service.accept_delivery(current).unwrap().data.unwrap()["ready"],
             true
@@ -648,6 +693,38 @@ mod tests {
         assert!(service.state.lock().unwrap().wanted.is_empty());
         service.set_demand("sessions.conversation.s1", true);
         assert!(service.state.lock().unwrap().wanted.is_empty());
+    }
+    /// With no live log, ready names the stretch without one, so a consumer
+    /// that read the session's history in that same stretch need not read it
+    /// again. A live log's ready never carries the name.
+    #[tokio::test]
+    async fn ready_names_the_stretch_with_no_live_log() {
+        let source = FixtureSource::new(8, vec![]);
+        source.idle.lock().unwrap().insert("s1".into(), 41);
+        source.seqs.lock().unwrap().insert("s2".into(), 3);
+        let (_hub, _service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s1","ready":true,"seq":0,"idle_epoch":41})
+        );
+        client
+            .topics(
+                [
+                    "sessions.conversation.s1".into(),
+                    "sessions.conversation.s2".into(),
+                ]
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s2","ready":true,"seq":3,"epoch":EPOCH})
+        );
     }
     /// Ready says where the engine's live log stood, so a consumer whose own
     /// read ended there need not read again. Asked from the forwarding loop
