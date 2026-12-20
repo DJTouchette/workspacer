@@ -2127,6 +2127,49 @@ async fn a_refused_resume_takes_back_its_bubble_and_starting_row() {
     assert_eq!(row.label, "Woke elsewhere");
 }
 
+/// A hub that lists the resume as starting and then refuses it has not
+/// started anything: the row is paused again, and the roster is read anew
+/// rather than left to the next slow reconciliation.
+#[tokio::test]
+async fn a_resume_refused_after_the_hub_listed_it_starting_is_paused_again() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    open_paused(&mut hub, &controller).await;
+    let mut resume = launch_request();
+    resume.resume_session_id = Some("a".into());
+    controller.command(Command::Create(resume)).unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    view(&controller, |v| !v.sessions.pending_messages.is_empty()).await;
+    spawn
+        .event(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"unknown","starting":true,"label":"Listed"}),
+        )
+        .await;
+    view(&controller, |v| {
+        v.sessions.roster.iter().any(|s| s.label == "Listed")
+    })
+    .await;
+    spawn
+        .send
+        .send(Message::Text(
+            json!({"op":"error","id":spawn.value["id"],"error":"codex is not installed"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let row = refused
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == "a")
+        .unwrap();
+    assert!(row.stopped() && !row.starting(), "paused again");
+    assert!(refused.sessions.pending_messages.is_empty());
+    hub.frame("call", Some("sessions.snapshots")).await;
+}
+
 /// A new session opens on its first message as the user's own bubble, with
 /// no loader, until the transcript echoes it; an undelivered one comes back
 /// as a draft instead.

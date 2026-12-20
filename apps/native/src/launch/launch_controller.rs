@@ -28,11 +28,9 @@ pub(crate) struct ResumeShown {
     /// The launch's number, which its bubble carries too.
     pub(crate) number: u64,
     pub(crate) session: SessionId,
-    /// The row as it was, and as it was shown: a refusal puts the first
-    /// back only while the second is still what is held (a snapshot that
-    /// arrived meanwhile is newer than either).
+    /// The row as it was: a refusal puts it back while the row still reads
+    /// Starting (a snapshot that moved it on meanwhile is newer).
     pub(crate) before: Session,
-    pub(crate) shown: Session,
 }
 
 impl ControllerLoop {
@@ -305,9 +303,6 @@ impl ControllerLoop {
             starting: Some(true),
             ..Default::default()
         });
-        let Some(shown) = self.sessions.get(&id).cloned() else {
-            return;
-        };
         // One launch at a time speaks for a session: an earlier launch's
         // bubble still waiting here would take this message's echo.
         self.view
@@ -341,7 +336,6 @@ impl ControllerLoop {
             number,
             session: id,
             before,
-            shown,
         });
     }
 
@@ -720,11 +714,20 @@ impl ControllerLoop {
             Err(error) => {
                 // Take back what a resume showed ahead of this answer.
                 self.settle_launch_message(number, None);
-                if let Some(resume) = resume_shown
-                    && self.sessions.get(&resume.session) == Some(&resume.shown)
-                {
-                    self.sessions.insert(resume.session, resume.before);
-                    self.fleet_dirty = true;
+                if let Some(resume) = resume_shown {
+                    // The row still reads Starting (as shown here, or by a
+                    // snapshot the hub sent before it refused): it goes back
+                    // to what it was. One a snapshot has since moved on is
+                    // left alone. Either way the hub is asked what is true.
+                    if self
+                        .sessions
+                        .get(&resume.session)
+                        .is_some_and(Session::starting)
+                    {
+                        self.sessions.insert(resume.session, resume.before);
+                        self.fleet_dirty = true;
+                    }
+                    self.fetch_fleet();
                 }
                 self.launch_failed(number, request, handoff, error);
             }
