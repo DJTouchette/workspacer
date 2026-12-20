@@ -27,11 +27,19 @@ function fakeBus() {
   for (let i = 1; i <= 500; i++) window.__messages.push({ role: i % 2 ? 'user' : 'assistant', content: `message ${i}` });
   // Message text is data: markup in it must reach the screen as text.
   window.__messages[497] = { role: 'user', content: '<img src=x onerror="window.__xss=1"> message 498' };
-  window.__bus = async (method) => {
-    if (method === 'sessions.snapshots') return [{ sessionId: 's1', cwd: '/w', state: 'thinking', model: 'm' }];
+  // A second agent, with a transcript of its own, for the cases that move
+  // between chats.
+  window.__other = [];
+  for (let i = 1; i <= 1000; i++) window.__other.push({ role: i % 2 ? 'user' : 'assistant', content: `other ${i}` });
+  window.__sessions = [{ sessionId: 's1', cwd: '/w', state: 'thinking', model: 'm' }];
+  window.__hold = null;   // (params) => a promise a transcript read waits on, if set
+  window.__bus = async (method, params) => {
+    if (method === 'sessions.snapshots') return window.__sessions;
     if (method === 'sessions.transcript') {
+      const held = window.__hold && window.__hold(params);
+      if (held) await held;
       if (window.__failTranscript) { window.__failTranscript = false; throw new Error('read refused'); }
-      return { messages: window.__messages.slice() };
+      return { messages: (params.sessionId === 's2' ? window.__other : window.__messages).slice() };
     }
     return {};
   };
@@ -57,7 +65,7 @@ function fakeBus() {
 }
 
 const browser = await chromium.launch();
-try {
+async function open(setup) {
   const context = await browser.newContext({ viewport: { width: 390, height: 700 }, serviceWorkers: 'block' });
   const page = await context.newPage();
   await page.route('**/*', (route) => {
@@ -67,11 +75,21 @@ try {
     return route.fulfill({ status: 404, body: '' });
   });
   await page.addInitScript(fakeBus);
+  if (setup) await page.addInitScript(setup);
   await page.goto('http://hub.test/remote');
+  return page;
+}
+const shownIn = (page) => page.locator('#msgs > [data-block].msg').count();
+const toastSays = (page, text) => page.evaluate((text) => {
+  const el = document.querySelector('#toast');
+  return !!el && el.classList.contains('show') && el.textContent.includes(text);
+}, text);
+try {
+  const page = await open();
   await page.locator('.card').first().click();
   await page.getByText('message 500', { exact: true }).waitFor();
 
-  const drawn = () => page.locator('#msgs > [data-block].msg').count();
+  const drawn = () => shownIn(page);
   check(await drawn() === 200, `only the newest page is drawn: ${await drawn()}`);
   check(await page.getByText('message 300', { exact: true }).count() === 0, 'nothing older than the page is drawn');
   check(await page.locator('#msgs img').count() === 0, 'markup in a message is not parsed');
@@ -141,16 +159,75 @@ try {
   });
   check(kept.total === 504 && kept.kept === 503, `an appended message adds one element: ${JSON.stringify(kept)}`);
 
-  // A reader following the newest messages gets the window back to one page
-  // once it has grown two pages past its start, in one step.
+  // Coming back down to the newest after reading earlier ones keeps what
+  // was asked for: a new block appends to it.
   await page.evaluate(() => {
     window.scrollTo({ top: document.body.scrollHeight });
     window.__messages.push({ role: 'user', content: 'message 504' });
   });
   await page.getByText('message 504', { exact: true }).waitFor();
+  await page.waitForTimeout(300);
+  check(await drawn() === 505, `returning to the bottom keeps the pages asked for: ${await drawn()}`);
+
+  // A reader following the newest messages gets the window back to one page
+  // once it has grown by new blocks two pages past its start, in one step.
+  await page.evaluate(() => {
+    for (let i = 505; i <= 760; i++) window.__messages.push({ role: i % 2 ? 'user' : 'assistant', content: `message ${i}` });
+    window.scrollTo({ top: document.body.scrollHeight });
+  });
+  await page.getByText('message 760', { exact: true }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll('#msgs > [data-block].msg').length <= 200, null, { timeout: 3000 }).catch(() => {});
   check(await drawn() === 200, `a following reader's window is trimmed to a page: ${await drawn()}`);
   check(await page.locator('[data-earlier]').count() === 1, 'with the rest offered again');
+  await page.context().close();
+
+  // ── a "Show earlier" read that returns in another chat changes nothing there
+  const moved = await open(() => {
+    window.__sessions.push({ sessionId: 's2', cwd: '/x', state: 'thinking', model: 'm' });
+  });
+  await moved.locator('.card').first().click();
+  await moved.getByText('message 500', { exact: true }).waitFor();
+  const firstChat = await moved.evaluate(() => document.querySelector('[data-earlier]') ? 's1' : '');
+  check(firstChat === 's1', 'the first card opens the chat with earlier blocks');
+  // Hold the tap's read and the other chat's first read, then let them land
+  // in that order.
+  await moved.evaluate(() => {
+    window.__releases = {};
+    window.__hold = (p) => new Promise((release) => { window.__releases[p.sessionId] = release; });
+    document.querySelector('[data-earlier]').click();
+  });
+  await moved.waitForFunction(() => window.__releases.s1);
+  await moved.evaluate(() => document.querySelector('#back').click());
+  await moved.locator('.card', { hasText: '/x' }).first().click();
+  await moved.waitForFunction(() => window.__releases.s2);
+  await moved.evaluate(() => { window.__hold = null; window.__releases.s1(); });
+  await moved.waitForTimeout(200);
+  await moved.evaluate(() => window.__releases.s2());
+  await moved.getByText('other 1000', { exact: true }).waitFor();
+  await moved.waitForTimeout(200);
+  check(await shownIn(moved) === 200, `the other chat opens on its own newest page: ${await shownIn(moved)}`);
+  check(!(await toastSays(moved, 'Could not load earlier')), 'and no failure is reported there');
+  await moved.context().close();
+
+  // ── a tap whose read fails after a poll drew the earlier page ────────────
+  const raced = await open();
+  await raced.locator('.card').first().click();
+  await raced.getByText('message 500', { exact: true }).waitFor();
+  await raced.evaluate(() => window.scrollTo({ top: 0 }));
+  await raced.evaluate(() => {
+    // The tap's read is held, then refused; the next (a poll) goes through.
+    window.__hold = () => {
+      window.__hold = null;
+      return new Promise((_, refuse) => { window.__refuse = () => refuse(new Error('read refused')); });
+    };
+    document.querySelector('[data-earlier]').click();
+  });
+  await raced.getByText('message 150', { exact: true }).waitFor({ state: 'attached', timeout: 6000 });
+  await raced.evaluate(() => window.__refuse());
+  await raced.waitForTimeout(300);
+  check(!(await toastSays(raced, 'Could not load earlier')), 'a page a poll already drew is not reported as failed');
+  check(await raced.getByText('message 150', { exact: true }).count() === 1, 'and it stays drawn');
+  await raced.context().close();
 } catch (err) {
   failures.push(`test crashed: ${err.stack || err}`);
 } finally {

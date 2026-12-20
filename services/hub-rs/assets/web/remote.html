@@ -258,6 +258,12 @@
   const MSG_PAGE = 200;
   let firstShown = -1;               // -1: not drawn yet
   let firstLoadPending = true;       // the next draw is the chat's first
+  // Blocks "Show earlier" added to the window since it was last set to a
+  // page: what the reader asked for, which trimming leaves alone.
+  let expanded = 0;
+  // Which opening of a chat this is: a read that returns after the reader
+  // left (or left and came back) belongs to an opening that is over.
+  let chatOpening = 0;
 
 
 
@@ -544,7 +550,7 @@
   function openChat(sessionId) {
     view = { name: 'chat', sessionId };
     lastTranscriptKey = '';
-    firstShown = -1; firstLoadPending = true;
+    firstShown = -1; firstLoadPending = true; expanded = 0; chatOpening++;
     document.body.classList.add('chat-open');
     main.innerHTML = `
       <div class="viewtabs">
@@ -914,12 +920,16 @@
       }
     }
     // A transcript that shrank (rewritten) starts over on its newest page.
-    if (firstShown < 0 || firstShown > all.length) firstShown = Math.max(0, all.length - MSG_PAGE);
+    if (firstShown < 0 || firstShown > all.length) { firstShown = Math.max(0, all.length - MSG_PAGE); expanded = 0; }
     // A reader following the newest messages gets the window back to a page
-    // once it has grown two past its start: one rewrite per page of new
-    // blocks, never one per block, and never under a reader who scrolled up.
+    // once it has grown by new blocks two pages past its start, not
+    // counting the pages "Show earlier" added: one rewrite per page of new
+    // blocks, never one per block, never under a reader who scrolled up,
+    // and never just for coming back down after reading earlier ones.
     const following = window.innerHeight + window.scrollY >= document.body.scrollHeight - 160;
-    if (following && !firstLoad && all.length - firstShown > 2 * MSG_PAGE) firstShown = all.length - MSG_PAGE;
+    if (following && !firstLoad && all.length - firstShown - expanded > 2 * MSG_PAGE) {
+      firstShown = all.length - MSG_PAGE; expanded = 0;
+    }
     const hidden = firstShown;
     const blocks = all.slice(hidden);
     if (hidden) {
@@ -945,17 +955,22 @@
     if (earlier) earlier.onclick = () => {
       // Keep the view on what it shows while older bubbles are added above.
       const fromBottom = document.body.scrollHeight - window.scrollY;
-      const held = { firstShown, key: lastTranscriptKey };
+      const held = { firstShown, key: lastTranscriptKey, expanded };
+      const opening = chatOpening;
       firstShown = Math.max(0, firstShown - MSG_PAGE);
+      expanded += held.firstShown - firstShown;
       lastTranscriptKey = '';
       loadTranscript().then((drawn) => {
-        if (drawn) { window.scrollTo({ top: document.body.scrollHeight - fromBottom }); return; }
-        // The read failed: nothing was drawn, so put the window and the
+        // The reader has left this chat (or left and opened it again):
+        // nothing of this tap applies to what is shown now.
+        if (view.name !== 'chat' || chatOpening !== opening) return;
+        // Drawn by this read, or by a poll that landed while it was out:
+        // the earlier page is on screen either way, so keep the view.
+        if (drawn || lastTranscriptKey !== '') { window.scrollTo({ top: document.body.scrollHeight - fromBottom }); return; }
+        // The read failed and nothing drew since: put the window and the
         // change key back rather than let the next poll draw a page above
         // the reader (or take itself for a first load).
-        if (view.name === 'chat' && lastTranscriptKey === '') {
-          firstShown = held.firstShown; lastTranscriptKey = held.key;
-        }
+        firstShown = held.firstShown; lastTranscriptKey = held.key; expanded = held.expanded;
         toast('Could not load earlier messages');
       });
     };
