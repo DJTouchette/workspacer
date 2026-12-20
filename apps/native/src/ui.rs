@@ -261,6 +261,11 @@ type RowsSignature = (
 /// selected session's completed turns.
 /// How long the window may sit in the background before the app counts as
 /// away and lets a sleep-on-idle host sleep.
+/// Said when a message would resume a session while another launch is on
+/// its way: one launch at a time, and the draft stays to send once it is.
+const LAUNCH_BUSY: &str =
+    "Another session is starting; send this once it is up. Your message is still here.";
+
 const AWAY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
@@ -2127,7 +2132,13 @@ impl Workspace {
             .filter(|s| self.resumable(s))
             .cloned()
         {
-            if kind != Submit::Queue && self.resuming.is_none() && !self.view.launch.creating {
+            // One launch at a time: while another (a resume, or a new
+            // session starting) is on its way, this one is not sent, and
+            // the user is told why; the draft stays where it is.
+            if kind != Submit::Queue && (self.resuming.is_some() || self.view.launch.creating) {
+                self.extras.notice = LAUNCH_BUSY.into();
+                cx.notify();
+            } else if kind != Submit::Queue {
                 // A resume carries text alone: images go as path markers.
                 let text = self.attachment_text_with(id.as_str(), &draft, &[]);
                 self.resume_with(&session, text, cx);

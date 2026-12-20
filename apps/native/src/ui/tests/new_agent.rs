@@ -1503,6 +1503,50 @@ fn a_launch_confirmed_as_shown_leaves_the_caret_where_it_was(cx: &mut TestAppCon
     });
 }
 
+/// A message that would resume a paused session while another launch is
+/// on its way is not sent, and the user is told why; the draft stays.
+#[gpui::test]
+fn a_resume_while_another_launch_is_out_says_why_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut out = launched("proposed", "/work/project", true);
+            Arc::make_mut(&mut out.sessions.roster).push(Session {
+                id: "paused".into(),
+                label: "Paused".into(),
+                cwd: "/work/project".into(),
+                mode: Some("stopped".into()),
+                transport: wks_native::kernel::Transport::Stream,
+                provider: wks_native::kernel::Provider::Codex,
+                ..Default::default()
+            });
+            // The launch opened its thread; the user picks the paused one.
+            this.update_view(Arc::new(out.clone()), window, cx);
+            out.sessions.selected = Some("paused".into());
+            this.update_view(Arc::new(out), window, cx);
+            assert_eq!(this.screen, Screen::Conversation);
+            // Opened from History to be resumed.
+            this.extras.resume_open = Some("paused".into());
+            let paused = this.selected_session().cloned().expect("paused");
+            assert!(this.resumable(&paused), "a paused session takes a resume");
+            this.composer
+                .update(cx, |input, cx| input.set_value("wake up", window, cx));
+        })
+    });
+    while commands.try_recv().is_ok() {}
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.send(&SendMessage, window, cx);
+            assert_eq!(this.extras.notice, LAUNCH_BUSY);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "wake up");
+        })
+    });
+    let sent = std::iter::from_fn(|| commands.try_recv().ok())
+        .any(|c| matches!(c, Command::Create(_) | Command::Act { .. }));
+    assert!(!sent, "nothing went out");
+}
+
 /// Going back to the New Agent form while a launch is on its way stays on
 /// the form: the conversation the launch opened is not forced back.
 #[gpui::test]
