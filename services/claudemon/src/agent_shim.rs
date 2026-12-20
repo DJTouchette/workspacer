@@ -337,6 +337,19 @@ impl AgentProcess {
         }
     }
 
+    /// Whether the replay this agent was reattached with may be missing
+    /// something the agent wrote to stdout: the shim reported a stdout
+    /// append it could not journal, or the replay ended inside a line (that
+    /// line is handed on as live output, so the replay's records do not
+    /// hold it). Then no answer in the replay does not prove the agent never
+    /// answered. False for an agent not under a shim.
+    pub fn stdout_incomplete(&self) -> bool {
+        match self {
+            AgentProcess::Group(_) => false,
+            AgentProcess::Shim(shim) => shim.stdout_incomplete(),
+        }
+    }
+
     /// The shim connection, when this agent runs under one.
     pub fn into_shim(self) -> Option<shim::ShimProcess> {
         match self {
@@ -714,6 +727,8 @@ pub mod shim {
         /// The shim said a write to the agent's stdin is missing from its
         /// journal, so the replay's stdin records are not all it was sent.
         stdin_unjournaled: bool,
+        /// See [`super::AgentProcess::stdout_incomplete`].
+        stdout_incomplete: bool,
         commands: mpsc::UnboundedSender<ToShim>,
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
@@ -739,6 +754,11 @@ pub mod shim {
         /// See [`super::AgentProcess::stdin_unjournaled`].
         pub fn stdin_unjournaled(&self) -> bool {
             self.stdin_unjournaled
+        }
+
+        /// See [`super::AgentProcess::stdout_incomplete`].
+        pub fn stdout_incomplete(&self) -> bool {
+            self.stdout_incomplete
         }
 
         /// Replace what a later engine reads to drive this agent (something
@@ -1081,6 +1101,7 @@ pub mod shim {
         child_pid: u32,
         size: Option<(u16, u16)>,
         stdin_unjournaled: bool,
+        stdout_unjournaled: bool,
         replay: Vec<Record>,
         stream: SyncStream,
         /// Bytes read past the end of the replay: the first live frames.
@@ -1132,17 +1153,19 @@ pub mod shim {
             }
             Ok(Some(serde_json::from_str(line.trim())?))
         };
-        let (child_pid, size, stdin_unjournaled) = match next()? {
+        let (child_pid, size, stdin_unjournaled, stdout_unjournaled) = match next()? {
             Some(FromShim::Welcome {
                 proto,
                 child_pid,
                 size,
                 stdin_unjournaled,
+                stdout_unjournaled,
                 ..
             }) if proto == PROTOCOL => (
                 child_pid,
                 size.map(|[cols, rows]| (cols, rows)),
                 stdin_unjournaled,
+                stdout_unjournaled,
             ),
             Some(FromShim::Error { message }) => bail!("the agent shim refused: {message}"),
             other => bail!("unexpected first message from the agent shim: {other:?}"),
@@ -1165,6 +1188,7 @@ pub mod shim {
             child_pid,
             size,
             stdin_unjournaled,
+            stdout_unjournaled,
             replay,
             stream,
             leftover,
@@ -1194,6 +1218,7 @@ pub mod shim {
             child_pid,
             size,
             stdin_unjournaled,
+            stdout_unjournaled,
             mut replay,
             stream,
             leftover,
@@ -1212,6 +1237,9 @@ pub mod shim {
         } else {
             split_partial_stdout(&mut replay)
         };
+        // A line cut by the replay's end goes on as live output: the
+        // replay's own records do not hold it.
+        let stdout_incomplete = stdout_unjournaled || (!fresh && !carry.is_empty());
 
         let (stdin_engine, stdin_pump) = tokio::io::duplex(PIPE_BUFFER);
         let (stdout_pump, stdout_engine) = tokio::io::duplex(PIPE_BUFFER);
@@ -1228,6 +1256,7 @@ pub mod shim {
                 child_pid,
                 size,
                 stdin_unjournaled,
+                stdout_incomplete,
                 commands,
                 exit,
                 io: Some(AgentIo {

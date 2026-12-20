@@ -231,6 +231,9 @@ mod shim {
         /// A write to the agent's stdin went out without its journal record
         /// (see [`FromShim::Welcome`]'s `stdin_unjournaled`).
         stdin_unjournaled: bool,
+        /// Something the agent wrote to stdout went out without its journal
+        /// record (see [`FromShim::Welcome`]'s `stdout_unjournaled`).
+        stdout_unjournaled: bool,
     }
 
     struct Shared {
@@ -330,6 +333,7 @@ mod shim {
                     stdin: None,
                     size: args.pty,
                     stdin_unjournaled: false,
+                    stdout_unjournaled: false,
                 }),
                 changed: Condvar::new(),
             });
@@ -462,7 +466,12 @@ mod shim {
                 let at = match append(&mut state, stream, data) {
                     Ok(at) => at,
                     Err(error) => {
-                        // Still forwarded live; a later replay will miss it.
+                        // Still forwarded live; a later replay will miss it,
+                        // and a later engine must be told so: an answer the
+                        // agent gave may be what is missing.
+                        if stream == Stream::Stdout {
+                            state.stdout_unjournaled = true;
+                        }
                         log(format_args!("journal write failed: {error}"));
                         state.end
                     }
@@ -622,7 +631,7 @@ mod shim {
 
         // Take over from any earlier client before replaying, so its frames
         // stop and the journal end we report is final for phase one.
-        let (id, end, size, stdin_unjournaled) = {
+        let (id, end, size, stdin_unjournaled, stdout_unjournaled) = {
             let mut state = shared.lock();
             if let Some(old) = state.client.take() {
                 let _ = old.stream.shutdown(std::net::Shutdown::Both);
@@ -633,6 +642,7 @@ mod shim {
                 state.end,
                 state.size,
                 state.stdin_unjournaled,
+                state.stdout_unjournaled,
             )
         };
         send(
@@ -644,6 +654,7 @@ mod shim {
                 end,
                 size: size.map(|(cols, rows)| [cols, rows]),
                 stdin_unjournaled,
+                stdout_unjournaled,
             },
         )?;
         if from > end {

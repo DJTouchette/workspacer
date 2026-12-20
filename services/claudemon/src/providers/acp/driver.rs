@@ -333,6 +333,18 @@ fn ever_answered(records: &[crate::agent_shim::Record]) -> bool {
         })
 }
 
+/// Whether the journal's stdout ends inside a line: [`crate::agent_shim::journal_lines`]
+/// drops such a tail, so what it held (an answer, perhaps) is not read.
+fn stdout_cut_short(records: &[crate::agent_shim::Record]) -> bool {
+    records
+        .iter()
+        .rev()
+        .find(|record| {
+            record.stream == crate::agent_shim::Stream::Stdout && !record.data.is_empty()
+        })
+        .is_some_and(|record| record.data.last() != Some(&b'\n'))
+}
+
 /// A reattached shim's journal, and who waits for it to be replayed.
 struct Reattach {
     records: Vec<Record>,
@@ -340,6 +352,9 @@ struct Reattach {
     /// The shim reported a write to the agent's stdin missing from `records`
     /// (see [`crate::agent_shim::AgentProcess::stdin_unjournaled`]).
     stdin_unjournaled: bool,
+    /// Something the agent wrote to stdout may be missing from `records`
+    /// (see [`crate::agent_shim::AgentProcess::stdout_incomplete`]).
+    stdout_incomplete: bool,
 }
 
 /// Pick up an agent a previous engine left running under an agent shim:
@@ -366,6 +381,7 @@ pub fn reattach<P: Preset>(
                     records,
                     replayed: Some(replayed),
                     stdin_unjournaled: agent.stdin_unjournaled(),
+                    stdout_incomplete: agent.stdout_incomplete(),
                 };
                 drive(
                     store.clone(),
@@ -1815,14 +1831,18 @@ async fn drive<P: Preset>(
     // A journal that lost a write to the agent proves nothing of the kind:
     // that write may have been `initialize`, and a second one would start a
     // second session in it. Only an agent that never answered anything
-    // cannot have acted on it: that one is started afresh. One that did
-    // answer holds a session this engine cannot place (no request of ours
-    // is on record), and replaying it would leave the session silent for
-    // good, never ready and never timed out: it is ended, and said so.
+    // cannot have acted on it: that one is started afresh, and only when
+    // what it wrote is all on record (no stdout append lost, no line cut
+    // short), since a missing answer proves nothing. One that did answer,
+    // or may have, holds a session this engine cannot place (no request of
+    // ours is on record), and replaying it would leave the session silent
+    // for good, never ready and never timed out: it is ended, and said so.
     let (reattach, mut untold) = match reattach {
         Some(found)
             if never_told(&found.records)
                 && found.stdin_unjournaled
+                && !found.stdout_incomplete
+                && !stdout_cut_short(&found.records)
                 && !ever_answered(&found.records) =>
         {
             tracing::warn!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent's journal is missing a write to it, but the agent never answered one; starting its session");
@@ -1832,7 +1852,7 @@ async fn drive<P: Preset>(
             drop(io.stdin);
             drop(io.stdout);
             let teardown = agent.shutdown(CLOSE_GRACE).await;
-            tracing::warn!(session = %session_id, agent = %preset.label(), ?teardown, "ACP: the reattached agent's journal is missing a write to it; stopped");
+            tracing::warn!(session = %session_id, agent = %preset.label(), ?teardown, stdout_incomplete = found.stdout_incomplete, "ACP: the reattached agent's journal is missing a write to it, and it answered or may have; stopped");
             anyhow::bail!(
                 "{} was left running by the previous engine, but its record lost a message sent to it, so its session could not be picked up; it was stopped — start the session again",
                 preset.label()
@@ -2248,6 +2268,7 @@ mod reattach_tests {
     async fn written_on_reattach(
         records: Vec<Record>,
         stdin_unjournaled: bool,
+        stdout_incomplete: bool,
     ) -> (Vec<serde_json::Value>, bool, Option<String>) {
         let dir = crate::testtmp::dir().join(format!("acp-reattach-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2294,6 +2315,7 @@ mod reattach_tests {
                 records,
                 replayed: Some(replayed),
                 stdin_unjournaled,
+                stdout_incomplete,
             }),
         ));
         let told = matches!(
@@ -2345,14 +2367,14 @@ mod reattach_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_reattaching_acp_driver_initializes_only_an_agent_that_never_was() {
-        let (untold, told, ended) = written_on_reattach(vec![], false).await;
+        let (untold, told, ended) = written_on_reattach(vec![], false, false).await;
         assert_eq!(initializes(&untold), 1, "sent once: {untold:?}");
         assert!(told, "the waiter is told once the agent is under way");
         assert_eq!(ended, None, "and it runs on");
 
         let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
         let (written, told, ended) =
-            written_on_reattach(vec![record(Stream::Stdin, handshake)], false).await;
+            written_on_reattach(vec![record(Stream::Stdin, handshake)], false, false).await;
         assert_eq!(initializes(&written), 0, "not sent again: {written:?}");
         assert!(told);
         assert_eq!(ended, None);
@@ -2366,14 +2388,14 @@ mod reattach_tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_reattached_acp_journal_that_lost_a_write_never_leaves_it_silent() {
-        let (quiet, told, ended) = written_on_reattach(vec![], true).await;
+        let (quiet, told, ended) = written_on_reattach(vec![], true, false).await;
         assert_eq!(initializes(&quiet), 1, "never answered: started: {quiet:?}");
         assert!(told);
         assert_eq!(ended, None);
 
         let answer = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n";
         let (answered, told, ended) =
-            written_on_reattach(vec![record(Stream::Stdout, answer)], true).await;
+            written_on_reattach(vec![record(Stream::Stdout, answer)], true, false).await;
         assert_eq!(initializes(&answered), 0, "not risked: {answered:?}");
         assert!(!told, "no replay is reported done");
         let ended = ended.expect("the loop ends instead of waiting for good");
@@ -2381,6 +2403,50 @@ mod reattach_tests {
             ended.contains("could not be picked up"),
             "with a reason: {ended}"
         );
+    }
+
+    /// A journal that lost a write to the agent and may also be missing
+    /// what the agent wrote back (a stdout append the shim could not
+    /// journal, or a last line cut short) does not prove the agent never
+    /// answered: it is stopped with a reason, never initialized again. A
+    /// journal whose stdin is whole and empty still proves the agent was
+    /// never told anything, whatever its stdout lost.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reattached_acp_journal_missing_output_proves_no_silence() {
+        let (lost, told, ended) = written_on_reattach(vec![], true, true).await;
+        assert_eq!(initializes(&lost), 0, "not risked: {lost:?}");
+        assert!(!told);
+        let ended = ended.expect("the loop ends instead of initializing");
+        assert!(ended.contains("could not be picked up"), "{ended}");
+
+        let cut = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protoc";
+        let (cut, told, ended) =
+            written_on_reattach(vec![record(Stream::Stdout, cut)], true, false).await;
+        assert_eq!(initializes(&cut), 0, "not risked: {cut:?}");
+        assert!(!told);
+        assert!(ended.is_some_and(|ended| ended.contains("could not be picked up")));
+
+        let (untold, told, ended) = written_on_reattach(vec![], false, true).await;
+        assert_eq!(initializes(&untold), 1, "never told: started: {untold:?}");
+        assert!(told);
+        assert_eq!(ended, None);
+    }
+
+    #[test]
+    fn stdout_cut_short_reads_only_an_unterminated_stdout_tail() {
+        use super::stdout_cut_short;
+        assert!(!stdout_cut_short(&[]));
+        assert!(!stdout_cut_short(&[record(Stream::Stdout, "whole\n")]));
+        assert!(stdout_cut_short(&[
+            record(Stream::Stdout, "whole\n"),
+            record(Stream::Stdout, "{\"id\":1,")
+        ]));
+        assert!(!stdout_cut_short(&[
+            record(Stream::Stdout, "whole\n"),
+            record(Stream::Stdin, "half"),
+            record(Stream::Stderr, "half")
+        ]));
     }
 
     #[test]
