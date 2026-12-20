@@ -1648,7 +1648,7 @@ fn unechoed_bubble(content: Div, status: &'static str, p: Palette) -> gpui::AnyE
 /// How an unechoed send went out, under its bubble.
 /// A launch's message whose session is stopped or gone without it showing
 /// in the conversation.
-pub(in crate::ui) const UNCONFIRMED: &str = "Not confirmed · the session stopped or is gone and this has not appeared. Send it again if it does not.";
+pub(in crate::ui) const UNCONFIRMED: &str = "Not confirmed · the session stopped (or left the list) before this appeared in it. If it is still missing once the conversation has loaded, send it again.";
 
 pub(in crate::ui) fn pending_status(
     pending: &wks_native::controller::PendingMessage,
