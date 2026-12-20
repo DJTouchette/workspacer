@@ -333,18 +333,6 @@ fn ever_answered(records: &[crate::agent_shim::Record]) -> bool {
         })
 }
 
-/// Whether the journal's stdout ends inside a line: [`crate::agent_shim::journal_lines`]
-/// drops such a tail, so what it held (an answer, perhaps) is not read.
-fn stdout_cut_short(records: &[crate::agent_shim::Record]) -> bool {
-    records
-        .iter()
-        .rev()
-        .find(|record| {
-            record.stream == crate::agent_shim::Stream::Stdout && !record.data.is_empty()
-        })
-        .is_some_and(|record| record.data.last() != Some(&b'\n'))
-}
-
 /// A reattached shim's journal, and who waits for it to be replayed.
 struct Reattach {
     records: Vec<Record>,
@@ -1842,7 +1830,6 @@ async fn drive<P: Preset>(
             if never_told(&found.records)
                 && found.stdin_unjournaled
                 && !found.stdout_incomplete
-                && !stdout_cut_short(&found.records)
                 && !ever_answered(&found.records) =>
         {
             tracing::warn!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent's journal is missing a write to it, but the agent never answered one; starting its session");
@@ -1910,13 +1897,19 @@ async fn drive<P: Preset>(
     let mut replayed: Option<oneshot::Sender<()>> = None;
     let mut sent_keys: HashSet<String> = HashSet::new();
     let mut live_stdin: Option<Out> = None;
+    // The replay may be missing answers the agent gave (see
+    // `Reattach::stdout_incomplete`): requests the previous engine sent that
+    // are still unanswered once it is done may never be answered.
+    let mut output_unsure = false;
     let mut out: Out;
     if let Some(Reattach {
         records,
         replayed: waiter,
+        stdout_incomplete,
         ..
     }) = reattach
     {
+        output_unsure = stdout_incomplete;
         replay = crate::agent_shim::journal_lines(records).into();
         replayed = waiter;
         live_stdin = Some(io.stdin);
@@ -1946,6 +1939,12 @@ async fn drive<P: Preset>(
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let ticks = preset.ticks();
+    // Requests the previous engine sent whose answers may have been lost,
+    // and when they are given up on: after `load_idle` without a line from
+    // the agent. Each is then failed as an error answer would fail it, so
+    // the session is never left waiting for good.
+    let mut unanswered: HashSet<u64> = HashSet::new();
+    let mut answer_deadline: Option<tokio::time::Instant> = None;
 
     loop {
         if replay.is_empty() {
@@ -1961,6 +1960,18 @@ async fn drive<P: Preset>(
                 }
                 out = real;
                 d.finish_replay(&mut out).await;
+                if output_unsure {
+                    unanswered = d
+                        .inflight
+                        .keys()
+                        .copied()
+                        .filter(|id| sent_keys.contains(&format!("req:{id}")))
+                        .collect();
+                    if !unanswered.is_empty() {
+                        tracing::warn!(session = %session_id, agent = %label, requests = unanswered.len(), "ACP: the reattached journal may be missing answers to requests still open");
+                        answer_deadline = Some(tokio::time::Instant::now() + load_idle);
+                    }
+                }
                 tracing::info!(session = %session_id, agent = %label, "ACP: reattached and replayed the shim journal");
                 if let Some(waiter) = replayed.take() {
                     let _ = waiter.send(());
@@ -1980,6 +1991,11 @@ async fn drive<P: Preset>(
                     Some(Incoming::Received(line)) => {
                         let was_loading = d.loading.is_some();
                         d.on_line(&mut out, &line).await?;
+                        if live && answer_deadline.is_some() {
+                            unanswered.retain(|id| d.inflight.contains_key(id));
+                            answer_deadline = (!unanswered.is_empty())
+                                .then(|| tokio::time::Instant::now() + load_idle);
+                        }
                         // A load is timed by its progress; once it is
                         // answered, what is left of the start is timed anew.
                         if handshake_pending && live {
@@ -2036,6 +2052,20 @@ async fn drive<P: Preset>(
                 // Stop: the turn and any approval it is parked on.
                 if d.cancel_turn(&mut out).await {
                     d.resolve_card();
+                }
+            }
+
+            _ = tokio::time::sleep_until(answer_deadline.unwrap_or_else(tokio::time::Instant::now)), if live && answer_deadline.is_some() => {
+                answer_deadline = None;
+                let reason = format!(
+                    "its answer is not on record (part of what {label} said was lost before this engine took over), and it sent nothing for {} seconds",
+                    load_idle.as_secs_f64()
+                );
+                for id in std::mem::take(&mut unanswered) {
+                    if let Some(pending) = d.inflight.remove(&id) {
+                        tracing::warn!(session = %session_id, agent = %label, id, "ACP: giving up on a request whose answer may have been lost");
+                        d.on_response(&mut out, pending, Some(reason.clone()), &Value::Null).await?;
+                    }
                 }
             }
 
@@ -2224,6 +2254,9 @@ mod reattach_tests {
     impl super::Preset for TestPreset {
         fn label(&self) -> &str {
             "test-acp"
+        }
+        fn load_idle_timeout(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(300)
         }
         fn provider(&self) -> super::Provider {
             super::Provider::Acp
@@ -2420,33 +2453,34 @@ mod reattach_tests {
         let ended = ended.expect("the loop ends instead of initializing");
         assert!(ended.contains("could not be picked up"), "{ended}");
 
-        let cut = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protoc";
-        let (cut, told, ended) =
-            written_on_reattach(vec![record(Stream::Stdout, cut)], true, false).await;
-        assert_eq!(initializes(&cut), 0, "not risked: {cut:?}");
-        assert!(!told);
-        assert!(ended.is_some_and(|ended| ended.contains("could not be picked up")));
-
         let (untold, told, ended) = written_on_reattach(vec![], false, true).await;
         assert_eq!(initializes(&untold), 1, "never told: started: {untold:?}");
         assert!(told);
         assert_eq!(ended, None);
     }
 
-    #[test]
-    fn stdout_cut_short_reads_only_an_unterminated_stdout_tail() {
-        use super::stdout_cut_short;
-        assert!(!stdout_cut_short(&[]));
-        assert!(!stdout_cut_short(&[record(Stream::Stdout, "whole\n")]));
-        assert!(stdout_cut_short(&[
-            record(Stream::Stdout, "whole\n"),
-            record(Stream::Stdout, "{\"id\":1,")
-        ]));
-        assert!(!stdout_cut_short(&[
-            record(Stream::Stdout, "whole\n"),
-            record(Stream::Stdin, "half"),
-            record(Stream::Stderr, "half")
-        ]));
+    /// A reattached agent that was told things, with a request still open
+    /// after the replay and its output possibly incomplete: the answer may
+    /// have been lost, so once the agent says nothing for the idle limit the
+    /// request is failed as an error answer would fail it (here `initialize`,
+    /// which ends the session with a reason) instead of waited on for good.
+    /// With its output complete the request is waited on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_whose_answer_may_be_lost_is_not_waited_on_for_good() {
+        let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+        let (written, _, ended) =
+            written_on_reattach(vec![record(Stream::Stdin, handshake)], false, true).await;
+        assert_eq!(initializes(&written), 0, "not sent again: {written:?}");
+        let ended = ended.expect("given up on, not waited on");
+        assert!(ended.contains("not on record"), "with a reason: {ended}");
+
+        let (_, _, ended) =
+            written_on_reattach(vec![record(Stream::Stdin, handshake)], false, false).await;
+        assert_eq!(
+            ended, None,
+            "a complete record: its answer is still to come"
+        );
     }
 
     #[test]

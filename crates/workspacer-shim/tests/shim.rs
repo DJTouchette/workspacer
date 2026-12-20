@@ -22,10 +22,15 @@ fn start(orphan_secs: u64, agent: &[&str]) -> Started {
 }
 
 fn start_with(orphan_secs: u64, flags: &[&str], agent: &[&str]) -> Started {
+    start_env(orphan_secs, flags, &[], agent)
+}
+
+fn start_env(orphan_secs: u64, flags: &[&str], env: &[(&str, &str)], agent: &[&str]) -> Started {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("state");
     let socket = tmp.path().join("run").join("a.sock");
     let output = Command::new(env!("CARGO_BIN_EXE_wks-shim"))
+        .envs(env.iter().copied())
         .arg("run")
         .arg("--dir")
         .arg(&dir)
@@ -402,4 +407,71 @@ fn a_signal_reaches_a_terminal_agent() {
     }
     client.send(&ToShim::Stop { grace_ms: 0 });
     assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()));
+}
+
+/// A journal write that fails part way (a full disk) is cut back to the last
+/// whole record, so what follows still replays as it was written, and a
+/// lost stdout write is reported both in the welcome and in the frame that
+/// ends the replay (a write can fail while a replay is being sent).
+/// Relies on the debug-build `WKS_SHIM_TEST_FAIL_APPEND` hook.
+#[test]
+fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
+    let shim = start_env(
+        60,
+        &[],
+        &[("WKS_SHIM_TEST_FAIL_APPEND", "LOSEME")],
+        &[
+            "sh",
+            "-c",
+            "echo before; sleep 0.3; echo LOSEME; sleep 0.3; echo after; while :; do sleep 1; done",
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (welcome, records, live) = loop {
+        let mut client = Client::connect(&shim.socket, 0);
+        let welcome = client.next().expect("welcome");
+        let mut records = Vec::new();
+        let live = loop {
+            match client.next().expect("replay ended early") {
+                FromShim::Out { s, d, .. } => records.push((s, decode_bytes(&d).unwrap())),
+                live @ FromShim::Live { .. } => break live,
+                other => panic!("unexpected {other:?} during replay"),
+            }
+        };
+        if records.iter().any(|(_, d)| d == b"after\n") || Instant::now() > deadline {
+            client.send(&ToShim::Stop { grace_ms: 2000 });
+            break (welcome, records, live);
+        }
+        drop(client);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(
+        records,
+        vec![
+            (Stream::Stdout, b"before\n".to_vec()),
+            (Stream::Stdout, b"after\n".to_vec())
+        ]
+    );
+    assert!(
+        matches!(
+            welcome,
+            FromShim::Welcome {
+                stdout_unjournaled: true,
+                stdin_unjournaled: false,
+                ..
+            }
+        ),
+        "{welcome:?}"
+    );
+    assert!(
+        matches!(
+            live,
+            FromShim::Live {
+                stdout_unjournaled: true,
+                stdin_unjournaled: false,
+                ..
+            }
+        ),
+        "{live:?}"
+    );
 }

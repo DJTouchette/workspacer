@@ -133,8 +133,17 @@ pub enum FromShim {
     /// live, only stdout and stderr. `at` is the record's journal offset.
     Out { s: Stream, at: u64, d: String },
     /// Replay is complete; everything after this is live. `at` is the
-    /// journal offset the live stream continues from.
-    Live { at: u64 },
+    /// journal offset the live stream continues from. The two flags are the
+    /// welcome's, as they stand now: a journal write can fail while the
+    /// replay is being sent, after the welcome went out. Absent (false) from
+    /// a shim that predates them.
+    Live {
+        at: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdin_unjournaled: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdout_unjournaled: bool,
+    },
     /// The agent exited and every byte it wrote has been sent.
     Exited {
         code: Option<i32>,

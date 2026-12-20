@@ -1153,7 +1153,7 @@ pub mod shim {
             }
             Ok(Some(serde_json::from_str(line.trim())?))
         };
-        let (child_pid, size, stdin_unjournaled, stdout_unjournaled) = match next()? {
+        let (child_pid, size, mut stdin_unjournaled, mut stdout_unjournaled) = match next()? {
             Some(FromShim::Welcome {
                 proto,
                 child_pid,
@@ -1177,7 +1177,17 @@ pub mod shim {
                     stream: s,
                     data: decode_bytes(&d).map_err(anyhow::Error::msg)?,
                 }),
-                Some(FromShim::Live { .. }) => break,
+                // A write may have failed while the replay was being sent:
+                // the end of the replay says so as well as the welcome.
+                Some(FromShim::Live {
+                    stdin_unjournaled: stdin_lost,
+                    stdout_unjournaled: stdout_lost,
+                    ..
+                }) => {
+                    stdin_unjournaled |= stdin_lost;
+                    stdout_unjournaled |= stdout_lost;
+                    break;
+                }
                 Some(FromShim::Error { message }) => bail!("the agent shim failed: {message}"),
                 other => bail!("unexpected message during replay: {other:?}"),
             }
@@ -1467,6 +1477,119 @@ pub mod shim {
                     rec(Stream::Stdin, "{\"c\":3}\n")
                 ]
             );
+        }
+
+        /// A stand-in shim on a Unix socket: answers a hello with `frames`,
+        /// then holds the connection open.
+        #[cfg(unix)]
+        fn fake_shim(frames: Vec<FromShim>) -> (Found, std::thread::JoinHandle<()>) {
+            use std::io::{BufRead, Write};
+            let dir = crate::testtmp::dir().join(format!("fake-shim-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("s.sock");
+            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut hello = String::new();
+                std::io::BufReader::new(conn.try_clone().unwrap())
+                    .read_line(&mut hello)
+                    .unwrap();
+                for frame in &frames {
+                    conn.write_all(&to_line(frame)).unwrap();
+                }
+                // Until the engine hangs up.
+                let mut rest = String::new();
+                let _ = std::io::BufReader::new(conn).read_line(&mut rest);
+            });
+            let found = Found {
+                dir,
+                info: ShimInfo {
+                    proto: PROTOCOL,
+                    shim_pid: std::process::id(),
+                    child_pid: std::process::id(),
+                    socket,
+                    started_at_ms: 0,
+                    token: None,
+                },
+                record: EngineRecord {
+                    session_id: format!("fake-{}", uuid::Uuid::new_v4()),
+                    provider: "acp".into(),
+                    transport: "stream".into(),
+                    config: serde_json::Value::Null,
+                },
+            };
+            (found, server)
+        }
+
+        fn welcome(stdout_unjournaled: bool) -> FromShim {
+            FromShim::Welcome {
+                proto: PROTOCOL,
+                shim_pid: 1,
+                child_pid: 2,
+                end: 0,
+                size: None,
+                stdin_unjournaled: false,
+                stdout_unjournaled,
+            }
+        }
+
+        fn out(data: &str) -> FromShim {
+            FromShim::Out {
+                s: Stream::Stdout,
+                at: 0,
+                d: encode_bytes(data.as_bytes()),
+            }
+        }
+
+        fn live(stdout_unjournaled: bool) -> FromShim {
+            FromShim::Live {
+                at: 0,
+                stdin_unjournaled: false,
+                stdout_unjournaled,
+            }
+        }
+
+        /// A reattached agent's stdout is reported incomplete when the shim
+        /// says a stdout write was lost, in its welcome or at the end of the
+        /// replay, and when the replay ends inside a line (that line goes on
+        /// as live output, not in the replay). Complete otherwise.
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn a_reattached_agents_stdout_is_incomplete_exactly_when_it_may_be() {
+            let cases = [
+                (
+                    "complete",
+                    vec![welcome(false), out("{\"id\":1}\n"), live(false)],
+                    false,
+                ),
+                (
+                    "lost, said in the welcome",
+                    vec![welcome(true), out("a\n"), live(false)],
+                    true,
+                ),
+                (
+                    "lost during the replay",
+                    vec![welcome(false), out("a\n"), live(true)],
+                    true,
+                ),
+                (
+                    "cut short",
+                    vec![welcome(false), out("a\n{\"id\":1,"), live(false)],
+                    true,
+                ),
+            ];
+            for (name, frames, incomplete) in cases {
+                let (found, server) = fake_shim(frames);
+                let (agent, records) = super::super::attach(&found).await.unwrap();
+                assert_eq!(agent.stdout_incomplete(), incomplete, "{name}");
+                assert!(
+                    records.iter().all(|r| r.data.ends_with(b"\n")),
+                    "{name}: the replay holds whole lines"
+                );
+                drop(agent);
+                server.join().unwrap();
+                let _ = std::fs::remove_dir_all(&found.dir);
+            }
         }
 
         #[test]

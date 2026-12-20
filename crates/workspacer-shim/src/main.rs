@@ -234,6 +234,9 @@ mod shim {
         /// Something the agent wrote to stdout went out without its journal
         /// record (see [`FromShim::Welcome`]'s `stdout_unjournaled`).
         stdout_unjournaled: bool,
+        /// A failed write could not be taken back: the journal may end in
+        /// part of a record, so nothing more is appended to it.
+        journal_broken: bool,
     }
 
     struct Shared {
@@ -334,6 +337,7 @@ mod shim {
                     size: args.pty,
                     stdin_unjournaled: false,
                     stdout_unjournaled: false,
+                    journal_broken: false,
                 }),
                 changed: Condvar::new(),
             });
@@ -435,14 +439,53 @@ mod shim {
 
     /// Append one record; returns its offset. The header and payload go out
     /// in one write, so a record is never split by another thread's.
+    ///
+    /// A write can land in part before it fails (a full disk): the file is
+    /// cut back to the last whole record, or every later record would be
+    /// read from the wrong offset. If even that fails the journal is given
+    /// up: nothing more is appended, and both directions are reported as
+    /// incomplete to every later client.
     fn append(state: &mut State, stream: Stream, data: &[u8]) -> io::Result<u64> {
         let at = state.end;
+        if state.journal_broken {
+            return Err(io::Error::other(
+                "the journal was given up after a failed write",
+            ));
+        }
         let mut record = Vec::with_capacity(journal::HEADER + data.len());
         record.extend_from_slice(&journal::header(stream, data.len()));
         record.extend_from_slice(data);
-        state.journal.write_all(&record)?;
+        if let Err(error) = write_record(&mut state.journal, &record) {
+            if state.journal.set_len(at).is_err() {
+                state.journal_broken = true;
+                state.stdin_unjournaled = true;
+                state.stdout_unjournaled = true;
+            }
+            return Err(error);
+        }
         state.end += record.len() as u64;
         Ok(at)
+    }
+
+    /// Write one journal record.
+    #[cfg(not(debug_assertions))]
+    fn write_record(journal: &mut File, record: &[u8]) -> io::Result<()> {
+        journal.write_all(record)
+    }
+
+    /// Write one journal record. In a debug build a test can have a record
+    /// holding the bytes of `WKS_SHIM_TEST_FAIL_APPEND` land half written
+    /// and fail as a full disk would.
+    #[cfg(debug_assertions)]
+    fn write_record(journal: &mut File, record: &[u8]) -> io::Result<()> {
+        if let Ok(marker) = std::env::var("WKS_SHIM_TEST_FAIL_APPEND") {
+            let marker = marker.as_bytes();
+            if !marker.is_empty() && record.windows(marker.len()).any(|w| w == marker) {
+                journal.write_all(&record[..record.len() / 2])?;
+                return Err(io::Error::from_raw_os_error(28));
+            }
+        }
+        journal.write_all(record)
     }
 
     fn spawn_output(
@@ -680,7 +723,14 @@ mod shim {
             }
             let mut tail = journal::Reader::new(reader_into_inner(reader)?, end, state.end);
             replay(&mut stream, &mut tail)?;
-            send(&mut stream, &FromShim::Live { at: state.end })?;
+            send(
+                &mut stream,
+                &FromShim::Live {
+                    at: state.end,
+                    stdin_unjournaled: state.stdin_unjournaled,
+                    stdout_unjournaled: state.stdout_unjournaled,
+                },
+            )?;
             if let Some((code, signal)) = state.exit {
                 send(&mut stream, &FromShim::Exited { code, signal })?;
             }
