@@ -364,7 +364,7 @@ impl ControllerLoop {
         };
         self.upsert_patch(&row);
         // A roster read that does not list it yet must not drop it.
-        self.created_row = Some(row);
+        self.keep_created_row(row);
         let text = request.message.trim();
         let pending = &mut self.view.sessions.pending_messages;
         pending.retain(|p| !(p.launch && p.number == number));
@@ -474,9 +474,8 @@ impl ControllerLoop {
             .sessions
             .pending_messages
             .retain(|p| p.session != shown.session);
-        if self.created_row.as_ref().and_then(|row| row.id()) == Some(&shown.session) {
-            self.created_row = None;
-        }
+        self.created_rows
+            .retain(|row| row.id() != Some(&shown.session));
         if self.view.sessions.selected.as_ref() == Some(&shown.session) {
             let back = shown
                 .previous
@@ -933,7 +932,7 @@ impl ControllerLoop {
                         ..Default::default()
                     });
                 }
-                self.created_row = Some(row);
+                self.keep_created_row(row);
                 // The first message of the user's own launch shows as theirs
                 // until the transcript echoes it. A handoff's takeover
                 // message is the app's, and a resume that was not on screen

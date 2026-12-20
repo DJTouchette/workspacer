@@ -117,6 +117,17 @@ impl ControllerLoop {
         self.fetch_peers();
     }
 
+    /// Keep a session just made through roster reads that do not list it
+    /// yet: its row replaces an earlier one for the same id, beside the
+    /// rows of other sessions just made.
+    pub(crate) fn keep_created_row(&mut self, row: SessionPatch) {
+        self.created_rows.retain(|kept| kept.id() != row.id());
+        self.created_rows.push(row);
+        if self.created_rows.len() > MAX_CREATED_ROWS {
+            self.created_rows.remove(0);
+        }
+    }
+
     /// Read the roster as it is from now: at once, or (a read is already on
     /// its way, asked before whatever just changed) once that one lands.
     pub(crate) fn fetch_fleet_fresh(&mut self) {
@@ -389,8 +400,7 @@ impl ControllerLoop {
                     .and_then(|id| self.sessions.get(id))
                     .cloned();
                 // So does a launch shown ahead of its receipt, open or not:
-                // the hub cannot list it yet, and the one `created_row`
-                // may by now speak for a fork made meanwhile.
+                // the hub cannot list it yet.
                 let launching = self
                     .launch_shown
                     .as_ref()
@@ -409,12 +419,11 @@ impl ControllerLoop {
                 for (_, patch) in std::mem::take(&mut self.fleet_overlay) {
                     self.upsert_patch(&patch);
                 }
-                if let Some(patch) = self.created_row.take()
-                    && let Some(id) = patch.id()
-                    && !self.sessions.contains_key(id)
-                {
-                    self.upsert_patch(&patch);
-                    self.created_row = Some(patch);
+                for patch in std::mem::take(&mut self.created_rows) {
+                    if patch.id().is_some_and(|id| !self.sessions.contains_key(id)) {
+                        self.upsert_patch(&patch);
+                        self.created_rows.push(patch);
+                    }
                 }
                 self.fleet_dirty = true;
                 // Pick a first session only when none is open, or

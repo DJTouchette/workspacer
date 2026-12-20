@@ -96,6 +96,9 @@ pub const CONVERSATION_PAGE: usize = 200;
 pub const IMAGES_AS_MARKERS: &str =
     "Images were sent as file paths; the agent reads them from disk.";
 
+/// Sessions just made, kept until a roster read lists them.
+pub(crate) const MAX_CREATED_ROWS: usize = 16;
+
 /// Said when something is asked of a launch shown ahead of its receipt.
 pub(crate) const STILL_STARTING: &str =
     "This session is still starting; nothing was sent. Try again once it is up.";
@@ -325,8 +328,10 @@ pub(crate) struct ControllerLoop {
     /// last named at.
     pub(crate) alias_generation: u64,
     pub(crate) request_aborts: BTreeMap<&'static str, AbortHandle>,
-    /// The session a launch or fork just made, until a fleet read lists it.
-    pub(crate) created_row: Option<SessionPatch>,
+    /// The sessions launches and forks just made, each until a fleet read
+    /// lists it (oldest first, at most [`MAX_CREATED_ROWS`]): a fork made
+    /// while a launch is out, and that launch's receipt, each keep theirs.
+    pub(crate) created_rows: Vec<SessionPatch>,
     /// What a composer resume showed ahead of the hub's answer, to take
     /// back if the launch is refused.
     pub(crate) resume_shown: Option<crate::launch::launch_controller::ResumeShown>,
@@ -415,7 +420,7 @@ impl ControllerLoop {
             prefetching: Default::default(),
             alias_generation: crate::launch::model_catalog::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
-            created_row: None,
+            created_rows: Vec::new(),
             resume_shown: None,
             launch_shown: None,
             starting_reads: BTreeMap::new(),
@@ -968,7 +973,7 @@ impl ControllerLoop {
                 }
                 // Like a spawn: a fleet read served before the hub lists
                 // the fork must not drop it.
-                self.created_row = Some(row);
+                self.keep_created_row(row);
                 self.view.shell.notice = format!("Forked from {}", source.title());
                 self.select(Some(id)).await;
                 self.fetch_fleet();

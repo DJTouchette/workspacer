@@ -849,8 +849,8 @@ mod republish_tests {
 
     /// The user picks another session while a new one is starting: its
     /// placeholder row stays through a roster read that cannot list it yet,
-    /// even when a fork has since taken the slot that kept it, and the
-    /// receipt opens it.
+    /// as the launch shown (not only as a row just made), and the receipt
+    /// opens it.
     #[tokio::test]
     async fn a_launch_shown_early_survives_a_switch_and_a_roster_read() {
         let mut ctl = controller_loop();
@@ -867,8 +867,8 @@ mod republish_tests {
         ctl.handle_command(Command::Select("a".into())).await;
         assert_eq!(ctl.view.selected_id(), Some("a"));
         assert_eq!(ctl.view.launch.shown.as_ref(), Some(&proposed), "still out");
-        // A fork made meanwhile speaks for the one kept row.
-        ctl.created_row = None;
+        // Kept as the launch shown, not only as a row just made.
+        ctl.created_rows.clear();
         ctl.fetch_fleet();
         ctl.complete(Completion::Fleet(epoch, Ok(listed))).await;
         assert!(ctl.sessions.contains_key(&proposed), "its row is kept");
@@ -970,6 +970,41 @@ mod republish_tests {
         let diff = ctl.view.status("turn-diff").expect("read");
         assert!(diff.loading, "read once the session is real");
         assert!(diff.error.is_none());
+    }
+
+    /// A fork made while a launch is out, and the launch confirmed under
+    /// its own id, each keep their row through a roster read that lists
+    /// neither yet.
+    #[tokio::test]
+    async fn rows_just_made_by_a_fork_and_a_launch_both_survive_a_roster_read() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        let listed = json!([{"sessionId":"a","mode":"input","transport":"stream"}]);
+        ctl.complete(Completion::Fleet(epoch, Ok(listed.clone())))
+            .await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        ctl.follow_up(crate::requests::FollowUp::Forked {
+            source: "a".into(),
+            fork: "fork".into(),
+            label: None,
+        })
+        .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
+        ))
+        .await;
+        assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+        ctl.fleet_pending = false;
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(listed))).await;
+        assert!(ctl.sessions.contains_key("fork"), "the fork's row is kept");
+        assert!(ctl.sessions.contains_key(&proposed));
     }
 
     /// Picking a launch not yet confirmed again (after another session, or
