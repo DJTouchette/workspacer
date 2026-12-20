@@ -439,6 +439,7 @@ pub async fn fetch_remote_conversation(
     let _ = tx.send(AppMsg::Transcript {
         session_id: session_id.into(),
         snapshot: Box::new(v),
+        limit: None,
     });
 }
 

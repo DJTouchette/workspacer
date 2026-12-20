@@ -61,12 +61,18 @@ pub(super) async fn fetch_transcript(
     session_id: String,
     limit: usize,
 ) {
-    if let Ok(v) = cm.conversation_window(&session_id, limit).await {
-        let _ = tx.send(AppMsg::Transcript {
+    let _ = tx.send(match cm.conversation_window(&session_id, limit).await {
+        Ok(v) => AppMsg::Transcript {
             session_id: session_id.into(),
             snapshot: Box::new(v),
-        });
-    }
+            limit: Some(limit),
+        },
+        Err(error) => AppMsg::TranscriptFailed {
+            session_id: session_id.into(),
+            limit,
+            error: error.to_string(),
+        },
+    });
 }
 
 /// Fetch a session's conversation and emit its searchable lines for the content

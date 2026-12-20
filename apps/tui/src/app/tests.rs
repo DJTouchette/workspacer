@@ -1537,6 +1537,7 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["an older message"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert_eq!(app.pending_echo.as_deref(), Some("hello there"));
 
@@ -1544,6 +1545,7 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["an older message", "hello there"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(app.pending_echo.is_none());
 }
@@ -1582,6 +1584,7 @@ async fn a_transcript_refold_invalidates_the_memoized_render() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["fresh"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(
         app.transcript_cache.is_none(),
@@ -1681,6 +1684,7 @@ async fn a_sequencing_gap_resyncs_once_while_the_fetch_is_in_flight() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["fresh"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(!app.resyncing.contains_key("s1"));
     assert!(app.begin_resync("s1"), "a later gap can resync again");
@@ -1985,6 +1989,7 @@ async fn a_chat_opens_on_one_page_and_scrolling_up_at_the_top_asks_for_more() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["newer"], 40),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(app.chat_has_older());
     app.chat_follow = false;
@@ -1999,22 +2004,31 @@ async fn a_chat_opens_on_one_page_and_scrolling_up_at_the_top_asks_for_more() {
     app.chat_scroll = 0;
     press(&mut app, 'k');
     assert_eq!(
-        app.conv_limit("s1"),
-        CONVERSATION_PAGE * 2,
+        app.older_loading,
+        Some(("s1".to_string(), CONVERSATION_PAGE * 2)),
         "the read is repeated with twice the limit"
     );
-    assert_eq!(app.older_loading, Some(("s1".to_string(), 20)));
+    assert_eq!(
+        app.conv_limit("s1"),
+        CONVERSATION_PAGE,
+        "the session's limit is raised only once that read lands"
+    );
 
     // A second press while that read is out asks for nothing more.
     press(&mut app, 'k');
-    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+    assert_eq!(
+        app.older_loading,
+        Some(("s1".to_string(), CONVERSATION_PAGE * 2))
+    );
 
     // The wider snapshot lands: the view keeps its distance from the bottom,
     // and a snapshot reaching the first item ends the paging.
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
     });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
     assert_eq!(app.chat_restore, Some(20));
     assert!(app.older_loading.is_none());
     assert!(!app.chat_has_older());
@@ -2037,6 +2051,7 @@ async fn a_whole_read_or_an_old_daemon_offers_no_older_page() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["all of it"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(!app.chat_has_older());
     app.chat_follow = false;
@@ -2066,12 +2081,14 @@ async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
     });
     let held = app.commits();
 
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert_eq!(app.commits(), held, "the same position re-folds nothing");
 
@@ -2079,12 +2096,14 @@ async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one", "two"], 2, 7),
+        limit: Some(CONVERSATION_PAGE),
     });
     let grown = app.commits();
     assert!(grown > held);
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["other", "log"], 2, 8),
+        limit: Some(CONVERSATION_PAGE),
     });
     let rebuilt = app.commits();
     assert!(
@@ -2095,6 +2114,7 @@ async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["other", "log"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(
         app.commits() > rebuilt,
@@ -2113,6 +2133,7 @@ async fn a_reset_delta_moves_the_fold_to_its_log_life() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
     });
     app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
         session_id: "s1".into(),
@@ -2125,6 +2146,7 @@ async fn a_reset_delta_moves_the_fold_to_its_log_life() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(
         app.commits() > held,
@@ -2451,4 +2473,113 @@ async fn an_unanswered_launch_is_taken_back_at_its_deadline() {
     assert!(app.launching.is_empty() && app.starting.is_empty());
     assert!(!app.all_agents.iter().any(|a| a.session_id == proposed));
     assert!(app.toast().is_some_and(|t| t.contains("not answered")));
+}
+
+/// An open chat holding a windowed first page, scrolled to its top, with a
+/// scroll-up read out.
+fn app_paging_up() -> App {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newer"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    app.resyncing.clear();
+    app.chat_follow = false;
+    app.chat_scroll = 0;
+    app.chat_total = 20;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.older_loading,
+        Some(("s1".to_string(), CONVERSATION_PAGE * 2))
+    );
+    app
+}
+
+/// Lines appended while the wider read was out are counted: the view's
+/// distance from the bottom is taken when the read lands.
+#[tokio::test]
+async fn a_scroll_up_read_anchors_on_the_transcript_as_it_is_when_it_lands() {
+    let mut app = app_paging_up();
+    app.chat_scroll = 2;
+    app.chat_total = 26; // six lines streamed in meanwhile
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.chat_restore, Some(24));
+}
+
+/// A read with the old limit that was already out does not end the scroll-up
+/// read, and once the wider snapshot is held a narrower one is not adopted.
+#[tokio::test]
+async fn a_narrower_read_neither_ends_paging_nor_replaces_a_wider_window() {
+    let mut app = app_paging_up();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newer", "newest"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(
+        app.older_loading.is_some(),
+        "the page-sized read is not the one asked for"
+    );
+    assert!(app.chat_restore.is_none());
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer", "newest"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert!(app.older_loading.is_none());
+    assert!(!app.chat_has_older());
+    let held = app.commits();
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newest"], 42),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert_eq!(app.commits(), held, "the narrower snapshot is dropped");
+    assert!(
+        !app.chat_has_older(),
+        "the wider window is still the one held"
+    );
+}
+
+/// A scroll-up read that fails says so, frees the read slot and leaves the
+/// session's limit where it was.
+#[tokio::test]
+async fn a_failed_scroll_up_read_is_reported_and_changes_no_limit() {
+    let mut app = app_paging_up();
+    app.apply_msg(AppMsg::TranscriptFailed {
+        session_id: "s1".into(),
+        limit: CONVERSATION_PAGE * 2,
+        error: "connection refused".into(),
+    });
+    assert!(app.older_loading.is_none());
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("connection refused")));
+    // The slot is free: the next scroll-up asks again at once.
+    press(&mut app, 'k');
+    assert!(app.older_loading.is_some());
+}
+
+/// Paging stops doubling at its cap.
+#[tokio::test]
+async fn paging_up_is_capped() {
+    let mut app = app_paging_up();
+    app.older_loading = None;
+    app.resyncing.clear();
+    app.conv_limits
+        .insert("s1".into(), crate::app::CONVERSATION_LIMIT_MAX);
+    press(&mut app, 'k');
+    assert!(app.older_loading.is_none(), "nothing wider is asked for");
+    assert_eq!(app.conv_limit("s1"), crate::app::CONVERSATION_LIMIT_MAX);
 }

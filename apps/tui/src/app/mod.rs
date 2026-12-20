@@ -36,6 +36,10 @@ use state::{fuzzy_match, TOAST_TTL};
 /// however long the conversation is.
 pub(crate) const CONVERSATION_PAGE: usize = 400;
 
+/// The most items a scroll-up read asks for: paging doubles the limit up to
+/// here and no further.
+pub(crate) const CONVERSATION_LIMIT_MAX: usize = CONVERSATION_PAGE * 64;
+
 /// How many other chats' wrapped transcripts are kept beside the open one.
 pub(crate) const TRANSCRIPT_RENDERS_KEPT: usize = 4;
 
@@ -277,9 +281,13 @@ pub struct App {
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
-    /// The session whose older history is being read, with how many lines the
-    /// transcript had when it was asked for.
+    /// The session whose older history is being read, with the limit that
+    /// read asked for. Only a snapshot read with that limit (or more) ends it.
     pub older_loading: Option<(String, usize)>,
+    /// The limit of the read each session's fold was last built from
+    /// (`usize::MAX` for a whole read). A snapshot read with less is one asked
+    /// before a wider read landed, and is not adopted over it.
+    pub read_limits: HashMap<SessionId, usize>,
     /// Lines the transcript had at the last draw (committed plus live tail).
     pub chat_total: usize,
     /// Set when a wider snapshot landed for the open chat: the distance from
@@ -395,6 +403,7 @@ impl App {
             unsent: HashMap::new(),
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
+            read_limits: HashMap::new(),
             chat_total: 0,
             chat_restore: None,
             chat_scroll: 0,
@@ -514,8 +523,29 @@ impl App {
             AppMsg::Transcript {
                 session_id,
                 snapshot,
+                limit,
             } => {
+                let limit = limit.unwrap_or(usize::MAX);
+                // A read asked before a wider one landed would put back the
+                // narrower window: what the fold holds is newer and wider.
+                if self
+                    .read_limits
+                    .get(session_id.as_str())
+                    .is_some_and(|held| limit < *held)
+                {
+                    return;
+                }
                 self.resyncing.remove(&session_id);
+                // The read a scroll-up asked for, and not some narrower read
+                // that was already out when it was asked.
+                let widened = self
+                    .older_loading
+                    .take_if(|(sid, asked)| sid.as_str() == session_id.as_str() && limit >= *asked)
+                    .is_some();
+                if widened {
+                    self.conv_limits.insert(session_id.clone(), limit);
+                }
+                self.read_limits.insert(session_id.clone(), limit);
                 // A re-opened chat whose fold the delta feed kept current gets
                 // back exactly what it holds: keep the fold, and with it the
                 // wrapped render memoized for it.
@@ -524,8 +554,6 @@ impl App {
                     .get(session_id.as_str())
                     .is_some_and(|fold| fold.stands_at(&snapshot));
                 if current {
-                    self.older_loading
-                        .take_if(|(sid, _)| sid.as_str() == session_id.as_str());
                     if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
                         self.retire_echo();
                     }
@@ -534,18 +562,29 @@ impl App {
                 self.adopt_snapshot(session_id.as_str(), &snapshot);
                 let open = self.chat_session_id().as_deref() == Some(session_id.as_str());
                 // The wider read a scroll-up asked for: keep the view on the
-                // lines it showed rather than jumping to the new top.
-                let widened = self
-                    .older_loading
-                    .take_if(|(sid, _)| sid.as_str() == session_id.as_str());
-                if let Some((_, total)) = widened {
-                    if open && !self.chat_follow {
-                        self.chat_restore = Some(total.saturating_sub(self.chat_scroll));
-                    }
+                // lines it showed rather than jumping to the new top. The
+                // distance from the bottom is taken now, from the transcript as
+                // last drawn, so lines appended while the read was out count.
+                if widened && open && !self.chat_follow {
+                    self.chat_restore = Some(self.chat_total.saturating_sub(self.chat_scroll));
                 }
                 if open {
                     self.retire_echo();
                     self.invalidate_transcript_cache();
+                }
+            }
+            AppMsg::TranscriptFailed {
+                session_id,
+                limit,
+                error,
+            } => {
+                self.resyncing.remove(&session_id);
+                let widened = self
+                    .older_loading
+                    .take_if(|(sid, asked)| sid.as_str() == session_id.as_str() && *asked == limit)
+                    .is_some();
+                if widened {
+                    self.set_toast(format!("Could not read earlier messages: {error}"));
                 }
             }
             AppMsg::ConvDelta(delta) => self.apply_conv_delta(*delta),

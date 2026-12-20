@@ -160,6 +160,12 @@ impl App {
     /// (`hub:<peer>/sessions.conversation` — same `{items, seq}` shape the
     /// fold adopts); local ones keep the claudemon path untouched.
     pub(in crate::app) fn load_transcript(&self, session_id: String) {
+        let limit = self.conv_limit(&session_id);
+        self.load_transcript_with(session_id, limit);
+    }
+
+    /// [`App::load_transcript`] with an explicit item limit.
+    fn load_transcript_with(&self, session_id: String, limit: usize) {
         // A launch still being answered: the daemon may not know the id, or
         // may confirm it under another. Read once it is confirmed.
         if self.launching.contains(session_id.as_str()) {
@@ -175,7 +181,6 @@ impl App {
         }
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
-        let limit = self.conv_limit(&session_id);
         tokio::spawn(async move { fetch_transcript(&cm, &tx, session_id, limit).await });
     }
 
@@ -290,6 +295,7 @@ impl App {
     fn forget_launch_view(&mut self, proposed: &str) {
         self.workspaces.remove(proposed);
         self.folds.remove(proposed);
+        self.read_limits.remove(proposed);
         self.jumplist.retain(|id| id != proposed);
         self.jump_idx = self.jump_idx.min(self.jumplist.len().saturating_sub(1));
         if self.prev_focus.as_deref() == Some(proposed) {
@@ -329,8 +335,10 @@ impl App {
     }
 
     /// Read the history above the open chat's window: the same read with twice
-    /// the limit, so the fold is rebuilt in order (a tool result attaches to a
-    /// call that may sit in the older page). The view stays on the lines it
+    /// the limit (up to [`CONVERSATION_LIMIT_MAX`]), so the fold is rebuilt in
+    /// order (a tool result attaches to a call that may sit in the older
+    /// page). The session's limit is raised only once that read lands; a
+    /// failed one says so and leaves it. The view stays on the lines it
     /// showed: the distance from the bottom is restored once the wider
     /// snapshot lands (see `chat_restore`).
     pub(in crate::app) fn load_older(&mut self) {
@@ -344,15 +352,18 @@ impl App {
         {
             return;
         }
+        let held = self.conv_limit(&sid);
+        let limit = held.saturating_mul(2).min(CONVERSATION_LIMIT_MAX);
+        if limit <= held {
+            self.set_toast("the earliest messages are past what this view reads");
+            return;
+        }
         // One read in flight per session, shared with the gap resync.
         if !self.begin_resync(&sid) {
             return;
         }
-        let limit = self.conv_limit(&sid).saturating_mul(2);
-        self.conv_limits
-            .insert(SessionId::from(sid.as_str()), limit);
-        self.older_loading = Some((sid.clone(), self.chat_total));
-        self.load_transcript(sid);
+        self.older_loading = Some((sid.clone(), limit));
+        self.load_transcript_with(sid, limit);
     }
 
     pub(in crate::app) fn maybe_load_transcript(&self) {
