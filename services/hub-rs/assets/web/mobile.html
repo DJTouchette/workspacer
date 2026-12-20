@@ -2219,6 +2219,10 @@
   // them into desktop-shaped turns here.
   const fetchedConv = new Map();
   const CONV_REFRESH_MS = 1000;
+  // A chat opens on its newest items. The first read of a session (and any
+  // whole re-read) asks for this many; "Load earlier messages" reads again
+  // with twice as many, so a long thread costs a page, not its whole history.
+  const CONV_PAGE = 200;
   function convTurns(s) {
     if (s.conversation && s.conversation.length) return s.conversation;
     const st = fetchedConv.get(s.sessionId);
@@ -2227,7 +2231,7 @@
   const needsConvFetch = (s) => !!(s && !(s.conversation && s.conversation.length));
   function convState(id) {
     let st = fetchedConv.get(id);
-    if (!st) { st = { seq: 0, turns: [], toolIds: new Set(), at: 0, inflight: false, timer: null }; fetchedConv.set(id, st); }
+    if (!st) { st = { seq: 0, turns: [], toolIds: new Set(), at: 0, inflight: false, timer: null, limit: CONV_PAGE, older: false, widen: false, keepFromBottom: null }; fetchedConv.set(id, st); }
     return st;
   }
   function pruneConv() {
@@ -2247,16 +2251,26 @@
     let changed = false;
     try {
       const params = { sessionId: id };
-      if (st.seq > 0) params.sinceSeq = st.seq;
+      // A window read (first open, or a wider one asked for) replaces what is
+      // held; anything else is an increment past the sequence we hold.
+      const whole = st.seq === 0 || st.widen;
+      if (whole) params.limit = st.limit; else params.sinceSeq = st.seq;
       // Hub-qualified for a remote session — sessions.conversation is
       // view-tier, so remote chat reads exactly where local chat reads.
       const r = await call(qualify(id, 'sessions.conversation'), params);
       st.at = Date.now();
       const seq = (r && typeof r.seq === 'number') ? r.seq : 0;
       const items = (r && Array.isArray(r.items)) ? r.items : [];
-      if (st.seq > 0 && seq < st.seq) {   // daemon rebuilt its log — resync
+      if (!whole && seq < st.seq) {   // daemon rebuilt its log — resync
         st.seq = 0; st.turns = []; st.toolIds = new Set(); st.inflight = false;
         return fetchConv(id);
+      }
+      if (whole) {
+        // The window starts past the log's first retained item: there is
+        // older history to offer. A hub that ignored `limit` names neither.
+        st.older = typeof r?.window_first_seq === 'number' && typeof r?.first_seq === 'number'
+          && r.window_first_seq > r.first_seq;
+        if (st.widen) { st.widen = false; st.seq = 0; st.turns = []; st.toolIds = new Set(); }
       }
       // Only a real advance counts as a change. claudemon answers an empty log
       // with {seq:0, items:[]} (an unknown session is an empty log, not a 404),
@@ -2266,9 +2280,14 @@
       changed = items.length > 0 || (st.seq === 0 && seq > 0);
       st.seq = seq;
       if (items.length) applyConvItems(st, items, sessions.get(id));
-    } catch { st.at = Date.now(); }
+    } catch { st.at = Date.now(); st.widen = false; }
     st.inflight = false;
-    if (changed && S.screen === 'chat' && S.sessionId === id) render();
+    if (changed && S.screen === 'chat' && S.sessionId === id) {
+      render();
+      // Earlier messages were added above: stay on the ones being read.
+      if (st.keepFromBottom != null) main.scrollTop = main.scrollHeight - st.keepFromBottom;
+    }
+    st.keepFromBottom = null;
     // A quiet fetch (nothing new) must still keep polling — render() is the
     // only thing that re-arms this timer (via renderChat), and we just chose
     // not to call it. Without this, an agent that has yet to take a turn gets
@@ -2278,6 +2297,17 @@
       const s = sessions.get(id);
       if (s && needsConvFetch(s) && !hubDown(s)) scheduleConvRefresh(id);
     }
+  }
+  /** Read the open chat again with twice the window, keeping the view on
+   *  the messages it shows. The fold is rebuilt in order rather than patched,
+   *  because a tool result attaches to a call that may sit in the older page. */
+  function loadOlderConv(id) {
+    const st = convState(id);
+    if (st.inflight || st.widen || !st.older) return;
+    clearTimeout(st.timer); st.timer = null;
+    st.limit *= 2; st.widen = true;
+    st.keepFromBottom = main.scrollHeight - main.scrollTop;
+    fetchConv(id);
   }
   function applyConvItems(st, items, s) {
     // Managed adapters stream assistant text as growing snapshots or deltas —
@@ -2972,11 +3002,41 @@
     if (!s) { go('fleet'); return false; }
     if (needsConvFetch(s) && !hubDown(s)) scheduleConvRefresh(s.sessionId);
 
-    const parts = [chatPillsHtml(s), transcriptHtml(s)];
-    if (isWorking(s)) parts.push(streamingHtml(s));
-    main.innerHTML = `<div class="body gap14">${parts.filter(Boolean).join('')}</div>`;
+    const blocks = [chatPillsHtml(s), ...transcriptBlocks(s)];
+    if (isWorking(s)) blocks.push(streamingHtml(s));
+    patchChat(s.sessionId, blocks.filter(Boolean));
     bindChat(main);
     renderComposer(s);
+  }
+
+  // What the chat screen last drew: the body element, whose session, and the
+  // HTML of each block in it.
+  let chatShown = { body: null, id: '', html: [] };
+  /** Draw the chat as one element per block, re-parsing only the blocks whose
+   *  HTML differs from what is on screen. A poll that changes nothing, or
+   *  only the streaming tail, used to re-parse and re-lay-out the whole
+   *  transcript and drop the scroll offset. Each block is still set from the
+   *  same escaped HTML string as before; the wrappers are `display:contents`
+   *  so the blocks lay out as direct children of the body, as they did. */
+  function patchChat(id, blocks) {
+    let body = chatShown.body;
+    if (!body || body.parentNode !== main || main.children.length !== 1 || chatShown.id !== id) {
+      main.innerHTML = '<div class="body gap14"></div>';
+      body = main.firstElementChild;
+      chatShown = { body, id, html: [] };
+    }
+    const shown = chatShown.html;
+    for (let i = 0; i < blocks.length; i++) {
+      let el = body.children[i];
+      if (!el) {
+        el = document.createElement('div');
+        el.style.display = 'contents';
+        body.appendChild(el);
+      } else if (shown[i] === blocks[i]) continue;
+      el.innerHTML = blocks[i];
+    }
+    while (body.children.length > blocks.length) body.lastElementChild.remove();
+    chatShown.html = blocks;
   }
 
   function chatPillsHtml(s) {
@@ -3398,10 +3458,13 @@
    * workflow launched in that stretch, and a changed-files card closing each
    * turn group.
    */
-  function transcriptHtml(s) {
+  /** The transcript as an ordered list of HTML blocks, one per bubble or
+   *  card. renderChat keeps one element per block and only touches the ones
+   *  whose HTML changed. */
+  function transcriptBlocks(s) {
     const turns = convTurns(s);
     if (!turns.length) {
-      return emptyHtml('◇', C.dim, 'No messages yet', 'Say something to get things moving.');
+      return [emptyHtml('◇', C.dim, 'No messages yet', 'Say something to get things moving.')];
     }
     const traces = resolvedQs.get(s.sessionId) || [];
     const byAnchor = new Map();
@@ -3414,6 +3477,10 @@
     let runIdx = 0;
 
     const out = [];
+    const held = fetchedConv.get(s.sessionId);
+    if (held && held.older && !(s.conversation && s.conversation.length)) {
+      out.push(`<button data-older style="align-self:center;padding:6px 14px;border-radius:999px;border:1px solid ${C.dim};background:none;color:inherit;font:inherit;font-size:12px"${held.widen ? ' disabled' : ''}>${held.widen ? 'Loading…' : 'Load earlier messages'}</button>`);
+    }
     let work = [];        // pending tool calls for the open work card
     let groupEdits = [];  // every tool call since the last user message
     let workSeq = 0, groupSeq = 0;
@@ -3466,7 +3533,7 @@
     // Workflows we never found an anchor for (e.g. the transcript is sparse)
     // still belong on screen — trailing is honest about the ordering.
     while (runIdx < runs.length) out.push(flowCardHtml(runs[runIdx++]));
-    return out.join('');
+    return out;
   }
 
   function userTurnHtml(t) {
@@ -3567,6 +3634,8 @@
     if (fb) fb.onclick = () => { const el = [...root.querySelectorAll('[data-fileshere]')].pop(); if (el) el.scrollIntoView({ block: 'center' }); };
     const cb = root.querySelector('[data-cancel]');
     if (cb) cb.onclick = () => interrupt(S.sessionId);
+    const ob = root.querySelector('[data-older]');
+    if (ob) ob.onclick = () => { loadOlderConv(S.sessionId); render(); };
     // Fleet-wake card disclosures (last reply, long text, arrays, paths).
     for (const b of root.querySelectorAll('[data-ftoggle]')) {
       b.onclick = () => { const k = b.dataset.ftoggle; S.openFleet.has(k) ? S.openFleet.delete(k) : S.openFleet.add(k); render(); };
@@ -4410,6 +4479,11 @@
       S.spawn.label = '';
       S.spawn.prompt = '';
       S.spawn.message = '';
+      // Open the new worker's chat now, on a row built from what was asked
+      // for, rather than after the whole fleet has been read again. seed()
+      // then replaces that row with the hub's (or, if the hub does not list
+      // the session, drops it, and the chat falls back to the fleet).
+      showLaunched(id, opts);
       await seed();
       // messageQueued is the host's acknowledgement that it took the prompt. An
       // older provider answers without it, so fall back to the old second call
@@ -4419,12 +4493,26 @@
         try { await call('sessions.sendMessage', { sessionId: id, text: firstText }); }
         catch (e) { toast('Prompt not sent: ' + errText(e)); }
       }
-      if (id && sessions.get(id)) openChat(id);
-      else go('fleet');
+      // The chat is already open. Without a row for it (no id came back, or
+      // the hub does not list the session) there is nothing to show there.
+      if (!id || (!sessions.get(id) && S.screen === 'chat' && S.sessionId === id)) go('fleet');
     } catch (e) {
       toast('Dispatch failed: ' + errText(e));
       btn.disabled = false; btn.textContent = 'Dispatch worker';
     } finally { spawnSubmitting = false; if (S.screen === 'new') render(); }
+  }
+
+  /** Show a session the hub has just accepted before the fleet is re-read:
+   *  a sparse Starting row from the launch's own parameters, then its chat.
+   *  A row the hub already pushed is left as it is. */
+  function showLaunched(id, opts) {
+    if (!id) return;
+    if (!sessions.get(id)) {
+      const row = { sessionId: id, cwd: opts.cwd, provider: opts.provider || 'claude', transport: opts.transport, sparse: true, starting: true, lastActivity: Date.now() };
+      if (opts.label) row.label = opts.label;
+      fold(row);
+    }
+    openChat(id);
   }
 
   async function resume(sessionId) {
@@ -4437,9 +4525,10 @@
       const out = await call('launch.spawn', {
         cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', resumeSessionId: sessionId,
       });
-      await seed();
       const id = (out && out.sessionId) || sessionId;
-      if (sessions.get(id)) openChat(id); else go('fleet');
+      showLaunched(id, { cwd: r.cwd, provider: r.provider || 'claude', transport: 'stream', label: r.label });
+      await seed();
+      if (!sessions.get(id) && S.screen === 'chat' && S.sessionId === id) go('fleet');
     } catch (e) { toast('Resume failed: ' + errText(e)); }
   }
 
