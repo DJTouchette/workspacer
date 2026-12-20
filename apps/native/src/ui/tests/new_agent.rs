@@ -1084,6 +1084,10 @@ fn a_launch_opens_its_conversation_before_the_receipt_and_returns_to_the_form_if
             this.update_view(Arc::new(confirmed), window, cx);
             assert!(!this.new_session && !this.spawn_pending);
             assert_eq!(this.prompt.read(cx).value().as_ref(), "");
+            // What was typed while it started is still there to send.
+            assert_eq!(this.composer.read(cx).value().as_ref(), "too early");
+            this.composer
+                .update(cx, |input, cx| input.set_value("", window, cx));
         })
     });
     // (Read raw: the helpers skip checkpoint reads.)
@@ -1117,6 +1121,69 @@ fn a_launch_opens_its_conversation_before_the_receipt_and_returns_to_the_form_if
             assert!(!this.spawn_pending);
             assert_eq!(this.prompt.read(cx).value().as_ref(), "Hello");
             assert_eq!(this.spawn_error, "Launch failed");
+        })
+    });
+}
+
+/// A launch the hub confirmed under an id of its own choosing: what was
+/// typed in the conversation it opened early moves to the real session,
+/// behind a first message the hub did not take, and nothing is left under
+/// the id that was proposed.
+#[gpui::test]
+fn text_typed_while_a_launch_starts_moves_to_the_id_the_hub_chose(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+        })
+    });
+    visual.simulate_keystrokes("ctrl-n");
+    visual.simulate_input("/work/project");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.provider = wks_native::kernel::Provider::Codex;
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Hello", window, cx));
+        })
+    });
+    visual.simulate_keystrokes("ctrl-enter");
+    assert!(matches!(
+        next_effect(&mut commands),
+        Some(Command::Create(_))
+    ));
+    let placed = |id: &str, shown: bool| {
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster).push(Session {
+            id: id.into(),
+            label: "New".into(),
+            mode: Some("unknown".into()),
+            starting_flag: true,
+            ..Default::default()
+        });
+        view.sessions.selected = Some(id.into());
+        view.launch.creating = shown;
+        view.launch.shown = shown.then(|| id.into());
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(placed("proposed", true)), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("and then", window, cx));
+            let mut confirmed = placed("real", false);
+            confirmed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 1,
+                session: Some("real".into()),
+                error: None,
+                unsent_message: Some("Hello".into()),
+            });
+            this.update_view(Arc::new(confirmed), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "Hello\nand then");
+            assert!(
+                !this.drafts.contains_key("proposed"),
+                "no draft for a session that never was"
+            );
         })
     });
 }

@@ -1335,16 +1335,38 @@ impl Workspace {
 
     fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
         self.has_connected |= view.shell.connected;
-        // A launch shown ahead of its receipt was confirmed under the id it
-        // was shown with. Nothing was read for it while the hub might not
-        // know it; it is real now, so everything a switch to a session reads
-        // is read as for a switch.
-        if let Some(shown) = &self.view.launch.shown
+        // A launch shown ahead of its receipt was confirmed, under the id
+        // it was shown with or one the hub named instead. Nothing was read
+        // for it while the hub might not know it; it is real now, so
+        // everything a switch to a session reads is read as for a switch.
+        // What was typed in its composer meanwhile is that session's draft:
+        // it stays in the composer, and moves with the session to an id the
+        // hub chose (a draft left under the proposed id is no one's).
+        let mut launch_landed = false;
+        if let Some(shown) = self.view.launch.shown.clone()
             && view.launch.shown.is_none()
-            && view.sessions.selected.as_ref() == Some(shown)
-            && self.view.sessions.selected.as_ref() == Some(shown)
+            && self.view.sessions.selected.as_ref() == Some(&shown)
         {
-            Arc::make_mut(&mut self.view).sessions.selected = None;
+            let landed = view
+                .launch
+                .spawn_receipt
+                .as_ref()
+                .filter(|receipt| {
+                    receipt.number > self.last_spawn_receipt && receipt.error.is_none()
+                })
+                .and_then(|receipt| receipt.session.clone())
+                .filter(|id| view.sessions.selected.as_ref() == Some(id))
+                .or_else(|| (view.sessions.selected.as_ref() == Some(&shown)).then_some(shown));
+            if let Some(id) = landed {
+                let typed = self.composer.read(cx).value().to_string();
+                if typed.trim().is_empty() {
+                    self.drafts.remove(id.as_str());
+                } else {
+                    self.drafts.insert(id.to_string(), typed);
+                }
+                Arc::make_mut(&mut self.view).sessions.selected = None;
+                launch_landed = true;
+            }
         }
         // This window's own launch opens its conversation as soon as the
         // controller shows the session, not at the receipt.
@@ -1438,6 +1460,12 @@ impl Workspace {
                 self.screen = Screen::Conversation;
                 if let Some(message) = receipt.unsent_message.as_ref().filter(|_| !resume_restored)
                 {
+                    // Ahead of anything typed since in the conversation the
+                    // launch opened early, as a refused resume returns it.
+                    let message = match self.drafts.get(id.as_str()).filter(|_| launch_landed) {
+                        Some(typed) => format!("{message}\n{typed}"),
+                        None => message.clone(),
+                    };
                     self.drafts.insert(id.to_string(), message.clone());
                     if self.view.is_selected(id.as_str()) {
                         self.composer
