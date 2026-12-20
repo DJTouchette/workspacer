@@ -320,6 +320,69 @@ mod republish_tests {
         ctl.event(Event::Connected).await;
         assert_eq!(name(), "Haiku");
     }
+
+    /// What the user's own action waits on (the conversation picked, its
+    /// first rows, a launch's receipt) is published at once; streaming
+    /// output and reconciling reads still wait for the frame tick.
+    #[tokio::test]
+    async fn what_the_user_waits_on_publishes_without_the_frame_tick() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.urgent = false;
+        assert!(!ctl.take_urgent(), "a snapshot waits for the tick");
+
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert!(ctl.view.conversation.loading);
+        assert!(ctl.take_urgent(), "the switch shows now");
+        assert!(!ctl.take_urgent(), "and is asked for once");
+
+        let read = |seq: u64, text: &str| {
+            Completion::Conversation(
+                0,
+                0,
+                Ok(
+                    json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":text}]}),
+                ),
+            )
+        };
+        let fenced = |ctl: &ControllerLoop, completion| match completion {
+            Completion::Conversation(_, _, result) => {
+                Completion::Conversation(ctl.epoch, ctl.selection, result)
+            }
+            other => other,
+        };
+        let first = fenced(&ctl, read(1, "Hello"));
+        ctl.complete(first).await;
+        assert_eq!(ctl.view.conversation.transcript.rows.len(), 1);
+        assert!(ctl.take_urgent(), "the rows a loader was waiting on");
+
+        ctl.conversation_pending = true;
+        let again = fenced(&ctl, read(2, "Hello, again"));
+        ctl.complete(again).await;
+        assert!(ctl.dirty && !ctl.take_urgent(), "a reconciling read");
+
+        ctl.event(data(
+            "sessions.conversation.a",
+            json!({"session_id":"a","seq":3,"items":[{"kind":"assistant_text","text":"more"}]}),
+        ))
+        .await;
+        assert!(ctl.dirty && !ctl.take_urgent(), "streamed output");
+
+        ctl.dirty = false;
+        ctl.complete(Completion::Spawn(
+            1,
+            NewSession::default(),
+            None,
+            Err(anyhow!("provider unavailable")),
+        ))
+        .await;
+        assert!(ctl.take_urgent(), "a launch's receipt, failed or not");
+    }
 }
 
 mod access_tests {

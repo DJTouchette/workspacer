@@ -478,6 +478,8 @@ impl ControllerLoop {
         result: Result<Value>,
     ) -> bool {
         self.view.launch.creating = false;
+        // The window that launched is waiting on this receipt.
+        self.urgent = true;
         let result = result.and_then(|value| {
             let spawned = Spawned::parse(&value);
             let id = spawned.session().cloned().ok_or_else(|| {

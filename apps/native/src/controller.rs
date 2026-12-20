@@ -269,6 +269,10 @@ pub(crate) struct ControllerLoop {
     pub(crate) push_ready: bool,
     pub(crate) dirty: bool,
     pub(crate) fleet_dirty: bool,
+    /// What just changed is what the user is waiting on (a conversation
+    /// picked, its first rows, a launch's receipt): publish it now instead
+    /// of at the next frame tick.
+    pub(crate) urgent: bool,
     pub(crate) action_number: u64,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
@@ -346,6 +350,7 @@ impl ControllerLoop {
             push_ready: false,
             dirty: false,
             fleet_dirty: false,
+            urgent: false,
             action_number: 0,
             groups_watch: false,
             hosts_watch: false,
@@ -440,6 +445,14 @@ impl ControllerLoop {
                     let _timer = crate::shell::perf::MAINTAIN.time();
                     self.maintain()
                 }
+            }
+            // The frame tick coalesces streaming output; it only delays the
+            // one view a user's own action is waiting for. The tick restarts
+            // so the next coalesced publish is a full interval away.
+            if self.take_urgent() {
+                let _timer = crate::shell::perf::PUBLISH.time();
+                self.publish(&updates);
+                frame.reset();
             }
         }
         // Dropping in-flight calls and the bus closes pending calls and releases subscriptions.
@@ -575,6 +588,12 @@ impl ControllerLoop {
                 Err(_) => std::future::pending().await,
             }
         }));
+    }
+
+    /// Whether a change the user is waiting on is ready to publish now;
+    /// clears the request either way.
+    pub(crate) fn take_urgent(&mut self) -> bool {
+        std::mem::take(&mut self.urgent) && (self.dirty || self.fleet_dirty)
     }
 
     /// Sends the latest view, replacing it even when no window is open.
@@ -785,6 +804,8 @@ impl ControllerLoop {
         self.subscribe().await;
         self.fetch_conversation();
         self.dirty = true;
+        // The user picked this: show the switch (and any rows held) now.
+        self.urgent = true;
     }
 
     /// What a settled request asks of the loop beyond its context's slice.

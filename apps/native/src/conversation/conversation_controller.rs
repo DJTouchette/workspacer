@@ -113,6 +113,7 @@ impl ControllerLoop {
             self.fetch_conversation();
         }
         self.dirty = true;
+        self.urgent = true;
     }
 
     /// Keep the settled transcript being left by a parent/child switch.
@@ -332,6 +333,7 @@ impl ControllerLoop {
     pub(crate) fn child_read(&mut self, result: Result<Value>) -> bool {
         self.child_pending = false;
         let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
+        self.urgent |= was_loading;
         let Some(target) = self.view.sessions.child.clone() else {
             return false;
         };
@@ -420,6 +422,9 @@ impl ControllerLoop {
         self.conversation_pending = false;
         let since = self.conversation_since.take();
         self.log_first_reply("conversation", self.last_conversation);
+        // The read a loading conversation was waiting on: its rows (or its
+        // error) go out now, not at the next frame tick.
+        self.urgent |= self.view.conversation.loading;
         self.view.conversation.loading = false;
         self.view.conversation.loading_older = false;
         let window_first_seq = result
