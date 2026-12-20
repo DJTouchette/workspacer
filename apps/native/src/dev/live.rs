@@ -131,3 +131,113 @@ pub async fn run(
     }
     result
 }
+
+/// Resume pre-warm against a real provider: one disposable Claude session,
+/// stopped and resumed twice through the production Controller, cold and
+/// then pre-warmed (`Command::Prewarm` a few seconds ahead of the message),
+/// timing each resume from its message to the reply. The hub must have
+/// `sessions.prewarmResume` on; its log says whether the CLI was adopted
+/// (`prewarm_adopted`, `first_reply prewarmed=true`).
+pub async fn prewarm(config: Config, cwd: PathBuf, model: String, lead: Duration) -> Result<Value> {
+    use crate::launch::{Permission, new_session::NewSession};
+    ensure!(
+        cwd.is_absolute() && cwd.is_dir(),
+        "Live-test cwd must be an existing absolute directory"
+    );
+    let controller = Controller::start(config.clone());
+    wait_for(&controller, |v| v.shell.connected).await?;
+    let (bus, events) = Client::start(config.clone());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match events.recv().await? {
+                Event::Connected => return Ok(()),
+                Event::Disconnected(reason) => return Err(anyhow!(reason)),
+                _ => {}
+            }
+        }
+    })
+    .await??;
+    let spawn = bus
+        .call(
+            methods::LAUNCH_SPAWN,
+            json!({"provider":"claude","transport":"stream","cwd":cwd,"model":model,
+                "label":"Native pre-warm live test","skipPermissions":false,
+                "message":"Disposable pre-warm test. Do not use tools. Reply with exactly READY_0."}),
+        )
+        .await?;
+    let id = spawn["sessionId"]
+        .as_str()
+        .ok_or_else(|| anyhow!("spawn answered {spawn}"))?
+        .to_owned();
+    let request = |message: &str| NewSession {
+        provider: crate::kernel::Provider::Claude,
+        cwd: cwd.to_string_lossy().into_owned(),
+        label: "Native pre-warm live test".into(),
+        model: model.clone(),
+        message: message.into(),
+        permission: Permission::Ask,
+        resume_session_id: Some(id.clone()),
+        ..Default::default()
+    };
+    select(&controller, &id).await?;
+    wait_for(&controller, |v| answered(v, &id, "READY_0")).await?;
+    let stop = || async {
+        bus.call(
+            methods::SESSIONS_SIGNAL,
+            json!({"sessionId":id,"signal":"SIGTERM"}),
+        )
+        .await?;
+        wait_for(&controller, |v| {
+            v.sessions
+                .roster
+                .iter()
+                .any(|s| s.id == id.as_str() && s.stopped())
+        })
+        .await
+    };
+    let mut report = json!({"session_id": id, "model": model, "lead_ms": lead.as_millis() as u64});
+    for (round, warm) in [("cold", false), ("prewarmed", true)] {
+        stop().await?;
+        if warm {
+            controller.command(Command::Prewarm(Some(request(""))))?;
+            tokio::time::sleep(lead).await;
+        }
+        let marker = format!("{}_OK", round.to_uppercase());
+        let started = Instant::now();
+        controller.command(Command::Create(request(&format!(
+            "Do not use tools. Reply with exactly {marker}."
+        ))))?;
+        wait_for(&controller, |v| answered(v, &id, &marker)).await?;
+        report[round] = json!({"message_to_reply_ms": started.elapsed().as_millis() as u64});
+    }
+    // Pre-warmed and then let go: the row, its unseen mark and its
+    // transcript read exactly as before.
+    stop().await?;
+    let settle = || async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        controller.command(Command::Refresh)?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let view = controller.views.borrow().clone();
+        let row = view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == id.as_str())
+            .cloned();
+        let unseen = view.sessions.unseen_since(&id);
+        let rows = view.conversation.transcript.rows.len();
+        Ok::<_, anyhow::Error>((row, unseen, rows))
+    };
+    let before = settle().await?;
+    controller.command(Command::Prewarm(Some(request(""))))?;
+    tokio::time::sleep(lead).await;
+    controller.command(Command::Prewarm(None))?;
+    let after = settle().await?;
+    report["discarded"] = json!({
+        "row_unchanged": before.0 == after.0,
+        "unseen_unchanged": before.1 == after.1,
+        "transcript_rows_unchanged": before.2 == after.2,
+        "still_stopped": after.0.as_ref().is_some_and(|s| s.stopped()),
+    });
+    Ok(report)
+}
