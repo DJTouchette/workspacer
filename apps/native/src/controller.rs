@@ -100,6 +100,11 @@ pub const IMAGES_AS_MARKERS: &str =
 pub(crate) const STILL_STARTING: &str =
     "This session is still starting; nothing was sent. Try again once it is up.";
 
+/// What a read about a launch shown ahead of its receipt settles as, until
+/// the receipt makes the session real and the read is made.
+pub(crate) const STILL_STARTING_READ: &str =
+    "This session is still starting; this shows once it is up.";
+
 pub enum Command {
     /// Consume a rendered UI intent; this does not acknowledge a remote tool.
     ConsumeUiRequest(u64),
@@ -327,6 +332,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) resume_shown: Option<crate::launch::launch_controller::ResumeShown>,
     /// The new session shown ahead of its launch's receipt, if any.
     pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
+    /// Reads about that session, by slot, settled as still starting: made
+    /// once its receipt confirms it.
+    pub(crate) starting_reads: BTreeMap<&'static str, ContextRequest>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -410,6 +418,7 @@ impl ControllerLoop {
             created_row: None,
             resume_shown: None,
             launch_shown: None,
+            starting_reads: BTreeMap::new(),
             last_fleet: Instant::now(),
             last_conversation: Instant::now(),
             usage_pending: false,
@@ -733,28 +742,25 @@ impl ControllerLoop {
         let mut request = request.into();
         // Nothing can be asked about a launch shown ahead of its receipt:
         // the hub may not know the session yet. A write that names other
-        // sessions too goes ahead for those. A read (and the mark that the
-        // user looked) is simply not made: the window asks again when the
-        // receipt makes the session real. A change the user asked for
-        // settles as refused, the way any refused change does.
+        // sessions too goes ahead for those. A change the user asked for
+        // settles as refused, the way any refused change does. A read
+        // settles as "still starting", so the panel that asked says so
+        // instead of staying empty, and is made once the receipt confirms
+        // the session (`replay_starting_reads`). The mark that the user
+        // looked is simply not made.
         if let Some(shown) = &self.launch_shown
             && request.sessions().contains(&shown.session.as_str())
         {
-            let asked = (request.never_superseded() || request.queued())
-                && !matches!(
-                    request,
-                    ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
-                );
+            let seen = matches!(
+                request,
+                ContextRequest::Sessions(SessionsRequest::MarkSeen { .. })
+            );
+            let asked = request.never_superseded() || request.queued();
             match request.clone().without_session(shown.session.as_str()) {
                 Some(rest) => request = rest,
                 None => {
-                    if asked {
-                        self.action_number += 1;
-                        let number = self.action_number;
-                        if let Some(slot) = self.view.slot_mut(request.key()) {
-                            slot.finish(number, request, &Value::Null, Some(STILL_STARTING.into()));
-                        }
-                        self.dirty = true;
+                    if !seen {
+                        self.settle_starting(request, asked);
                     }
                     return;
                 }

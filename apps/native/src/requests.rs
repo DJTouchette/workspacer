@@ -58,10 +58,10 @@ pub trait Policy {
     }
     /// The sessions this request asks the hub about or changes, by id.
     /// (Nothing is asked about a session the hub may not know yet: a launch
-    /// shown ahead of its receipt.)
-    fn sessions(&self) -> Vec<&str> {
-        Vec::new()
-    }
+    /// shown ahead of its receipt.) No default, and every context lists its
+    /// variants one by one: a new request that names a session cannot build
+    /// until it says so here.
+    fn sessions(&self) -> Vec<&str>;
 }
 
 macro_rules! context_requests {

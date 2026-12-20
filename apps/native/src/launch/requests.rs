@@ -51,7 +51,10 @@ impl Policy for Request {
     fn sessions(&self) -> Vec<&str> {
         match self {
             Self::Fork { session, .. } => vec![session.as_str()],
-            _ => Vec::new(),
+            Self::Setup { .. }
+            | Self::ProviderClis { .. }
+            | Self::ProviderCliUpdate { .. }
+            | Self::CliReleases => Vec::new(),
         }
     }
 

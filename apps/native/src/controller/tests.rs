@@ -796,11 +796,13 @@ mod republish_tests {
         let proposed = ctl.view.launch.shown.clone().expect("shown early");
         let id = proposed.to_string();
 
-        // A read: not made, and nothing is left loading.
+        // A read: not made, and settled as still starting.
         ctl.request(R::Checkpoints {
             session: id.clone(),
         });
-        assert!(ctl.view.status("checkpoints").is_none());
+        let checkpoints = ctl.view.status("checkpoints").expect("settled");
+        assert!(!checkpoints.loading);
+        assert_eq!(checkpoints.error, Some(STILL_STARTING_READ));
 
         // A change the user asked for: settled as refused.
         ctl.request(R::SetArchive {
@@ -882,6 +884,92 @@ mod republish_tests {
         assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
         assert!(ctl.view.launch.shown.is_none());
         assert_eq!(ctl.view.sessions.pending_messages.len(), 1);
+    }
+    /// A pull request linked to a launch not yet confirmed is not created:
+    /// the hub would be handed the proposed id. It settles as refused.
+    #[tokio::test]
+    async fn a_pull_request_for_a_launch_not_yet_confirmed_is_refused() {
+        use crate::workspace::requests::PrCreate;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        let create = |session: Option<&str>| PrCreate {
+            cwd: "/work/project".into(),
+            branch: "topic".into(),
+            title: "Title".into(),
+            body: String::new(),
+            base: None,
+            draft: false,
+            session: session.map(str::to_owned),
+        };
+        ctl.request(WorkspaceRequest::PrCreate(create(Some(proposed.as_str()))));
+        let status = ctl.view.status("pr-create").expect("settled");
+        assert!(!status.loading, "nothing was sent");
+        assert_eq!(status.error, Some(STILL_STARTING));
+        // One linked to no session, or another, goes ahead.
+        ctl.request(WorkspaceRequest::PrCreate(create(None)));
+        assert!(ctl.view.status("pr-create").expect("sent").loading);
+    }
+
+    /// A read about a launch not yet confirmed settles as still starting
+    /// and is made once the receipt confirms the session; one whose slot
+    /// holds another session's write on its way leaves that write alone.
+    #[tokio::test]
+    async fn reads_about_a_starting_launch_wait_for_its_receipt() {
+        use crate::requests::SessionsRequest as R;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(
+            epoch,
+            Ok(json!([{"sessionId":"a","mode":"input","transport":"stream"}])),
+        ))
+        .await;
+        // Another session's rewind, on its way.
+        ctl.request(R::RestoreCheckpoint {
+            session: "a".into(),
+            target: crate::sessions::checkpoints::RestoreTarget::Turn(1),
+            preview: false,
+            confirms: None,
+        });
+        let rewind = ctl.view.status("restore-checkpoint").expect("sent");
+        assert!(rewind.loading);
+        let rewinding = rewind.number;
+
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        let id = proposed.to_string();
+        ctl.request(R::TurnDiff {
+            session: id.clone(),
+            turn: 1,
+        });
+        let diff = ctl.view.status("turn-diff").expect("settled");
+        assert_eq!(diff.error, Some(STILL_STARTING_READ));
+        assert!(!diff.loading);
+
+        // The refusal does not take the slot of the write on its way.
+        ctl.request(R::RestoreCheckpoint {
+            session: id.clone(),
+            target: crate::sessions::checkpoints::RestoreTarget::Turn(1),
+            preview: true,
+            confirms: None,
+        });
+        let rewind = ctl.view.status("restore-checkpoint").expect("kept");
+        assert!(rewind.loading && rewind.number == rewinding, "{rewind:?}");
+        assert_eq!(ctl.view.shell.notice, STILL_STARTING);
+
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":id,"messageQueued":true})),
+        ))
+        .await;
+        let diff = ctl.view.status("turn-diff").expect("read");
+        assert!(diff.loading, "read once the session is real");
+        assert!(diff.error.is_none());
     }
 }
 

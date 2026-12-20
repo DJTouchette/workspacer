@@ -9,6 +9,7 @@ use crate::controller::*;
 use crate::kernel::{Provider, SessionId, SessionMode, Transport, methods};
 use crate::launch::state::SpawnReceipt;
 use crate::launch::{Catalog, CatalogKey, LaunchProvider, absolute_directory, parse_models};
+use crate::requests::{ContextRequest, Policy};
 use crate::sessions::session::Session;
 use crate::wire::dto::launch::Spawned;
 use crate::wire::dto::session::SessionPatch;
@@ -400,10 +401,73 @@ impl ControllerLoop {
             .is_some_and(|shown| &shown.session == id)
     }
 
+    /// Settle a request about a launch shown ahead of its receipt without
+    /// sending it: a change the user asked for (`asked`) as refused, a read
+    /// as still starting (made later by [`Self::replay_starting_reads`]).
+    /// A slot whose own write or queued request is still on its way keeps
+    /// it: the refusal would hide that one's answer (it settles by number),
+    /// so it is said in the notice instead.
+    pub(crate) fn settle_starting(&mut self, request: ContextRequest, asked: bool) {
+        let key = request.key();
+        let busy = self.view.slot(key).is_some_and(|slot| {
+            slot.status().is_some_and(|status| status.loading)
+                && slot
+                    .request()
+                    .is_some_and(|before| before.never_superseded() || before.queued())
+        });
+        self.dirty = true;
+        if busy {
+            if asked {
+                self.view.shell.notice = STILL_STARTING.into();
+            }
+            return;
+        }
+        // A read on its way for another session gives way, as it would to
+        // any newer read of its slot.
+        if let Some(abort) = self.request_aborts.remove(key) {
+            abort.abort();
+        }
+        self.action_number += 1;
+        let number = self.action_number;
+        let error = if asked {
+            STILL_STARTING
+        } else {
+            self.starting_reads.insert(key, request.clone());
+            STILL_STARTING_READ
+        };
+        if let Some(slot) = self.view.slot_mut(key) {
+            slot.finish(number, request, &Value::Null, Some(error.into()));
+        }
+    }
+
+    /// The launch shown early has its answer. Confirmed under the id shown
+    /// (`confirmed`), the reads asked meanwhile are made now; otherwise
+    /// they are about no session, and their slots let go of the "still
+    /// starting" they hold. A slot that has since been asked something
+    /// else keeps that; one the receipt's switch emptied is read again.
+    fn replay_starting_reads(&mut self, shown: &SessionId, confirmed: bool) {
+        for (key, read) in std::mem::take(&mut self.starting_reads) {
+            let current = self
+                .view
+                .slot(key)
+                .and_then(|slot| slot.status())
+                .is_none_or(|status| status.error == Some(STILL_STARTING_READ));
+            if !current {
+                continue;
+            }
+            if confirmed && read.sessions().contains(&shown.as_str()) {
+                self.request(read);
+            } else if let Some(slot) = self.view.slot_mut(key) {
+                slot.clear();
+            }
+        }
+    }
+
     /// Take back a launch shown early: its row and bubble go, and what was
     /// open before it is open again.
     async fn unshow_launch(&mut self, shown: &LaunchShown) {
         self.view.launch.shown = None;
+        self.replay_starting_reads(&shown.session, false);
         self.sessions.remove(&shown.session);
         self.fleet_dirty = true;
         self.view
@@ -884,6 +948,10 @@ impl ControllerLoop {
                     );
                 }
                 self.select(Some(id.clone())).await;
+                // What was asked about the session while it was only shown.
+                if let Some(shown) = &launch_shown {
+                    self.replay_starting_reads(&shown.session, shown.session == id);
+                }
                 if fresh && self.view.conversation.transcript.rows.is_empty() {
                     // A session that has only just started has nothing to
                     // load: no loader between the form and its first rows.
