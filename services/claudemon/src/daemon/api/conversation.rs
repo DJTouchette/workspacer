@@ -639,8 +639,13 @@ pub(super) async fn get_conversation(
     let Some(mut window) =
         source.snapshot_window(&id, q.since, q.before, q.limit.filter(|limit| *limit > 0))
     else {
-        return Json(json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] }))
-            .into_response();
+        let mut reply = json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] });
+        if q.clip.is_some() {
+            // Nothing to cut, said as plainly as for a full window: a reply
+            // without the list reads as an engine that ignored `clip`.
+            reply["clipped"] = json!([]);
+        }
+        return Json(reply).into_response();
     };
     // What was cut, for a caller that asked to be told (`clip`).
     let mut clipped = Vec::new();
@@ -1576,6 +1581,33 @@ mod tests {
         codex_rollout::forget_thread(&sid);
         codex_rollout::forget_thread(&sid_live);
         let _ = std::fs::remove_dir_all(&codex_home);
+    }
+
+    /// A reply to a request that carried `clip` always says what was cut,
+    /// even when there is no log to cut anything from: a reply without the
+    /// list is how a client recognizes an engine that ignored `clip`.
+    #[tokio::test]
+    async fn a_session_with_no_log_still_answers_clip_with_an_empty_list() {
+        let state = test_state();
+        for query in [
+            "?result_chars=4&clip=end",
+            "?clip=start",
+            "?limit=20&clip=end",
+        ] {
+            let (status, body) = request(
+                state.clone(),
+                get(&format!("/sessions/no-log-yet/conversation{query}")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            let v = serde_json::from_slice::<Value>(&body).unwrap();
+            assert_eq!(v["items"], json!([]), "{query}");
+            assert_eq!(v["clipped"], json!([]), "{query}");
+        }
+        // Not asked, not answered: the key stays a statement about `clip`.
+        let (_, body) = request(state, get("/sessions/no-log-yet/conversation")).await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert!(v.get("clipped").is_none());
     }
 
     /// A read of a live log names the epoch its `seq` counts in, which is
