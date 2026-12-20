@@ -610,8 +610,13 @@ impl ControllerLoop {
                 }
             }
             Command::Refresh => {
-                self.view.conversation.loading =
-                    self.view.shell.connected && self.view.sessions.selected.is_some();
+                self.view.conversation.loading = self.view.shell.connected
+                    && self
+                        .view
+                        .sessions
+                        .selected
+                        .as_ref()
+                        .is_some_and(|id| !self.launching(id));
                 self.fetch_fleet();
                 if self.view.sessions.child.is_some() {
                     self.fetch_child();
@@ -896,7 +901,15 @@ impl ControllerLoop {
             self.conversation_limit = back.as_ref().map_or(CONVERSATION_PAGE, |h| h.limit);
             self.view.conversation.transcript = back.map(|h| h.transcript).unwrap_or_default();
         }
-        self.view.conversation.loading = self.view.sessions.selected.is_some()
+        // A launch shown ahead of its receipt has nothing to read: it shows
+        // its first message as a bubble, never a loader, however it is
+        // picked again (a switch back, the re-select of a reconnect).
+        self.view.conversation.loading = self
+            .view
+            .sessions
+            .selected
+            .as_ref()
+            .is_some_and(|id| !self.launching(id))
             && !held
             && self.view.conversation.transcript.rows.is_empty();
         self.view.conversation.loading_older = false;

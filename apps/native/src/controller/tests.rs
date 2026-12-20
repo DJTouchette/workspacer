@@ -971,6 +971,42 @@ mod republish_tests {
         assert!(diff.loading, "read once the session is real");
         assert!(diff.error.is_none());
     }
+
+    /// Picking a launch not yet confirmed again (after another session, or
+    /// on a reconnect mid-launch) shows its bubble, never a loader that
+    /// only its receipt would end.
+    #[tokio::test]
+    async fn a_starting_launch_picked_again_shows_its_bubble_not_a_loader() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(
+            epoch,
+            Ok(json!([{"sessionId":"a","mode":"input","transport":"stream"}])),
+        ))
+        .await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        assert!(!ctl.view.conversation.loading);
+
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert!(ctl.view.conversation.loading, "a's rows are read");
+        ctl.handle_command(Command::Select(proposed.clone())).await;
+        assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+        assert!(!ctl.view.conversation.loading, "back on the launch");
+        assert_eq!(ctl.view.sessions.pending_messages.len(), 1, "its bubble");
+
+        // The hub drops and comes back while the launch is out.
+        ctl.event(Event::Disconnected("gone".into())).await;
+        ctl.event(Event::Connected).await;
+        assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+        assert!(!ctl.view.conversation.loading, "after a reconnect");
+        assert_eq!(ctl.view.sessions.pending_messages.len(), 1);
+
+        // Nor does a refresh the user asks for.
+        ctl.handle_command(Command::Refresh).await;
+        assert!(!ctl.view.conversation.loading, "after a refresh");
+    }
 }
 
 mod access_tests {
