@@ -670,6 +670,25 @@ async fn run(root: PathBuf) {
         .unwrap_err()
         .to_string();
     assert!(error.contains("already in use"), "{error}");
+    // Two launches proposing one id at once: one of them owns it from
+    // admission, and the other is refused there, before it has done anything
+    // (a late "already live" from the lifecycle would mean it had).
+    let twin = "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
+    let (one, two) = tokio::join!(
+        codex_launch(json!({"sessionId": twin})),
+        codex_launch(json!({"sessionId": twin}))
+    );
+    let (won, lost) = match (one, two) {
+        (Ok(won), Err(lost)) | (Err(lost), Ok(won)) => (won, lost.to_string()),
+        (one, two) => panic!("exactly one launch owns a proposed id: {one:?} {two:?}"),
+    };
+    assert_eq!(won["sessionId"], twin);
+    assert!(lost.contains("already in use"), "{lost}");
+    let closed = client
+        .call("sessions.close", json!({"sessionId": twin}))
+        .await
+        .unwrap();
+    assert_eq!(closed["removed"], true);
     until("codex-parent-idle", async || {
         client
             .call("sessions.snapshot", json!({"sessionId":codex_id}))

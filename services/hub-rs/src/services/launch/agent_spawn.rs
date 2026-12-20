@@ -48,6 +48,45 @@ fn plain_id(value: &str) -> bool {
         && value != "."
         && value != ".."
 }
+/// Client-proposed session ids of launches in flight. Admission checks what
+/// the hub and engine already know, but a launch records its session only
+/// once it reaches the lifecycle, after its worktree and lineage: until
+/// then this set is what makes a second proposal of the same id a refusal.
+#[derive(Clone, Default)]
+struct ProposedIds(Arc<Mutex<std::collections::HashSet<String>>>);
+
+impl ProposedIds {
+    /// Claim `id` until the returned guard drops; `None` while another
+    /// launch holds it.
+    fn reserve(&self, id: &str) -> Option<ProposedId> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.to_owned())
+            .then(|| ProposedId {
+                ids: self.clone(),
+                id: id.to_owned(),
+            })
+    }
+}
+
+/// One launch's claim on its proposed id, released when the launch settles:
+/// success (the lifecycle knows the id by then), failure, or a dropped call.
+struct ProposedId {
+    ids: ProposedIds,
+    id: String,
+}
+
+impl Drop for ProposedId {
+    fn drop(&mut self) {
+        self.ids
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+    }
+}
+
 pub struct SpawnCoordinator {
     config: Arc<Config>,
     profiles: Profiles,
@@ -59,6 +98,8 @@ pub struct SpawnCoordinator {
     worktrees: Arc<Worktrees>,
     /// Fleet's manager replacement journal, behind Launch's port.
     replacements: Mutex<Option<Arc<dyn LaunchLineage>>>,
+    /// Client-proposed session ids whose launches have not settled yet.
+    proposing: ProposedIds,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
     /// The recorded Lookout's session, behind Fleet's port: no launch is
     /// ever its child.
@@ -118,6 +159,7 @@ impl SpawnCoordinator {
             workflow,
             worktrees,
             replacements: Mutex::new(None),
+            proposing: ProposedIds::default(),
             launch_integrations: Mutex::new(None),
             lookout_session: Mutex::new(None),
             accepting: Mutex::new(true),
@@ -431,13 +473,19 @@ impl SpawnCoordinator {
     /// mints (a version 4 UUID, lowercase and hyphenated, so one session has
     /// one spelling), and naming nothing this hub or its engine has seen. An
     /// id is never a way to adopt, replace or resume a session.
-    async fn admit_proposed_id(&self, id: &str) -> Result<()> {
+    async fn admit_proposed_id(&self, id: &str) -> Result<ProposedId> {
         let fresh = uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
             uuid.get_version_num() == 4 && uuid.as_hyphenated().to_string() == id
         });
         if !fresh {
             bail!("sessionId must be a new version 4 UUID in lowercase hyphenated form");
         }
+        // Taken before anything is looked up, and held until this launch
+        // settles: a second launch proposing the same id is refused here,
+        // before it has a worktree, lineage metadata or a reservation.
+        let Some(reserved) = self.proposing.reserve(id) else {
+            bail!("sessionId is already in use; propose a new one");
+        };
         let known = self.lifecycle.contains(id)
             || self.workflow.owner_snapshot(id).is_some()
             || self
@@ -450,7 +498,7 @@ impl SpawnCoordinator {
         if known {
             bail!("sessionId is already in use; propose a new one");
         }
-        Ok(())
+        Ok(reserved)
     }
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
         // Most launches name no parent: nothing to walk, nothing to copy.
@@ -751,6 +799,8 @@ impl SpawnCoordinator {
         }
         let config = self.config.get();
         let operation = uuid::Uuid::new_v4().to_string();
+        // Held to the end of this launch, whichever way it leaves.
+        let mut _proposed_id = None;
         let id = if let Some(remote) = &remote {
             if proposed.is_some() {
                 bail!("sessionId cannot be proposed for a leased remote launch");
@@ -759,7 +809,7 @@ impl SpawnCoordinator {
         } else if text(&params, "resumeSessionId").is_empty() {
             match proposed {
                 Some(proposed) => {
-                    self.admit_proposed_id(&proposed).await?;
+                    _proposed_id = Some(self.admit_proposed_id(&proposed).await?);
                     proposed
                 }
                 None => uuid::Uuid::new_v4().to_string(),
@@ -1039,6 +1089,23 @@ fn resume_selection(params: &mut Value, previous: &Value) {
         if let Some(skip) = settings["bypassAvailable"].as_bool() {
             params["skipPermissions"] = json!(skip);
         }
+    }
+}
+
+#[cfg(test)]
+mod proposed_id_tests {
+    use super::ProposedIds;
+
+    #[test]
+    fn a_proposed_id_is_held_by_one_launch_until_it_settles() {
+        let ids = ProposedIds::default();
+        let first = ids.reserve("a").expect("the first launch takes the id");
+        assert!(ids.reserve("a").is_none(), "a second is refused meanwhile");
+        let other = ids.reserve("b").expect("another id is its own claim");
+        drop(first);
+        assert!(ids.reserve("a").is_some(), "released when the launch ends");
+        drop(other);
+        assert!(ids.0.lock().unwrap().is_empty());
     }
 }
 
