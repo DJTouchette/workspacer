@@ -349,7 +349,7 @@ impl App {
         let Some(sid) = self.target_session() else {
             return;
         };
-        if self.blocked_by_offline_hub(&sid) {
+        if self.blocked(&sid) {
             return;
         }
         // `driver_for`: remote sessions signal via `hub:<peer>/sessions.signal`.
@@ -370,7 +370,7 @@ impl App {
             return;
         }
         if let Some((sid, qs)) = self.target_questions() {
-            if self.blocked_by_offline_hub(&sid) {
+            if self.blocked(&sid) {
                 return;
             }
             self.input.clear();
@@ -391,15 +391,43 @@ impl App {
             return;
         };
         let sid = agent.session_id.clone();
+        if self.launching.contains(sid.as_str()) {
+            self.hold_for_launch(sid.as_str(), text);
+            return;
+        }
         if self.blocked_by_offline_hub(sid.as_str()) {
             return;
         }
         self.input.clear();
+        self.send_chat(sid, text);
+    }
+
+    /// Keep a message typed into a chat whose launch is not answered yet: it
+    /// is echoed now and sent once the launch is confirmed (to the id it is
+    /// confirmed under), or handed back if it is refused. One at a time; a
+    /// second stays in the composer.
+    fn hold_for_launch(&mut self, proposed: &str, text: String) {
+        if self.launch_held.contains_key(proposed) {
+            self.set_toast("still starting — one message is already waiting to be sent");
+            return;
+        }
+        self.input.clear();
+        if !text.starts_with('/') {
+            self.pending_echo = Some(text.clone());
+            self.invalidate_transcript_cache();
+        }
+        self.launch_held.insert(proposed.to_string(), text);
+        self.set_toast("Will send once the agent is up");
+    }
+
+    /// Send `text` to `sid` as a chat message, with an optimistic echo when
+    /// that chat is the one shown.
+    pub(in crate::app) fn send_chat(&mut self, sid: SessionId, text: String) {
         // Optimistic echo: render the message as a pending user turn now; the
         // refold that includes it (or a failure) retires it. Slash commands
         // don't echo — the daemon records them as filtered meta
         // (<command-name>…), so no refold could ever retire theirs.
-        if !text.starts_with('/') {
+        if !text.starts_with('/') && self.chat_session_id().as_deref() == Some(sid.as_str()) {
             self.pending_echo = Some(text.clone());
             self.invalidate_transcript_cache();
         }

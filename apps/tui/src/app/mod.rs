@@ -257,9 +257,19 @@ pub struct App {
     /// Rows for launches this client asked for and is already showing, until
     /// the daemon lists the session itself (see [`App::show_starting`]).
     pub starting: Vec<Agent>,
-    /// Ids in `starting` whose launch has not been answered yet: nothing is
-    /// attached to or read from a session the daemon may not know.
+    /// Ids in `starting` whose launch has not been answered yet. Nothing is
+    /// attached to, read from or sent to a session the daemon may not know:
+    /// the terminal and transcript wait for the confirmation, actions on it
+    /// are refused with a notice (see [`App::blocked_by_launch`]), and a
+    /// message typed meanwhile is held in `launch_held`.
     pub launching: HashSet<String>,
+    /// A message typed into a chat whose launch is still being answered, by
+    /// the proposed id. Sent to the id the launch is confirmed under, or put
+    /// back in the composer if the launch is refused.
+    pub launch_held: HashMap<String, String>,
+    /// How long a launch may go unanswered before its Starting row is taken
+    /// back ([`crate::bus::LAUNCH_DEADLINE`]; shorter in tests).
+    pub launch_deadline: Duration,
     /// First messages a launch could not confirm delivering, per session,
     /// until that session's chat is shown with an empty composer (see
     /// [`App::restore_unsent`]).
@@ -380,6 +390,8 @@ impl App {
             transcript_parked: Vec::new(),
             starting: Vec::new(),
             launching: HashSet::new(),
+            launch_held: HashMap::new(),
+            launch_deadline: crate::bus::LAUNCH_DEADLINE,
             unsent: HashMap::new(),
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
@@ -439,6 +451,22 @@ impl App {
     /// Gate an action on a tombstoned session: returns true (and toasts) when
     /// the session's hub is offline, so callers bail before dispatching a call
     /// that can only time out.
+    /// Gate an action on a launch still being answered: the daemon may not
+    /// know the id yet, or may confirm it under another. Toasts and returns
+    /// true so the caller sends nothing.
+    pub(super) fn blocked_by_launch(&mut self, sid: &str) -> bool {
+        let pending = self.launching.contains(sid);
+        if pending {
+            self.set_toast("still starting — try again once the agent is up");
+        }
+        pending
+    }
+
+    /// [`App::blocked_by_launch`] or [`App::blocked_by_offline_hub`].
+    pub(super) fn blocked(&mut self, sid: &str) -> bool {
+        self.blocked_by_launch(sid) || self.blocked_by_offline_hub(sid)
+    }
+
     pub(super) fn blocked_by_offline_hub(&mut self, sid: &str) -> bool {
         let offline = self
             .all_agents
@@ -595,8 +623,12 @@ impl App {
                 session_id,
             } => self.launch_confirmed(&proposed, session_id),
             AppMsg::SpawnFailed { proposed, error } => {
-                self.launch_refused(&proposed);
-                self.set_toast(format!("Spawn failed: {error}"));
+                let kept = self.launch_refused(&proposed);
+                self.set_toast(if kept {
+                    format!("Spawn failed: {error} — what you typed is kept in the composer")
+                } else {
+                    format!("Spawn failed: {error}")
+                });
             }
             AppMsg::FirstMessageUnsent {
                 session_id,
@@ -925,7 +957,10 @@ impl App {
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
         let ok_msg = ok_msg.to_string();
-        let reopen = self.chat_session_id();
+        // Not a launch still being answered: it is read once confirmed.
+        let reopen = self
+            .chat_session_id()
+            .filter(|sid| !self.launching.contains(sid.as_str()));
         // A remote chat's transcript refetch rides the federation link, not
         // claudemon (which has never heard of the session).
         let reopen_hub = reopen.as_deref().and_then(|sid| self.hub_of(sid));

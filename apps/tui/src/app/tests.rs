@@ -2275,3 +2275,180 @@ async fn an_unconfirmed_first_message_is_kept_in_its_chats_composer() {
     assert_eq!(app.input, "do the thing", "its own chat gets it back");
     assert!(app.unsent.is_empty());
 }
+
+/// A claudemon stand-in that records the request line of every call. A
+/// spawn is never answered (the launch stays in flight for as long as the
+/// test wants); anything else is answered `{}`.
+async fn recording_claudemon() -> (Claudemon, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let mut got = 0;
+            while !buf[..got].windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf[got..]).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            let head = String::from_utf8_lossy(&buf[..got]).to_string();
+            let line = head.lines().next().unwrap_or_default().to_string();
+            let _ = tx.send(line.clone());
+            if line.contains("/spawn") {
+                held.push(stream);
+                continue;
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await;
+        }
+    });
+    (Claudemon::new(format!("http://{addr}")), rx)
+}
+
+/// Every request line recorded so far, after giving spawned tasks a moment.
+async fn requests(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(Some(line)) =
+        tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await
+    {
+        out.push(line);
+    }
+    out
+}
+
+fn key(app: &mut App, code: crossterm::event::KeyCode) {
+    app.handle_key(crossterm::event::KeyEvent::new(
+        code,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+}
+
+/// The confirmation of a launch the user is already typing into keeps them
+/// in insert mode, with what they typed and where they had scrolled.
+#[tokio::test]
+async fn confirming_a_launch_being_typed_into_keeps_the_composer() {
+    for renamed in [false, true] {
+        let mut app = test_app();
+        app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+        let proposed = starting_id(&app);
+        app.insert_mode = true;
+        app.input = "hel".into();
+        app.chat_follow = false;
+        app.chat_scroll = 5;
+
+        let actual = if renamed {
+            "real".to_string()
+        } else {
+            proposed.clone()
+        };
+        app.apply_msg(AppMsg::Agents(vec![agent_cwd(&actual, "/w", "input")]));
+        app.apply_msg(AppMsg::Spawned {
+            proposed: proposed.clone(),
+            session_id: actual.as_str().into(),
+        });
+        assert_eq!(app.open_agent_id(), Some(actual.as_str()));
+        assert!(app.insert_mode, "still typing (renamed: {renamed})");
+        assert_eq!(app.input, "hel");
+        assert_eq!((app.chat_scroll, app.chat_follow), (5, false));
+        // The next keystroke is text, not a normal-mode command.
+        key(&mut app, crossterm::event::KeyCode::Char('l'));
+        assert_eq!(app.input, "hell");
+    }
+}
+
+/// A refused launch returns to the list but keeps what was typed into it.
+#[tokio::test]
+async fn a_refused_launch_keeps_what_was_typed() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    app.insert_mode = true;
+    app.input = "half a thought".into();
+    app.apply_msg(AppMsg::SpawnFailed {
+        proposed,
+        error: "no such provider".into(),
+    });
+    assert!(matches!(app.view, View::List));
+    assert_eq!(app.input, "half a thought");
+    assert!(app.toast().is_some_and(|t| t.contains("kept")));
+}
+
+/// Nothing about a proposed id reaches the daemon before the launch is
+/// answered: no transcript read, no message. A message typed meanwhile is
+/// held and sent to the id the launch is confirmed under.
+#[tokio::test]
+async fn a_launch_in_flight_is_not_asked_about_and_a_message_waits_for_it() {
+    let mut app = test_app();
+    let (cm, mut rx) = recording_claudemon().await;
+    app.claudemon = cm;
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    assert_eq!(app.chat_mode, ChatMode::Transcript, "a stream row");
+
+    app.insert_mode = true;
+    app.input = "hello".into();
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.input.is_empty());
+    assert_eq!(app.pending_echo.as_deref(), Some("hello"));
+    // Other paths that would read or act on it.
+    app.maybe_load_transcript();
+    app.insert_mode = false;
+    app.signal("SIGINT", "Interrupted");
+    app.cycle_permission_mode();
+    app.dispatch("ok", async { Ok(()) });
+
+    let early = requests(&mut rx).await;
+    assert!(
+        early.iter().all(|l| !l.contains(&proposed)),
+        "nothing names the proposed id but the spawn: {early:?}"
+    );
+    assert!(early.iter().all(|l| !l.contains("/message")));
+
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd("real", "/w", "input")]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed,
+        session_id: "real".into(),
+    });
+    let after = requests(&mut rx).await;
+    assert!(
+        after
+            .iter()
+            .any(|l| l.starts_with("POST /sessions/real/message")),
+        "the held message goes to the real id: {after:?}"
+    );
+    assert!(app.launch_held.is_empty());
+}
+
+/// A launch nobody answers is taken back once its deadline passes.
+#[tokio::test]
+async fn an_unanswered_launch_is_taken_back_at_its_deadline() {
+    let mut app = test_app();
+    let (cm, _requests) = recording_claudemon().await;
+    app.claudemon = cm;
+    let (tx, mut msgs) = tokio::sync::mpsc::unbounded_channel();
+    app.tx = tx;
+    app.launch_deadline = std::time::Duration::from_millis(100);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match msgs.recv().await {
+                Some(msg @ AppMsg::SpawnFailed { .. }) => return msg,
+                Some(_) => continue,
+                None => panic!("channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("the launch gives up");
+    app.apply_msg(failed);
+    assert!(app.launching.is_empty() && app.starting.is_empty());
+    assert!(!app.all_agents.iter().any(|a| a.session_id == proposed));
+    assert!(app.toast().is_some_and(|t| t.contains("not answered")));
+}

@@ -12,6 +12,9 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
+        if self.blocked_by_launch(&sid) {
+            return;
+        }
         let remote = self.is_remote_session(&sid);
         let provider = self.provider_for(&sid);
         let managed = !provider.is_claude();
@@ -56,6 +59,9 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
+        if self.blocked_by_launch(&sid) {
+            return;
+        }
         // A handoff spawns the successor HERE, in a cwd that names the peer's
         // filesystem — spawning stays local-only.
         if self.is_remote_session(&sid) {
@@ -175,7 +181,9 @@ impl App {
         let drv = self.driver_for(&sid);
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
-        let reopen = self.chat_session_id();
+        let reopen = self
+            .chat_session_id()
+            .filter(|id| !self.launching.contains(id.as_str()));
         let reopen_hub = reopen.as_deref().and_then(|id| self.hub_of(id));
         let limit = reopen
             .as_deref()
@@ -307,6 +315,9 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
+        if self.blocked_by_launch(&sid) {
+            return;
+        }
         // `sessions.setPermissionMode` isn't routed across federation.
         if self.is_remote_session(&sid) {
             self.set_toast("remote session — change its mode on its own machine");

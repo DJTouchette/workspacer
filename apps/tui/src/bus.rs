@@ -789,6 +789,11 @@ fn first_message_receipt(receipt: &Value) -> FirstMessage {
     }
 }
 
+/// How long a launch may go unanswered before the caller gives up on it and
+/// takes its Starting row back: the bound the native client puts on
+/// `launch.spawn`. [`BusClient::call`] itself has no deadline.
+pub const LAUNCH_DEADLINE: Duration = Duration::from_secs(360);
+
 /// `launch.spawn`, proposing `sessionId` when the caller has one. A refusal
 /// that is about the proposal (the hub names the key, or says the id is in
 /// use) is retried once without it, so the hub mints the id; any other error

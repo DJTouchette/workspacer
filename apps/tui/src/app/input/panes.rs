@@ -136,6 +136,10 @@ impl App {
         let Some(id) = self.open_agent_id().map(|s| s.to_string()) else {
             return;
         };
+        // Its tab would sit in a workspace the confirmation may move.
+        if self.blocked_by_launch(&id) {
+            return;
+        }
         // A shell would spawn on THIS machine in a directory that names the
         // peer's filesystem — hidden rather than failing on use.
         if self.is_remote_session(&id) {

@@ -324,19 +324,18 @@ impl App {
         let proposed = self.show_starting(&cwd, &provider, true);
         let drv = self.driver();
         let tx = self.tx.clone();
+        let deadline = self.launch_deadline;
         tokio::spawn(async move {
-            match drv
-                .spawn_managed_as(
-                    provider.as_str(),
-                    &cwd,
-                    None,
-                    None,
-                    false,
-                    Some(&proposed),
-                    initial_prompt.as_deref(),
-                )
-                .await
-            {
+            let launched = drv.spawn_managed_as(
+                provider.as_str(),
+                &cwd,
+                None,
+                None,
+                false,
+                Some(&proposed),
+                initial_prompt.as_deref(),
+            );
+            match within_launch_deadline(deadline, launched).await {
                 Ok(launch) => {
                     let sid = launch.session_id;
                     let _ = tx.send(AppMsg::ManagedSpawned {
@@ -402,10 +401,13 @@ impl App {
             let stream = drv.transport == crate::config::Transport::Stream;
             self.show_starting(&cwd, &Provider::default(), stream)
         });
+        let deadline = self.launch_deadline;
         tokio::spawn(async move {
-            let launched = drv
-                .spawn_as(cwd, &profile, resume_session_id, proposed.clone())
-                .await;
+            let launched = within_launch_deadline(
+                deadline,
+                drv.spawn_as(cwd, &profile, resume_session_id, proposed.clone()),
+            )
+            .await;
             let sid = match launched {
                 Ok(sid) => {
                     let verb = if resume { "Resumed" } else { "Spawned" };
@@ -475,4 +477,20 @@ impl App {
         self.set_toast("Resuming…");
         self.spawn_agent_in(cwd, profile, None, Some(session_id.into_string()));
     }
+}
+
+/// A launch bounded by `deadline`: one the daemon never answers fails, so its
+/// Starting row is taken back rather than shown for good.
+async fn within_launch_deadline<T>(
+    deadline: std::time::Duration,
+    launch: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::time::timeout(deadline, launch)
+        .await
+        .unwrap_or_else(|_| {
+            Err(anyhow::anyhow!(
+                "the launch was not answered within {} s",
+                deadline.as_secs()
+            ))
+        })
 }

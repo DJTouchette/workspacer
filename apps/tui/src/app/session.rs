@@ -160,6 +160,11 @@ impl App {
     /// (`hub:<peer>/sessions.conversation` — same `{items, seq}` shape the
     /// fold adopts); local ones keep the claudemon path untouched.
     pub(in crate::app) fn load_transcript(&self, session_id: String) {
+        // A launch still being answered: the daemon may not know the id, or
+        // may confirm it under another. Read once it is confirmed.
+        if self.launching.contains(session_id.as_str()) {
+            return;
+        }
         if let Some(hub) = self.hub_of(&session_id) {
             let Some(bus) = self.bus.clone() else { return };
             let tx = self.tx.clone();
@@ -211,6 +216,7 @@ impl App {
             return;
         }
         let shown = self.open_agent_id() == Some(proposed);
+        let held = self.launch_held.remove(proposed);
         if actual.as_str() != proposed {
             // The hub minted its own id: everything moves to the real one.
             for row in &mut self.starting {
@@ -222,31 +228,61 @@ impl App {
         }
         self.fold_fleet();
         if shown {
+            // The user may be mid-word in this chat: the confirmation moves or
+            // warms it without leaving insert mode, scrolling or dropping the
+            // echo of a held message.
+            let kept = (
+                self.insert_mode,
+                self.chat_scroll,
+                self.chat_follow,
+                self.pending_echo.take(),
+            );
             if actual.as_str() != proposed {
                 self.tiles = vec![actual.to_string()];
                 self.tile_focus = 0;
-                self.focus_agent_inner(actual.into_string(), false);
+                self.focus_agent_inner(actual.to_string(), false);
             } else {
                 // Now that the session exists: warm its terminal, or read its
                 // transcript, as opening it would have.
                 self.enter_active_tab();
             }
+            (
+                self.insert_mode,
+                self.chat_scroll,
+                self.chat_follow,
+                self.pending_echo,
+            ) = kept;
+        }
+        if let Some(text) = held {
+            self.send_chat(actual, text);
         }
     }
 
     /// A launch shown under `proposed` was refused: its row goes, and a view
-    /// that was on it returns to the list.
-    pub(in crate::app) fn launch_refused(&mut self, proposed: &str) {
+    /// that was on it returns to the list. What the user typed into it, sent
+    /// (held) or not, stays in the composer; returns whether there is any.
+    pub(in crate::app) fn launch_refused(&mut self, proposed: &str) -> bool {
         if !self.launching.remove(proposed) {
-            return;
+            return false;
         }
         self.starting
             .retain(|row| row.session_id.as_str() != proposed);
+        let held = self.launch_held.remove(proposed);
         if self.open_agent_id() == Some(proposed) {
+            let typed = std::mem::take(&mut self.input);
             self.close_chat();
+            self.input = typed;
+        }
+        if let Some(held) = held {
+            self.input = if self.input.is_empty() {
+                held
+            } else {
+                format!("{held} {}", self.input)
+            };
         }
         self.forget_launch_view(proposed);
         self.fold_fleet();
+        !self.input.is_empty()
     }
 
     /// Drop what focusing a proposed id left behind: its workspace, fold and
