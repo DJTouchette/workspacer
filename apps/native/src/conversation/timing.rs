@@ -550,7 +550,10 @@ mod tests {
         queue.clone().flush().unwrap();
         let saved = TurnClock::load(&path).unwrap().completed;
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].ended_ms, 190, "the last save queued is the last written");
+        assert_eq!(
+            saved[0].ended_ms, 190,
+            "the last save queued is the last written"
+        );
         assert!(dir.join("b.json").exists());
         assert!(queue.0.pending.lock().unwrap().is_empty());
 

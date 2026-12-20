@@ -298,6 +298,8 @@ pub(crate) struct ControllerLoop {
     /// What a composer resume showed ahead of the hub's answer, to take
     /// back if the launch is refused.
     pub(crate) resume_shown: Option<crate::launch::launch_controller::ResumeShown>,
+    /// The new session shown ahead of its launch's receipt, if any.
+    pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -372,6 +374,7 @@ impl ControllerLoop {
             request_aborts: BTreeMap::new(),
             created_row: None,
             resume_shown: None,
+            launch_shown: None,
             last_fleet: Instant::now(),
             last_conversation: Instant::now(),
             usage_pending: false,
@@ -499,7 +502,7 @@ impl ControllerLoop {
                 }
             }
             Command::Act { session, action } => self.act(session, action),
-            Command::Create(request) => self.create(request),
+            Command::Create(request) => self.create(request).await,
             Command::Handoff(request) => self.handoff(request),
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
             Command::PrefetchModels(keys) => self.prefetch_models(keys),
@@ -693,6 +696,14 @@ impl ControllerLoop {
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
         let request = request.into();
+        // Nothing can be asked about a launch shown ahead of its receipt:
+        // the hub may not know the session yet. The window asks again when
+        // the receipt makes it real.
+        if let Some(shown) = &self.launch_shown
+            && format!("{request:?}").contains(shown.session.as_str())
+        {
+            return;
+        }
         if let ContextRequest::Conversation(ConversationRequest::SubagentHistory { session, agent }) =
             &request
             && (self.view.sessions.selected.as_ref() != Some(session)
@@ -1282,8 +1293,10 @@ impl ControllerLoop {
             topics.insert("projectLinks.*".into());
         }
         // A linked machine's conversation is polled: its key is no topic here.
+        // Nor is a launch shown ahead of its receipt: no session yet.
         if let Some(id) = &self.view.sessions.selected
             && crate::topology::federation::host_of(id.as_str()).is_none()
+            && !self.launching(id)
         {
             topics.insert(format!("{}{id}", events::SESSIONS_CONVERSATION_PREFIX));
         }

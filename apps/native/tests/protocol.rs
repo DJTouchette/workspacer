@@ -1406,8 +1406,11 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
         .command(Command::Create(launch_request()))
         .unwrap();
     let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let mut params = spawn.value["params"].clone();
+    let proposed = proposed_id(&params);
+    params.as_object_mut().unwrap().remove("sessionId");
     assert_eq!(
-        spawn.value["params"],
+        params,
         json!({"provider":"codex","cwd":"/work/project",
         "label":"My session","transport":"stream","skipPermissions":false,"permissionMode":"ask","message":"Please inspect the project"})
     );
@@ -1421,6 +1424,13 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     let created = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert_eq!(created.selected_id(), Some("new"));
     assert!(!created.launch.creating);
+    // This hub named the session itself: what was shown under the proposed
+    // id moved to the real one, and nothing is left under the old.
+    assert!(created.launch.shown.is_none());
+    assert!(!created.sessions.roster.iter().any(|s| s.id == proposed));
+    assert_eq!(created.sessions.pending_messages.len(), 1);
+    assert_eq!(created.sessions.pending_messages[0].session, "new");
+    assert!(created.sessions.pending_messages[0].accepted);
     assert!(
         created
             .launch
@@ -2131,7 +2141,7 @@ async fn a_refused_resume_takes_back_its_bubble_and_starting_row() {
 /// started anything: the row is paused again, and the roster is read anew
 /// rather than left to the next slow reconciliation.
 #[tokio::test]
-async fn a_resume_refused_after_the_hub_listed_it_starting_is_paused_again() {
+async fn resume_refused_after_the_hub_listed_it_starting_is_paused_again() {
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     open_paused(&mut hub, &controller).await;
@@ -2170,11 +2180,36 @@ async fn a_resume_refused_after_the_hub_listed_it_starting_is_paused_again() {
     hub.frame("call", Some("sessions.snapshots")).await;
 }
 
-/// A new session opens on its first message as the user's own bubble, with
-/// no loader, until the transcript echoes it; an undelivered one comes back
-/// as a draft instead.
+/// The id a fresh launch proposes for its session: a version 4 UUID in the
+/// lowercase hyphenated form a hub accepts.
+fn proposed_id(params: &Value) -> String {
+    let id = params["sessionId"].as_str().expect("a proposed sessionId");
+    let parts: Vec<&str> = id.split('-').collect();
+    assert_eq!(
+        parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+        [8, 4, 4, 4, 12],
+        "{id}"
+    );
+    assert!(
+        id.chars()
+            .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        "{id}"
+    );
+    assert!(parts[2].starts_with('4'), "version 4: {id}");
+    assert!(
+        matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'),
+        "{id}"
+    );
+    id.to_owned()
+}
+
+/// A new session opens before the hub answers, under the id this client
+/// proposes: a Starting row, selected, with the first message as the
+/// user's own bubble and no loader. Nothing is read for it until the
+/// receipt; then the bubble waits for the transcript's echo. An undelivered
+/// message comes back as a draft instead.
 #[tokio::test]
-async fn a_new_session_opens_on_its_first_message_without_a_loader() {
+async fn a_new_session_opens_on_its_first_message_before_the_hub_answers() {
     let mut hub = Hub::new().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
@@ -2186,26 +2221,59 @@ async fn a_new_session_opens_on_its_first_message_without_a_loader() {
         .command(Command::Create(launch_request()))
         .unwrap();
     let spawn = hub.frame("call", Some("launch.spawn")).await;
-    let before = view(&controller, |v| v.launch.creating).await;
-    assert!(
-        before.sessions.pending_messages.is_empty(),
-        "no session to show it on yet"
+    let proposed = proposed_id(&spawn.value["params"]);
+    let before = view(&controller, |v| v.launch.shown.is_some()).await;
+    assert!(before.launch.creating && before.launch.spawn_receipt.is_none());
+    assert_eq!(before.launch.shown.as_ref().unwrap(), proposed.as_str());
+    assert_eq!(before.selected_id(), Some(proposed.as_str()));
+    assert!(!before.conversation.loading, "nothing to load yet");
+    let row = before
+        .sessions
+        .roster
+        .iter()
+        .find(|s| s.id == proposed.as_str())
+        .expect("a row for it");
+    assert!(row.starting() && !row.stopped());
+    assert_eq!(
+        (row.label.as_str(), row.cwd.as_str()),
+        ("My session", "/work/project")
     );
+    let bubble = &before.sessions.pending_messages[0];
+    assert_eq!(bubble.text, "Please inspect the project");
+    assert!(!bubble.accepted && bubble.session == proposed.as_str());
+    // A request about it is not sent: the hub may not know the session yet.
+    controller
+        .command(Command::Request(
+            wks_native::requests::ContextRequest::Sessions(
+                wks_native::requests::SessionsRequest::Checkpoints {
+                    session: proposed.clone(),
+                },
+            ),
+        ))
+        .unwrap();
+
     spawn
-        .result(json!({"sessionId":"new","messageQueued":true}))
+        .result(json!({"sessionId":proposed,"messageQueued":true}))
         .await;
     let opened = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
-    assert_eq!(opened.selected_id(), Some("new"));
+    assert_eq!(opened.selected_id(), Some(proposed.as_str()));
+    assert!(opened.launch.shown.is_none());
     assert!(!opened.conversation.loading, "nothing to load yet");
-    let bubble = &opened.sessions.pending_messages[0];
-    assert_eq!(bubble.text, "Please inspect the project");
-    assert!(bubble.accepted && bubble.session == "new");
-    hub.frame("call", Some("sessions.conversation"))
-        .await
-        .result(json!({"seq":1,"first_seq":1,"items":[
-            {"kind":"user_message","text":"Please inspect the project"}
-        ]}))
-        .await;
+    assert!(opened.sessions.pending_messages[0].accepted);
+    // Only now is anything asked about the session; the first such call is
+    // its conversation, not the request made while it was only shown.
+    let read = loop {
+        let frame = hub.frame("call", None).await;
+        let asked = frame.value["params"].to_string().contains(&proposed);
+        if asked {
+            break frame;
+        }
+    };
+    assert_eq!(read.value["method"], "sessions.conversation");
+    read.result(json!({"seq":1,"first_seq":1,"items":[
+        {"kind":"user_message","text":"Please inspect the project"}
+    ]}))
+    .await;
     let echoed = view(&controller, |v| !v.conversation.transcript.rows.is_empty()).await;
     assert!(echoed.sessions.pending_messages.is_empty());
 
@@ -2228,6 +2296,95 @@ async fn a_new_session_opens_on_its_first_message_without_a_loader() {
             .unsent_message
             .is_some()
     );
+}
+
+/// A refused launch takes back what it showed: the row and the bubble go,
+/// and the conversation that was open before is open again.
+#[tokio::test]
+async fn a_refused_launch_takes_back_its_row_and_reopens_what_was_open() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    open_paused(&mut hub, &controller).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    view(&controller, |v| v.selected_id() == Some(proposed.as_str())).await;
+    spawn
+        .send
+        .send(Message::Text(
+            json!({"op":"error","id":spawn.value["id"],"error":"codex is not installed"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    let receipt = refused.launch.spawn_receipt.as_ref().unwrap();
+    assert!(receipt.error.as_ref().unwrap().contains("not installed"));
+    assert!(refused.launch.shown.is_none() && !refused.launch.creating);
+    assert_eq!(refused.selected_id(), Some("a"), "back where it was");
+    assert!(
+        !refused
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.id == proposed.as_str())
+    );
+    assert!(refused.sessions.pending_messages.is_empty());
+}
+
+/// A hub that refuses the proposed id has not refused the launch: an id
+/// already in use is proposed again under another, and a hub that takes no
+/// proposal gets the launch with none, opening on its receipt as before.
+#[tokio::test]
+async fn a_refused_session_id_is_proposed_again_or_left_to_the_hub() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    view(&controller, |v| v.shell.connected).await;
+    controller
+        .command(Command::Create(launch_request()))
+        .unwrap();
+    let refuse = |frame: &Frame, error: &str| {
+        let send = frame.send.clone();
+        let reply = json!({"op":"error","id":frame.value["id"],"error":error}).to_string();
+        async move { send.send(Message::Text(reply)).await.unwrap() }
+    };
+    let first = hub.frame("call", Some("launch.spawn")).await;
+    let one = proposed_id(&first.value["params"]);
+    refuse(&first, "sessionId is already in use; propose a new one").await;
+    let second = hub.frame("call", Some("launch.spawn")).await;
+    let two = proposed_id(&second.value["params"]);
+    assert_ne!(one, two);
+    let shown = view(&controller, |v| v.selected_id() == Some(two.as_str())).await;
+    assert!(shown.launch.creating && shown.launch.spawn_receipt.is_none());
+    assert!(!shown.sessions.roster.iter().any(|s| s.id == one.as_str()));
+    assert_eq!(shown.sessions.pending_messages.len(), 1);
+
+    refuse(
+        &second,
+        "sessionId cannot be proposed for a leased remote launch",
+    )
+    .await;
+    let third = hub.frame("call", Some("launch.spawn")).await;
+    assert!(third.value["params"].get("sessionId").is_none());
+    assert_eq!(
+        third.value["params"]["message"],
+        "Please inspect the project"
+    );
+    let waiting = view(&controller, |v| v.launch.shown.is_none()).await;
+    assert!(waiting.launch.creating && waiting.launch.spawn_receipt.is_none());
+    assert!(waiting.sessions.roster.is_empty() && waiting.sessions.pending_messages.is_empty());
+    third
+        .result(json!({"sessionId":"real","messageQueued":true}))
+        .await;
+    let created = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
+    assert_eq!(created.selected_id(), Some("real"));
+    assert!(created.sessions.pending_messages[0].accepted);
 }
 
 #[tokio::test]

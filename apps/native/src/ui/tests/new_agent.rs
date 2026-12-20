@@ -1003,6 +1003,124 @@ fn new_session_form_creates_once_and_keeps_failed_input(cx: &mut TestAppContext)
     });
 }
 
+/// The window that launched opens the new session's conversation as soon
+/// as the controller shows it (under the id it proposed), not at the
+/// receipt; nothing is sent to it until the receipt; a session confirmed
+/// under that id is then read like one just switched to; and a refusal is
+/// back on the form with what was typed.
+#[gpui::test]
+fn a_launch_opens_its_conversation_before_the_receipt_and_returns_to_the_form_if_refused(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let shown = |creating: bool| {
+        let mut view = state("a");
+        let roster = Arc::make_mut(&mut view.sessions.roster);
+        roster.push(Session {
+            id: "proposed".into(),
+            label: "New".into(),
+            mode: Some("unknown".into()),
+            starting_flag: true,
+            ..Default::default()
+        });
+        view.sessions.selected = Some("proposed".into());
+        view.launch.creating = creating;
+        view.launch.shown = creating.then(|| "proposed".into());
+        view
+    };
+    let submit = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.update_view(Arc::new(state("a")), window, cx);
+            })
+        });
+        visual.simulate_keystrokes("ctrl-n");
+        visual.simulate_input("/work/project");
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.provider = wks_native::kernel::Provider::Codex;
+                this.prompt
+                    .update(cx, |input, cx| input.set_value("Hello", window, cx));
+            })
+        });
+        visual.simulate_keystrokes("ctrl-enter");
+    };
+    submit(&mut visual);
+    assert!(matches!(
+        next_effect(&mut commands),
+        Some(Command::Create(_))
+    ));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            assert!(this.new_session && this.spawn_pending);
+            this.update_view(Arc::new(shown(true)), window, cx);
+            assert!(!this.new_session, "the conversation, not the form");
+            assert_eq!(this.screen, Screen::Conversation);
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "Hello");
+            // No agent yet: a message typed now is not sent.
+            this.composer
+                .update(cx, |input, cx| input.set_value("too early", window, cx));
+            this.send(&SendMessage, window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "too early");
+        })
+    });
+    while let Ok(command) = commands.try_recv() {
+        assert!(
+            !matches!(command, Command::Act { .. } | Command::Create(_)),
+            "nothing is sent to a session that may not exist"
+        );
+    }
+    // Confirmed under the same id: read as a session just switched to.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut confirmed = shown(false);
+            confirmed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 1,
+                session: Some("proposed".into()),
+                error: None,
+                unsent_message: None,
+            });
+            this.update_view(Arc::new(confirmed), window, cx);
+            assert!(!this.new_session && !this.spawn_pending);
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "");
+        })
+    });
+    // (Read raw: the helpers skip checkpoint reads.)
+    let all: Vec<Command> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    let asked = all.into_iter().any(|command| {
+        matches!(
+            command,
+            Command::Request(wks_native::requests::ContextRequest::Sessions(
+                wks_native::requests::SessionsRequest::Checkpoints { session }
+            )) if session == "proposed"
+        )
+    });
+    assert!(asked, "its checkpoints are read once it is real");
+
+    // Again, refused: back on the form, the first message still there.
+    submit(&mut visual);
+    while next_effect(&mut commands).is_some() {}
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(shown(true)), window, cx);
+            assert!(!this.new_session);
+            let mut refused = state("a");
+            refused.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 2,
+                session: None,
+                error: Some("Launch failed".into()),
+                unsent_message: None,
+            });
+            this.update_view(Arc::new(refused), window, cx);
+            assert!(this.new_session, "the form it was sent from");
+            assert!(!this.spawn_pending);
+            assert_eq!(this.prompt.read(cx).value().as_ref(), "Hello");
+            assert_eq!(this.spawn_error, "Launch failed");
+        })
+    });
+}
+
 /// The first message is typed in a composer: it grows with the draft, and
 /// Settings → Keyboard → Send messages with Enter starts the agent with
 /// Enter (Shift+Enter adds a line, Ctrl/Cmd+Enter still starts).

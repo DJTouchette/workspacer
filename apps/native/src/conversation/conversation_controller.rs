@@ -227,6 +227,10 @@ impl ControllerLoop {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;
         };
+        // A launch shown ahead of its receipt has nothing to read yet.
+        if self.launching(&id) {
+            return;
+        }
         self.conversation_pending = true;
         self.buffered.clear();
         self.buffered_bytes = 0;

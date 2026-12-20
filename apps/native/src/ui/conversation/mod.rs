@@ -147,6 +147,9 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
             && !self.view.shell.busy
+            // A launch shown ahead of its receipt has no agent to take a
+            // message yet.
+            && self.view.launch.shown.is_none()
             // A resume on its way already reads Starting (not stopped): it
             // takes nothing more until its receipt.
             && selected.as_ref().is_some_and(|s| {

@@ -830,6 +830,10 @@ pub struct Workspace {
         Option<wks_native::kernel::SessionId>,
         wks_native::shell::perf::Wait,
     ),
+    /// This window's own launch opened its conversation ahead of the
+    /// receipt (the controller showed the session under a proposed id): a
+    /// refusal goes back to the New Agent form.
+    launch_opened: bool,
     /// This window's launch or resume, until its receipt (`perf::SPAWN`).
     spawn_wait: wks_native::shell::perf::Wait,
     follow: bool,
@@ -1229,6 +1233,7 @@ impl Workspace {
             resuming: None,
             resume_draft: None,
             open_wait: Default::default(),
+            launch_opened: false,
             spawn_wait: Default::default(),
             follow: true,
             demo,
@@ -1330,6 +1335,28 @@ impl Workspace {
 
     fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
         self.has_connected |= view.shell.connected;
+        // A launch shown ahead of its receipt was confirmed under the id it
+        // was shown with. Nothing was read for it while the hub might not
+        // know it; it is real now, so everything a switch to a session reads
+        // is read as for a switch.
+        if let Some(shown) = &self.view.launch.shown
+            && view.launch.shown.is_none()
+            && view.sessions.selected.as_ref() == Some(shown)
+            && self.view.sessions.selected.as_ref() == Some(shown)
+        {
+            Arc::make_mut(&mut self.view).sessions.selected = None;
+        }
+        // This window's own launch opens its conversation as soon as the
+        // controller shows the session, not at the receipt.
+        if self.spawn_pending
+            && self.new_session
+            && view.launch.shown.is_some()
+            && view.sessions.selected == view.launch.shown
+        {
+            self.new_session = false;
+            self.screen = Screen::Conversation;
+            self.launch_opened = true;
+        }
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
@@ -1381,6 +1408,11 @@ impl Workspace {
             // Only the window that asked was waiting.
             self.spawn_wait.finish(&wks_native::shell::perf::SPAWN);
             self.spawn_error = receipt.error.clone().unwrap_or_default();
+            // A refused launch that had opened its conversation is back on
+            // the form it was sent from, which still holds what was typed.
+            if std::mem::take(&mut self.launch_opened) && own_launch && receipt.error.is_some() {
+                self.new_session = true;
+            }
             // A refused launch is back on its form, where the first message
             // was hidden while it showed as a bubble: typing goes on there.
             if own_launch && receipt.error.is_some() && self.new_session {
@@ -1967,6 +1999,11 @@ impl Workspace {
             {
                 self.add_project(window, cx);
             }
+            return;
+        }
+        // A launch shown ahead of its receipt has no agent yet: the draft
+        // stays in the composer until there is one to send it to.
+        if self.view.launch.shown.is_some() {
             return;
         }
         if self.screen != Screen::Conversation
