@@ -350,6 +350,17 @@ impl AgentProcess {
         }
     }
 
+    /// Whether the shim reported a stdout append it could not journal: an
+    /// answer the agent gave may be gone for good, not merely still on its
+    /// way (unlike a line cut by the replay's end, whose rest arrives live).
+    /// False for an agent not under a shim.
+    pub fn stdout_unjournaled(&self) -> bool {
+        match self {
+            AgentProcess::Group(_) => false,
+            AgentProcess::Shim(shim) => shim.stdout_unjournaled(),
+        }
+    }
+
     /// The shim connection, when this agent runs under one.
     pub fn into_shim(self) -> Option<shim::ShimProcess> {
         match self {
@@ -729,6 +740,8 @@ pub mod shim {
         stdin_unjournaled: bool,
         /// See [`super::AgentProcess::stdout_incomplete`].
         stdout_incomplete: bool,
+        /// See [`super::AgentProcess::stdout_unjournaled`].
+        stdout_unjournaled: bool,
         commands: mpsc::UnboundedSender<ToShim>,
         exit: watch::Receiver<Option<ShimExit>>,
         io: Option<AgentIo>,
@@ -759,6 +772,11 @@ pub mod shim {
         /// See [`super::AgentProcess::stdout_incomplete`].
         pub fn stdout_incomplete(&self) -> bool {
             self.stdout_incomplete
+        }
+
+        /// See [`super::AgentProcess::stdout_unjournaled`].
+        pub fn stdout_unjournaled(&self) -> bool {
+            self.stdout_unjournaled
         }
 
         /// Replace what a later engine reads to drive this agent (something
@@ -1267,6 +1285,7 @@ pub mod shim {
                 size,
                 stdin_unjournaled,
                 stdout_incomplete,
+                stdout_unjournaled,
                 commands,
                 exit,
                 io: Some(AgentIo {
@@ -1552,7 +1571,8 @@ pub mod shim {
         /// A reattached agent's stdout is reported incomplete when the shim
         /// says a stdout write was lost, in its welcome or at the end of the
         /// replay, and when the replay ends inside a line (that line goes on
-        /// as live output, not in the replay). Complete otherwise.
+        /// as live output, not in the replay). Complete otherwise. Only a
+        /// lost write is unjournaled: a cut line's rest still arrives.
         #[cfg(unix)]
         #[tokio::test]
         async fn a_reattached_agents_stdout_is_incomplete_exactly_when_it_may_be() {
@@ -1561,27 +1581,32 @@ pub mod shim {
                     "complete",
                     vec![welcome(false), out("{\"id\":1}\n"), live(false)],
                     false,
+                    false,
                 ),
                 (
                     "lost, said in the welcome",
                     vec![welcome(true), out("a\n"), live(false)],
+                    true,
                     true,
                 ),
                 (
                     "lost during the replay",
                     vec![welcome(false), out("a\n"), live(true)],
                     true,
+                    true,
                 ),
                 (
                     "cut short",
                     vec![welcome(false), out("a\n{\"id\":1,"), live(false)],
                     true,
+                    false,
                 ),
             ];
-            for (name, frames, incomplete) in cases {
+            for (name, frames, incomplete, unjournaled) in cases {
                 let (found, server) = fake_shim(frames);
                 let (agent, records) = super::super::attach(&found).await.unwrap();
                 assert_eq!(agent.stdout_incomplete(), incomplete, "{name}");
+                assert_eq!(agent.stdout_unjournaled(), unjournaled, "{name}");
                 assert!(
                     records.iter().all(|r| r.data.ends_with(b"\n")),
                     "{name}: the replay holds whole lines"

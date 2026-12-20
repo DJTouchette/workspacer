@@ -343,6 +343,10 @@ struct Reattach {
     /// Something the agent wrote to stdout may be missing from `records`
     /// (see [`crate::agent_shim::AgentProcess::stdout_incomplete`]).
     stdout_incomplete: bool,
+    /// The shim lost a stdout append, so an answer may be gone for good
+    /// (see [`crate::agent_shim::AgentProcess::stdout_unjournaled`]). A line
+    /// merely cut by the replay's end is not: its rest arrives live.
+    stdout_unjournaled: bool,
 }
 
 /// Pick up an agent a previous engine left running under an agent shim:
@@ -370,6 +374,7 @@ pub fn reattach<P: Preset>(
                     replayed: Some(replayed),
                     stdin_unjournaled: agent.stdin_unjournaled(),
                     stdout_incomplete: agent.stdout_incomplete(),
+                    stdout_unjournaled: agent.stdout_unjournaled(),
                 };
                 drive(
                     store.clone(),
@@ -553,6 +558,9 @@ struct Driver<P: Preset> {
     user_switched: bool,
     /// The ACP session being loaded, before its result names it.
     loading: Option<String>,
+    /// Requests given up on because their answer may have been lost: one
+    /// that is answered after all is logged, not acted on.
+    given_up: HashSet<u64>,
 }
 
 impl<P: Preset> Driver<P> {
@@ -1077,6 +1085,8 @@ impl<P: Preset> Driver<P> {
                 let err = msg.get("error").map(p::format_rpc_error);
                 let result = msg.get("result").cloned().unwrap_or(Value::Null);
                 self.on_response(out, pending, err, &result).await?;
+            } else if self.given_up.remove(&id) {
+                tracing::warn!(session = %self.session_id, id, error = msg.get("error").is_some(), "ACP: a request given up on as unanswered was answered after all; its answer is not acted on");
             }
         }
         Ok(())
@@ -1886,6 +1896,7 @@ async fn drive<P: Preset>(
         wanted_mode: None,
         user_switched: false,
         loading: None,
+        given_up: HashSet::new(),
     };
 
     // A reattached agent was initialized by the engine that spawned it: its
@@ -1898,18 +1909,18 @@ async fn drive<P: Preset>(
     let mut sent_keys: HashSet<String> = HashSet::new();
     let mut live_stdin: Option<Out> = None;
     // The replay may be missing answers the agent gave (see
-    // `Reattach::stdout_incomplete`): requests the previous engine sent that
+    // `Reattach::stdout_unjournaled`): requests the previous engine sent that
     // are still unanswered once it is done may never be answered.
     let mut output_unsure = false;
     let mut out: Out;
     if let Some(Reattach {
         records,
         replayed: waiter,
-        stdout_incomplete,
+        stdout_unjournaled,
         ..
     }) = reattach
     {
-        output_unsure = stdout_incomplete;
+        output_unsure = stdout_unjournaled;
         replay = crate::agent_shim::journal_lines(records).into();
         replayed = waiter;
         live_stdin = Some(io.stdin);
@@ -1941,10 +1952,12 @@ async fn drive<P: Preset>(
     let ticks = preset.ticks();
     // Requests the previous engine sent whose answers may have been lost,
     // and when they are given up on: after `load_idle` without a line from
-    // the agent. Each is then failed as an error answer would fail it, so
+    // the agent, not counting time the agent waits on the user (a parked
+    // permission). Each is then failed as an error answer would fail it, so
     // the session is never left waiting for good.
     let mut unanswered: HashSet<u64> = HashSet::new();
     let mut answer_deadline: Option<tokio::time::Instant> = None;
+    let mut awaited_user = false;
 
     loop {
         if replay.is_empty() {
@@ -1982,6 +1995,13 @@ async fn drive<P: Preset>(
         if d.ready {
             handshake_pending = false;
         }
+        // The idle clock stands still while the user is asked, and starts
+        // afresh once they answer.
+        let awaiting_user = !d.parked.is_empty();
+        if answer_deadline.is_some() && (awaiting_user || awaited_user) {
+            answer_deadline = Some(tokio::time::Instant::now() + load_idle);
+        }
+        awaited_user = awaiting_user;
         d.dispatch_next_prompt(&mut out).await?;
 
         tokio::select! {
@@ -2055,7 +2075,7 @@ async fn drive<P: Preset>(
                 }
             }
 
-            _ = tokio::time::sleep_until(answer_deadline.unwrap_or_else(tokio::time::Instant::now)), if live && answer_deadline.is_some() => {
+            _ = tokio::time::sleep_until(answer_deadline.unwrap_or_else(tokio::time::Instant::now)), if live && answer_deadline.is_some() && d.parked.is_empty() => {
                 answer_deadline = None;
                 let reason = format!(
                     "its answer is not on record (part of what {label} said was lost before this engine took over), and it sent nothing for {} seconds",
@@ -2064,6 +2084,7 @@ async fn drive<P: Preset>(
                 for id in std::mem::take(&mut unanswered) {
                     if let Some(pending) = d.inflight.remove(&id) {
                         tracing::warn!(session = %session_id, agent = %label, id, "ACP: giving up on a request whose answer may have been lost");
+                        d.given_up.insert(id);
                         d.on_response(&mut out, pending, Some(reason.clone()), &Value::Null).await?;
                     }
                 }
@@ -2303,6 +2324,24 @@ mod reattach_tests {
         stdin_unjournaled: bool,
         stdout_incomplete: bool,
     ) -> (Vec<serde_json::Value>, bool, Option<String>) {
+        written_on_reattach_with(
+            records,
+            stdin_unjournaled,
+            stdout_incomplete,
+            stdout_incomplete,
+        )
+        .await
+    }
+
+    /// [`written_on_reattach`], with whether the shim lost a stdout append
+    /// given apart from whether the replay may be missing output at all.
+    #[cfg(unix)]
+    async fn written_on_reattach_with(
+        records: Vec<Record>,
+        stdin_unjournaled: bool,
+        stdout_incomplete: bool,
+        stdout_unjournaled: bool,
+    ) -> (Vec<serde_json::Value>, bool, Option<String>) {
         let dir = crate::testtmp::dir().join(format!("acp-reattach-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let sink = dir.join("stdin.jsonl");
@@ -2349,6 +2388,7 @@ mod reattach_tests {
                 replayed: Some(replayed),
                 stdin_unjournaled,
                 stdout_incomplete,
+                stdout_unjournaled,
             }),
         ));
         let told = matches!(
@@ -2481,6 +2521,38 @@ mod reattach_tests {
             ended, None,
             "a complete record: its answer is still to come"
         );
+    }
+
+    /// Only a lost stdout write can have lost an answer: a replay that
+    /// merely ended inside a line hands that line on as live output, so a
+    /// request still open after it is waited on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_cut_by_the_replay_is_not_a_lost_answer() {
+        let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+        let (_, _, ended) =
+            written_on_reattach_with(vec![record(Stream::Stdin, handshake)], false, true, false)
+                .await;
+        assert_eq!(ended, None, "its answer may still come");
+    }
+
+    /// While the agent waits on the user (a parked permission), its silence
+    /// is not a lost answer: nothing is given up on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_is_not_given_up_on_while_the_user_is_asked() {
+        let handshake = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+        let asks = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"t\"},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"}]}}\n";
+        let (_, _, ended) = written_on_reattach(
+            vec![
+                record(Stream::Stdin, handshake),
+                record(Stream::Stdout, asks),
+            ],
+            false,
+            true,
+        )
+        .await;
+        assert_eq!(ended, None, "the user is being asked");
     }
 
     #[test]

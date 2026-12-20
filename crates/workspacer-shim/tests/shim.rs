@@ -413,7 +413,9 @@ fn a_signal_reaches_a_terminal_agent() {
 /// whole record, so what follows still replays as it was written, and a
 /// lost stdout write is reported both in the welcome and in the frame that
 /// ends the replay (a write can fail while a replay is being sent).
-/// Relies on the debug-build `WKS_SHIM_TEST_FAIL_APPEND` hook.
+/// Relies on the debug-build `WKS_SHIM_TEST_FAIL_APPEND` hook, so it runs
+/// only where the shim under test is a debug build.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_write_that_fails_part_way_is_cut_back_and_reported() {
     let shim = start_env(
