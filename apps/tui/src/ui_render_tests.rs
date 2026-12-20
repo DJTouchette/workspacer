@@ -223,6 +223,7 @@ fn every_overlay_changes_what_is_drawn() {
         provider_idx: 0,
         completions: Vec::new(),
         initial_prompt: None,
+        failed: None,
     });
     assert_ne!(base, joined(&mut spawn), "spawn modal did not render");
 
@@ -489,6 +490,7 @@ fn overlays() -> Vec<Overlay> {
                 provider_idx: 0,
                 completions: Vec::new(),
                 initial_prompt: None,
+                failed: None,
             })
         }),
         ("rename", |a: &mut App| {

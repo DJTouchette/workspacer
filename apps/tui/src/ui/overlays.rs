@@ -182,10 +182,26 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
     }
 
     lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        "  type a path · tab complete · ←→ provider · ↑↓ profile · enter spawn · esc",
-        Style::default().fg(t.dim),
-    )));
+    // Given back by a failed launch: why, and that a key must acknowledge it
+    // before the form takes edits or launches again.
+    if let Some(error) = form.failed.as_ref() {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  launch failed: {}",
+                crate::types::truncate(error, inner_w.saturating_sub(18))
+            ),
+            Style::default().fg(t.bad),
+        )));
+        lines.push(Line::from(Span::styled(
+            "  enter to edit and try again · esc to drop it",
+            Style::default().fg(t.dim),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "  type a path · tab complete · ←→ provider · ↑↓ profile · enter spawn · esc",
+            Style::default().fg(t.dim),
+        )));
+    }
 
     let h = lines.len() as u16 + 2;
     let rect = modal_rect(area, w, h, ModalY::Centered);

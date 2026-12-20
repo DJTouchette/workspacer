@@ -91,7 +91,16 @@ provider is live. Server authorization remains authoritative.
 round-trip enum and string forms. App dispatch helpers toast and refresh on
 success, toast on failure; message send failures can restore composer content.
 Do not describe that as transactional rollback of a launched successor or
-remote mutation.
+remote mutation. The composer (`App::input`) belongs to the chat shown
+(`composer_for`): `switch_composer` parks it in `drafts` when the user leaves
+that chat and restores the next chat's, so text never follows into another
+agent. A first message the hub could not confirm is handed back into its
+chat's composer or draft (`hand_back`). A launch that fails or times out gives
+its spawn form back (`launch_forms`) with its prompt and anything typed or
+held; a form given back this way (`SpawnForm::failed`) takes only Enter (to
+acknowledge) or Esc, so keystrokes still on their way do not edit, relaunch,
+or run as list commands. Nobody looking: it waits in `retry_launch` for the
+next new-agent form.
 
 `ui/` separates chrome, sidebar, dashboard, detail/chat, panes, overlays, review
 and runs. Use `modal_rect` to clamp overlay rectangles and test very small

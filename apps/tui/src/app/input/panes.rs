@@ -88,12 +88,13 @@ impl App {
         self.insert_mode = false;
         self.term_attached = false;
         self.pending_echo = None;
+        // The composer is the shown chat's own.
+        self.switch_composer();
         // The render memo is keyed by session: the renderer parks this chat's
         // lines and takes the next one's back if its fold has not changed.
         let Some(tab) = self.active_tab().cloned() else {
             return;
         };
-        self.restore_unsent();
         // Headless stream sessions, known no-PTY sessions, and remote
         // (peer-hub) sessions are proactively transcript-only — never warm a
         // PTY stream that can't exist here.

@@ -210,6 +210,11 @@ pub struct SpawnForm {
     /// When set (spawn-from-library), the prompt is seeded into the new agent
     /// once it reaches its input prompt.
     pub initial_prompt: Option<String>,
+    /// Set when the form is given back by a launch that failed: why. Until
+    /// the user presses Enter to acknowledge it, the form takes no other key
+    /// but Esc, so keystrokes that were on their way to the launch's chat
+    /// neither edit the form nor launch again.
+    pub failed: Option<String>,
 }
 
 /// State of the rename overlay: a single text field editing the custom display

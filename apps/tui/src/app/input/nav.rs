@@ -267,7 +267,8 @@ impl App {
         self.chat_mode = ChatMode::Terminal;
         self.term_attached = false;
         self.insert_mode = false;
-        self.input.clear();
+        // What was typed stays with the chat it was typed into.
+        self.switch_composer();
         self.pending_echo = None;
         self.tiles.clear();
         self.tile_focus = 0;

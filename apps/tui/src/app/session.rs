@@ -220,14 +220,28 @@ impl App {
         if !self.launching.remove(proposed) {
             return;
         }
+        self.launch_forms.remove(proposed);
         let shown = self.open_agent_id() == Some(proposed);
         let held = self.launch_held.remove(proposed);
         if actual.as_str() != proposed {
-            // The hub minted its own id: everything moves to the real one.
+            // The hub minted its own id: everything moves to the real one —
+            // its row, its tile in a split (focused or not), and what was
+            // typed into its composer.
             for row in &mut self.starting {
                 if row.session_id.as_str() == proposed {
                     row.session_id = actual.clone();
                 }
+            }
+            for tile in &mut self.tiles {
+                if tile == proposed {
+                    *tile = actual.to_string();
+                }
+            }
+            if let Some(draft) = self.drafts.remove(proposed) {
+                self.drafts.insert(actual.to_string(), draft);
+            }
+            if self.composer_for.as_deref() == Some(proposed) {
+                self.composer_for = Some(actual.to_string());
             }
             self.forget_launch_view(proposed);
         }
@@ -244,8 +258,6 @@ impl App {
                 self.pending_echo.take(),
             );
             if actual.as_str() != proposed {
-                self.tiles = vec![actual.to_string()];
-                self.tile_focus = 0;
                 self.focus_agent_inner(actual.to_string(), false);
             } else {
                 // Now that the session exists: warm its terminal, or read its
@@ -265,31 +277,97 @@ impl App {
         }
     }
 
-    /// A launch shown under `proposed` was refused: its row goes, and a view
-    /// that was on it returns to the list. What the user typed into it, sent
-    /// (held) or not, stays in the composer; returns whether there is any.
-    pub(in crate::app) fn launch_refused(&mut self, proposed: &str) -> bool {
+    /// A launch shown under `proposed` was refused, or not answered in time:
+    /// its row goes, and nothing the user meant for it is lost. Its form comes
+    /// back holding its prompt and anything typed or held for its chat. A
+    /// user looking at the launch gets the form at once, in a state where
+    /// typing neither edits nor relaunches until they acknowledge the
+    /// failure, so the rest of a message on its way cannot run as commands
+    /// in the list underneath; anyone else gets it on their next "new agent".
+    pub(in crate::app) fn launch_refused(&mut self, proposed: &str, error: &str) {
         if !self.launching.remove(proposed) {
-            return false;
+            return;
         }
         self.starting
             .retain(|row| row.session_id.as_str() != proposed);
-        let held = self.launch_held.remove(proposed);
-        if self.open_agent_id() == Some(proposed) {
-            let typed = std::mem::take(&mut self.input);
+        let shown = self.open_agent_id() == Some(proposed);
+        let typed = if self.composer_for.as_deref() == Some(proposed) {
+            std::mem::take(&mut self.input)
+        } else {
+            String::new()
+        };
+        let parts = [
+            self.launch_forms
+                .get(proposed)
+                .and_then(|form| form.initial_prompt.clone()),
+            self.launch_held.remove(proposed),
+            self.drafts.remove(proposed),
+            Some(typed),
+        ];
+        let kept: Vec<String> = parts
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect();
+        let prompt = (!kept.is_empty()).then(|| kept.join("\n\n"));
+        let form = self.launch_forms.remove(proposed).map(|form| SpawnForm {
+            initial_prompt: prompt.clone(),
+            completions: Vec::new(),
+            failed: Some(error.to_string()),
+            ..form
+        });
+        if shown {
             self.close_chat();
-            self.input = typed;
-        }
-        if let Some(held) = held {
-            self.input = if self.input.is_empty() {
-                held
-            } else {
-                format!("{held} {}", self.input)
-            };
         }
         self.forget_launch_view(proposed);
         self.fold_fleet();
-        !self.input.is_empty()
+        let Some(form) = form else {
+            self.set_toast(format!("Spawn failed: {error}"));
+            return;
+        };
+        if shown {
+            self.spawn_form = Some(form);
+            self.set_toast(format!("Spawn failed: {error}"));
+        } else {
+            let kept = form.initial_prompt.is_some();
+            self.retry_launch = Some(form);
+            self.set_toast(if kept {
+                format!("Spawn failed: {error} — its prompt is kept for the next new agent")
+            } else {
+                format!("Spawn failed: {error}")
+            });
+        }
+    }
+
+    /// The form a launch is given back with, should it fail: what it was
+    /// launched from.
+    pub(in crate::app) fn remember_launch_form(
+        &mut self,
+        proposed: &str,
+        cwd: &str,
+        provider: &Provider,
+        profile: Option<&Profile>,
+        initial_prompt: Option<String>,
+    ) {
+        let provider_idx = self
+            .spawn_provider_choices()
+            .iter()
+            .position(|p| p == provider)
+            .unwrap_or(0);
+        let profile_idx = profile
+            .and_then(|profile| self.profiles.iter().position(|p| p.name == profile.name))
+            .unwrap_or(0);
+        self.launch_forms.insert(
+            proposed.to_string(),
+            SpawnForm {
+                cwd: cwd.to_string(),
+                profile_idx,
+                provider_idx,
+                completions: Vec::new(),
+                initial_prompt,
+                failed: None,
+            },
+        );
     }
 
     /// Drop what focusing a proposed id left behind: its workspace, fold and
@@ -298,6 +376,10 @@ impl App {
         self.workspaces.remove(proposed);
         self.folds.remove(proposed);
         self.read_limits.remove(proposed);
+        self.drafts.remove(proposed);
+        if self.composer_for.as_deref() == Some(proposed) {
+            self.composer_for = None;
+        }
         self.jumplist.retain(|id| id != proposed);
         self.jump_idx = self.jump_idx.min(self.jumplist.len().saturating_sub(1));
         if self.prev_focus.as_deref() == Some(proposed) {
@@ -306,17 +388,50 @@ impl App {
         self.tiles.retain(|id| id != proposed);
     }
 
-    /// Put a first message a launch could not confirm back in the composer,
-    /// once its session's chat is the one shown and nothing else is typed.
-    pub(in crate::app) fn restore_unsent(&mut self) {
-        if !self.input.is_empty() {
+    /// Make `input` the composer of the chat now shown: what was typed into
+    /// the one left is kept as its draft, and the one shown gets its own
+    /// back. Every chat has its own composer, so text never follows the user
+    /// into another agent's chat, and leaving a chat loses nothing.
+    pub(in crate::app) fn switch_composer(&mut self) {
+        let now = self.open_agent_id().map(str::to_string);
+        if now == self.composer_for {
             return;
         }
-        let Some(sid) = self.chat_session_id() else {
-            return;
+        if let Some(left) = self.composer_for.take() {
+            let typed = std::mem::take(&mut self.input);
+            if typed.is_empty() {
+                self.drafts.remove(&left);
+            } else {
+                self.drafts.insert(left, typed);
+            }
+        }
+        self.input = now
+            .as_deref()
+            .and_then(|id| self.drafts.remove(id))
+            .unwrap_or_default();
+        self.composer_for = now;
+    }
+
+    /// Give `text` (a first message not known to be delivered) back to its
+    /// chat's composer, ahead of anything typed there. Returns whether that
+    /// chat is the one shown; otherwise it waits as the chat's draft.
+    pub(in crate::app) fn hand_back(&mut self, session_id: &str, text: String) -> bool {
+        let join = |text: String, typed: String| {
+            if typed.is_empty() {
+                text
+            } else {
+                format!("{text}\n\n{typed}")
+            }
         };
-        if let Some(text) = self.unsent.remove(sid.as_str()) {
-            self.input = text;
+        if self.composer_for.as_deref() == Some(session_id) {
+            let typed = std::mem::take(&mut self.input);
+            self.input = join(text, typed);
+            true
+        } else {
+            let typed = self.drafts.remove(session_id).unwrap_or_default();
+            self.drafts
+                .insert(session_id.to_string(), join(text, typed));
+            false
         }
     }
 

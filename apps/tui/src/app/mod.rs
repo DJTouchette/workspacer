@@ -274,10 +274,22 @@ pub struct App {
     /// How long a launch may go unanswered before its Starting row is taken
     /// back ([`crate::bus::LAUNCH_DEADLINE`]; shorter in tests).
     pub launch_deadline: Duration,
-    /// First messages a launch could not confirm delivering, per session,
-    /// until that session's chat is shown with an empty composer (see
-    /// [`App::restore_unsent`]).
-    pub unsent: HashMap<SessionId, String>,
+    /// What was typed into each chat's composer and left there, by agent
+    /// id: the composer is per chat, so leaving a chat keeps its text for
+    /// when it is shown again rather than carrying it into the next one or
+    /// dropping it (see [`App::switch_composer`]). A first message a launch
+    /// could not confirm delivering lands here too, when its chat is not
+    /// the one shown.
+    pub drafts: HashMap<String, String>,
+    /// The chat `input` is the composer of; `None` in the list.
+    pub composer_for: Option<String>,
+    /// The spawn form each launch in flight came from, by proposed id: given
+    /// back, with its prompt and what was typed into the launch, if the
+    /// launch is refused or times out.
+    pub launch_forms: HashMap<String, SpawnForm>,
+    /// The form of a refused launch the user was not looking at, offered by
+    /// the next "new agent" so its prompt is not lost.
+    pub retry_launch: Option<SpawnForm>,
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
@@ -400,7 +412,10 @@ impl App {
             launching: HashSet::new(),
             launch_held: HashMap::new(),
             launch_deadline: crate::bus::LAUNCH_DEADLINE,
-            unsent: HashMap::new(),
+            drafts: HashMap::new(),
+            composer_for: None,
+            launch_forms: HashMap::new(),
+            retry_launch: None,
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
             read_limits: HashMap::new(),
@@ -661,23 +676,16 @@ impl App {
                 proposed,
                 session_id,
             } => self.launch_confirmed(&proposed, session_id),
-            AppMsg::SpawnFailed { proposed, error } => {
-                let kept = self.launch_refused(&proposed);
-                self.set_toast(if kept {
-                    format!("Spawn failed: {error} — what you typed is kept in the composer")
-                } else {
-                    format!("Spawn failed: {error}")
-                });
-            }
+            AppMsg::SpawnFailed { proposed, error } => self.launch_refused(&proposed, &error),
             AppMsg::FirstMessageUnsent {
                 session_id,
                 text,
                 error,
             } => {
-                self.unsent.insert(session_id, text);
-                self.restore_unsent();
+                let here = self.hand_back(session_id.as_str(), text);
                 self.set_toast(format!(
-                    "First message not confirmed delivered ({error}); it is kept in that chat's composer"
+                    "First message not confirmed delivered ({error}); it is back in {} composer",
+                    if here { "this chat's" } else { "that chat's" }
                 ));
             }
             AppMsg::ManagedSpawned {

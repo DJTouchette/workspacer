@@ -2295,7 +2295,61 @@ async fn an_unconfirmed_first_message_is_kept_in_its_chats_composer() {
     app.open_agent();
     assert_eq!(app.open_agent_id(), Some("m1"));
     assert_eq!(app.input, "do the thing", "its own chat gets it back");
-    assert!(app.unsent.is_empty());
+    assert!(app.drafts.is_empty());
+}
+
+/// Every chat has its own composer: text typed into one is kept when the
+/// user leaves it (for another chat or the list), never carried into
+/// another agent's composer, and a first message handed back while text is
+/// typed in its chat joins that text instead of waiting unseen.
+#[tokio::test]
+async fn each_chat_keeps_its_own_composer() {
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("m1", "/w", "input"),
+    ]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "for s0".into();
+
+    app.selected = 2;
+    app.open_agent();
+    assert_eq!(app.open_agent_id(), Some("m1"));
+    assert!(app.input.is_empty(), "s0's text does not follow into m1");
+    app.input = "for m1".into();
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "m1".into(),
+        text: "do the thing".into(),
+        error: "gone".into(),
+    });
+    assert_eq!(
+        app.input, "do the thing\n\nfor m1",
+        "handed back beside what is typed"
+    );
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("this chat's composer")));
+
+    // Closing the chat keeps its text for when it is opened again.
+    app.close_chat();
+    assert!(app.input.is_empty());
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.input, "for s0");
+    // A hand-back to a chat not shown waits as its draft, and says so.
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "m1".into(),
+        text: "again".into(),
+        error: "gone".into(),
+    });
+    assert_eq!(app.input, "for s0");
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("that chat's composer")));
+    app.selected = 2;
+    app.open_agent();
+    assert_eq!(app.input, "again\n\ndo the thing\n\nfor m1");
 }
 
 /// A claudemon stand-in that records the request line of every call. A
@@ -2383,11 +2437,14 @@ async fn confirming_a_launch_being_typed_into_keeps_the_composer() {
     }
 }
 
-/// A refused launch returns to the list but keeps what was typed into it.
+/// A refused launch the user is looking at gives its form back, holding
+/// its prompt and what was typed into it, and keystrokes still on their way
+/// neither edit the form, relaunch, nor run as commands in the list.
 #[tokio::test]
-async fn a_refused_launch_keeps_what_was_typed() {
+async fn a_refused_launch_gives_its_form_back_and_swallows_stray_keys() {
     let mut app = test_app();
-    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("the prompt".into()));
     let proposed = starting_id(&app);
     app.insert_mode = true;
     app.input = "half a thought".into();
@@ -2396,8 +2453,78 @@ async fn a_refused_launch_keeps_what_was_typed() {
         error: "no such provider".into(),
     });
     assert!(matches!(app.view, View::List));
-    assert_eq!(app.input, "half a thought");
+    let form = app.spawn_form.clone().expect("the form is back");
+    assert_eq!(form.cwd, "/w");
+    assert_eq!(
+        app.spawn_provider_choices().get(form.provider_idx),
+        Some(&Provider::Codex)
+    );
+    assert_eq!(
+        form.initial_prompt.as_deref(),
+        Some("the prompt\n\nhalf a thought")
+    );
+    assert!(app.toast().is_some_and(|t| t.contains("no such provider")));
+
+    // The rest of a message: no edit, no launch, no list command.
+    let before = app.all_agents.len();
+    for c in "x and d".chars() {
+        key(&mut app, crossterm::event::KeyCode::Char(c));
+    }
+    assert_eq!(app.spawn_form.as_ref().unwrap().cwd, "/w");
+    assert!(app.launching.is_empty() && app.all_agents.len() == before);
+    // Enter acknowledges; only then does the form edit and launch.
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(
+        app.launching.is_empty(),
+        "the first Enter does not relaunch"
+    );
+    key(&mut app, crossterm::event::KeyCode::Char('2'));
+    assert_eq!(app.spawn_form.as_ref().unwrap().cwd, "/w2");
+}
+
+/// A refused launch nobody was looking at keeps its prompt for the next
+/// "new agent".
+#[tokio::test]
+async fn a_refused_launch_elsewhere_keeps_its_prompt_for_the_next_form() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("the prompt".into()));
+    let proposed = starting_id(&app);
+    app.close_chat();
+    app.apply_msg(AppMsg::SpawnFailed {
+        proposed,
+        error: "launch not answered".into(),
+    });
+    assert!(app.spawn_form.is_none(), "nothing pops up over the list");
     assert!(app.toast().is_some_and(|t| t.contains("kept")));
+    app.open_spawn();
+    let form = app.spawn_form.clone().expect("the form");
+    assert_eq!(form.initial_prompt.as_deref(), Some("the prompt"));
+    assert_eq!(form.cwd, "/w");
+    assert!(form.failed.is_none());
+}
+
+/// A launch the hub renamed while it sat in an unfocused split keeps its
+/// tile, under the real id.
+#[tokio::test]
+async fn a_renamed_launch_in_an_unfocused_split_keeps_its_tile() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    app.tiles = vec![proposed.clone(), "s0".into()];
+    app.tile_focus = 1;
+    app.focus_agent("s0".into());
+    app.apply_msg(AppMsg::Agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("real", "/w", "input"),
+    ]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed,
+        session_id: "real".into(),
+    });
+    assert_eq!(app.tiles, vec!["real".to_string(), "s0".to_string()]);
+    assert_eq!(app.open_agent_id(), Some("s0"));
 }
 
 /// Nothing about a proposed id reaches the daemon before the launch is

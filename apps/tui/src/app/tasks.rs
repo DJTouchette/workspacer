@@ -253,6 +253,7 @@ mod tests {
             provider_idx: 0,
             completions: Vec::new(),
             initial_prompt: None,
+            failed: None,
         }
     }
 

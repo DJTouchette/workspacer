@@ -211,6 +211,16 @@ impl App {
         let Some(form) = self.spawn_form.as_mut() else {
             return;
         };
+        // Given back by a failed launch: until Enter acknowledges it, keys
+        // that were meant for the launch's chat neither edit nor relaunch.
+        if form.failed.is_some() {
+            match key.code {
+                KeyCode::Esc => self.spawn_form = None,
+                KeyCode::Enter => form.failed = None,
+                _ => {}
+            }
+            return;
+        }
         match key.code {
             KeyCode::Esc => self.spawn_form = None,
             KeyCode::Enter => self.submit_spawn(),
@@ -261,6 +271,17 @@ impl App {
         // Opening the modal is the re-check: a CLI installed since the TUI
         // started shows up here, not after a restart.
         self.probe_providers();
+        // A refused launch the user was not looking at: its form, prompt
+        // and all, unless a prompt of its own is being launched now.
+        if let Some(form) = self.retry_launch.take() {
+            if initial_prompt.is_none() {
+                self.spawn_form = Some(SpawnForm {
+                    failed: None,
+                    ..form
+                });
+                return;
+            }
+        }
         let cwd = std::env::current_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
@@ -270,6 +291,7 @@ impl App {
             provider_idx: 0,
             completions: Vec::new(),
             initial_prompt,
+            failed: None,
         });
     }
 
@@ -322,6 +344,7 @@ impl App {
         // The agent is shown, Starting, before the daemon answers; the first
         // prompt rides the launch rather than a second call after it.
         let proposed = self.show_starting(&cwd, &provider, true);
+        self.remember_launch_form(&proposed, &cwd, &provider, None, initial_prompt.clone());
         let drv = self.driver();
         let tx = self.tx.clone();
         let deadline = self.launch_deadline;
@@ -399,7 +422,15 @@ impl App {
         // resume already has its row.
         let proposed = (!resume).then(|| {
             let stream = drv.transport == crate::config::Transport::Stream;
-            self.show_starting(&cwd, &Provider::default(), stream)
+            let proposed = self.show_starting(&cwd, &Provider::default(), stream);
+            self.remember_launch_form(
+                &proposed,
+                &cwd,
+                &Provider::default(),
+                Some(&profile),
+                initial_prompt.clone(),
+            );
+            proposed
         });
         let deadline = self.launch_deadline;
         tokio::spawn(async move {
