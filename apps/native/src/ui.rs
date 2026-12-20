@@ -1392,6 +1392,7 @@ impl Workspace {
                 .shown
                 .as_ref()
                 .filter(|_| view.launch.shown_number == number);
+            let settled_unseen = view.launch.shown.is_some() || !view.launch.creating;
             let to = match fresh_receipt.filter(|receipt| receipt.number == number) {
                 Some(receipt) if receipt.error.is_none() => receipt.session.clone().map(Some),
                 Some(_) => Some(None),
@@ -1399,16 +1400,17 @@ impl Workspace {
                     Some(again) if *again != from => Some(Some(again.clone())),
                     Some(_) => None,
                     // Settled in a view this window did not see the receipt
-                    // of: under the id shown, if that is still listed.
+                    // of (another launch is out now, or none is): under the
+                    // id shown, if that is still listed.
                     None if view.sessions.selected.as_ref() == Some(&from)
-                        || view.launch.shown.is_some()
-                            && view.sessions.roster.iter().any(|s| s.id == from) =>
+                        || settled_unseen && view.sessions.roster.iter().any(|s| s.id == from) =>
                     {
                         Some(Some(from.clone()))
                     }
-                    // Another launch is out, so this one settled; no id to
-                    // follow: what was typed goes back to the form.
-                    None if view.launch.shown.is_some() => Some(None),
+                    // Settled with no id to follow (its receipt was
+                    // overwritten, and the hub named it otherwise): what was
+                    // typed goes back to the form.
+                    None if settled_unseen => Some(None),
                     // Out again with no id proposed: wait for its receipt.
                     None => None,
                 },

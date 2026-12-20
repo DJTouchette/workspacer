@@ -825,18 +825,27 @@ impl Workspace {
             }
         }
         // A terminal asked for while its session was only shown as starting:
-        // the launch has its receipt, so it opens now, in the folder the
-        // agent runs in. A refused launch has no session to open one for.
-        // One sent again with no id keeps it until that receipt.
-        if self.view.launch.shown.is_none()
-            && self.launch_held.is_none()
-            && let Some(wanted) = self.terminal.deferred.take()
-            && self.terminal.open
-            && let Some(session) = self.selected_session().cloned()
-            && session.id == wanted
+        // once the launch has its receipt it opens, in the folder the agent
+        // runs in, as soon as that session is the one selected (at once,
+        // unless the next launch was opened meanwhile). A refused launch has
+        // no session to open one for; one sent again with no id keeps it
+        // until that receipt. It is let go when the panel is closed or the
+        // session is no longer listed.
+        let held = self.launch_held.as_ref().map(|(id, _)| id);
+        if let Some(wanted) = self.terminal.deferred.clone()
+            && self.view.launch.shown.as_ref() != Some(&wanted)
+            && held != Some(&wanted)
         {
-            self.terminal.agent = Some(session.id.clone());
-            self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
+            let listed = self.view.sessions.roster.iter().any(|s| s.id == wanted);
+            if !self.terminal.open || !listed {
+                self.terminal.deferred = None;
+            } else if let Some(session) = self.selected_session().cloned()
+                && session.id == wanted
+            {
+                self.terminal.deferred = None;
+                self.terminal.agent = Some(session.id.clone());
+                self.start_terminal(session.id.as_str(), session.cwd.as_str(), cx);
+            }
         }
         // Only the panel's terminal and a popped-out one stream. Any other
         // re-attaches (and resets its emulator) before it shows again, so

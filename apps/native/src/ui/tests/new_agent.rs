@@ -1490,6 +1490,67 @@ fn a_receipt_coalesced_with_the_next_launch_keeps_each_ones_draft(cx: &mut TestA
     });
 }
 
+/// A terminal asked for on a launch whose receipt came with the next
+/// launch already open waits for its session to be picked, and opens then.
+#[gpui::test]
+fn a_terminal_for_a_launch_overtaken_by_the_next_opens_when_picked(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as T;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    let real = Session {
+        id: "real".into(),
+        label: "New".into(),
+        cwd: "/trees/real".into(),
+        ..Default::default()
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(launched("one", "/work/project", true)), window, cx);
+            this.show_terminal(window, cx);
+            let mut next = launched("two", "/work/project", true);
+            next.launch.shown_number = 2;
+            Arc::make_mut(&mut next.sessions.roster).push(real.clone());
+            receipt(&mut next, 1, Some("real"), None);
+            this.update_view(Arc::new(next.clone()), window, cx);
+            assert_eq!(this.terminal.deferred, Some("real".into()), "kept");
+            next.sessions.selected = Some("real".into());
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    let opened = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Terminal(T::Open { agent, cwd, .. }) if agent == "real" && cwd == "/trees/real"
+        )
+    });
+    assert!(opened, "it opens once its session is picked");
+}
+
+/// A launch whose receipt this window never saw (overwritten by another)
+/// and whose session the hub named otherwise: once no launch is out, the
+/// held launch is let go and what was typed goes back to the form.
+#[gpui::test]
+fn a_launch_settled_unseen_lets_go_of_what_it_held(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(launched("one", "/work/project", true)), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("typed", window, cx));
+            // Nothing out, no receipt for it, its id not listed.
+            this.update_view(Arc::new(state("a")), window, cx);
+            assert!(this.launch_held.is_none());
+            assert!(!this.drafts.contains_key("one"));
+            assert!(
+                this.prompt.read(cx).value().ends_with("typed"),
+                "{}",
+                this.prompt.read(cx).value()
+            );
+        })
+    });
+}
+
 /// A refused launch goes back to its form: what was typed in the thread it
 /// opened early comes back there too, after the first message.
 #[gpui::test]
