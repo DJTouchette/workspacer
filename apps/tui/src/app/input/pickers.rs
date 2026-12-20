@@ -181,9 +181,7 @@ impl App {
         let drv = self.driver_for(&sid);
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
-        let reopen = self
-            .chat_session_id()
-            .filter(|id| !self.launching.contains(id.as_str()));
+        let reopen = self.chat_session_id().filter(|id| !self.is_launch_row(id));
         let reopen_hub = reopen.as_deref().and_then(|id| self.hub_of(id));
         let limit = reopen
             .as_deref()

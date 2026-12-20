@@ -95,22 +95,31 @@ remote mutation. The composer (`App::input`) belongs to the chat shown
 (`composer_for`): `switch_composer` parks it in `drafts` when the user leaves
 that chat and restores the next chat's, so text never follows into another
 agent. A first message the hub could not confirm is handed back into its
-chat's composer or draft (`hand_back`). A launch that fails or times out gives
-its spawn form back (`launch_forms`) with its prompt and anything typed or
-held, marked `SpawnForm::recovered` (drawn with its project). Until Enter
-acknowledges it (`SpawnForm::failed`) the form takes no other key, Esc
-included, so keystrokes still on their way do not edit, relaunch, close it or
-run as list commands. Afterwards Esc parks it in the `retry_launch` queue
-(Ctrl-D drops it); a refused launch nobody was watching, or one that fails
-while another form is open, queues too, and each plain new-agent form offers
-the oldest. A timeout is not a refusal: if the daemon already lists the
-proposed id nothing comes back but the text; otherwise the form relaunches
-only on Ctrl-R, and is put away (its text into that chat's draft) if the
-agent turns up later (`settle_recovered_launches`). The spawn form takes keys
-ahead of every overlay and is drawn above them for the same reason. Drafts
-are pruned with their session. A scroll-up read is recorded in `wide_reads`;
-a wider read landing without one (asked before a close or a log rebuild) is
-dropped rather than raising the reset limits.
+chat's composer or draft (`hand_back`). Every launch shown early is in `App::launches` (proposed id →
+`Launch`) until it is confirmed, adopted late, or dismissed. A launch that is
+refused or times out opens nothing: its row stays, reading "launch failed"
+("may still start" for a timeout, "never started" once `LAUNCH_SETTLE` passes),
+its chat shows why, and its composer holds its first message, a message held
+for it, and what was typed. Insert mode is kept, so typed-ahead text lands in
+the composer, and a pending key chord is cleared. Enter there sends nothing.
+`S` (Respawn) on the row opens the spawn form prefilled with that text; only
+submitting it replaces the row. `X` (Stop) dismisses the row, asking twice
+when it holds text. "New agent" is always a blank form. The first message's
+fate decides where it goes. Claude's paste, and a managed launch made to
+claudemon directly, send it only once the launch is answered, so a launch
+that was not answered never sent it, and it goes in the composer. Over the bus
+it rides the launch request (`Launch::prompt_rides`): after a timeout it may
+have been delivered, so it is shown as such and kept out of the composer, and
+a relaunch carries it with a duplicate warning. A timed-out row is adopted
+(`resolve_late_launches`) when the roster lists its proposed id, or a new
+agent with its cwd and provider that was not listed when it was asked for
+(`Launch::known`), is not another launch's (`adopted`), and has no launch in
+flight to the same place. Quit asks twice (`Armed::Quit`) while there are
+failed launches, drafts, held messages or composer text: nothing of them is
+persisted. Drafts are pruned only when their session leaves the unfiltered
+roster, not when "show all" hides it. A scroll-up read is recorded in
+`wide_reads`; a wide read landing with any other limit (asked before a close
+or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).
 
 `ui/` separates chrome, sidebar, dashboard, detail/chat, panes, overlays, review
 and runs. Use `modal_rect` to clamp overlay rectangles and test very small

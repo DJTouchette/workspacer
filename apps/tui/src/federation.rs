@@ -323,6 +323,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         // A peer-local path is meaningless here (and the runs overlay reads
         // the local disk off it) — never carry it across the seam.
         transcript_path: None,
+        launch_failed: None,
         usage,
         requested_selection,
         resolved_context_window,

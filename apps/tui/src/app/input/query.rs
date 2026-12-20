@@ -160,7 +160,7 @@ impl App {
         let (verb, arg) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
         let arg = arg.trim();
         match verb {
-            "q" | "quit" => self.should_quit = true,
+            "q" | "quit" => self.request_quit(),
             "vs" | "vsplit" => self.split_pane(SplitDir::Columns),
             "sp" | "split" => self.split_pane(SplitDir::Rows),
             "on" | "only" => self.only_pane(),

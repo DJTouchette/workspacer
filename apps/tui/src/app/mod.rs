@@ -40,8 +40,19 @@ pub(crate) const CONVERSATION_PAGE: usize = 400;
 /// here and no further.
 pub(crate) const CONVERSATION_LIMIT_MAX: usize = CONVERSATION_PAGE * 64;
 
-/// How many recovered launch forms wait to be offered (see `App::retry_launch`).
-pub(crate) const RETRY_LAUNCHES_KEPT: usize = 8;
+/// How long a launch that was not answered in time is still said to be
+/// starting: after this its row reads "never started" (it is still adopted
+/// should the agent turn up later).
+pub(crate) const LAUNCH_SETTLE: Duration = Duration::from_secs(120);
+
+/// A second press of the same key is needed for what this names: the first
+/// only says what would be lost (see [`App::armed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Armed {
+    Quit,
+    /// Dismiss this failed launch, dropping the text it holds.
+    Dismiss(String),
+}
 
 /// How many other chats' wrapped transcripts are kept beside the open one.
 pub(crate) const TRANSCRIPT_RENDERS_KEPT: usize = 4;
@@ -274,8 +285,8 @@ pub struct App {
     /// the proposed id. Sent to the id the launch is confirmed under, or put
     /// back in the composer if the launch is refused.
     pub launch_held: HashMap<String, String>,
-    /// How long a launch may go unanswered before its Starting row is taken
-    /// back ([`crate::bus::LAUNCH_DEADLINE`]; shorter in tests).
+    /// How long a launch may go unanswered before its row reads "may still
+    /// start" ([`crate::bus::LAUNCH_DEADLINE`]; shorter in tests).
     pub launch_deadline: Duration,
     /// What was typed into each chat's composer and left there, by agent
     /// id: the composer is per chat, so leaving a chat keeps its text for
@@ -286,15 +297,19 @@ pub struct App {
     pub drafts: HashMap<String, String>,
     /// The chat `input` is the composer of; `None` in the list.
     pub composer_for: Option<String>,
-    /// The spawn form each launch in flight came from, by proposed id: given
-    /// back, with its prompt and what was typed into the launch, if the
-    /// launch is refused or times out.
-    pub launch_forms: HashMap<String, SpawnForm>,
-    /// Forms of failed launches waiting to be offered, oldest first: one the
-    /// user was not looking at (or that came back while another form was
-    /// open), or one put away with Esc. Each new-agent form offers the
-    /// oldest; at most [`RETRY_LAUNCHES_KEPT`] wait.
-    pub retry_launch: std::collections::VecDeque<SpawnForm>,
+    /// Every launch shown before the daemon answered it, by proposed id,
+    /// from the moment it is asked for until it is confirmed, adopted
+    /// late, or dismissed. A failed one keeps its row, marked, and its text
+    /// in its chat's composer; nothing opens over what the user is doing.
+    pub launches: HashMap<String, Launch>,
+    /// Ids that launches of this client turned out to be: a later launch
+    /// that timed out is never matched to one of them.
+    pub adopted: HashSet<SessionId>,
+    /// What a second press of the same key would do (see [`Armed`]). Set by
+    /// the first press, cleared by any key.
+    pub armed: Option<Armed>,
+    /// [`App::armed`] as it was before the key being handled.
+    pub armed_before: Option<Armed>,
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
@@ -424,8 +439,10 @@ impl App {
             launch_deadline: crate::bus::LAUNCH_DEADLINE,
             drafts: HashMap::new(),
             composer_for: None,
-            launch_forms: HashMap::new(),
-            retry_launch: std::collections::VecDeque::new(),
+            launches: HashMap::new(),
+            adopted: HashSet::new(),
+            armed: None,
+            armed_before: None,
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
             read_limits: HashMap::new(),
@@ -490,11 +507,72 @@ impl App {
     /// know the id yet, or may confirm it under another. Toasts and returns
     /// true so the caller sends nothing.
     pub(super) fn blocked_by_launch(&mut self, sid: &str) -> bool {
-        let pending = self.launching.contains(sid);
-        if pending {
-            self.set_toast("still starting — try again once the agent is up");
+        if !self.is_launch_row(sid) {
+            return false;
         }
-        pending
+        let msg = match self.failed_launch(sid).map(|(_, failure)| failure) {
+            None => "still starting — try again once the agent is up".to_string(),
+            Some(failure) => format!("{} — S relaunches it, X dismisses it", failure.label()),
+        };
+        self.set_toast(msg);
+        true
+    }
+
+    /// Quit, unless that would lose what the user meant to send: failed
+    /// launches still listed, unsent drafts, a message held for a launch, or
+    /// what is in the composer. Then the first request says what would be
+    /// lost, and only a second one in a row quits. (Nothing of it is kept
+    /// across a restart, so it is asked rather than persisted.)
+    pub(super) fn request_quit(&mut self) {
+        let failed = self
+            .launches
+            .values()
+            .filter(|launch| launch.failure.is_some())
+            .count();
+        let mut drafts = self
+            .drafts
+            .values()
+            .filter(|draft| !draft.trim().is_empty())
+            .count()
+            + self.launch_held.len();
+        if self.composer_for.is_some() && !self.input.trim().is_empty() {
+            drafts += 1;
+        }
+        if (failed == 0 && drafts == 0) || self.armed_before == Some(Armed::Quit) {
+            self.should_quit = true;
+            return;
+        }
+        let mut lost = Vec::new();
+        if failed > 0 {
+            lost.push(format!(
+                "{failed} failed launch{}",
+                if failed == 1 { "" } else { "es" }
+            ));
+        }
+        if drafts > 0 {
+            lost.push(format!(
+                "{drafts} unsent draft{}",
+                if drafts == 1 { "" } else { "s" }
+            ));
+        }
+        self.armed = Some(Armed::Quit);
+        self.set_toast(format!(
+            "{} would be lost — quit again to quit anyway",
+            lost.join(" and ")
+        ));
+    }
+
+    /// True for a row this client shows for a launch: in flight, or failed.
+    /// The daemon may not know its id: nothing is read from or sent to it.
+    pub fn is_launch_row(&self, sid: &str) -> bool {
+        self.launching.contains(sid) || self.launches.contains_key(sid)
+    }
+
+    /// The failed launch shown under `sid`, if that row is one.
+    pub fn failed_launch(&self, sid: &str) -> Option<(&Launch, &LaunchFailure)> {
+        self.launches
+            .get(sid)
+            .and_then(|launch| launch.failure.as_ref().map(|failure| (launch, failure)))
     }
 
     /// [`App::blocked_by_launch`] or [`App::blocked_by_offline_hub`].
@@ -566,7 +644,7 @@ impl App {
                     && self
                         .wide_reads
                         .get(session_id.as_str())
-                        .is_none_or(|asked| limit < *asked)
+                        .is_none_or(|asked| limit != *asked)
                 {
                     return;
                 }
@@ -1048,7 +1126,7 @@ impl App {
         // Not a launch still being answered: it is read once confirmed.
         let reopen = self
             .chat_session_id()
-            .filter(|sid| !self.launching.contains(sid.as_str()));
+            .filter(|sid| !self.is_launch_row(sid));
         // A remote chat's transcript refetch rides the federation link, not
         // claudemon (which has never heard of the session).
         let reopen_hub = reopen.as_deref().and_then(|sid| self.hub_of(sid));

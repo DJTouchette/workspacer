@@ -154,7 +154,7 @@ impl App {
         // reads as "get me out", never as consent.
         if is_ctrl_c(&key) {
             self.cancel_wake();
-            self.should_quit = true;
+            self.request_quit();
             return;
         }
         if self
@@ -211,47 +211,7 @@ impl App {
         let Some(form) = self.spawn_form.as_mut() else {
             return;
         };
-        // Given back by a failed launch: until Enter acknowledges it, keys
-        // that were meant for the launch's chat neither edit, relaunch nor
-        // close it (Esc, which leaves insert mode, is likely among them).
-        if form.failed.is_some() {
-            if key.code == KeyCode::Enter {
-                form.failed = None;
-            }
-            return;
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(recovered) = form.recovered.clone() {
-            match key.code {
-                // Put away, never discarded: it holds what the user meant
-                // for a launch that did not happen.
-                KeyCode::Esc => {
-                    let form = self.spawn_form.take().expect("checked above");
-                    self.park_recovered(form);
-                    self.set_toast("Kept for the next new agent — Ctrl-D in the form drops it");
-                    return;
-                }
-                KeyCode::Char('d') if ctrl => {
-                    self.spawn_form = None;
-                    self.set_toast("Dropped the recovered launch");
-                    return;
-                }
-                // A launch that timed out may be running: only an explicit
-                // Ctrl-R starts another.
-                KeyCode::Enter if recovered.timed_out => {
-                    self.set_toast(
-                        "That launch may have started after all — Ctrl-R launches again anyway",
-                    );
-                    return;
-                }
-                KeyCode::Char('r') if ctrl => {
-                    self.submit_spawn();
-                    return;
-                }
-                _ => {}
-            }
-        }
-        if ctrl {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
             return;
         }
         match key.code {
@@ -304,20 +264,6 @@ impl App {
         // Opening the modal is the re-check: a CLI installed since the TUI
         // started shows up here, not after a restart.
         self.probe_providers();
-        // A launch that failed while the user was elsewhere: its form,
-        // prompt and all, marked as the recovery it is. A prompt of its own
-        // being launched now (from the library) leaves it waiting.
-        if initial_prompt.is_none() {
-            if let Some(form) = self.retry_launch.pop_front() {
-                self.spawn_form = Some(SpawnForm {
-                    failed: None,
-                    ..form
-                });
-                return;
-            }
-        } else if !self.retry_launch.is_empty() {
-            self.set_toast("A recovered launch is still waiting: it opens with the next new agent");
-        }
         let cwd = std::env::current_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
@@ -327,8 +273,8 @@ impl App {
             provider_idx: 0,
             completions: Vec::new(),
             initial_prompt,
-            failed: None,
-            recovered: None,
+            relaunch_of: None,
+            warning: None,
         });
     }
 
@@ -358,6 +304,11 @@ impl App {
             .unwrap_or_default();
         let initial_prompt = form.initial_prompt.clone();
         self.spawn_form = None;
+        // A relaunch replaces the failed launch's row: its text rides this
+        // form, so nothing is lost with it.
+        if let Some(failed) = form.relaunch_of.as_deref() {
+            self.drop_launch_row(failed);
+        }
         if provider.is_claude() {
             let Some(profile) = self.profiles.get(form.profile_idx).cloned() else {
                 self.set_toast("no profile selected");
@@ -381,8 +332,19 @@ impl App {
         // The agent is shown, Starting, before the daemon answers; the first
         // prompt rides the launch rather than a second call after it.
         let proposed = self.show_starting(&cwd, &provider, true);
-        self.remember_launch_form(&proposed, &cwd, &provider, None, initial_prompt.clone());
         let drv = self.driver();
+        // Over the hub bus the first message rides the launch request; to
+        // claudemon directly it is sent here once the launch is answered, so
+        // a launch not answered in time never had it sent.
+        let rides = drv.bus.is_some();
+        self.remember_launch(
+            &proposed,
+            &cwd,
+            &provider,
+            None,
+            initial_prompt.clone(),
+            rides,
+        );
         let tx = self.tx.clone();
         let deadline = self.launch_deadline;
         tokio::spawn(async move {
@@ -393,7 +355,7 @@ impl App {
                 None,
                 false,
                 Some(&proposed),
-                initial_prompt.as_deref(),
+                initial_prompt.as_deref().filter(|_| rides),
             );
             match within_launch_deadline(deadline, launched).await {
                 Ok(launch) => {
@@ -412,7 +374,17 @@ impl App {
                     });
                     // After the confirmation, so the text lands in the chat
                     // the view has moved to.
-                    if let (Some(error), Some(text)) = (launch.message_error, initial_prompt) {
+                    let error = match (&initial_prompt, rides) {
+                        (Some(_), true) => launch.message_error,
+                        (Some(text), false) if !text.trim().is_empty() => drv
+                            .claudemon
+                            .message(sid.as_str(), text)
+                            .await
+                            .err()
+                            .map(|e| e.to_string()),
+                        _ => None,
+                    };
+                    if let (Some(error), Some(text)) = (error, initial_prompt) {
                         let _ = tx.send(AppMsg::FirstMessageUnsent {
                             session_id: sid,
                             text,
@@ -461,12 +433,14 @@ impl App {
         let proposed = (!resume).then(|| {
             let stream = drv.transport == crate::config::Transport::Stream;
             let proposed = self.show_starting(&cwd, &Provider::default(), stream);
-            self.remember_launch_form(
+            // Its first message is seeded once the launch is answered.
+            self.remember_launch(
                 &proposed,
                 &cwd,
                 &Provider::default(),
                 Some(&profile),
                 initial_prompt.clone(),
+                false,
             );
             proposed
         });
@@ -518,6 +492,11 @@ impl App {
         let Some(agent) = self.target_agent() else {
             return;
         };
+        if self.failed_launch(agent.session_id.as_str()).is_some() {
+            let id = agent.session_id.to_string();
+            self.relaunch(&id);
+            return;
+        }
         // A respawn would launch a NEW process on THIS machine in a directory
         // that names the peer's filesystem — spawning stays local-only.
         if agent.is_remote() {
@@ -549,8 +528,8 @@ impl App {
     }
 }
 
-/// A launch bounded by `deadline`: one the daemon never answers fails, so its
-/// Starting row is taken back rather than shown for good.
+/// A launch bounded by `deadline`: one the daemon never answers is marked as
+/// not confirmed rather than shown starting for good.
 async fn within_launch_deadline<T>(
     deadline: std::time::Duration,
     launch: impl std::future::Future<Output = anyhow::Result<T>>,

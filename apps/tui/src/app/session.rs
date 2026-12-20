@@ -173,7 +173,7 @@ impl App {
     fn load_transcript_with(&self, session_id: String, limit: usize) {
         // A launch still being answered: the daemon may not know the id, or
         // may confirm it under another. Read once it is confirmed.
-        if self.launching.contains(session_id.as_str()) {
+        if self.is_launch_row(&session_id) {
             return;
         }
         if let Some(hub) = self.hub_of(&session_id) {
@@ -225,7 +225,8 @@ impl App {
         if !self.launching.remove(proposed) {
             return;
         }
-        self.launch_forms.remove(proposed);
+        self.launches.remove(proposed);
+        self.adopted.insert(actual.clone());
         let shown = self.open_agent_id() == Some(proposed);
         let held = self.launch_held.remove(proposed);
         if actual.as_str() != proposed {
@@ -282,169 +283,269 @@ impl App {
         }
     }
 
-    /// A launch shown under `proposed` was refused, or not answered in time:
-    /// its row goes, and nothing the user meant for it is lost. Its form comes
-    /// back holding its prompt and anything typed or held for its chat,
-    /// marked as a recovery. A user looking at the launch gets the form at
-    /// once, in a state where typing neither edits, relaunches nor closes it
-    /// until they acknowledge the failure, so the rest of a message on its
-    /// way cannot run as commands in the list underneath. Otherwise (or when
-    /// another form is open) it waits for the next "new agent".
+    /// A launch shown under `proposed` was refused, or not answered in time.
     ///
-    /// A timeout is no refusal: the daemon may have started the agent. If it
-    /// already lists the proposed id, nothing comes back but the text, into
-    /// that chat; a form that does come back relaunches only on Ctrl-R, and
-    /// is put away should the agent turn up later (see
-    /// [`App::settle_recovered_launches`]).
+    /// Nothing opens over what the user is doing. The launch's row stays in
+    /// the list, marked "launch failed" ("may still start" for a timeout),
+    /// its chat shows why, and everything meant for it waits in that chat's
+    /// composer: its first message (unless that rode the request and may
+    /// have been delivered: then it is shown as such, and never put where
+    /// Enter would send it again), a message held for it, and what was
+    /// typed. A user typing into it stays in insert mode, so the rest of
+    /// what they type lands there too. Relaunching (`S`) and dismissing
+    /// (`X`) its row are explicit.
+    ///
+    /// A timeout is no refusal: the row is adopted should the agent turn up,
+    /// under the proposed id or one the hub minted (see
+    /// [`App::resolve_late_launches`]).
     pub(in crate::app) fn launch_refused(&mut self, proposed: &str, error: &str, timed_out: bool) {
         if !self.launching.remove(proposed) {
             return;
         }
-        let up = timed_out
-            && self
-                .local_agents
-                .iter()
-                .any(|agent| agent.session_id.as_str() == proposed);
-        if up {
-            // Answered late after all: the row is the daemon's now.
-            self.launch_confirmed_late(proposed);
+        let Some(launch) = self.launches.get_mut(proposed) else {
             return;
-        }
-        self.starting
-            .retain(|row| row.session_id.as_str() != proposed);
-        let shown = self.open_agent_id() == Some(proposed);
-        let typed = if self.composer_for.as_deref() == Some(proposed) {
-            std::mem::take(&mut self.input)
-        } else {
-            String::new()
         };
-        let parts = [
-            self.launch_forms
-                .get(proposed)
-                .and_then(|form| form.initial_prompt.clone()),
-            self.launch_held.remove(proposed),
-            self.drafts.remove(proposed),
-            Some(typed),
-        ];
-        let kept: Vec<String> = parts
+        // A chord half-typed before the failure must not complete into
+        // something the user did not mean after it.
+        self.pending_keys.clear();
+        self.count = None;
+        let maybe_sent = timed_out && launch.prompt_rides;
+        let prompt = launch.form.initial_prompt.take();
+        let (to_composer, prompt_maybe_sent) = if maybe_sent {
+            (None, prompt)
+        } else {
+            (prompt, None)
+        };
+        launch.failure = Some(LaunchFailure {
+            reason: error.to_string(),
+            timed_out,
+            at: Instant::now(),
+            given_up: false,
+            prompt_maybe_sent,
+        });
+        let cwd = launch.cwd.clone();
+        let held = self.launch_held.remove(proposed);
+        let shown = self.open_agent_id() == Some(proposed);
+        if shown && held.is_some() {
+            // The held message's echo: it is back in the composer instead.
+            self.pending_echo = None;
+            self.invalidate_transcript_cache();
+        }
+        let text: Vec<String> = [to_composer, held]
             .into_iter()
             .flatten()
             .filter(|part| !part.trim().is_empty())
             .collect();
-        let prompt = (!kept.is_empty()).then(|| kept.join("\n\n"));
-        let form = self.launch_forms.remove(proposed).map(|form| SpawnForm {
-            initial_prompt: prompt.clone(),
-            completions: Vec::new(),
-            failed: Some(error.to_string()),
-            recovered: Some(Recovered {
-                proposed: proposed.to_string(),
-                reason: error.to_string(),
-                timed_out,
-            }),
-            ..form
-        });
-        if shown {
-            self.close_chat();
+        if !text.is_empty() {
+            self.hand_back(proposed, text.join("\n\n"));
         }
-        self.forget_launch_view(proposed);
+        if shown {
+            // The reason and the composer are in the transcript view; a
+            // terminal launch has no terminal to show.
+            self.chat_mode = ChatMode::Transcript;
+            self.invalidate_transcript_cache();
+        }
         self.fold_fleet();
         if timed_out {
-            // The roster may name it any moment: read it now.
+            self.set_toast(format!(
+                "Launch in {cwd} not confirmed ({error}): it may still start, and its row waits for it"
+            ));
+            // The roster may already name it, or will soon: read it now.
+            self.resolve_late_launches();
             let cm = self.claudemon.clone();
             let tx = self.tx.clone();
             tokio::spawn(async move { tasks::fetch_agents(&cm, &tx).await });
-        }
-        let what = if timed_out {
-            format!("Launch not confirmed: {error} — it may still start")
         } else {
-            format!("Spawn failed: {error}")
-        };
-        let Some(form) = form else {
-            self.set_toast(what);
+            self.set_toast(format!(
+                "Launch in {cwd} failed: {error} — its text is kept in its chat; S relaunches, X dismisses"
+            ));
+        }
+    }
+
+    /// Match failed launches against the local roster: one whose proposed id
+    /// is listed, or (for a timeout) an agent that was not listed when it was
+    /// asked for, in the same directory with the same provider, and not
+    /// already another launch's. Such a launch did start: its row, chat,
+    /// composer and tile become the agent's. A timeout that stays unmatched
+    /// past [`LAUNCH_SETTLE`] reads "never started".
+    pub(in crate::app) fn resolve_late_launches(&mut self) {
+        let mut failed: Vec<(String, Instant)> = self
+            .launches
+            .iter()
+            .filter_map(|(id, l)| l.failure.as_ref().map(|f| (id.clone(), f.at)))
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        failed.sort_by_key(|(_, at)| *at);
+        // Ids no failed launch may take: every launch's own, and those
+        // launches already turned out to be.
+        let mut taken: HashSet<SessionId> = self.adopted.clone();
+        taken.extend(self.launches.keys().map(|id| SessionId::from(id.as_str())));
+        let mut matched: Vec<(String, SessionId)> = Vec::new();
+        for (proposed, _) in failed {
+            let launch = &self.launches[&proposed];
+            let failure = launch.failure.as_ref().expect("failed");
+            let listed = |id: &str| self.local_agents.iter().any(|a| a.session_id == id);
+            if listed(&proposed) {
+                matched.push((proposed.clone(), SessionId::from(proposed.as_str())));
+                continue;
+            }
+            if !failure.timed_out {
+                continue;
+            }
+            // Another launch to the same place still in flight may be the
+            // one that agent is: its answer says, so wait for it.
+            let twin_in_flight = self.launches.values().any(|other| {
+                other.failure.is_none()
+                    && other.cwd == launch.cwd
+                    && other.provider == launch.provider
+            });
+            if twin_in_flight {
+                continue;
+            }
+            let found = self.local_agents.iter().find(|a| {
+                !launch.known.contains(&a.session_id)
+                    && !taken.contains(&a.session_id)
+                    && !a.is_remote()
+                    && a.cwd_str() == launch.cwd
+                    && a.provider == launch.provider
+            });
+            if let Some(agent) = found {
+                taken.insert(agent.session_id.clone());
+                matched.push((proposed.clone(), agent.session_id.clone()));
+            }
+        }
+        for (proposed, actual) in matched {
+            self.adopt_late(&proposed, actual);
+        }
+        let mut changed = false;
+        for launch in self.launches.values_mut() {
+            if let Some(failure) = launch.failure.as_mut() {
+                if failure.timed_out && !failure.given_up && failure.at.elapsed() >= LAUNCH_SETTLE {
+                    failure.given_up = true;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.fold_fleet();
+        }
+    }
+
+    /// A failed launch turned out to have started, as `actual`: it is
+    /// confirmed as if it had been answered (see [`App::launch_confirmed`]),
+    /// and the user is told where its first message stands.
+    fn adopt_late(&mut self, proposed: &str, actual: SessionId) {
+        let Some(launch) = self.launches.get(proposed).cloned() else {
             return;
         };
-        if shown && self.spawn_form.is_none() {
-            self.spawn_form = Some(form);
-            self.set_toast(what);
-        } else if form.initial_prompt.is_some() || shown {
-            // Another form is open (the user is filling it in for another
-            // agent), or the user is elsewhere: it waits its turn.
-            self.park_recovered(form);
-            self.set_toast(format!("{what} — its form is kept for the next new agent"));
+        let failure = launch.failure.clone().expect("only failed launches");
+        if !launch.provider.is_claude() {
+            self.managed_providers
+                .insert(actual.clone(), launch.provider.clone());
+        }
+        self.launching.insert(proposed.to_string());
+        self.launch_confirmed(proposed, actual.clone());
+        let first = if failure.prompt_maybe_sent.is_some() {
+            " — its first message went with the launch: check its chat before sending it again"
+        } else if self.has_text_for(actual.as_str()) {
+            " — what was meant for it is in its composer, not sent"
         } else {
-            // Nothing typed or prompted for it: nothing to give back.
-            self.set_toast(what);
-        }
-    }
-
-    /// Put a recovered form away for the next new agent, oldest first. Past
-    /// [`RETRY_LAUNCHES_KEPT`] the oldest is dropped, and the user is told.
-    pub(in crate::app) fn park_recovered(&mut self, form: SpawnForm) {
-        self.retry_launch.push_back(SpawnForm {
-            failed: None,
-            completions: Vec::new(),
-            ..form
-        });
-        if self.retry_launch.len() > RETRY_LAUNCHES_KEPT {
-            if let Some(dropped) = self.retry_launch.pop_front() {
-                self.set_toast(format!(
-                    "Too many recovered launches: dropped the oldest, in {}",
-                    dropped.cwd
-                ));
-            }
-        }
-    }
-
-    /// A launch that timed out turned out to have started: the daemon lists
-    /// its id. Whatever was typed or held for it goes to its chat's
-    /// composer, and its Starting row gives way to the daemon's.
-    fn launch_confirmed_late(&mut self, proposed: &str) {
-        self.launch_forms.remove(proposed);
-        if let Some(held) = self.launch_held.remove(proposed) {
-            self.hand_back(proposed, held);
-        }
-        self.starting
-            .retain(|row| row.session_id.as_str() != proposed);
-        self.fold_fleet();
-        self.set_toast("The launch was slow to answer, but the agent is up");
-    }
-
-    /// The roster now lists `live`: a recovered form of a launch that timed
-    /// out and whose agent turned up after all is no recovery. Its text goes
-    /// to that agent's composer, and the form is put away (closed if open),
-    /// so it can never relaunch a running agent.
-    pub(in crate::app) fn settle_recovered_launches(&mut self, live: &HashSet<SessionId>) {
-        let started = |form: &SpawnForm| {
-            form.recovered
-                .as_ref()
-                .is_some_and(|r| r.timed_out && live.contains(r.proposed.as_str()))
+            ""
         };
-        let mut settled: Vec<SpawnForm> = Vec::new();
-        if self.spawn_form.as_ref().is_some_and(started) {
-            settled.extend(self.spawn_form.take());
-        }
-        let (gone, waiting): (Vec<_>, Vec<_>) =
-            self.retry_launch.drain(..).partition(|form| started(form));
-        self.retry_launch = waiting.into();
-        settled.extend(gone);
-        for form in settled {
-            let proposed = form.recovered.map(|r| r.proposed).unwrap_or_default();
-            if let Some(text) = form.initial_prompt {
-                self.hand_back(&proposed, text);
-            }
-            self.set_toast("The launch that timed out is up after all; its form was put away");
+        self.set_toast(format!(
+            "The launch in {} started after all{first}",
+            launch.cwd
+        ));
+    }
+
+    /// Whether `session_id`'s composer holds anything.
+    pub(in crate::app) fn has_text_for(&self, session_id: &str) -> bool {
+        if self.composer_for.as_deref() == Some(session_id) {
+            !self.input.trim().is_empty()
+        } else {
+            self.drafts
+                .get(session_id)
+                .is_some_and(|d| !d.trim().is_empty())
         }
     }
 
-    /// The form a launch is given back with, should it fail: what it was
-    /// launched from.
-    pub(in crate::app) fn remember_launch_form(
+    /// `S` on a failed launch's row: the spawn form, opened now because the
+    /// user asked, prefilled with what it was launched from and holding its
+    /// text. Submitting it replaces the row; Esc leaves the row as it was.
+    /// A launch that timed out may still start, and the form says so.
+    pub(in crate::app) fn relaunch(&mut self, proposed: &str) {
+        let Some((launch, failure)) = self.failed_launch(proposed) else {
+            return;
+        };
+        let typed = if self.composer_for.as_deref() == Some(proposed) {
+            Some(self.input.clone())
+        } else {
+            self.drafts.get(proposed).cloned()
+        };
+        let text: Vec<String> = [failure.prompt_maybe_sent.clone(), typed]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.trim().is_empty())
+            .collect();
+        let warning = failure.timed_out.then(|| {
+            "The earlier launch may still start: launching again may start a duplicate agent"
+                .to_string()
+        });
+        self.spawn_form = Some(SpawnForm {
+            initial_prompt: (!text.is_empty()).then(|| text.join("\n\n")),
+            relaunch_of: Some(proposed.to_string()),
+            warning,
+            completions: Vec::new(),
+            ..launch.form.clone()
+        });
+    }
+
+    /// `X` on a failed launch's row: take it and its text away. With text in
+    /// its composer the first press only says so (see [`Armed::Dismiss`]).
+    /// Returns false when `sid` is no failed launch.
+    pub(in crate::app) fn dismiss_launch(&mut self, sid: &str) -> bool {
+        if self.failed_launch(sid).is_none() {
+            return false;
+        }
+        let armed = Armed::Dismiss(sid.to_string());
+        if self.has_text_for(sid) && self.armed_before.as_ref() != Some(&armed) {
+            self.armed = Some(armed);
+            self.set_toast("Its composer holds text: X again dismisses it and drops the text");
+            return true;
+        }
+        self.drop_launch_row(sid);
+        self.set_toast("Dismissed the failed launch");
+        true
+    }
+
+    /// Take a launch's row, chat and composer away.
+    pub(in crate::app) fn drop_launch_row(&mut self, sid: &str) {
+        self.launches.remove(sid);
+        self.launching.remove(sid);
+        self.launch_held.remove(sid);
+        if self.composer_for.as_deref() == Some(sid) {
+            self.input.clear();
+            self.composer_for = None;
+        }
+        if self.open_agent_id() == Some(sid) {
+            self.close_chat();
+        }
+        self.starting.retain(|row| row.session_id.as_str() != sid);
+        self.forget_launch_view(sid);
+        self.fold_fleet();
+    }
+
+    /// Record a launch being asked for (see [`App::launches`]).
+    pub(in crate::app) fn remember_launch(
         &mut self,
         proposed: &str,
         cwd: &str,
         provider: &Provider,
         profile: Option<&Profile>,
         initial_prompt: Option<String>,
+        prompt_rides: bool,
     ) {
         let provider_idx = self
             .spawn_provider_choices()
@@ -454,16 +555,28 @@ impl App {
         let profile_idx = profile
             .and_then(|profile| self.profiles.iter().position(|p| p.name == profile.name))
             .unwrap_or(0);
-        self.launch_forms.insert(
+        let known = self
+            .local_agents
+            .iter()
+            .map(|a| a.session_id.clone())
+            .collect();
+        self.launches.insert(
             proposed.to_string(),
-            SpawnForm {
+            Launch {
+                form: SpawnForm {
+                    cwd: cwd.to_string(),
+                    profile_idx,
+                    provider_idx,
+                    completions: Vec::new(),
+                    initial_prompt,
+                    relaunch_of: None,
+                    warning: None,
+                },
                 cwd: cwd.to_string(),
-                profile_idx,
-                provider_idx,
-                completions: Vec::new(),
-                initial_prompt,
-                failed: None,
-                recovered: None,
+                provider: provider.clone(),
+                prompt_rides,
+                known,
+                failure: None,
             },
         );
     }
@@ -540,6 +653,9 @@ impl App {
         self.conv_limits.remove(session_id);
         self.read_limits.remove(session_id);
         self.wide_reads.remove(session_id);
+        // A read out for the old log no longer holds the slot: a scroll-up
+        // right after the reset asks again rather than doing nothing.
+        self.resyncing.remove(session_id);
         if self
             .older_loading
             .as_ref()

@@ -101,7 +101,9 @@ impl App {
         let transcript_only = tab.kind == TabKind::Claude
             && (self.no_terminal.contains(tab.session_id.as_str())
                 || self.is_stream_session(&tab.session_id)
-                || self.is_remote_session(&tab.session_id));
+                || self.is_remote_session(&tab.session_id)
+                // A failed launch: no terminal, and its chat says why.
+                || self.failed_launch(&tab.session_id).is_some());
         if transcript_only {
             self.chat_mode = ChatMode::Transcript;
             self.load_transcript(tab.session_id);

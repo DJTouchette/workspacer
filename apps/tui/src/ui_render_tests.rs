@@ -223,8 +223,8 @@ fn every_overlay_changes_what_is_drawn() {
         provider_idx: 0,
         completions: Vec::new(),
         initial_prompt: None,
-        failed: None,
-        recovered: None,
+        relaunch_of: None,
+        warning: None,
     });
     assert_ne!(base, joined(&mut spawn), "spawn modal did not render");
 
@@ -491,8 +491,8 @@ fn overlays() -> Vec<Overlay> {
                 provider_idx: 0,
                 completions: Vec::new(),
                 initial_prompt: None,
-                failed: None,
-                recovered: None,
+                relaunch_of: None,
+                warning: None,
             })
         }),
         ("rename", |a: &mut App| {
@@ -922,8 +922,7 @@ fn a_chat_shown_again_reuses_its_wrapped_lines() {
 }
 
 /// The spawn form takes keys ahead of every other overlay, so it must be
-/// drawn over them too: a form a failed launch gives back while one of them
-/// is open is the one the user sees, and the one their keys reach.
+/// drawn over them too: the form the user's keys reach is the one they see.
 #[test]
 fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
     for (name, open) in overlays() {
@@ -941,17 +940,79 @@ fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
             provider_idx: 0,
             completions: Vec::new(),
             initial_prompt: Some("the prompt".into()),
-            failed: Some("refused".into()),
-            recovered: Some(crate::app::Recovered {
-                proposed: "p".into(),
-                reason: "refused".into(),
-                timed_out: false,
-            }),
+            relaunch_of: Some("p".into()),
+            warning: Some("may start a duplicate".into()),
         });
         let drawn = joined(&mut app);
         assert!(
-            drawn.contains("enter to acknowledge"),
-            "the failed form is hidden under {name}:\n{drawn}"
+            drawn.contains("may start a duplicate"),
+            "the relaunch form is hidden under {name}:\n{drawn}"
         );
+    }
+}
+
+/// A failed launch's chat says what happened to it, in which directory, and
+/// (when its first message rode the request) that the message may have been
+/// delivered, above the composer that holds the rest.
+#[test]
+fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
+    let mut app = test_app();
+    let row: Agent = serde_json::from_value(serde_json::json!({
+        "session_id": "p", "cwd": "/w", "mode": "unknown", "transport": "stream", "starting": true,
+    }))
+    .unwrap();
+    app.all_agents = vec![row];
+    app.agents = app.all_agents.clone();
+    app.workspaces.insert(
+        "p".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "p".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    let form = crate::app::SpawnForm {
+        cwd: "/w".into(),
+        profile_idx: 0,
+        provider_idx: 0,
+        completions: Vec::new(),
+        initial_prompt: None,
+        relaunch_of: None,
+        warning: None,
+    };
+    app.launches.insert(
+        "p".into(),
+        crate::app::Launch {
+            form,
+            cwd: "/w".into(),
+            provider: crate::types::Provider::Codex,
+            prompt_rides: true,
+            known: Default::default(),
+            failure: Some(crate::app::LaunchFailure {
+                reason: "not answered within 360 s".into(),
+                timed_out: true,
+                at: std::time::Instant::now(),
+                given_up: false,
+                prompt_maybe_sent: Some("the first message".into()),
+            }),
+        },
+    );
+    app.input = "typed for it".into();
+    app.composer_for = Some("p".into());
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "p".into() };
+    let drawn = joined(&mut app);
+    for want in [
+        "Not confirmed: it may still start in /w",
+        "not answered within 360 s",
+        "may have been delivered",
+        "the first message",
+        "S relaunches it",
+        "typed for it",
+    ] {
+        assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
     }
 }

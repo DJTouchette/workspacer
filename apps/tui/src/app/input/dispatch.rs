@@ -6,11 +6,13 @@ use super::*;
 
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
+        // A second press confirms only when nothing came between.
+        self.armed_before = self.armed.take();
         // The help overlay swallows input: any key dismisses it (Ctrl-C still
         // quits, so a stuck overlay can never trap the user).
         if self.help {
             if is_ctrl_c(&key) {
-                self.should_quit = true;
+                self.request_quit();
             } else {
                 self.help = false;
             }
@@ -230,7 +232,7 @@ impl App {
         let count = self.count.take();
         let n = count.unwrap_or(1);
         match action {
-            Quit => self.should_quit = true,
+            Quit => self.request_quit(),
             Back => self.close_chat(),
             Refresh => self.on_changed(),
             Help => self.help = true,
@@ -311,7 +313,19 @@ impl App {
             Deny => self.approve("no", "Denied"),
             ApproveAlways => self.approve("always", "Approved (always)"),
             Interrupt => self.signal("SIGINT", "Interrupted"),
-            Stop => self.signal("SIGTERM", "Stopped"),
+            Stop => {
+                // On a failed launch's row there is nothing to stop: X
+                // dismisses the row instead.
+                let failed = self
+                    .target_session()
+                    .filter(|sid| self.failed_launch(sid).is_some());
+                match failed {
+                    Some(sid) => {
+                        self.dismiss_launch(&sid);
+                    }
+                    None => self.signal("SIGTERM", "Stopped"),
+                }
+            }
             SplitRight => self.split_pane(SplitDir::Columns),
             SplitDown => self.split_pane(SplitDir::Rows),
             FocusNextPane => self.focus_pane(1),
@@ -396,6 +410,14 @@ impl App {
             return;
         };
         let sid = agent.session_id.clone();
+        if let Some((_, failure)) = self.failed_launch(sid.as_str()) {
+            // Nothing to send to: the text stays where it is.
+            let what = failure.label();
+            self.set_toast(format!(
+                "{what} — S relaunches it with this text, X dismisses it"
+            ));
+            return;
+        }
         if self.launching.contains(sid.as_str()) {
             self.hold_for_launch(sid.as_str(), text);
             return;

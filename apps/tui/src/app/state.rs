@@ -71,7 +71,9 @@ pub enum AppMsg {
         proposed: String,
         session_id: SessionId,
     },
-    /// A launch shown early under `proposed` was refused: take its row back.
+    /// A launch shown early under `proposed` was refused or not answered in
+    /// time: its row stays, marked, holding its text (see
+    /// [`crate::app::App::launch_refused`]).
     SpawnFailed {
         proposed: String,
         error: String,
@@ -213,29 +215,65 @@ pub struct SpawnForm {
     /// When set (spawn-from-library), the prompt is seeded into the new agent
     /// once it reaches its input prompt.
     pub initial_prompt: Option<String>,
-    /// Set when the form is given back by a launch that failed: why. Until
-    /// the user presses Enter to acknowledge it, the form takes no other key
-    /// but Esc, so keystrokes that were on their way to the launch's chat
-    /// neither edit the form nor launch again.
-    pub failed: Option<String>,
-    /// Set on a form given back by a launch that failed or timed out: what it
-    /// is a recovery of. Drawn on the form with its project, so a form that
-    /// comes back later is never taken for a fresh one; Esc puts such a form
-    /// away for the next new agent rather than discarding what it holds.
-    pub recovered: Option<Recovered>,
+    /// Set when the form relaunches a launch that failed: its proposed id.
+    /// Submitting it dismisses that launch's row (its text rides this form).
+    pub relaunch_of: Option<String>,
+    /// Drawn on the form: a relaunch of a launch that was not answered in
+    /// time may start a duplicate of an agent that did start after all.
+    pub warning: Option<String>,
 }
 
-/// What a recovered spawn form is a recovery of (see [`SpawnForm::recovered`]).
+/// A launch this client showed before the daemon answered it, by proposed id
+/// in [`crate::app::App::launches`]: in flight, or failed and still listed.
 #[derive(Debug, Clone)]
-pub struct Recovered {
-    /// The id the launch was shown under.
-    pub proposed: String,
-    /// Why it came back.
+pub struct Launch {
+    /// What it was launched from. `initial_prompt` is its first message
+    /// while that is not in the launch's composer (see `prompt_rode`).
+    pub form: SpawnForm,
+    pub cwd: String,
+    pub provider: Provider,
+    /// The first message rides the launch request itself (a managed launch
+    /// over the hub bus), so a launch that went through delivered it with
+    /// no further call from here. Otherwise this client sends it once the
+    /// launch is answered, and a launch not answered never had it sent.
+    pub prompt_rides: bool,
+    /// Local session ids listed when the launch was asked for. An agent that
+    /// turns up later in the same directory with the same provider, under
+    /// an id the hub minted, is this launch (see
+    /// [`crate::app::App::resolve_late_launches`]); one listed before is not.
+    pub known: HashSet<SessionId>,
+    /// Set once the launch failed or was not answered in time.
+    pub failure: Option<LaunchFailure>,
+}
+
+/// Why a launch's row reads "launch failed" (see [`Launch::failure`]).
+#[derive(Debug, Clone)]
+pub struct LaunchFailure {
     pub reason: String,
-    /// The launch was not answered in time rather than refused: the daemon
-    /// may have started it all the same, so relaunching takes an explicit
-    /// Ctrl-R, never a plain Enter.
+    /// Not answered in time rather than refused: the daemon may have started
+    /// it all the same, so the row waits for it to turn up.
     pub timed_out: bool,
+    pub at: Instant,
+    /// A launch that timed out and did not turn up within
+    /// [`crate::app::LAUNCH_SETTLE`]: no longer said to be starting.
+    pub given_up: bool,
+    /// Its first message rode the request (see [`Launch::prompt_rides`]) and
+    /// the request may have gone through: shown in its chat as possibly
+    /// delivered, never put in a composer where Enter would send it again.
+    pub prompt_maybe_sent: Option<String>,
+}
+
+impl LaunchFailure {
+    /// The row's state, as shown in the list.
+    pub fn label(&self) -> &'static str {
+        if !self.timed_out {
+            "launch failed"
+        } else if self.given_up {
+            "never started"
+        } else {
+            "may still start"
+        }
+    }
 }
 
 /// State of the rename overlay: a single text field editing the custom display

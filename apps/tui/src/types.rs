@@ -431,6 +431,11 @@ pub struct Agent {
     /// Paused and resumable. Set by the fleet fold, never by the wire.
     #[serde(skip)]
     pub paused: bool,
+    /// A launch this client showed early that failed or was not answered
+    /// in time: what its row reads instead of its state (see
+    /// `crate::app::LaunchFailure::label`). Set by the fleet fold only.
+    #[serde(skip)]
+    pub launch_failed: Option<&'static str>,
 }
 
 /// Whatever Claude is waiting on, tagged by `kind` (matches claudemon's enum).
@@ -505,7 +510,9 @@ impl Agent {
     /// session reads `paused` and a starting one `starting`. Logic compares
     /// against `state()`; only renderers and the filter use this.
     pub fn display_state(&self) -> &str {
-        if self.is_stopped() && self.paused {
+        if let Some(failed) = self.launch_failed {
+            failed
+        } else if self.is_stopped() && self.paused {
             "paused"
         } else if !self.is_stopped() && self.starting {
             "starting"

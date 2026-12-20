@@ -182,51 +182,21 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
     }
 
     lines.push(Line::raw(""));
-    // Given back by a failed launch: what it recovers, in which project,
-    // why, and (until acknowledged) that a key must acknowledge it before
-    // the form takes edits or launches again.
-    if let Some(recovered) = form.recovered.as_ref() {
-        let how = if recovered.timed_out {
-            "launch not confirmed (it may still start)"
-        } else {
-            "launch failed"
-        };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "  recovered: {how} in {}",
-                crate::types::truncate(&form.cwd, inner_w.saturating_sub(how.len() + 18))
-            ),
-            Style::default().fg(t.bad),
-        )));
+    // A relaunch of a launch that was not answered in time: it may still
+    // start, and this one would be a second agent.
+    if let Some(warning) = form.warning.as_ref() {
         lines.push(Line::from(Span::styled(
             format!(
                 "  {}",
-                crate::types::truncate(&recovered.reason, inner_w.saturating_sub(4))
+                crate::types::truncate(warning, inner_w.saturating_sub(4))
             ),
-            Style::default().fg(t.dim),
+            Style::default().fg(t.warn),
         )));
     }
-    if form.failed.is_some() {
-        lines.push(Line::from(Span::styled(
-            "  enter to acknowledge, then edit or launch again",
-            Style::default().fg(t.dim),
-        )));
-    } else if let Some(recovered) = form.recovered.as_ref() {
-        let go = if recovered.timed_out {
-            "ctrl-r launch again anyway"
-        } else {
-            "enter launch again"
-        };
-        lines.push(Line::from(Span::styled(
-            format!("  {go} · esc keep for later · ctrl-d drop"),
-            Style::default().fg(t.dim),
-        )));
-    } else {
-        lines.push(Line::from(Span::styled(
-            "  type a path · tab complete · ←→ provider · ↑↓ profile · enter spawn · esc",
-            Style::default().fg(t.dim),
-        )));
-    }
+    lines.push(Line::from(Span::styled(
+        "  type a path · tab complete · ←→ provider · ↑↓ profile · enter spawn · esc",
+        Style::default().fg(t.dim),
+    )));
 
     let h = lines.len() as u16 + 2;
     let rect = modal_rect(area, w, h, ModalY::Centered);
@@ -235,7 +205,11 @@ pub(super) fn render_spawn_modal(f: &mut Frame, area: Rect, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" new agent ")
+        .title(if form.relaunch_of.is_some() {
+            " relaunch "
+        } else {
+            " new agent "
+        })
         .border_style(Style::default().fg(t.accent));
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }

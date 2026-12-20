@@ -112,7 +112,15 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
             visible.extend_from_slice(&tail[start..end]);
         }
     }
-    if total == 0 {
+    // A failed launch has no conversation: its chat says what happened to
+    // it and what is kept, above the composer holding its text.
+    let failed = app
+        .chat_session_id()
+        .and_then(|sid| app.failed_launch(&sid))
+        .map(|(launch, failure)| failed_launch_lines(&app.theme, launch, failure, inner_w));
+    if let Some(lines) = failed {
+        visible = lines;
+    } else if total == 0 {
         visible.push(Line::from(Span::styled(
             "no messages yet",
             Style::default().fg(app.theme.dim),
@@ -143,6 +151,59 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
     }
 
     render_composer(f, rows[2], app, &agent);
+}
+
+/// What a failed launch's chat shows: why it failed, in which directory,
+/// whether its first message may have gone with it, and how to go on.
+pub(super) fn failed_launch_lines(
+    t: &Theme,
+    launch: &crate::app::Launch,
+    failure: &crate::app::LaunchFailure,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let w = width.max(10);
+    let (head, color) = match failure.label() {
+        "launch failed" => ("Launch failed", t.bad),
+        "never started" => ("Not confirmed, and it never started", t.bad),
+        _ => ("Not confirmed: it may still start", t.warn),
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            crate::types::truncate(&format!("{head} in {}", launch.cwd), w),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            crate::types::truncate(&failure.reason, w),
+            Style::default().fg(t.dim),
+        )),
+        Line::raw(""),
+    ];
+    if let Some(prompt) = failure.prompt_maybe_sent.as_deref() {
+        for part in [
+            "Its first message went with the launch",
+            "and may have been delivered:",
+        ] {
+            lines.push(Line::from(Span::styled(part, Style::default().fg(t.warn))));
+        }
+        for line in prompt.lines().take(6) {
+            lines.push(Line::from(Span::raw(crate::types::truncate(
+                &format!("  {line}"),
+                w,
+            ))));
+        }
+        lines.push(Line::raw(""));
+    }
+    if failure.timed_out && !failure.given_up {
+        lines.push(Line::from(Span::styled(
+            "Should it start, this chat becomes it.",
+            Style::default().fg(t.dim),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        "What you typed for it is kept below. S relaunches it · X dismisses it",
+        Style::default().fg(t.dim),
+    )));
+    lines
 }
 
 pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Option<Agent>) {

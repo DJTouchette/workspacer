@@ -57,7 +57,7 @@ impl App {
         // A launch still being answered: the daemon may not know the session
         // yet, and a missing PTY would be recorded as "this session has none".
         // The terminal is warmed when the launch is confirmed.
-        if self.launching.contains(session_id.as_str()) {
+        if self.is_launch_row(&session_id) {
             return;
         }
         // Headless stream sessions have no PTY by construction — never open
