@@ -1364,14 +1364,20 @@ impl Workspace {
                 } else {
                     self.drafts.insert(id.to_string(), typed);
                 }
+                // A terminal asked for meanwhile is this session's.
+                if self.terminal.deferred.is_some() {
+                    self.terminal.deferred = Some(id.clone());
+                }
                 Arc::make_mut(&mut self.view).sessions.selected = None;
                 launch_landed = true;
             }
         }
         // This window's own launch opens its conversation as soon as the
-        // controller shows the session, not at the receipt.
+        // controller shows the session, not at the receipt. Once: a user
+        // who goes back to the form meanwhile stays there.
         if self.spawn_pending
             && self.new_session
+            && !self.launch_opened
             && view.launch.shown.is_some()
             && view.sessions.selected == view.launch.shown
         {

@@ -1247,6 +1247,146 @@ fn a_launch_on_its_way_holds_back_only_its_own_conversation(cx: &mut TestAppCont
     assert!(sent, "the other session takes its message");
 }
 
+/// Submit a launch from the New Agent form and take its `Create`.
+fn submit_launch(
+    workspace: &Entity<Workspace>,
+    visual: &mut gpui::VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+        })
+    });
+    visual.simulate_keystrokes("ctrl-n");
+    visual.simulate_input("/work/project");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.provider = wks_native::kernel::Provider::Codex;
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Hello", window, cx));
+        })
+    });
+    visual.simulate_keystrokes("ctrl-enter");
+    assert!(matches!(next_effect(commands), Some(Command::Create(_))));
+}
+
+/// The roster with a launched session's row: shown ahead of its receipt
+/// (`shown`), or as the receipt left it.
+fn launched(id: &str, cwd: &str, shown: bool) -> View {
+    let mut view = state("a");
+    Arc::make_mut(&mut view.sessions.roster).push(Session {
+        id: id.into(),
+        label: "New".into(),
+        cwd: cwd.into(),
+        mode: Some("unknown".into()),
+        starting_flag: true,
+        ..Default::default()
+    });
+    view.sessions.selected = Some(id.into());
+    view.launch.creating = shown;
+    view.launch.shown = shown.then(|| id.into());
+    view
+}
+
+/// A terminal asked for while a launch is only shown starts no shell: the
+/// hub may not know that id, and the agent may run elsewhere (a worktree).
+/// It opens on the receipt, under the session's real id and folder.
+#[gpui::test]
+fn a_terminal_asked_for_while_a_launch_starts_opens_on_its_receipt(cx: &mut TestAppContext) {
+    use wks_native::sessions::terminal::Command as T;
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                Arc::new(launched("proposed", "/work/project", true)),
+                window,
+                cx,
+            );
+            this.show_terminal(window, cx);
+            assert!(this.terminal.open);
+        })
+    });
+    let early: Vec<Command> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+    assert!(
+        !early
+            .iter()
+            .any(|c| matches!(c, Command::Terminal(T::Open { .. } | T::Restart { .. }))),
+        "no shell for a session that may not exist"
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut confirmed = launched("real", "/trees/project/fix", false);
+            confirmed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 1,
+                session: Some("real".into()),
+                error: None,
+                unsent_message: None,
+            });
+            this.update_view(Arc::new(confirmed), window, cx);
+        })
+    });
+    let opened = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(
+            c,
+            Command::Terminal(T::Open { agent, cwd, .. })
+                if agent == "real" && cwd == "/trees/project/fix"
+        )
+    });
+    assert!(opened, "it opens where the agent runs once the session is real");
+
+    // A refused launch has no session to open a terminal for.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.hide_terminal(window, cx))
+    });
+    while commands.try_recv().is_ok() {}
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                Arc::new(launched("proposed", "/work/project", true)),
+                window,
+                cx,
+            );
+            this.show_terminal(window, cx);
+            let mut refused = state("a");
+            refused.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 2,
+                session: None,
+                error: Some("Launch failed".into()),
+                unsent_message: None,
+            });
+            this.update_view(Arc::new(refused), window, cx);
+            assert!(this.terminal.deferred.is_none());
+        })
+    });
+    let stray = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+        matches!(c, Command::Terminal(T::Open { agent, .. }) if agent == "proposed")
+    });
+    assert!(!stray);
+}
+
+/// Going back to the New Agent form while a launch is on its way stays on
+/// the form: the conversation the launch opened is not forced back.
+#[gpui::test]
+fn the_form_reopened_while_a_launch_is_out_stays_open(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    submit_launch(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let shown = launched("proposed", "/work/project", true);
+            this.update_view(Arc::new(shown.clone()), window, cx);
+            assert!(!this.new_session, "opened once");
+            this.show_new_session(window, cx);
+            assert!(this.new_session);
+            this.update_view(Arc::new(shown), window, cx);
+            assert!(this.new_session, "and not pulled back");
+        })
+    });
+}
+
 /// The first message is typed in a composer: it grows with the draft, and
 /// Settings → Keyboard → Send messages with Enter starts the agent with
 /// Enter (Shift+Enter adds a line, Ctrl/Cmd+Enter still starts).
