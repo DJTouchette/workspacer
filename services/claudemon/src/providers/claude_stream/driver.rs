@@ -553,7 +553,8 @@ pub(super) async fn drive(
     // lands, so nothing blocks on it.
     let mut next_ctl: u64 = 0;
     let mut pending_controls: HashMap<String, PendingControl> = HashMap::new();
-    // A reattached CLI was initialized by the engine that spawned it.
+    // A reattached CLI was initialized by the engine that spawned it, if
+    // that engine got as far as this loop: its journal says (below).
     if reattach.is_none() {
         send_control(
             &out_tx,
@@ -593,7 +594,7 @@ pub(super) async fn drive(
     if let Some(Reattach { records, replayed }) = reattach {
         let started = std::time::Instant::now();
         let count = records.len();
-        replay_journal(
+        let initialized = replay_journal(
             records,
             store,
             &session_id,
@@ -617,6 +618,20 @@ pub(super) async fn drive(
             parked = parked.len(),
             "claude stream: reattached and replayed the shim journal"
         );
+        if !initialized {
+            // The engine that started this CLI stopped before its driver
+            // sent the handshake: a resume starts its CLI while the history
+            // is still being read, and an engine can shut down in between,
+            // leaving the CLI under its shim having been told nothing.
+            tracing::info!(session = %session_id, "claude stream: reattached to a CLI that was never initialized; initializing it");
+            send_control(
+                &out_tx,
+                &mut next_ctl,
+                &mut pending_controls,
+                json!({ "subtype": "initialize", "hooks": null }),
+                PendingControl::Initialize(startup_started),
+            );
+        }
         if let Some(replayed) = replayed {
             let _ = replayed.send(());
         }
@@ -914,6 +929,9 @@ pub fn reattach_session(
 /// `control_request` of ours is remembered so its response is understood.
 /// Finally, any answer the replay produced that never reached the CLI (the
 /// engine stopped between deciding and writing) is sent now.
+///
+/// Returns whether the journal holds the `initialize` handshake: whether
+/// the previous engine's driver ever spoke to this CLI.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn replay_journal(
     records: Vec<Record>,
@@ -930,7 +948,8 @@ pub(super) fn replay_journal(
     next_ctl: &mut u64,
     bg_tasks_active: &mut bool,
     idle_suppressed: &mut bool,
-) {
+) -> bool {
+    let mut initialized = false;
     let scratch_conv = ConversationStore::new();
     let (scratch_tx, mut scratch_rx) = mpsc::unbounded_channel::<Value>();
     let mut answered = std::collections::HashSet::new();
@@ -948,6 +967,8 @@ pub(super) fn replay_journal(
                 continue;
             };
             if record.stream == Stream::Stdin {
+                initialized |= value["type"] == "control_request"
+                    && value["request"]["subtype"] == "initialize";
                 replay_sent(
                     &value,
                     store,
@@ -997,6 +1018,7 @@ pub(super) fn replay_journal(
             }
         }
     }
+    initialized
 }
 
 /// One line the previous engine wrote to the CLI (see [`replay_journal`]).

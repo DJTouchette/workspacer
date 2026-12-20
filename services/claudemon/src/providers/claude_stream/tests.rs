@@ -2376,6 +2376,7 @@ mod replay {
         line: Line,
         next_ctl: u64,
         sent_now: Vec<Value>,
+        initialized: bool,
     }
 
     fn replay(yolo: bool, records: Vec<Record>) -> Replayed {
@@ -2384,7 +2385,7 @@ mod replay {
         let mut status = crate::providers::claude_status::ClaudeStatus::default();
         let yolo_live = Arc::new(AtomicBool::new(yolo));
         let (mut next_ctl, mut bg, mut idle) = (0, false, false);
-        replay_journal(
+        let initialized = replay_journal(
             records,
             &line.store,
             "sid-e",
@@ -2405,7 +2406,32 @@ mod replay {
             line,
             next_ctl,
             sent_now,
+            initialized,
         }
+    }
+
+    /// A resume starts its CLI while the history is still being read. An
+    /// engine that stops in between leaves a CLI under its shim that was
+    /// never sent the handshake: the journal is what tells the next engine
+    /// to send it, and not to send it twice to a CLI that had it.
+    #[test]
+    fn the_journal_says_whether_the_cli_was_ever_initialized() {
+        let handshake = json!({ "type": "control_request", "request_id": "wks-1",
+            "request": { "subtype": "initialize", "hooks": null } });
+        let interrupt = json!({ "type": "control_request", "request_id": "wks-2",
+            "request": { "subtype": "interrupt" } });
+        assert!(!replay(false, vec![]).initialized, "nothing was ever sent");
+        assert!(
+            !replay(
+                false,
+                vec![out(approval_request("cli-1")), sent(interrupt.clone())]
+            )
+            .initialized,
+            "another control request is not the handshake"
+        );
+        let r = replay(false, vec![sent(handshake), sent(interrupt)]);
+        assert!(r.initialized);
+        assert_eq!(r.next_ctl, 2, "numbering continues past what was sent");
     }
 
     #[test]
