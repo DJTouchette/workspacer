@@ -427,6 +427,31 @@ impl SpawnCoordinator {
         });
         row.is_some_and(|row| row["hub"].as_str().is_none_or(str::is_empty))
     }
+    /// A client-proposed id for a NEW session: exactly the form this hub
+    /// mints (a version 4 UUID, lowercase and hyphenated, so one session has
+    /// one spelling), and naming nothing this hub or its engine has seen. An
+    /// id is never a way to adopt, replace or resume a session.
+    async fn admit_proposed_id(&self, id: &str) -> Result<()> {
+        let fresh = uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_version_num() == 4 && uuid.as_hyphenated().to_string() == id
+        });
+        if !fresh {
+            bail!("sessionId must be a new version 4 UUID in lowercase hyphenated form");
+        }
+        let known = self.lifecycle.contains(id)
+            || self.workflow.owner_snapshot(id).is_some()
+            || self
+                .replacements
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|state| state.metadata(id).is_some())
+            || self.lifecycle.engine_knows(id).await?;
+        if known {
+            bail!("sessionId is already in use; propose a new one");
+        }
+        Ok(())
+    }
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
         // Most launches name no parent: nothing to walk, nothing to copy.
         if parent.is_empty() {
@@ -581,6 +606,13 @@ impl SpawnCoordinator {
         // Internal claims originate only from this operation, never wire JSON.
         map.remove("workflowReservationToken");
         map.remove("projectCwd");
+        // The id a client proposes for the session it is about to launch,
+        // so it can show the thread before this call answers.
+        let proposed = match map.remove("sessionId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id),
+            Some(_) => bail!("sessionId must be a string"),
+        };
         // A wire `lookout` key is no spawn key and reaches nothing: the role
         // rides out of band, and a resume keeps it.
         let previous = self.lifecycle.record(text(&params, "resumeSessionId"));
@@ -720,10 +752,22 @@ impl SpawnCoordinator {
         let config = self.config.get();
         let operation = uuid::Uuid::new_v4().to_string();
         let id = if let Some(remote) = &remote {
+            if proposed.is_some() {
+                bail!("sessionId cannot be proposed for a leased remote launch");
+            }
             remote.session_id().to_owned()
         } else if text(&params, "resumeSessionId").is_empty() {
-            uuid::Uuid::new_v4().to_string()
+            match proposed {
+                Some(proposed) => {
+                    self.admit_proposed_id(&proposed).await?;
+                    proposed
+                }
+                None => uuid::Uuid::new_v4().to_string(),
+            }
         } else {
+            if proposed.is_some() {
+                bail!("sessionId names a new session; a resume keeps the id it resumes");
+            }
             text(&params, "resumeSessionId").into()
         };
         self.workflow

@@ -532,6 +532,12 @@ impl ConversationStore {
         })
     }
 
+    /// The sequence of the last item pushed to `session_id`'s live log; 0
+    /// when it has none. Every later push is broadcast with a higher one.
+    pub fn seq(&self, session_id: &str) -> u64 {
+        self.logs.get(session_id).map_or(0, |log| log.seq)
+    }
+
     pub fn has_conversation(&self, session_id: &str) -> bool {
         self.logs
             .get(session_id)

@@ -202,6 +202,17 @@ impl EmbeddedClient {
             .map(|store| store.subscribe())
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// Where `session`'s live conversation log stands: the sequence of its
+    /// last item, 0 with no live log. A subscriber that asks after
+    /// [`Self::subscribe_conversations`] is sent every item past it.
+    pub fn conversation_seq(&self, session: &str) -> Result<u64> {
+        self.conversations
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|store| store.seq(session))
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))
+    }
     /// Leave agents running under shims when this engine next shuts down in
     /// an orderly way (an update restart); a later engine reattaches to them.
     /// Without shims (see [`crate::agent_shim`]) agents stop as always.

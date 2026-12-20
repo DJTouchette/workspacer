@@ -326,17 +326,60 @@ pub(super) struct ConversationQuery {
     /// touched (the Lookout's summaries) asks for this instead of whole file
     /// bodies. Absent or 0 sends inputs whole.
     pub(super) input_chars: Option<usize>,
+    /// Which end of a clipped tool result or command output is kept, and
+    /// that the reply says what was cut. `end` keeps the last `result_chars`
+    /// characters (where a long command's outcome is); `start` the first,
+    /// as without it. Either way the reply then carries `clipped`: one entry
+    /// per cut item, by its position in `items`: `{index, result_chars}`
+    /// with the result's whole length in characters, or `{index,
+    /// input_strings}` with how many of a tool input's strings were cut
+    /// (always at their start). Absent: clip as before, and say nothing.
+    pub(super) clip: Option<Clip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Clip {
+    Start,
+    End,
 }
 
 /// Clip every string in `value` to at most `chars` characters, in place.
-fn clip_strings(value: &mut serde_json::Value, chars: usize) {
+/// Returns how many strings were cut.
+fn clip_strings(value: &mut serde_json::Value, chars: usize) -> usize {
     use serde_json::Value;
     match value {
-        Value::String(text) => clip_chars(text, chars),
-        Value::Array(items) => items.iter_mut().for_each(|v| clip_strings(v, chars)),
-        Value::Object(map) => map.values_mut().for_each(|v| clip_strings(v, chars)),
-        _ => {}
+        Value::String(text) => {
+            let before = text.len();
+            clip_chars(text, chars);
+            usize::from(text.len() != before)
+        }
+        Value::Array(items) => items.iter_mut().map(|v| clip_strings(v, chars)).sum(),
+        Value::Object(map) => map.values_mut().map(|v| clip_strings(v, chars)).sum(),
+        _ => 0,
     }
+}
+
+/// Keep at most the last `chars` characters of `text`, on a character
+/// boundary.
+fn clip_chars_end(text: &mut String, chars: usize) {
+    if chars == 0 {
+        text.clear();
+    } else if let Some((at, _)) = text.char_indices().rev().nth(chars - 1) {
+        text.drain(..at);
+    }
+}
+
+/// Cut a result to `chars` characters from the end `clip` keeps. Returns its
+/// whole length in characters when it was cut.
+fn clip_result(text: &mut String, chars: usize, clip: Option<Clip>) -> Option<usize> {
+    let before = text.len();
+    let total = clip.map(|_| text.chars().count());
+    match clip {
+        Some(Clip::End) => clip_chars_end(text, chars),
+        Some(Clip::Start) | None => clip_chars(text, chars),
+    }
+    total.filter(|_| text.len() != before)
 }
 
 /// Cut `text` to at most `chars` characters, on a character boundary.
@@ -556,25 +599,31 @@ pub(super) async fn get_conversation(
         return Json(json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] }))
             .into_response();
     };
+    // What was cut, for a caller that asked to be told (`clip`).
+    let mut clipped = Vec::new();
     // Only the returned copy is cut; the log keeps every input whole.
     if let Some(chars) = q.input_chars.filter(|chars| *chars > 0) {
-        for item in &mut window.items {
-            if let crate::session::conversation::ConversationItem::ToolUse { input, .. } = item {
-                clip_strings(input, chars);
+        for (index, item) in window.items.iter_mut().enumerate() {
+            if let ConversationItem::ToolUse { input, .. } = item {
+                let cut = clip_strings(input, chars);
+                if cut > 0 {
+                    clipped.push(json!({ "index": index, "input_strings": cut }));
+                }
             }
         }
     }
     // Only the returned copy is cut; the log keeps every result whole.
     if let Some(chars) = q.result_chars.filter(|chars| *chars > 0) {
-        for item in &mut window.items {
-            match item {
-                crate::session::conversation::ConversationItem::ToolResult { content, .. } => {
-                    clip_chars(content, chars)
+        for (index, item) in window.items.iter_mut().enumerate() {
+            let total = match item {
+                ConversationItem::ToolResult { content, .. } => clip_result(content, chars, q.clip),
+                ConversationItem::CommandOutput { output, .. } => {
+                    clip_result(output, chars, q.clip)
                 }
-                crate::session::conversation::ConversationItem::CommandOutput {
-                    output, ..
-                } => clip_chars(output, chars),
-                _ => {}
+                _ => None,
+            };
+            if let Some(total) = total {
+                clipped.push(json!({ "index": index, "result_chars": total }));
             }
         }
     }
@@ -589,6 +638,12 @@ pub(super) async fn get_conversation(
     });
     if let Some(before) = q.before {
         reply["before"] = json!(before);
+    }
+    if q.clip.is_some() {
+        // Present, even when empty, so the caller can tell this engine
+        // understood `clip` from an older one that ignored it.
+        clipped.sort_by_key(|entry| entry["index"].as_u64());
+        reply["clipped"] = json!(clipped);
     }
     Json(reply).into_response()
 }
@@ -1186,6 +1241,68 @@ mod tests {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["items"][1]["content"], "héllo wörld");
         assert_eq!(v["items"][2]["output"], "0123456789");
+    }
+
+    /// `clip=end` keeps the END of a result (a long command's outcome), and
+    /// either `clip` makes the reply say what it cut, so a client can label
+    /// the cut instead of showing a shortened result as whole.
+    #[tokio::test]
+    async fn get_conversation_clip_keeps_the_chosen_end_and_says_what_was_cut() {
+        let state = test_state();
+        state.conv.push(
+            "ends",
+            vec![
+                ConversationItem::ToolUse {
+                    id: "t1".into(),
+                    name: "Edit".into(),
+                    input: json!({"file_path": "/w/a.rs", "old_string": "abcdefgh", "new_string": "ijklmnopq"}),
+                    timestamp: None,
+                },
+                ConversationItem::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: "héllo wörld".into(),
+                    is_error: false,
+                    timestamp: None,
+                },
+                ConversationItem::CommandOutput {
+                    output: "ok".into(),
+                    is_error: false,
+                    timestamp: None,
+                },
+            ],
+        );
+        let read = |query: &'static str| {
+            let state = state.clone();
+            async move {
+                let (status, body) =
+                    request(state, get(&format!("/sessions/ends/conversation{query}"))).await;
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let (_, v) = read("?result_chars=4&input_chars=8&clip=end").await;
+        assert_eq!(v["items"][1]["content"], "örld");
+        assert_eq!(v["items"][2]["output"], "ok", "short enough: whole");
+        // Inputs are always cut at their start; the entry counts the strings.
+        assert_eq!(v["items"][0]["input"]["new_string"], "ijklmnop");
+        assert_eq!(
+            v["clipped"],
+            json!([{"index": 0, "input_strings": 1}, {"index": 1, "result_chars": 11}])
+        );
+        let (_, v) = read("?result_chars=4&clip=start").await;
+        assert_eq!(v["items"][1]["content"], "héll");
+        assert_eq!(v["clipped"], json!([{"index": 1, "result_chars": 11}]));
+        // Asked for, nothing cut: an empty list, not a missing one.
+        let (_, v) = read("?result_chars=400&clip=end").await;
+        assert_eq!(v["clipped"], json!([]));
+        // Without `clip` the reply is what it always was.
+        let (_, v) = read("?result_chars=4").await;
+        assert_eq!(v["items"][1]["content"], "héll");
+        assert!(v.get("clipped").is_none());
+        let (status, _) = read("?result_chars=4&clip=middle").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

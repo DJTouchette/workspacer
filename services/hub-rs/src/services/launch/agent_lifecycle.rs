@@ -184,6 +184,17 @@ impl Lifecycle {
     pub fn contains(&self, session: &str) -> bool {
         self.rows.lock().unwrap().contains_key(session)
     }
+    /// Whether the execution engine holds a row for `session`, live or
+    /// stopped. An inventory that cannot be read is an error, never "no".
+    pub async fn engine_knows(&self, session: &str) -> Result<bool> {
+        let inventory = self
+            .phase("engine inventory", self.engine.sessions())
+            .await?;
+        let rows = inventory
+            .as_array()
+            .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
+        Ok(rows.iter().any(|row| row["session_id"] == session))
+    }
     pub fn session_ids(&self) -> Vec<String> {
         self.rows.lock().unwrap().keys().cloned().collect()
     }

@@ -47,6 +47,7 @@
     "risk",
     "role",
     "rows",
+    "sessionId",
     "skipPermissions",
     "stage",
     "targetHub",
@@ -75,7 +76,8 @@
     "decisionDensity": "Retired with limit-aware routing: once a routing signal, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "ticketId": "Retired with limit-aware routing: once a decision-log attribution, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "acpAgent": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing.",
-    "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing."
+    "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing.",
+    "sessionId": "A client-proposed id for the NEW session, so the client can show the thread before launch.spawn answers. The launch coordinator removes the key and accepts only a lowercase hyphenated version 4 UUID that names no session this hub, its replacement state or its engine has recorded; it is refused beside resumeSessionId and for a leased remote launch. It adopts, resumes and replaces nothing, and grants no authority."
   },
   "vocabulary": {
     "blocks": {
@@ -171,6 +173,12 @@
       "key": "continuesFrom",
       "alias": "CONTINUESFROM",
       "why": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing."
+    },
+    {
+      "name": "sessionId canonical spelling",
+      "key": "sessionId",
+      "alias": "SESSIONID",
+      "why": "A client-proposed id for the NEW session, so the client can show the thread before launch.spawn answers. The launch coordinator removes the key and accepts only a lowercase hyphenated version 4 UUID that names no session this hub, its replacement state or its engine has recorded; it is refused beside resumeSessionId and for a leased remote launch. It adopts, resumes and replaces nothing, and grants no authority."
     }
   ]
 }

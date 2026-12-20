@@ -631,8 +631,45 @@ async fn run(root: PathBuf) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let codex = client.call("launch.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false})).await.unwrap();
+    // A client may name the session it is about to launch, so it can show
+    // the thread before this call answers: only a fresh id of the form the
+    // hub mints, and never one that names a session it already has.
+    let proposed = "3f2b6c1e-8a4d-4c7b-9e21-5d0a7b6c4f13";
+    let codex_launch = |extra: Value| {
+        let mut params = json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false});
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        client.call("launch.spawn", params)
+    };
+    for (refused, why) in [
+        (
+            json!({"sessionId": proposed.to_uppercase()}),
+            "version 4 UUID",
+        ),
+        (
+            json!({"sessionId": "3f2b6c1e-8a4d-1c7b-9e21-5d0a7b6c4f13"}),
+            "version 4 UUID",
+        ),
+        (json!({"sessionId": "../escape"}), "version 4 UUID"),
+        (json!({"sessionId": 7}), "must be a string"),
+        (json!({"sessionId": parent_id}), "already in use"),
+        (
+            json!({"sessionId": proposed, "resumeSessionId": parent_id}),
+            "a resume keeps",
+        ),
+    ] {
+        let error = codex_launch(refused.clone()).await.unwrap_err().to_string();
+        assert!(error.contains(why), "{refused}: {error}");
+    }
+    let codex = codex_launch(json!({"sessionId": proposed})).await.unwrap();
     let codex_id = codex["sessionId"].as_str().unwrap();
+    assert_eq!(codex_id, proposed);
+    let error = codex_launch(json!({"sessionId": proposed}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("already in use"), "{error}");
     until("codex-parent-idle", async || {
         client
             .call("sessions.snapshot", json!({"sessionId":codex_id}))

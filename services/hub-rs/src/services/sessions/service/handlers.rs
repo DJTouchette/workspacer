@@ -342,7 +342,7 @@ struct Transcript {
     cwd: Option<String>,
 }
 
-/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars? }`.
+/// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Conversation {
@@ -358,6 +358,8 @@ struct Conversation {
     result_chars: Option<u64>,
     #[serde(deserialize_with = "lenient")]
     input_chars: Option<u64>,
+    #[serde(deserialize_with = "lenient")]
+    clip: Option<String>,
 }
 
 impl Conversation {
@@ -367,7 +369,9 @@ impl Conversation {
     /// older than that sequence. `resultChars` clips each tool result and
     /// command output in the reply, for a client that would only discard the
     /// rest; `inputChars` likewise clips the strings in each tool call's
-    /// input (an engine that predates it sends them whole).
+    /// input (an engine that predates it sends them whole). `clip` (`"end"`
+    /// or `"start"`) picks which end of a clipped result is kept and makes
+    /// the reply list what was cut (`clipped`); any other value is ignored.
     fn query(&self) -> String {
         query([
             self.since_seq.map(|since| format!("since={since}")),
@@ -381,6 +385,10 @@ impl Conversation {
             self.input_chars
                 .filter(|chars| *chars > 0)
                 .map(|chars| format!("input_chars={chars}")),
+            self.clip
+                .as_deref()
+                .filter(|clip| matches!(*clip, "end" | "start"))
+                .map(|clip| format!("clip={clip}")),
         ])
     }
 }
@@ -1252,5 +1260,13 @@ mod tests {
             conversation_query(&json!({"limit":200,"resultChars":1,"inputChars":300})),
             "?limit=200&result_chars=1&input_chars=300"
         );
+        assert_eq!(
+            conversation_query(&json!({"resultChars":32768,"clip":"end"})),
+            "?result_chars=32768&clip=end"
+        );
+        assert_eq!(conversation_query(&json!({"clip":"start"})), "?clip=start");
+        // Only the two spellings reach the engine's query string.
+        assert_eq!(conversation_query(&json!({"clip":"end&limit=1"})), "");
+        assert_eq!(conversation_query(&json!({"clip":7})), "");
     }
 }

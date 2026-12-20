@@ -1,5 +1,11 @@
 //! Engine-owned conversation fragments and status lines on the shared bus.
 //! Ready is a broker-committed generation barrier, not a subscribe acknowledgement.
+//!
+//! Ready carries `seq` when the engine can say where the session's live log
+//! stood at the barrier: every fragment past it follows on this topic. A
+//! consumer whose own read ended at exactly that sequence has missed nothing
+//! and need not read again; any other consumer (or a ready without `seq`)
+//! reads as before.
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -34,6 +40,9 @@ trait Source: Send + Sync + 'static {
     fn conversations(&self) -> Result<broadcast::Receiver<ConversationDelta>>;
     fn status_lines(&self) -> Result<broadcast::Receiver<StatusLineUpdate>>;
     fn available(&self) -> bool;
+    /// The sequence of the last item in `session`'s live log (0: none),
+    /// read after [`Self::conversations`] was subscribed. `None`: unknown.
+    fn seq(&self, session: &str) -> Option<u64>;
 }
 struct EngineSource(EmbeddedClient);
 impl Source for EngineSource {
@@ -48,6 +57,9 @@ impl Source for EngineSource {
             *self.0.status().borrow(),
             claudemon::daemon::embedded::Status::Ready(_)
         )
+    }
+    fn seq(&self, session: &str) -> Option<u64> {
+        self.0.conversation_seq(session).ok()
     }
 }
 struct Demand {
@@ -231,10 +243,14 @@ impl LiveStreams {
                     return None;
                 }
                 demand.active = true;
+                let mut ready = json!({"session_id":delivery.session,"ready":true});
+                if let Some(seq) = delivery.data.as_u64() {
+                    ready["seq"] = json!(seq);
+                }
                 Some(Event::new(
                     format!("{PREFIX}{}", delivery.session),
                     "brain",
-                    json!({"session_id":delivery.session,"ready":true}),
+                    ready,
                 ))
             }
             Kind::Delta if demand.active => Some(Event::new(
@@ -245,7 +261,9 @@ impl LiveStreams {
             _ => None,
         }
     }
-    fn pending_ready(&self, id: &str, generation: u64) -> Option<Delivery> {
+    /// `seq`: where the live log stood, such that every fragment past it is
+    /// still to come through [`Self::run`]'s loop (so behind this ready).
+    fn pending_ready(&self, id: &str, generation: u64, seq: Option<u64>) -> Option<Delivery> {
         let mut state = self.state.lock().unwrap();
         if state.closed || !state.subscribed {
             return None;
@@ -263,7 +281,7 @@ impl LiveStreams {
             session: id.into(),
             generation,
             kind: Kind::Ready,
-            data: Value::Null,
+            data: seq.map_or(Value::Null, Value::from),
         })
     }
     fn invalidate_stream(&self) {
@@ -300,7 +318,12 @@ impl LiveStreams {
             .map(|(id, d)| (id.clone(), d.generation))
             .collect();
         for (id, generation) in wanted {
-            if let Some(delivery) = self.pending_ready(&id, generation) {
+            // Asked here, in the loop that also forwards the fragments: the
+            // engine stream is already subscribed (a ready is only pending
+            // then), so anything pushed after this answer is forwarded after
+            // this ready.
+            let seq = self.source.seq(&id);
+            if let Some(delivery) = self.pending_ready(&id, generation, seq) {
                 self.send(hub, delivery).await?;
             }
         }
@@ -355,7 +378,10 @@ impl LiveStreams {
               Ok(delta)=>{
                let generation=self.state.lock().unwrap().wanted.get(&delta.session_id).map(|d|d.generation);
                if let Some(generation)=generation {
-                if let Some(ready)=self.pending_ready(&delta.session_id,generation){self.send(&hub,ready).await?;}
+                // This fragment goes out right behind its ready: the log stood
+                // just short of it (a reset starts the log over).
+                let before=if delta.reset{0}else{delta.seq.saturating_sub(delta.items.len() as u64)};
+                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(before)){self.send(&hub,ready).await?;}
                 let delivery=Delivery{session:delta.session_id.clone(),generation,kind:Kind::Delta,data:serde_json::to_value(delta)?};self.send(&hub,delivery).await?;
                }
               },
@@ -386,6 +412,8 @@ mod tests {
         status: broadcast::Sender<StatusLineUpdate>,
         initial: Mutex<Vec<ConversationDelta>>,
         starts: AtomicUsize,
+        /// What the engine would answer for a session's live log sequence.
+        seqs: Mutex<BTreeMap<String, u64>>,
     }
     impl FixtureSource {
         fn new(capacity: usize, initial: Vec<ConversationDelta>) -> Arc<Self> {
@@ -396,6 +424,7 @@ mod tests {
                 status,
                 initial: Mutex::new(initial),
                 starts: AtomicUsize::new(0),
+                seqs: Mutex::default(),
             })
         }
     }
@@ -413,6 +442,9 @@ mod tests {
         }
         fn available(&self) -> bool {
             true
+        }
+        fn seq(&self, session: &str) -> Option<u64> {
+            self.seqs.lock().unwrap().get(session).copied()
         }
     }
     fn delta(id: &str, seq: u64, text: &str) -> ConversationDelta {
@@ -564,7 +596,7 @@ mod tests {
         service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
         let old = service.state.lock().unwrap().wanted["s1"].generation;
-        let old_ready = service.pending_ready("s1", old).unwrap();
+        let old_ready = service.pending_ready("s1", old, None).unwrap();
         service.set_demand("sessions.conversation.s1", false);
         service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
@@ -572,7 +604,7 @@ mod tests {
         assert_ne!(old, replacement);
         assert!(service.accept_delivery(old_ready).is_none());
         assert!(!service.state.lock().unwrap().wanted["s1"].active);
-        let current = service.pending_ready("s1", replacement).unwrap();
+        let current = service.pending_ready("s1", replacement, None).unwrap();
         assert_eq!(
             service.accept_delivery(current).unwrap().data.unwrap()["ready"],
             true
@@ -582,6 +614,75 @@ mod tests {
         assert!(service.state.lock().unwrap().wanted.is_empty());
         service.set_demand("sessions.conversation.s1", true);
         assert!(service.state.lock().unwrap().wanted.is_empty());
+    }
+    /// Ready says where the engine's live log stood, so a consumer whose own
+    /// read ended there need not read again. Asked from the forwarding loop
+    /// once the stream is subscribed; a fragment that brings its own ready
+    /// puts the log just short of itself.
+    #[tokio::test]
+    async fn ready_carries_where_the_live_log_stood() {
+        let source = FixtureSource::new(8, vec![]);
+        source.seqs.lock().unwrap().insert("s1".into(), 7);
+        let (hub, service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s1","ready":true,"seq":7})
+        );
+        // The engine's answer is unknown for s2: ready as it always was.
+        client
+            .topics(
+                [
+                    "sessions.conversation.s1".into(),
+                    "sessions.conversation.s2".into(),
+                ]
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s2","ready":true})
+        );
+        // A hidden interval ended s2's ready. The next one comes with the
+        // next fragment (stamped just short of it) or from the loop's own
+        // pass (stamped with the engine's answer): the same sequence.
+        source.seqs.lock().unwrap().insert("s2".into(), 10);
+        {
+            let mut state = service.state.lock().unwrap();
+            let demand = state.wanted.get_mut("s2").unwrap();
+            demand.active = false;
+            demand.ready_queued = false;
+        }
+        let _ = source.delta.send(ConversationDelta {
+            session_id: "s2".into(),
+            seq: 12,
+            reset: false,
+            items: vec![
+                ConversationItem::AssistantText {
+                    text: "a".into(),
+                    timestamp: None,
+                },
+                ConversationItem::AssistantText {
+                    text: "b".into(),
+                    timestamp: None,
+                },
+            ],
+        });
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s2","ready":true,"seq":10})
+        );
+        assert_eq!(next(&mut events).await.data.unwrap()["seq"], 12);
+        client.close();
+        until(|| source.delta.receiver_count() == 0).await;
+        tokio::task::spawn_blocking(move || hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
     }
     #[tokio::test]
     async fn disconnect_releases_demand_and_new_subscriber_gets_a_new_ready() {
