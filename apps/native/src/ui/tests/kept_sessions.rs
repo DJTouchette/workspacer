@@ -278,6 +278,38 @@ fn a_refused_resume_restores_the_draft_where_it_was_written(cx: &mut TestAppCont
     });
 }
 
+/// A resume the hub took without queueing its message returns the draft
+/// like a refusal does: ahead of what was typed since, never over it.
+#[gpui::test]
+fn an_accepted_resume_whose_message_was_not_queued_keeps_what_was_typed_since(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(
+                Arc::new(fleet(vec![session("a", "stopped")], "a")),
+                window,
+                cx,
+            );
+            this.composer
+                .update(cx, |input, cx| input.set_value("carry on", window, cx));
+            this.send(&SendMessage, window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("and then", window, cx));
+            let mut view = fleet(vec![session("a", "input")], "a");
+            view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 1,
+                session: Some("a".into()),
+                error: None,
+                unsent_message: Some("carry on".into()),
+            });
+            this.update_view(Arc::new(view), window, cx);
+            assert_eq!(this.composer.read(cx).value(), "carry on\nand then");
+        })
+    });
+}
+
 #[gpui::test]
 fn history_resume_opens_the_transcript_and_the_next_message_resumes(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);

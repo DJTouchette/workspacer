@@ -1327,12 +1327,22 @@ impl Workspace {
             && receipt.number > self.last_spawn_receipt
         {
             self.last_spawn_receipt = receipt.number;
+            let mut resume_restored = false;
             // A composer resume reports here, on the conversation it resumes,
             // not in the New Agent form; the draft is only cleared once it took.
             if let Some(resumed) = self.resuming.take() {
                 // The composer was cleared when the message went out as a
                 // bubble; whatever it holds now was typed since.
                 let draft = self.resume_draft.take().unwrap_or_default();
+                // The hub took the resume but not its message: the draft
+                // comes back the way a refusal returns it, ahead of anything
+                // typed since, rather than replacing that.
+                resume_restored = receipt.error.is_none()
+                    && receipt.unsent_message.is_some()
+                    && !draft.is_empty();
+                if resume_restored {
+                    self.restore_resume_draft(&resumed, draft.clone(), window, cx);
+                }
                 match &receipt.error {
                     Some(error) => {
                         self.extras.notice = format!("{}{error}", kept::RESUME_FAILED);
@@ -1378,7 +1388,8 @@ impl Workspace {
                 }
                 self.new_session = false;
                 self.screen = Screen::Conversation;
-                if let Some(message) = &receipt.unsent_message {
+                if let Some(message) = receipt.unsent_message.as_ref().filter(|_| !resume_restored)
+                {
                     self.drafts.insert(id.to_string(), message.clone());
                     if self.view.is_selected(id.as_str()) {
                         self.composer
