@@ -334,7 +334,7 @@ fn every_provider_and_role_gets_the_users_skills() {
             assert!(
                 pointer.instruction.contains(&format!(
                     "read {} (Draft the release notes from merged work)",
-                    quoted(&plugin.join("skills/release-notes/SKILL.md"))
+                    quoted(&plugin.join("skills").join("release-notes").join("SKILL.md"))
                 )),
                 "{provider} {role:?}: {}",
                 pointer.instruction
