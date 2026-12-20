@@ -846,6 +846,14 @@ pub mod shim {
         Ok(shim)
     }
 
+    /// How long to wait before looking again for the launcher's exit.
+    const LAUNCHER_FIRST_PAUSE: Duration = Duration::from_micros(200);
+    const LAUNCHER_MAX_PAUSE: Duration = Duration::from_millis(10);
+
+    fn next_launcher_pause(pause: Duration) -> Duration {
+        (pause * 2).min(LAUNCHER_MAX_PAUSE)
+    }
+
     fn launch(
         settings: &Settings,
         spec: AgentSpec,
@@ -931,6 +939,11 @@ pub mod shim {
         });
         let ready = ready.recv_timeout(LAUNCH_LIMIT).unwrap_or_default();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // The launcher exits right after its ready line, usually within a
+        // fraction of a millisecond: look again soon, then back off. A fixed
+        // 10 ms step cost every agent start most of that step. (The child is
+        // polled, not waited on, so it can still be killed at the deadline.)
+        let mut pause = LAUNCHER_FIRST_PAUSE;
         let status = loop {
             match launcher.try_wait()? {
                 Some(status) => break Some(status),
@@ -939,7 +952,10 @@ pub mod shim {
                     let _ = launcher.wait();
                     break None;
                 }
-                None => std::thread::sleep(Duration::from_millis(10)),
+                None => {
+                    std::thread::sleep(pause);
+                    pause = next_launcher_pause(pause);
+                }
             }
         };
         if !status.is_some_and(|s| s.success()) || !ready.starts_with("ready ") {
@@ -1339,6 +1355,25 @@ pub mod shim {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// The launcher is looked for again within a fraction of a
+        /// millisecond, and never less often than every 10 ms.
+        #[test]
+        fn the_launcher_exit_poll_starts_short_and_backs_off_to_its_cap() {
+            let mut pause = LAUNCHER_FIRST_PAUSE;
+            let mut waited = Duration::ZERO;
+            let mut steps = 0;
+            while pause < LAUNCHER_MAX_PAUSE {
+                waited += pause;
+                let next = next_launcher_pause(pause);
+                assert!(next > pause);
+                pause = next;
+                steps += 1;
+            }
+            assert!(LAUNCHER_FIRST_PAUSE < Duration::from_millis(1));
+            assert!(steps <= 8 && waited < Duration::from_millis(20));
+            assert_eq!(next_launcher_pause(pause), LAUNCHER_MAX_PAUSE);
+        }
 
         #[test]
         fn shims_are_on_unless_turned_off() {
