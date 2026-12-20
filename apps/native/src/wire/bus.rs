@@ -72,8 +72,16 @@ pub enum Event {
     },
 }
 
+/// The disconnect reason while detached on purpose (see [`Client::set_detached`]).
+pub const DETACHED: &str =
+    "Disconnected while idle so the remote host can sleep; reconnects when you return";
+/// How a disconnect reason starts while a sleep-on-idle host cold-starts.
+pub const WAKING: &str = "Waking remote host";
+
 enum Command {
     ResumePowerPause,
+    /// Close the socket and stop dialling (`true`), or dial again (`false`).
+    Detach(bool),
     Call {
         method: String,
         params: Value,
@@ -88,6 +96,9 @@ pub struct Client {
     commands: mpsc::Sender<Command>,
     connected: Arc<AtomicBool>,
     power_paused: Arc<AtomicBool>,
+    /// The hub's hello said it runs in server mode and sleeps when nothing
+    /// is attached. Remembered across disconnects.
+    sleeps: Arc<AtomicBool>,
     call_timeout: Duration,
     /// The methods the hub's latest hello allowed this connection.
     methods: Methods,
@@ -110,6 +121,7 @@ impl Client {
         let (events, incoming) = async_channel::bounded(256);
         let connected = Arc::new(AtomicBool::new(false));
         let power_paused = Arc::new(AtomicBool::new(false));
+        let sleeps = Arc::new(AtomicBool::new(false));
         let methods = Methods::default();
         let incompatible = Incompatible::default();
         let client = Self {
@@ -118,6 +130,7 @@ impl Client {
             commands,
             connected: connected.clone(),
             power_paused: power_paused.clone(),
+            sleeps: sleeps.clone(),
             call_timeout: config.call_timeout,
         };
         tokio::spawn(run(
@@ -126,6 +139,7 @@ impl Client {
             events,
             connected,
             power_paused,
+            sleeps,
             methods,
             incompatible,
         ));
@@ -138,6 +152,18 @@ impl Client {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The hub sleeps when nothing is attached (server mode), per its hello.
+    pub fn sleeps_when_idle(&self) -> bool {
+        self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// Detach (`true`): close the socket and stop dialling, so a
+    /// sleep-on-idle host hears nothing from this app and can sleep. Attach
+    /// (`false`): dial again. Best effort; a full queue drops the request.
+    pub fn set_detached(&self, detached: bool) {
+        let _ = self.commands.try_send(Command::Detach(detached));
     }
 
     /// Explicit host/UI intent only. Consuming the latch here prevents duplicate
@@ -212,10 +238,18 @@ impl Client {
 
 type Pending = HashMap<String, (Instant, oneshot::Sender<Result<Value>>)>;
 
-fn offline_command(cmd: Option<Command>, topics: &mut BTreeSet<String>) -> bool {
+fn offline_command(
+    cmd: Option<Command>,
+    topics: &mut BTreeSet<String>,
+    detached: &mut bool,
+) -> bool {
     match cmd {
         None => false,
         Some(Command::ResumePowerPause) => true,
+        Some(Command::Detach(on)) => {
+            *detached = on;
+            true
+        }
         Some(Command::Topics(new)) => {
             *topics = new;
             true
@@ -247,12 +281,15 @@ fn call_result(frame: &Value) -> Result<Value> {
     Ok(frame["result"].clone())
 }
 
+// The actor's shared handles are passed one by one, as the Client holds them.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     config: Config,
     mut commands: mpsc::Receiver<Command>,
     events: async_channel::Sender<Event>,
     connected: Arc<AtomicBool>,
     power_paused: Arc<AtomicBool>,
+    sleeps: Arc<AtomicBool>,
     methods: Methods,
     incompatible: Incompatible,
 ) {
@@ -260,7 +297,18 @@ async fn run(
     let mut counter = 0u64;
     let mut backoff = Duration::from_millis(250);
     let mut paused = false;
+    let mut detached = false;
     loop {
+        // Detached on purpose: dial nothing until asked to attach.
+        while detached {
+            tokio::select! {
+                _ = events.closed() => return,
+                command = commands.recv() => if !offline_command(command, &mut topics, &mut detached) { return; },
+            }
+            if !detached {
+                backoff = Duration::from_millis(250);
+            }
+        }
         if paused {
             loop {
                 tokio::select! {
@@ -271,10 +319,14 @@ async fn run(
                             backoff = Duration::from_millis(250);
                             break;
                         }
-                        other => if !offline_command(other, &mut topics) { return; },
+                        other => if !offline_command(other, &mut topics, &mut detached) { return; },
                     }
                 }
             }
+        }
+        // A detach that landed while paused or backing off.
+        if detached {
+            continue;
         }
         let mut request = match config.url.as_str().into_client_request() {
             Ok(r) => r,
@@ -299,7 +351,7 @@ async fn run(
         let result = loop {
             tokio::select! {
                 result = &mut dial => break result,
-                cmd = commands.recv() => if !offline_command(cmd, &mut topics) { return; },
+                cmd = commands.recv() => if !offline_command(cmd, &mut topics, &mut detached) { return; },
                 _ = events.closed() => return,
             }
         };
@@ -308,6 +360,15 @@ async fn run(
                 Some(connection),
                 "Connection closed; displayed state may be stale".to_owned(),
             ),
+            // A sleeping host's platform answers its cold start like this.
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response)))
+                if matches!(response.status().as_u16(), 502..=504) =>
+            {
+                (
+                    None,
+                    format!("{WAKING}… (HTTP {})", response.status().as_u16()),
+                )
+            }
             Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response))) => (
                 None,
                 format!(
@@ -323,7 +384,18 @@ async fn run(
                 format!("Network connection failed ({})", error.kind()),
             ),
             Ok(Err(_)) => (None, "WebSocket handshake failed".to_owned()),
+            Err(_) if sleeps.load(Ordering::Acquire) => (None, format!("{WAKING}…")),
             Err(_) => (None, "Connection attempt timed out".to_owned()),
+        };
+        // A detach that landed mid-dial: drop the fresh link rather than hold
+        // a sleeping host awake with it.
+        let connection = match connection {
+            Some((mut socket, _)) if detached => {
+                let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
+                reason = DETACHED.to_owned();
+                None
+            }
+            other => other,
         };
         if let Some((mut socket, _)) = connection {
             let mut pending = Pending::new();
@@ -358,6 +430,13 @@ async fn run(
                     cmd = commands.recv() => match cmd {
                         None => return,
                         Some(Command::ResumePowerPause) => (),
+                        Some(Command::Detach(false)) => detached = false,
+                        Some(Command::Detach(true)) => {
+                            detached = true;
+                            reason = DETACHED.to_owned();
+                            let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
+                            break;
+                        }
                         Some(Command::Topics(new)) => {
                             topics = new;
                             if ready {
@@ -419,6 +498,7 @@ async fn run(
                                             continue;
                                         }
                                         ready = true;
+                                        sleeps.store(v["sleepsWhenIdle"] == true, Ordering::Release);
                                         *methods.lock().unwrap_or_else(|e| e.into_inner()) = hello_methods(&v);
                                         backoff = Duration::from_millis(250);
                                         connected.store(true, Ordering::Release);
@@ -479,6 +559,7 @@ async fn run(
             }
         }
         connected.store(false, Ordering::Release);
+        let waking = reason.starts_with(WAKING);
         let event = if paused {
             Event::PowerPaused
         } else {
@@ -487,7 +568,7 @@ async fn run(
         if events.send(event).await.is_err() {
             return;
         }
-        if paused {
+        if paused || detached {
             continue;
         }
         let wait = tokio::time::sleep(backoff);
@@ -495,11 +576,18 @@ async fn run(
         loop {
             tokio::select! {
                 _ = &mut wait => break,
-                cmd = commands.recv() => if !offline_command(cmd, &mut topics) { return; },
+                cmd = commands.recv() => if !offline_command(cmd, &mut topics, &mut detached) { return; },
                 _ = events.closed() => return,
             }
         }
-        backoff = (backoff * 2).min(Duration::from_secs(8));
+        // A host that is waking answers within a minute: dial often enough
+        // to catch it within a few seconds of it coming up.
+        let cap = if waking {
+            Duration::from_secs(3)
+        } else {
+            Duration::from_secs(8)
+        };
+        backoff = (backoff * 2).min(cap);
     }
 }
 

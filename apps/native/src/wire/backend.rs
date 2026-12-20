@@ -178,6 +178,21 @@ impl Backend {
             }
         }
     }
+    /// The hub sleeps when nothing is attached (its hello said server mode).
+    pub fn sleeps_when_idle(&self) -> bool {
+        match &self.hub {
+            HubClient::Remote(client) => client.sleeps_when_idle(),
+            #[cfg(feature = "rust-hub")]
+            HubClient::Embedded(_) => false,
+        }
+    }
+    /// Close (`true`) or reopen (`false`) a remote hub's connection, so a
+    /// sleep-on-idle host can sleep while nobody is using this app.
+    pub fn set_detached(&self, detached: bool) {
+        if let HubClient::Remote(client) = &self.hub {
+            client.set_detached(detached);
+        }
+    }
     pub fn can_resume_power_pause(&self) -> bool {
         matches!(&self.hub, HubClient::Remote(_))
     }

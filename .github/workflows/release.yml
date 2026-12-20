@@ -231,7 +231,7 @@ jobs:
           WKS_STAMP_COMMIT="${{ github.sha }}" \
           WKS_STAMP_PLATFORM="${{ matrix.server }}" \
           WKS_STAMP_RUN="${{ github.run_id }}" \
-            bash deploy/fly/write-build-stamp.sh "$dir/build-stamp"
+            bash scripts/write-build-stamp.sh "$dir/build-stamp"
           cat > "$dir/README.md" <<'EOF'
           # workspacer headless server
 

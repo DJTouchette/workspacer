@@ -9,6 +9,7 @@
 //   'event'        a published event envelope {type, data, hub?}
 //   'unauthorized' this browser is not (or no longer) paired
 //   'paused'       a machine stop was requested; reconnect is paused
+//   'waking'       a sleep-on-idle host is (probably) cold-starting
 import { errText } from './util.js';
 
 const listeners = new Map();
@@ -140,7 +141,16 @@ export const bus = {
   machineCanStop: false,
   machinePower: null,
   machineWakeURL: '',
+  /** The hub runs in server mode: it sleeps when nobody is attached, so
+   *  this page detaches when backgrounded and reads a failed dial as a
+   *  cold start ("waking"), not an outage. From the bus hello. */
+  sleepsWhenIdle: false,
+  /** Dialling a sleep-on-idle host that has not answered yet. */
+  waking: false,
 };
+
+/** The disconnected state, in words. */
+export const offlineLabel = () => (bus.waking ? 'Waking remote host…' : 'Reconnecting…');
 
 /** May this token call `method`? Permissive before hello (older hubs send no
  *  method list); the bus enforces the real boundary either way. */
@@ -159,6 +169,8 @@ function safeWakeURL(raw) {
   } catch { return ''; }
 }
 bus.machinePaused = localStorage.getItem(machinePauseKey) === '1';
+const sleepsKey = 'wks.sleepsWhenIdle:' + busURL;
+bus.sleepsWhenIdle = localStorage.getItem(sleepsKey) === '1';
 bus.machineWakeURL = safeWakeURL(localStorage.getItem(machineWakeKey));
 
 // ── socket ────────────────────────────────────────────────────────────────
@@ -242,6 +254,44 @@ function dropSocket() {
 }
 
 
+// ── sleep-on-idle hosts ──────────────────────────────────────────────────
+// A server-mode hub sleeps once nothing is attached, and the platform's
+// first answers while it cold-starts are failures (502). So: a failed dial
+// to such a hub reads "Waking remote host…" for up to WAKE_MS while the
+// ordinary backoff keeps dialling; and a page hidden for DETACH_MS closes
+// its socket, since every reply on an open socket keeps the host awake.
+const WAKE_MS = 90000, DETACH_MS = 30000;
+let wakingSince = 0, detachTimer = null, detached = false;
+function setWaking(on) {
+  if (on && !bus.sleepsWhenIdle) on = false;
+  if (on && !wakingSince) wakingSince = Date.now();
+  if (!on) wakingSince = 0;
+  const now = on && Date.now() - wakingSince < WAKE_MS;
+  if (bus.waking === now) return;
+  bus.waking = now;
+  emit('waking', now);
+  emit('state', bus.connected);
+}
+/** The hello says whether this hub sleeps; remembered for the next cold
+ *  start, when there is no hello to ask. */
+function learnSleepMode(sleeps) {
+  bus.sleepsWhenIdle = sleeps === true;
+  if (bus.sleepsWhenIdle) localStorage.setItem(sleepsKey, '1'); else localStorage.removeItem(sleepsKey);
+}
+function detach() {
+  detachTimer = null;
+  if (document.visibilityState !== 'hidden' || !bus.sleepsWhenIdle) return;
+  detached = true;
+  clearTimeout(reconnectTimer); reconnectTimer = null;
+  clearInterval(reconcileTimer); reconcileTimer = null;
+  stopDialing();
+  dropSocket();
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(detachTimer); detachTimer = null;
+  if (document.visibilityState === 'hidden' && bus.sleepsWhenIdle) detachTimer = setTimeout(detach, DETACH_MS);
+});
+
 /** Start over: drop the socket and every handshake, then dial. */
 export function connect() {
   if (bus.machinePaused) return;
@@ -266,7 +316,7 @@ function dial() {
 }
 /** Dial one handshake, unless one is already in flight. */
 function startDial() {
-  if (bus.machinePaused || !bus.token || dialing.size) return;
+  if (bus.machinePaused || !bus.token || dialing.size || detached) return;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (!dial()) scheduleReconnect();
 }
@@ -288,6 +338,7 @@ function lost(sock) {
   clearTimeout(dialing.get(sock));
   dialing.delete(sock);
   killSocket(sock);
+  setWaking(true);
   if (++misses % 3 === 0) pairedNow().then((paired) => { if (paired === false && bus.token) signedOut(); });
   if (dialing.size) return;
   if (!ws) scheduleReconnect();
@@ -302,6 +353,7 @@ function adopt(sock) {
   ws = sock;
   if (old) { killSocket(old); failPending(old); }
   backoff = 500; attempt = 0; misses = 0; lastActivity = Date.now();
+  setWaking(false);
   setConnected(true);
   reportInteraction(true);
   sock.send(JSON.stringify({ op: 'subscribe', topics: TOPICS }));
@@ -324,6 +376,7 @@ function received(ev) {
   try { f = JSON.parse(ev.data); } catch { return; }
   if (f.op === 'hello') {
     bus.scope = { name: f.scope || '', methods: Array.isArray(f.methods) ? f.methods : [], fullAccess: f.spawnFullAccess === true };
+    learnSleepMode(f.sleepsWhenIdle);
     emit('hello', bus.scope);
     discoverMachine();
   } else if (f.op === 'result') {
@@ -346,7 +399,7 @@ function closed(sock, ev) {
 }
 
 function scheduleReconnect() {
-  if (bus.machinePaused || reconnectTimer || dialing.size) return;
+  if (bus.machinePaused || reconnectTimer || dialing.size || detached) return;
   reconnectTimer = setTimeout(() => { reconnectTimer = null; startDial(); }, backoff);
   backoff = Math.min(backoff * 2, 5000);
 }
@@ -379,6 +432,7 @@ function verify(lazy = false) {
 // reconnect along rather than waiting out its backoff.
 function wake() {
   if (bus.machinePaused || !bus.token || document.visibilityState === 'hidden') return;
+  detached = false;
   if (isOpen(ws)) {
     if (Date.now() - lastActivity >= FRESH_MS) verify();
     return;

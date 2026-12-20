@@ -401,6 +401,6 @@ compiled or run on macOS in this review.
 Reviewed 2026-11-14 by reading `updates.rs`, `update_helper.ps1`,
 `installer.nsi`, the packaging scripts and `release.yml` in the working tree.
 No workflow run, signing, publication or installed update was exercised for
-this review. See [deployment](../modules/fly-node-deploy.md) for artifact
-stamp validation and [serve CLI](../modules/workspacer-serve-cli.md) for
+this review. `scripts/write-build-stamp.sh` defines the artifact stamp; see
+[server mode and Railway](../modules/server-mode-railway.md) for the cloud host image and [serve CLI](../modules/workspacer-serve-cli.md) for
 headless bundle ownership.

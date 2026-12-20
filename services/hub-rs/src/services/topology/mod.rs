@@ -13,6 +13,7 @@
 //! `agents.dispatch*` and `fleet.dispatch*`, and `fleet.quiescence`, which
 //! jobs and the CLI address by name (see `namespaces`).
 pub(crate) mod host_chores;
+pub mod idle_host;
 pub mod machine_power;
 pub mod nodes;
 pub(crate) mod push;
@@ -36,6 +37,11 @@ pub(crate) struct Running {
     pub federation: crate::federation::Manager,
     pub quiescence: Arc<quiescence::Watcher>,
     pub quiescence_task: tokio::task::JoinHandle<anyhow::Result<()>>,
+    /// Sleep-on-idle, when the launcher enabled it.
+    pub idle_host: Option<(
+        Arc<idle_host::IdleHost>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    )>,
     pub relay_owner: Option<crate::provider_relay::Owner>,
     pub remote: Remote,
     /// The provider relay's caller, which the MCP facade forwards through.
@@ -127,6 +133,28 @@ pub(crate) async fn install(
         host.machine_power_provider.clone(),
         handle.clone(),
     );
+    let idle_host = host.server_mode.clone().map(|mut config| {
+        if config.state_file.is_none() {
+            config.state_file = host
+                .data_dir
+                .clone()
+                .or_else(|| host.config_dir.clone())
+                .map(|dir| dir.join("idle-host.json"));
+        }
+        let effects = Arc::new(idle_host::HostEffects {
+            engine: host.engine.clone(),
+        });
+        let owner = idle_host::IdleHost::new(
+            config,
+            idle_host::live_settings(services.config.clone()),
+            quiescence::sources(services, federation.routes()),
+            effects,
+        );
+        let running = owner.clone();
+        let hub = handle.clone();
+        let task = tokio::spawn(async move { running.run(hub).await });
+        (owner, task)
+    });
     let relay_owner = crate::provider_relay::install(
         registrar,
         host.provider_relay.clone(),
@@ -144,6 +172,7 @@ pub(crate) async fn install(
         federation,
         quiescence,
         quiescence_task,
+        idle_host,
         relay_owner,
         remote: Remote {
             paired: started.paired,

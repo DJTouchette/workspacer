@@ -2,19 +2,17 @@
 #
 # write-build-stamp.sh — write the one file that says what a workspacer build IS.
 #
-# THE FORMAT IS A CONTRACT WITH FOUR READERS, so it is written in exactly one
+# THE FORMAT IS A CONTRACT WITH SEVERAL READERS, so it is written in exactly one
 # place, here:
 #
 #   .github/workflows/release.yml   stamps the release bundle at package time
-#   deploy/fly/fetch-release.sh     refuses an artifact whose stamp disagrees
-#                                   with the tag/sha that was asked for
-#   deploy/fly/node/verify-image.sh asserts the stamp exists in the built image
-#   deploy/fly/{node,hub}/entrypoint.sh  prints it on every boot
+#   deploy/railway/Dockerfile       stamps the image it builds
+#   deploy/railway/entrypoint.sh    prints it on every boot
 #
 # The format is deliberately the dumbest thing that works: one `key=value` per
 # line, lowercase keys, no quoting, no comments, no blank lines. It is read by
 # `grep | cut` in a Debian build stage that has no jq, and by `tr '\n' ' '` in an
-# entrypoint that wants it on one log line. JSON would need a parser in four
+# entrypoint that wants it on one log line. JSON would need a parser in every
 # places to buy nothing.
 #
 # WHY IT EXISTS AT ALL: nothing else on a box can answer "what code is this?".

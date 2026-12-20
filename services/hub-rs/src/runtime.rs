@@ -132,6 +132,9 @@ pub struct Options {
     pub work_queue_file: Option<std::path::PathBuf>,
     pub machine_power_provider:
         Option<Arc<dyn crate::services::topology::machine_power::PowerProvider>>,
+    /// Server mode (sleep-on-idle, aggressive session pausing). Only a
+    /// standalone launcher sets it; see `services::topology::idle_host`.
+    pub server_mode: Option<crate::services::topology::idle_host::Config>,
     pub federation_peers: Vec<crate::federation::Peer>,
     pub peers_file: Option<std::path::PathBuf>,
     pub plugins_dir: Option<std::path::PathBuf>,
@@ -194,6 +197,7 @@ impl Default for Options {
             jobs_file: None,
             work_queue_file: None,
             machine_power_provider: None,
+            server_mode: None,
             federation_peers: Vec::new(),
             peers_file: None,
             plugins_dir: None,

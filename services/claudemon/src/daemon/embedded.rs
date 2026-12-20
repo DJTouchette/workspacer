@@ -224,6 +224,32 @@ impl EmbeddedClient {
             .map(|store| store.set_idle_shutdown(after))
             .ok_or_else(|| anyhow!("embedded daemon stopped"))
     }
+    /// Pause every quiet managed session now (and, with `include_waiting`,
+    /// those blocked on the user): their provider processes stop and the
+    /// sessions read Paused, resumable on their next message. For a cloud
+    /// host going to sleep. See
+    /// [`crate::session::SessionStore::quiesce_sessions`].
+    pub fn quiesce_sessions(&self, include_waiting: bool) -> Result<Vec<String>> {
+        let store = self
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        Ok(store.quiesce_sessions(include_waiting))
+    }
+    /// Sessions a quiesce could not pause; see `SessionStore::held_sessions`.
+    pub fn held_sessions(&self) -> Result<Vec<String>> {
+        let store = self
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        Ok(store.held_sessions())
+    }
     /// [`Self::set_idle_shutdown`] read live: `source` is asked for the
     /// threshold on every idle sweep, so a host can hand over its config
     /// lookup once instead of pushing each change.

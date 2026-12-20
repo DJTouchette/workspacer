@@ -102,6 +102,10 @@ pub enum Command {
     ConsumeUiRequest(u64),
     /// Bound to the pause the user actually saw, never a future stop episode.
     ResumePowerPause(u64),
+    /// The user has been away (`true`) or is back (`false`). Away from a hub
+    /// that sleeps when idle, the connection is closed so the host can
+    /// sleep; back, it reconnects (the host wakes on that request).
+    Away(bool),
     Select(SessionId),
     OpenRecent(Box<Session>),
     Request(ContextRequest),
@@ -488,6 +492,13 @@ impl ControllerLoop {
                     self.dirty = true;
                 }
             }
+            Command::Away(away) => {
+                if !away {
+                    self.backend.set_detached(false);
+                } else if self.backend.sleeps_when_idle() {
+                    self.backend.set_detached(true);
+                }
+            }
             Command::RefreshUsage => self.fetch_usage(true),
             Command::WatchHosts(watch) => {
                 if watch != self.hosts_watch {
@@ -856,6 +867,10 @@ impl ControllerLoop {
                 "Local hub connection is paused. Restart it through its owning host when ready."
                     .into()
             }
+        } else if reason == crate::wire::bus::DETACHED
+            || reason.starts_with(crate::wire::bus::WAKING)
+        {
+            reason
         } else if self.view.shell.can_resume_power_pause {
             format!("{reason}. Reconnecting…")
         } else {

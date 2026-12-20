@@ -570,7 +570,7 @@ async fn fleet_exit_codes_distinguish_busy_rest_and_unreachable() {
 
 #[test]
 fn hub_only_flags_and_worker_roles_are_explicit() {
-    // The Fly hub's control plane (deploy/fly/rust/launch.sh).
+    // A bare control plane (a hub with workers registering into it).
     let args = CommandLine::try_parse_from([
         "workspacer-rust",
         "serve",

@@ -121,8 +121,17 @@ pub(crate) async fn install(
         // reads it live on each idle sweep. See `idle_shutdown_after`.
         if let Some(engine) = &host.engine {
             let config = config.clone();
-            let source: claudemon::session::store::IdleShutdownSource =
-                Arc::new(move || idle_shutdown_after(&config.get()));
+            let server_mode = host.server_mode.is_some();
+            let source: claudemon::session::store::IdleShutdownSource = Arc::new(move || {
+                let document = config.get();
+                let configured = idle_shutdown_after(&document);
+                if !server_mode {
+                    return configured;
+                }
+                let settings =
+                    crate::services::topology::idle_host::Settings::from_environment(&document);
+                capped_idle_shutdown(configured, settings.session_idle_shutdown)
+            });
             if let Err(error) = engine.set_idle_shutdown_source(source) {
                 eprintln!("idle shutdown unavailable: {error:#}");
             }
@@ -433,6 +442,20 @@ pub(crate) fn idle_shutdown_after(config: &serde_json::Value) -> Option<std::tim
     (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)))
 }
 
+/// Server mode (a sleep-on-idle cloud host) caps the threshold: config may
+/// pick a shorter one, but neither a longer one nor off. Agent processes are
+/// the expensive part of an idle host, and a paused session resumes.
+pub(crate) fn capped_idle_shutdown(
+    configured: Option<std::time::Duration>,
+    cap: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    match (configured, cap) {
+        (Some(configured), Some(cap)) => Some(configured.min(cap)),
+        (None, cap) => cap,
+        (configured, None) => configured,
+    }
+}
+
 /// `sessions.checkpoints.*` as the engine's turn checkpoint settings. A
 /// missing or unreadable key keeps its default; numbers are clamped so a typo
 /// cannot make a capture unbounded (`maxPerSession` 1..=500, `maxFiles`
@@ -538,6 +561,20 @@ mod idle_shutdown_tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn server_mode_caps_idle_shutdown_but_never_lengthens_it() {
+        let min = |m: u64| Some(std::time::Duration::from_secs(m * 60));
+        assert_eq!(capped_idle_shutdown(min(30), min(5)), min(5));
+        assert_eq!(capped_idle_shutdown(min(2), min(5)), min(2));
+        assert_eq!(
+            capped_idle_shutdown(None, min(5)),
+            min(5),
+            "off is capped too"
+        );
+        assert_eq!(capped_idle_shutdown(min(30), None), min(30));
+        assert_eq!(capped_idle_shutdown(None, None), None);
+    }
 
     #[test]
     fn idle_shutdown_config_defaults_on_and_zero_turns_it_off() {

@@ -35,6 +35,7 @@ impl Running {
             legacy,
             tls,
             behind_proxy: false,
+            idle: None,
         };
         let handle = hub.handle();
         let server = tokio::spawn(async move {

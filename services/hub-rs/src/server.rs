@@ -27,6 +27,40 @@ struct ServerState {
     hub: Handle,
     auth: session::Auth,
     policy: policy::Policy,
+    idle: Option<std::sync::Arc<crate::services::topology::idle_host::IdleHost>>,
+}
+
+/// Any inbound request is use, and wakes a quiesced host. The bare health
+/// check and the quiesce status page do not: a platform probe, or someone
+/// checking why the host is still up, must not keep it awake.
+async fn wake_on_inbound(
+    State(idle): State<std::sync::Arc<crate::services::topology::idle_host::IdleHost>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !matches!(request.uri().path(), "/health" | "/debug/quiesce-status") {
+        idle.inbound();
+    }
+    next.run(request).await
+}
+
+/// Sleep-on-idle state and the outbound sockets still open. Operator
+/// credential required; 404 when sleep-on-idle is off.
+async fn quiesce_status(
+    State(state): State<ServerState>,
+    Query(query): Query<Credential>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.policy.host(&headers, None) {
+        return (StatusCode::FORBIDDEN, "host not allowed").into_response();
+    }
+    let Some(idle) = &state.idle else {
+        return (StatusCode::NOT_FOUND, "sleep-on-idle is off").into_response();
+    };
+    if !authorized(&state, &headers, &query) {
+        return (StatusCode::UNAUTHORIZED, "operator credential required").into_response();
+    }
+    Json(idle.status()).into_response()
 }
 #[derive(Default, Deserialize)]
 struct Credential {
@@ -90,11 +124,23 @@ async fn health(
     if !state.policy.host(&headers, None) {
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
+    // Server mode is said even to the unauthenticated: a client must know a
+    // sleeping host from a broken one before it holds a session.
+    let sleeps = state.idle.is_some();
     if !authorized(&state, &headers, &query) {
-        return Json(json!({"status":"ok"})).into_response();
+        let mut body = json!({"status":"ok"});
+        if sleeps {
+            body["sleepsWhenIdle"] = true.into();
+        }
+        return Json(body).into_response();
     }
     match state.hub.health().await {
-        Ok(value) => Json(value).into_response(),
+        Ok(mut value) => {
+            if sleeps && value.is_object() {
+                value["sleepsWhenIdle"] = true.into();
+            }
+            Json(value).into_response()
+        }
         Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "hub stopped").into_response(),
     }
 }
@@ -213,6 +259,9 @@ pub(crate) struct Listen {
     pub tls: Option<tls::Identity>,
     /// See `Options::behind_proxy`.
     pub behind_proxy: bool,
+    /// Sleep-on-idle: told of every inbound request, and answers
+    /// `/debug/quiesce-status`.
+    pub idle: Option<std::sync::Arc<crate::services::topology::idle_host::IdleHost>>,
 }
 
 #[cfg(test)]
@@ -225,6 +274,7 @@ impl Listen {
             legacy: LegacyLinks::Accept,
             tls: None,
             behind_proxy: false,
+            idle: None,
         }
     }
 }
@@ -245,17 +295,23 @@ pub(crate) async fn serve(
         limiter: Default::default(),
     };
     let assets = web::router(auth.clone())?;
+    let idle = listen.idle;
     let mut router = Router::new()
         .route("/health", get(health))
         .route("/bus", get(bus))
+        .route("/debug/quiesce-status", get(quiesce_status))
         .with_state(ServerState {
             hub,
             auth,
             policy: policy.clone(),
+            idle: idle.clone(),
         })
         .merge(assets);
     if let Some(plugins) = plugins {
         router = router.merge(plugins);
+    }
+    if let Some(idle) = idle {
+        router = router.layer(axum::middleware::from_fn_with_state(idle, wake_on_inbound));
     }
     router = router.layer(axum::middleware::from_fn_with_state(policy, policy::guard));
     if let Some(identity) = listen.tls {

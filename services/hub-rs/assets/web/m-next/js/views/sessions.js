@@ -2,7 +2,7 @@
 // (sessions this one started, and provider subagents) by depth; the filter
 // adds the phone's one difference — "Needs you" — since a phone is opened
 // because a push said something needs you.
-import { bus, can, reconnectNow } from '../bus.js';
+import { bus, can, reconnectNow, offlineLabel } from '../bus.js';
 import {
   sessions, archiveReady, isArchived, status, isWorking, isPaused, needsYou, titleOf, projectOf, modelOf, providerOf,
   hubOf, hubDown, peers, coldCache, childrenOf, childActive, childStatus, isCleared, clearChild, setArchived,
@@ -417,7 +417,7 @@ export function mount(root, ctx) {
     const n = peers.length;
     hub.innerHTML = bus.connected
       ? `<span class="dot t-success"></span>${esc(hubName())}${n ? `<span class="faint">· +${n} peer${n === 1 ? '' : 's'}</span>` : ''}`
-      : `<span class="dot t-warning"></span><span class="t-warning">Reconnecting…</span>`;
+      : `<span class="dot t-warning"></span><span class="t-warning">${offlineLabel()}</span>`;
     const jb = $('[data-jobs]');
     jb.hidden = !can('jobs.list');
     jb.classList.toggle('pip', proposals().length > 0);

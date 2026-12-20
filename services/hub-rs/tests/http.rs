@@ -194,3 +194,59 @@ async fn actual_proxy_authorities_preserve_explicit_ports_and_host_pin_every_hub
     }
     hub.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn server_mode_says_it_sleeps_and_serves_quiesce_status_to_operators_only() {
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "fixture-secret".into();
+    options.server_mode = Some(workspacer_hub::services::topology::idle_host::Config::default());
+    let hub = Hub::start(options).unwrap();
+    let address = hub.ready().await.unwrap().unwrap();
+    let http = reqwest::Client::new();
+    let public = http
+        .get(format!("http://{address}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(public, json!({"status":"ok","sleepsWhenIdle":true}));
+    let status = |token: Option<&'static str>| {
+        let mut request = http.get(format!("http://{address}/debug/quiesce-status"));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        request.send()
+    };
+    assert_eq!(status(None).await.unwrap().status(), 401);
+    assert_eq!(status(Some("bad")).await.unwrap().status(), 401);
+    let body = status(Some("fixture-secret"))
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(body["serverMode"], true);
+    assert_eq!(body["phase"], "ACTIVE", "a fresh host starts awake");
+    assert_eq!(body["settings"]["idleGraceSeconds"], 120);
+    assert_eq!(body["settings"]["sessionIdleMinutes"], 5);
+    assert!(body["sockets"].is_object());
+    hub.shutdown().unwrap();
+
+    // Off by default: no field, no page.
+    let mut options = Options::default();
+    options.listen = Some("127.0.0.1:0".parse().unwrap());
+    options.token = "fixture-secret".into();
+    let hub = Hub::start(options).unwrap();
+    let address = hub.ready().await.unwrap().unwrap();
+    let off = http
+        .get(format!("http://{address}/debug/quiesce-status"))
+        .bearer_auth("fixture-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(off.status(), 404);
+    hub.shutdown().unwrap();
+}
