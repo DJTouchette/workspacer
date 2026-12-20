@@ -543,12 +543,24 @@ fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem>
 /// session's view does of its transcript.
 const RECENT_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 
+/// What [`replay_recent`] read of a rollout.
+pub struct Recent {
+    pub items: Vec<ConversationItem>,
+    /// The whole file was read: `items` is what [`replay_conversation`]
+    /// gives. False: only the tail, which is a VIEW and never a session's
+    /// log (a resume or a fork seeded from it would lose the older history).
+    pub whole: bool,
+    /// Bytes read, for the replay cache's budget.
+    pub bytes: u64,
+}
+
 /// The recent end of a rollout, for VIEWING a stopped session: its last
 /// [`RECENT_TAIL_BYTES`], so opening a long thread does not read and parse
 /// hundreds of megabytes. Every row translates on its own, so starting
-/// mid-file only costs the row the cut lands in. A resume, a search and a
-/// reattach still take the whole rollout ([`replay_conversation`]).
-pub fn replay_recent(path: &Path) -> Vec<ConversationItem> {
+/// mid-file only costs the row the cut lands in. A resume, a fork, a search
+/// and a reattach take the whole rollout ([`replay_conversation`]); a caller
+/// here must not store a tail as the session's log (see [`Recent::whole`]).
+pub fn replay_recent(path: &Path) -> Recent {
     use std::io::{Read, Seek, SeekFrom};
     let read = || -> std::io::Result<(Vec<u8>, bool)> {
         let mut file = std::fs::File::open(path)?;
@@ -560,7 +572,11 @@ pub fn replay_recent(path: &Path) -> Vec<ConversationItem> {
         Ok((buf, start > 0))
     };
     let Ok((buf, partial)) = read() else {
-        return Vec::new();
+        return Recent {
+            items: Vec::new(),
+            whole: true,
+            bytes: 0,
+        };
     };
     let text = String::from_utf8_lossy(&buf);
     let mut rows = text.lines();
@@ -568,7 +584,11 @@ pub fn replay_recent(path: &Path) -> Vec<ConversationItem> {
         // Starting mid-file lands inside a row; drop that fragment.
         rows.next();
     }
-    replay_rows(rows)
+    Recent {
+        items: replay_rows(rows),
+        whole: !partial,
+        bytes: buf.len() as u64,
+    }
 }
 
 /// Collect every `rollout-*.jsonl` under `sessions_root` (recurses the
@@ -1034,11 +1054,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            said_in(&replay_recent(&path)),
+            said_in(&replay_recent(&path).items),
             ["user: first", "assistant: OK"]
         );
         assert_eq!(
-            said_in(&replay_recent(&path)),
+            said_in(&replay_recent(&path).items),
             said_in(&replay_conversation(&path))
         );
 
@@ -1050,6 +1070,8 @@ mod tests {
         std::fs::write(&path, long.join("\n")).unwrap();
         let whole = replay_conversation(&path);
         let recent = replay_recent(&path);
+        assert!(!recent.whole, "a tail is marked as one");
+        let recent = recent.items;
         assert!(matches!(&whole[0], ConversationItem::UserMessage { text, .. } if text == "first"));
         assert!(recent.len() < whole.len() && recent.len() >= 7);
         assert!(!matches!(&recent[0], ConversationItem::UserMessage { .. }));

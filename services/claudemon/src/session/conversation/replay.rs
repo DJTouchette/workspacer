@@ -114,7 +114,7 @@ fn parse_tail(buf: &[u8], partial: bool) -> Vec<ConversationItem> {
 /// least recently read entry goes first, past [`MAX_CACHED_REPLAYS`] entries
 /// or [`MAX_CACHED_REPLAY_BYTES`] of transcript read (an entry's items are
 /// about the size of the tail they were parsed from).
-pub(super) type ReplayKey = (String, u64, std::time::SystemTime);
+pub(crate) type ReplayKey = (String, u64, std::time::SystemTime);
 pub(super) struct CachedReplay {
     pub(super) key: ReplayKey,
     pub(super) bytes: u64,
@@ -125,7 +125,7 @@ static REPLAYS: std::sync::LazyLock<std::sync::Mutex<std::collections::VecDeque<
 pub(super) const MAX_CACHED_REPLAYS: usize = 16;
 pub(super) const MAX_CACHED_REPLAY_BYTES: u64 = 32 * 1024 * 1024;
 
-fn cached_replay(key: &ReplayKey) -> Option<Arc<Vec<ConversationItem>>> {
+pub(crate) fn cached_replay(key: &ReplayKey) -> Option<Arc<Vec<ConversationItem>>> {
     let mut cache = REPLAYS.lock().unwrap_or_else(|p| p.into_inner());
     let at = cache.iter().position(|cached| cached.key == *key)?;
     // Most recently read last.
@@ -135,7 +135,7 @@ fn cached_replay(key: &ReplayKey) -> Option<Arc<Vec<ConversationItem>>> {
     Some(items)
 }
 
-fn remember_replay(key: ReplayKey, bytes: u64, items: Arc<Vec<ConversationItem>>) {
+pub(crate) fn remember_replay(key: ReplayKey, bytes: u64, items: Arc<Vec<ConversationItem>>) {
     let mut cache = REPLAYS.lock().unwrap_or_else(|p| p.into_inner());
     cache.retain(|cached| cached.key.0 != key.0);
     cache.push_back(CachedReplay { key, bytes, items });

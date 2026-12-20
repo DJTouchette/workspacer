@@ -426,7 +426,9 @@ impl Retained {
 }
 
 /// `id`'s conversation, replaying it when the live log is
-/// gone. A Codex rollout is pushed into `conv` (its tailer never refills it).
+/// gone. A Codex rollout read whole is pushed into `conv` (its tailer never
+/// refills it); the tail of a long one is served read-only, so a resume or a
+/// fork never inherits a cut log.
 /// A stopped Claude session's live log is released once its transcript has
 /// drained (and a restarted daemon never had one), so its last content is
 /// served from the transcript instead, read-only: storing it would only be
@@ -471,20 +473,29 @@ async fn replayed_conversation(
     if !claude && !conv.has_conversation(id) {
         // Sidecar, rollout lookup and rollout read are all blocking fs.
         let owned = id.to_owned();
-        if let Some(replayed) = tokio::task::spawn_blocking(move || {
-            crate::providers::codex_rollout::thread_for(&owned)
-                .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))
-                .map(|path| crate::providers::codex_rollout::replay_recent(&path))
+        let read = tokio::task::spawn_blocking(move || {
+            let path = crate::providers::codex_rollout::thread_for(&owned)
+                .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))?;
+            Some(codex_view(&path))
         })
         .await
         .ok()
-        .flatten()
-        .filter(|replayed| !replayed.is_empty())
-        {
-            if conv.launch_preambles(id).is_none() {
-                conv.set_launch_preambles(id, preambles.clone());
+        .flatten();
+        match read {
+            // A short rollout was read whole: it IS the session's log, kept
+            // (its tailer never refills it) for the resume and fork to come.
+            Some(CodexView::Whole(items)) if !items.is_empty() => {
+                if conv.launch_preambles(id).is_none() {
+                    conv.set_launch_preambles(id, preambles.clone());
+                }
+                conv.push(id, items);
             }
-            conv.push(id, replayed);
+            // Only the end of a long one: served, never stored. A resume
+            // finds no log and seeds the whole rollout; a fork replays it.
+            Some(CodexView::Tail(items)) if !items.is_empty() => {
+                return Retained::Replayed(ReplayedLog::new(items, preambles));
+            }
+            _ => {}
         }
     }
     if !conv.has_conversation(id) {
@@ -546,6 +557,38 @@ async fn replayed_conversation(
         }
     }
     Retained::Live(conv.clone())
+}
+
+/// A stopped Codex session's rollout as its view reads it.
+enum CodexView {
+    Whole(Vec<ConversationItem>),
+    Tail(std::sync::Arc<Vec<ConversationItem>>),
+}
+
+/// Read `path` for a view (blocking). A tail is kept in the replay cache
+/// under the file's (path, len, mtime), as a stopped Claude transcript's is:
+/// every poll of the view would otherwise read and parse it again.
+fn codex_view(path: &std::path::Path) -> CodexView {
+    use crate::session::conversation::{cached_replay, remember_replay};
+    let key = std::fs::metadata(path).ok().and_then(|meta| {
+        Some((
+            path.to_string_lossy().into_owned(),
+            meta.len(),
+            meta.modified().ok()?,
+        ))
+    });
+    if let Some(items) = key.as_ref().and_then(cached_replay) {
+        return CodexView::Tail(items);
+    }
+    let recent = crate::providers::codex_rollout::replay_recent(path);
+    if recent.whole {
+        return CodexView::Whole(recent.items);
+    }
+    let items = std::sync::Arc::new(recent.items);
+    if let Some(key) = key {
+        remember_replay(key, recent.bytes, items.clone());
+    }
+    CodexView::Tail(items)
 }
 
 /// The launch preambles known for `id`: the live registry's, else the
@@ -1527,6 +1570,96 @@ mod tests {
         }
         codex_rollout::forget_thread(&sid);
         codex_rollout::forget_thread(&sid_live);
+        let _ = std::fs::remove_dir_all(&codex_home);
+    }
+
+    /// Viewing a stopped session whose rollout is longer than the view reads
+    /// must leave nothing behind as the session's log: the resume and the
+    /// fork that follow take the whole rollout, not the tail the view showed.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_long_codex_rollouts_view_is_never_the_log_a_resume_or_fork_reads() {
+        use crate::providers::codex_rollout;
+        let _env = codex_rollout::codex_home_test_lock();
+        let codex_home =
+            std::env::temp_dir().join(format!("claudemon-api-codex-tail-{}", uuid::Uuid::new_v4()));
+        let day = codex_home
+            .join("sessions")
+            .join("2026")
+            .join("07")
+            .join("11");
+        std::fs::create_dir_all(&day).unwrap();
+        let thread = format!("th-{}", uuid::Uuid::new_v4());
+        let rollout = day.join(format!("rollout-2026-07-11-{thread}.jsonl"));
+        let said = |role: &str, kind: &str, text: &str| {
+            json!({ "type": "response_item", "payload": { "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] } })
+            .to_string()
+        };
+        let filler = "x".repeat(1024 * 1024);
+        let mut lines = vec![said("user", "input_text", "first")];
+        lines.extend((0..10).map(|_| said("assistant", "output_text", &filler)));
+        lines.push(said("user", "input_text", "last"));
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let prev = std::env::var_os("CODEX_HOME");
+        std::env::set_var("CODEX_HOME", &codex_home);
+        let sid = format!("wks-api-tail-{}", uuid::Uuid::new_v4());
+        codex_rollout::record_thread(&sid, &thread);
+        let state = test_state();
+        let first_text = |items: &[ConversationItem]| match items.first() {
+            Some(ConversationItem::UserMessage { text, .. }) => text.clone(),
+            _ => "not a user message".into(),
+        };
+
+        // The view: the end of the rollout, twice (the second from the cache).
+        for _ in 0..2 {
+            let (status, body) = request(
+                state.clone(),
+                get(&format!("/sessions/{sid}/conversation?limit=3")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let v = serde_json::from_slice::<Value>(&body).unwrap();
+            let items = v["items"].as_array().unwrap();
+            assert_eq!(items.last().unwrap()["text"], "last");
+            assert!(
+                (7..12).contains(&v["seq"].as_u64().unwrap()),
+                "{}",
+                v["seq"]
+            );
+        }
+        assert!(
+            !state.conv.has_conversation(&sid),
+            "a tail is served, never stored as the session's log"
+        );
+
+        // A fork of the stopped session replays the whole rollout.
+        let plan = crate::daemon::spawn::codex_fork_plan(&state.store, &state.conv, &sid, None)
+            .await
+            .unwrap();
+        assert_eq!(plan.seed.len(), 12);
+        assert_eq!(first_text(&plan.seed), "first");
+
+        // A resume seeds the whole rollout, and the view is then the log.
+        crate::providers::codex::seed_resumed_log(&state.conv, &sid, &thread);
+        let (_, log) = state.conv.snapshot(&sid).unwrap();
+        assert_eq!(log.len(), 12);
+        assert_eq!(first_text(&log), "first");
+        // What a fork of the resumed session (whole, or cut at a message)
+        // reads is that log: the message older than the view's cut is in it.
+        let plan = crate::daemon::spawn::codex_fork_plan(&state.store, &state.conv, &sid, None)
+            .await
+            .unwrap();
+        assert_eq!(first_text(&plan.seed), "first");
+        // Seeding again adds nothing.
+        crate::providers::codex::seed_resumed_log(&state.conv, &sid, &thread);
+        assert_eq!(state.conv.snapshot(&sid).unwrap().1.len(), 12);
+
+        match prev {
+            Some(val) => std::env::set_var("CODEX_HOME", val),
+            None => std::env::remove_var("CODEX_HOME"),
+        }
+        codex_rollout::forget_thread(&sid);
         let _ = std::fs::remove_dir_all(&codex_home);
     }
 

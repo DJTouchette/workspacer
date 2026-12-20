@@ -26,6 +26,7 @@ use tokio::sync::broadcast;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
+pub(crate) use replay::{cached_replay, remember_replay};
 pub use replay::{
     items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
     transcript_parent_of, ReplayedLog,
