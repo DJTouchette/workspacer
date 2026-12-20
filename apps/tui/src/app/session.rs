@@ -17,6 +17,7 @@ impl App {
             return;
         };
         let sequenced = fold.apply_delta(delta.seq, delta.reset, &delta.items);
+        fold.note_epoch(delta.reset, delta.epoch);
         if !sequenced {
             // At most one resync in flight per session — see `resyncing`.
             if self.begin_resync(sid.as_str()) {

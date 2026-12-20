@@ -36,6 +36,9 @@ use state::{fuzzy_match, TOAST_TTL};
 /// however long the conversation is.
 pub(crate) const CONVERSATION_PAGE: usize = 400;
 
+/// How many other chats' wrapped transcripts are kept beside the open one.
+pub(crate) const TRANSCRIPT_RENDERS_KEPT: usize = 4;
+
 mod agents;
 mod cleanup;
 mod nodes;
@@ -247,6 +250,10 @@ pub struct App {
     /// Cleared by [`App::invalidate_transcript_cache`] whenever the inputs
     /// change; the renderer refills it when the width differs.
     pub transcript_cache: Option<TranscriptCache>,
+    /// Renders of chats shown before the current one, most recent first, so
+    /// coming back to one whose fold has not changed re-wraps nothing. Each is
+    /// only used again for the same session, width and commit count.
+    pub transcript_parked: Vec<TranscriptCache>,
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
@@ -360,6 +367,7 @@ impl App {
             runs: std::collections::HashMap::new(),
             resyncing: std::collections::HashMap::new(),
             transcript_cache: None,
+            transcript_parked: Vec::new(),
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
             chat_total: 0,
@@ -467,6 +475,21 @@ impl App {
                 snapshot,
             } => {
                 self.resyncing.remove(&session_id);
+                // A re-opened chat whose fold the delta feed kept current gets
+                // back exactly what it holds: keep the fold, and with it the
+                // wrapped render memoized for it.
+                let current = self
+                    .folds
+                    .get(session_id.as_str())
+                    .is_some_and(|fold| fold.stands_at(&snapshot));
+                if current {
+                    self.older_loading
+                        .take_if(|(sid, _)| sid.as_str() == session_id.as_str());
+                    if self.chat_session_id().as_deref() == Some(session_id.as_str()) {
+                        self.retire_echo();
+                    }
+                    return;
+                }
                 self.adopt_snapshot(session_id.as_str(), &snapshot);
                 let open = self.chat_session_id().as_deref() == Some(session_id.as_str());
                 // The wider read a scroll-up asked for: keep the view on the

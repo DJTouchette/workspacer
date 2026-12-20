@@ -839,6 +839,11 @@ pub struct ConvFold {
     /// The last snapshot was a window that starts after the log's first
     /// retained item, so older history exists that this fold does not hold.
     older: bool,
+    /// The log life the fold's `seq` counts in, when the daemon named one (a
+    /// live log does; a replay of a stopped session's file does not).
+    epoch: Option<u64>,
+    /// First sequence of the window last adopted.
+    window_first: Option<u64>,
 }
 
 impl Turn {
@@ -863,6 +868,35 @@ impl ConvFold {
             commits: 0,
             plan: None,
             older: false,
+            epoch: None,
+            window_first: None,
+        }
+    }
+
+    /// Whether `snapshot` holds exactly what this fold already does: the same
+    /// window of the same log life at the same sequence. Within one epoch every
+    /// change advances `seq`, so equality means nothing was appended, and the
+    /// snapshot can be dropped without re-folding (and re-rendering) it.
+    /// Anything the daemon did not say, an epoch above all, reads as "no".
+    pub fn stands_at(&self, snapshot: &Value) -> bool {
+        let field = |key: &str| snapshot.get(key).and_then(|s| s.as_u64());
+        self.epoch.is_some()
+            && self.epoch == field("epoch")
+            && field("seq") == Some(self.seq)
+            && self.window_first.is_some()
+            && self.window_first == field("window_first_seq")
+    }
+
+    /// Record the log life a delta frame counts in. A reset frame starts the
+    /// fold over in that life; any other frame naming a different one means the
+    /// fold's position can no longer be compared with a snapshot's.
+    pub fn note_epoch(&mut self, reset: bool, epoch: Option<u64>) {
+        if reset {
+            self.epoch = epoch;
+            // A rebuilt log arrives whole, from its first item.
+            self.window_first = None;
+        } else if epoch.is_some() && epoch != self.epoch {
+            self.epoch = None;
         }
     }
 
@@ -966,6 +1000,8 @@ impl ConvFold {
         // history on the daemon. Either field missing (an old daemon, a whole
         // read) means there is nothing to page back to.
         let seq_of = |key: &str| v.get(key).and_then(|s| s.as_u64());
+        self.epoch = seq_of("epoch");
+        self.window_first = seq_of("window_first_seq");
         self.older = matches!(
             (seq_of("window_first_seq"), seq_of("first_seq")),
             (Some(window), Some(first)) if window > first

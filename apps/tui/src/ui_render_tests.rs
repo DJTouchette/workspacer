@@ -853,3 +853,66 @@ fn older_history_arriving_keeps_the_view_on_the_same_lines() {
     assert!(app.chat_scroll > 0, "the view sits below the new history");
     assert!(!after.iter().any(|row| row.contains("earlier messages")));
 }
+
+/// Coming back to a chat whose fold has not changed reuses the lines wrapped
+/// for it the last time it was shown.
+#[test]
+fn a_chat_shown_again_reuses_its_wrapped_lines() {
+    let mut app = test_app();
+    let stream = |id: &str| -> Agent {
+        serde_json::from_value(serde_json::json!({
+            "session_id": id, "mode": "input", "transport": "stream",
+        }))
+        .unwrap()
+    };
+    app.all_agents = vec![stream("s1"), stream("s2")];
+    app.agents = app.all_agents.clone();
+    for id in ["s1", "s2"] {
+        app.workspaces.insert(
+            id.into(),
+            crate::app::Workspace {
+                tabs: vec![crate::app::Tab {
+                    title: "claude".into(),
+                    session_id: id.into(),
+                    kind: crate::app::TabKind::Claude,
+                }],
+                active: 0,
+            },
+        );
+        app.seed_fold(
+            id,
+            &serde_json::json!({ "items": [{ "kind": "user_message", "text": format!("hello from {id}") }] }),
+        );
+    }
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    assert!(joined(&mut app).contains("hello from s1"));
+    // Mark s1's memo so a rebuild would be visible as the mark going away.
+    app.transcript_cache
+        .as_mut()
+        .unwrap()
+        .lines
+        .push(ratatui::text::Line::from("kept render"));
+
+    app.view = crate::app::View::Agent { id: "s2".into() };
+    let second = joined(&mut app);
+    assert!(second.contains("hello from s2") && !second.contains("kept render"));
+    assert_eq!(app.transcript_parked.len(), 1, "s1's lines are parked");
+
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    assert!(
+        joined(&mut app).contains("kept render"),
+        "s1 is drawn from the lines kept for it"
+    );
+
+    // A fold that changed while parked is wrapped afresh.
+    app.view = crate::app::View::Agent { id: "s2".into() };
+    joined(&mut app);
+    app.seed_fold(
+        "s1",
+        &serde_json::json!({ "items": [{ "kind": "user_message", "text": "changed" }] }),
+    );
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    let fresh = joined(&mut app);
+    assert!(fresh.contains("changed") && !fresh.contains("kept render"));
+}

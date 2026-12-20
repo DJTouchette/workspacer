@@ -269,7 +269,6 @@ impl App {
         self.insert_mode = false;
         self.input.clear();
         self.pending_echo = None;
-        self.invalidate_transcript_cache();
         self.tiles.clear();
         self.tile_focus = 0;
     }

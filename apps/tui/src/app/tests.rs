@@ -1614,6 +1614,7 @@ async fn a_streamed_token_does_not_invalidate_the_committed_render() {
         seq: 2,
         reset: false,
         items: vec![serde_json::json!({ "kind": "assistant_text", "text": "wor" })],
+        epoch: None,
     })));
     assert_eq!(
         app.commits(),
@@ -1630,6 +1631,7 @@ async fn a_streamed_token_does_not_invalidate_the_committed_render() {
         items: vec![serde_json::json!({
             "kind": "tool_use", "id": "t1", "name": "Bash", "input": {}
         })],
+        epoch: None,
     })));
     assert!(
         app.commits() > before,
@@ -1661,6 +1663,7 @@ async fn a_sequencing_gap_resyncs_once_while_the_fetch_is_in_flight() {
             seq,
             reset: false,
             items: vec![serde_json::json!({ "kind": "assistant_text", "text": "x" })],
+            epoch: None,
         }))
     };
     // seq 9 can't follow seq 1 with one item — that's the gap.
@@ -2039,4 +2042,92 @@ async fn a_whole_read_or_an_old_daemon_offers_no_older_page() {
     app.chat_follow = false;
     press(&mut app, 'k');
     assert!(app.older_loading.is_none());
+}
+
+/// A snapshot of a live log: one window, with the epoch its `seq` counts in.
+fn live(texts: &[&str], seq: u64, epoch: u64) -> Box<serde_json::Value> {
+    let items: Vec<serde_json::Value> = texts
+        .iter()
+        .map(|t| serde_json::json!({ "kind": "user_message", "text": t }))
+        .collect();
+    Box::new(serde_json::json!({
+        "items": items, "seq": seq, "first_seq": 1, "window_first_seq": 1, "epoch": epoch,
+    }))
+}
+
+/// Re-opening a chat reads its snapshot again. When that names the position
+/// the fold already holds, the fold (and the render memoized for it) is kept.
+#[tokio::test]
+async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+    });
+    let held = app.commits();
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+    });
+    assert_eq!(app.commits(), held, "the same position re-folds nothing");
+
+    // More items, another log life, or a daemon naming no epoch: all re-fold.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one", "two"], 2, 7),
+    });
+    let grown = app.commits();
+    assert!(grown > held);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["other", "log"], 2, 8),
+    });
+    let rebuilt = app.commits();
+    assert!(
+        rebuilt > grown,
+        "the same seq in another epoch is another log"
+    );
+    assert_eq!(app.turns().len(), 1);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: snapshot(&["other", "log"]),
+    });
+    assert!(
+        app.commits() > rebuilt,
+        "no epoch named: nothing to compare"
+    );
+}
+
+/// A reset frame starts the fold over in the frame's log life, so a snapshot
+/// of the old life at the same count is not mistaken for current.
+#[tokio::test]
+async fn a_reset_delta_moves_the_fold_to_its_log_life() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+    });
+    app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+        session_id: "s1".into(),
+        seq: 1,
+        reset: true,
+        items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
+        epoch: Some(9),
+    })));
+    let held = app.commits();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+    });
+    assert!(
+        app.commits() > held,
+        "the old life's snapshot is adopted, not skipped"
+    );
 }

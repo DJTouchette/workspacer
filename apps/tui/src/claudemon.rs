@@ -766,6 +766,9 @@ pub struct ConvDelta {
     pub reset: bool,
     #[serde(default)]
     pub items: Vec<serde_json::Value>,
+    /// The log life `seq` counts in; absent from a daemon that predates it.
+    #[serde(default)]
+    pub epoch: Option<u64>,
 }
 
 /// Subscribe to `/conversation/stream` — the delta feed that replaces

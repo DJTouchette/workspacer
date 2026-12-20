@@ -88,7 +88,8 @@ impl App {
         self.insert_mode = false;
         self.term_attached = false;
         self.pending_echo = None;
-        self.invalidate_transcript_cache();
+        // The render memo is keyed by session: the renderer parks this chat's
+        // lines and takes the next one's back if its fold has not changed.
         let Some(tab) = self.active_tab().cloned() else {
             return;
         };

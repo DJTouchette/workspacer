@@ -52,13 +52,30 @@ pub(super) fn render_chat(f: &mut Frame, area: Rect, app: &mut App) {
         .as_ref()
         .is_none_or(|c| c.width != inner_w || c.commits != commits || c.session_id != session_id);
     if stale {
-        let lines = transcript_committed_lines(app, inner_w);
-        app.transcript_cache = Some(crate::app::TranscriptCache {
+        // Another chat's lines are kept for when it is shown again; this
+        // chat's own stale lines are simply replaced.
+        if let Some(old) = app.transcript_cache.take() {
+            if old.session_id.is_some() && old.session_id != session_id {
+                app.transcript_parked
+                    .retain(|c| c.session_id != old.session_id);
+                app.transcript_parked.insert(0, old);
+                app.transcript_parked
+                    .truncate(crate::app::TRANSCRIPT_RENDERS_KEPT);
+            }
+        }
+        let kept = app
+            .transcript_parked
+            .iter()
+            .position(|c| c.session_id == session_id)
+            .map(|at| app.transcript_parked.remove(at))
+            .filter(|c| c.width == inner_w && c.commits == commits);
+        let cache = kept.unwrap_or_else(|| crate::app::TranscriptCache {
             width: inner_w,
             session_id,
             commits,
-            lines,
+            lines: transcript_committed_lines(app, inner_w),
         });
+        app.transcript_cache = Some(cache);
     }
     let cache = app.transcript_cache.as_ref().expect("cache just ensured");
     // The live tail is rebuilt every frame by design — it's the part that
