@@ -2131,3 +2131,116 @@ async fn a_reset_delta_moves_the_fold_to_its_log_life() {
         "the old life's snapshot is adopted, not skipped"
     );
 }
+
+/// The id the app is showing a launch under, read off its Starting row.
+fn starting_id(app: &App) -> String {
+    let rows: Vec<_> = app.all_agents.iter().filter(|a| a.starting).collect();
+    assert_eq!(rows.len(), 1, "exactly one Starting row");
+    rows[0].session_id.to_string()
+}
+
+#[tokio::test]
+async fn a_launch_is_shown_starting_and_focused_before_the_daemon_answers() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+
+    let id = starting_id(&app);
+    assert_eq!(
+        app.open_agent_id(),
+        Some(id.as_str()),
+        "the new agent is focused"
+    );
+    let row = app.all_agents.iter().find(|a| a.session_id == id).unwrap();
+    assert_eq!(row.display_state(), "starting");
+    assert_eq!(row.cwd_str(), "/w");
+    assert!(
+        app.terms.is_empty() && app.no_terminal.is_empty(),
+        "nothing is attached to a session the daemon has not confirmed"
+    );
+    // A terminal asked for early is not opened, and not ruled out either.
+    app.ensure_terminal(id.clone());
+    assert!(app.terms.is_empty() && !app.no_terminal.contains(id.as_str()));
+
+    // A roster poll that does not list it yet keeps the row.
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd("s0", "/repo", "input")]));
+    assert_eq!(starting_id(&app), id);
+
+    // The daemon lists it, then the launch is confirmed: one row, the daemon's.
+    app.apply_msg(AppMsg::Agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd(&id, "/w", "input"),
+    ]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed: id.clone(),
+        session_id: id.as_str().into(),
+    });
+    assert!(app.launching.is_empty() && app.starting.is_empty());
+    assert_eq!(
+        app.all_agents.iter().filter(|a| a.session_id == id).count(),
+        1
+    );
+    assert_eq!(app.open_agent_id(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn a_launch_the_hub_renamed_moves_to_the_real_id() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd("real", "/w", "input")]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed: proposed.clone(),
+        session_id: "real".into(),
+    });
+    assert_eq!(
+        app.open_agent_id(),
+        Some("real"),
+        "the view follows the real id"
+    );
+    assert!(
+        !app.all_agents.iter().any(|a| a.session_id == proposed),
+        "nothing is left under the proposed id"
+    );
+    assert!(!app.workspaces.contains_key(proposed.as_str()));
+    assert!(!app.jumplist.contains(&proposed));
+    assert_eq!(app.all_agents.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_launch_takes_its_row_back_and_returns_to_the_list() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+
+    app.apply_msg(AppMsg::SpawnFailed {
+        proposed: proposed.clone(),
+        error: "no such provider".into(),
+    });
+    assert!(matches!(app.view, View::List));
+    assert_eq!(app.all_agents.len(), 1, "only the agent that was there");
+    assert!(app.launching.is_empty() && app.starting.is_empty());
+    assert!(!app.workspaces.contains_key(proposed.as_str()));
+    assert_eq!(app.toast(), Some("Spawn failed: no such provider"));
+}
+
+#[tokio::test]
+async fn a_resume_is_not_shown_under_a_new_row() {
+    let mut app = test_app();
+    let mut stopped = agent_cwd("s1", "/repo", "stopped");
+    stopped.transport = serde_json::from_value(serde_json::json!("stream")).unwrap();
+    app.set_agents(vec![stopped]);
+    app.seen_live.insert("s1".into());
+    app.set_agents(app.local_agents.clone());
+    let before = app.all_agents.len();
+    app.spawn_agent_in(
+        "/repo".into(),
+        crate::profiles::Profile::default_profile(),
+        None,
+        Some("s1".into()),
+    );
+    assert_eq!(app.all_agents.len(), before);
+    assert!(app.launching.is_empty());
+}

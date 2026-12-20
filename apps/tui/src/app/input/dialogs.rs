@@ -314,16 +314,27 @@ impl App {
     /// record its provider (so the model picker + permission-mode cycle pick the
     /// managed behaviour), and optionally seed a first prompt once it's up.
     pub(in crate::app) fn spawn_managed_agent_in(
-        &self,
+        &mut self,
         provider: Provider,
         cwd: String,
         initial_prompt: Option<String>,
     ) {
+        // The agent is shown, Starting, before the daemon answers; the first
+        // prompt rides the launch rather than a second call after it.
+        let proposed = self.show_starting(&cwd, &provider, true);
         let drv = self.driver();
         let tx = self.tx.clone();
         tokio::spawn(async move {
             match drv
-                .spawn_managed(provider.as_str(), &cwd, None, None, false)
+                .spawn_managed_as(
+                    provider.as_str(),
+                    &cwd,
+                    None,
+                    None,
+                    false,
+                    Some(&proposed),
+                    initial_prompt.as_deref(),
+                )
                 .await
             {
                 Ok(sid) => {
@@ -332,15 +343,19 @@ impl App {
                         provider: provider.clone(),
                     });
                     let _ = tx.send(AppMsg::Toast(format!("Spawned {provider} agent")));
+                    // The roster first, so the confirmation finds the
+                    // daemon's own row (and its transport) already listed.
                     fetch_agents(&drv.claudemon, &tx).await;
-                    if let Some(prompt) = initial_prompt {
-                        // Managed adapters boot async; the message pipeline queues
-                        // until the agent is ready.
-                        let _ = drv.message(sid.as_str(), &prompt).await;
-                    }
+                    let _ = tx.send(AppMsg::Spawned {
+                        proposed,
+                        session_id: sid,
+                    });
                 }
                 Err(e) => {
-                    let _ = tx.send(AppMsg::Toast(format!("Spawn failed: {e}")));
+                    let _ = tx.send(AppMsg::SpawnFailed {
+                        proposed,
+                        error: e.to_string(),
+                    });
                 }
             }
         });
@@ -350,7 +365,7 @@ impl App {
     /// prompt once it reaches its input prompt. Shared by the spawn modal and the
     /// respawn action.
     pub(in crate::app) fn spawn_agent_in(
-        &self,
+        &mut self,
         cwd: String,
         profile: profiles::Profile,
         initial_prompt: Option<String>,
@@ -371,16 +386,37 @@ impl App {
             None => self.driver(),
         };
         let tx = self.tx.clone();
+        // A fresh launch is shown, Starting, before the daemon answers. A
+        // resume already has its row.
+        let proposed = (!resume).then(|| {
+            let stream = drv.transport == crate::config::Transport::Stream;
+            self.show_starting(&cwd, &Provider::default(), stream)
+        });
         tokio::spawn(async move {
-            let sid = match drv.spawn(cwd, &profile, resume_session_id).await {
+            let launched = drv
+                .spawn_as(cwd, &profile, resume_session_id, proposed.clone())
+                .await;
+            let sid = match launched {
                 Ok(sid) => {
                     let verb = if resume { "Resumed" } else { "Spawned" };
                     let _ = tx.send(AppMsg::Toast(format!("{verb} agent")));
                     fetch_agents(&drv.claudemon, &tx).await;
+                    if let Some(proposed) = proposed {
+                        let _ = tx.send(AppMsg::Spawned {
+                            proposed,
+                            session_id: sid.clone(),
+                        });
+                    }
                     sid
                 }
                 Err(e) => {
-                    let _ = tx.send(AppMsg::Toast(format!("Spawn failed: {e}")));
+                    let _ = tx.send(match proposed {
+                        Some(proposed) => AppMsg::SpawnFailed {
+                            proposed,
+                            error: e.to_string(),
+                        },
+                        None => AppMsg::Toast(format!("Spawn failed: {e}")),
+                    });
                     return;
                 }
             };

@@ -55,6 +55,17 @@ pub enum AppMsg {
         session_id: String,
         models: Vec<crate::claudemon::ProviderModel>,
     },
+    /// A launch shown early under `proposed` was accepted as `session_id`
+    /// (the same id, unless the hub minted its own).
+    Spawned {
+        proposed: String,
+        session_id: SessionId,
+    },
+    /// A launch shown early under `proposed` was refused: take its row back.
+    SpawnFailed {
+        proposed: String,
+        error: String,
+    },
     /// A managed (Codex/OpenCode/Pi) session spawned — record its provider so the
     /// model picker and permission-mode cycle pick the managed behaviour for it.
     ManagedSpawned {

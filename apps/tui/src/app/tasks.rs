@@ -113,6 +113,12 @@ pub(super) fn bracketed_paste(text: &str) -> Vec<u8> {
     v
 }
 
+/// How long [`seed_prompt`] waits for the agent's prompt, and the first and
+/// longest gaps between its checks.
+const SEED_WAIT: Duration = Duration::from_secs(16);
+const SEED_FIRST_STEP: Duration = Duration::from_millis(50);
+const SEED_LAST_STEP: Duration = Duration::from_millis(400);
+
 /// Seed a prompt into a freshly-spawned agent: wait until it reaches its input
 /// prompt (claudemon reports mode `input`), then paste — without submitting, so
 /// the user reviews and presses enter.
@@ -124,13 +130,24 @@ pub(super) async fn seed_prompt(
 ) {
     // The agent has to reach its prompt before a paste means anything. If it
     // never does, the paste goes nowhere — say so rather than claiming success.
+    //
+    // The prompt is pasted for review, never submitted, so it cannot ride the
+    // launch as a first message: the wait is the mechanism. It starts short,
+    // because an agent is usually ready well inside the old fixed 400 ms step,
+    // and backs off to that step over the same 16 s overall.
     let mut ready = false;
-    for _ in 0..40 {
+    let deadline = tokio::time::Instant::now() + SEED_WAIT;
+    let mut step = SEED_FIRST_STEP;
+    loop {
         if cm.session_mode(sid).await == Some(SessionMode::Input) {
             ready = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(step).await;
+        step = (step * 2).min(SEED_LAST_STEP);
     }
     let toast = if !ready {
         "Agent never reached its prompt — the text was not seeded".to_string()

@@ -254,6 +254,12 @@ pub struct App {
     /// coming back to one whose fold has not changed re-wraps nothing. Each is
     /// only used again for the same session, width and commit count.
     pub transcript_parked: Vec<TranscriptCache>,
+    /// Rows for launches this client asked for and is already showing, until
+    /// the daemon lists the session itself (see [`App::show_starting`]).
+    pub starting: Vec<Agent>,
+    /// Ids in `starting` whose launch has not been answered yet: nothing is
+    /// attached to or read from a session the daemon may not know.
+    pub launching: HashSet<String>,
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
@@ -368,6 +374,8 @@ impl App {
             resyncing: std::collections::HashMap::new(),
             transcript_cache: None,
             transcript_parked: Vec::new(),
+            starting: Vec::new(),
+            launching: HashSet::new(),
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
             chat_total: 0,
@@ -576,6 +584,14 @@ impl App {
                         }
                     }
                 }
+            }
+            AppMsg::Spawned {
+                proposed,
+                session_id,
+            } => self.launch_confirmed(&proposed, session_id),
+            AppMsg::SpawnFailed { proposed, error } => {
+                self.launch_refused(&proposed);
+                self.set_toast(format!("Spawn failed: {error}"));
             }
             AppMsg::ManagedSpawned {
                 session_id,

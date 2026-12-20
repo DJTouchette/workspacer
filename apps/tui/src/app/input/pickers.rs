@@ -262,8 +262,17 @@ impl App {
                     }
                 }
             } else {
+                // The brief's prompt rides the launch (see `spawn_managed_as`).
                 match drv
-                    .spawn_managed(target.as_str(), &cwd, None, None, false)
+                    .spawn_managed_as(
+                        target.as_str(),
+                        &cwd,
+                        None,
+                        None,
+                        false,
+                        None,
+                        Some(&prompt),
+                    )
                     .await
                 {
                     Ok(new_sid) => {
@@ -272,9 +281,6 @@ impl App {
                             provider: target.clone(),
                         });
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
-                        // Managed adapters boot asynchronously; the message
-                        // pipeline queues until the agent is ready, so this lands.
-                        let _ = drv.message(new_sid.as_str(), &prompt).await;
                         fetch_agents(&drv.claudemon, &tx).await;
                     }
                     Err(e) => {

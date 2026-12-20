@@ -15,6 +15,11 @@ impl App {
     /// changes, so a peer event doesn't wait for the next local poll.
     pub(in crate::app) fn fold_fleet(&mut self) {
         let mut list: Vec<Agent> = self.local_agents.clone();
+        // A launch shown early keeps its Starting row until the daemon lists
+        // the session, then the daemon's row is the only one.
+        self.starting
+            .retain(|row| !list.iter().any(|a| a.session_id == row.session_id));
+        list.extend(self.starting.iter().cloned());
         list.extend(self.remote.agents());
         // Keep a stable order, like the Electron app: agents stay where they are
         // across polls and new sessions are appended at the end, rather than

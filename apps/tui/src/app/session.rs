@@ -174,6 +174,94 @@ impl App {
         tokio::spawn(async move { fetch_transcript(&cm, &tx, session_id, limit).await });
     }
 
+    /// Show a launch before the daemon answers it: a Starting row under an id
+    /// minted here, focused like any agent. Returns the id to propose.
+    ///
+    /// The row is this client's alone until the launch is confirmed
+    /// ([`App::launch_confirmed`]) or refused ([`App::launch_refused`]).
+    pub(in crate::app) fn show_starting(
+        &mut self,
+        cwd: &str,
+        provider: &Provider,
+        stream: bool,
+    ) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let row = serde_json::json!({
+            "session_id": id,
+            "cwd": cwd,
+            "provider": provider.as_str(),
+            "transport": if stream { "stream" } else { "pty" },
+            "mode": "unknown",
+            "starting": true,
+        });
+        if let Ok(row) = serde_json::from_value::<Agent>(row) {
+            self.starting.push(row);
+            self.launching.insert(id.clone());
+            self.fold_fleet();
+            self.tiles = vec![id.clone()];
+            self.tile_focus = 0;
+            self.focus_agent(id.clone());
+        }
+        id
+    }
+
+    /// The daemon accepted a launch shown under `proposed`, as `actual`.
+    pub(in crate::app) fn launch_confirmed(&mut self, proposed: &str, actual: SessionId) {
+        if !self.launching.remove(proposed) {
+            return;
+        }
+        let shown = self.open_agent_id() == Some(proposed);
+        if actual.as_str() != proposed {
+            // The hub minted its own id: everything moves to the real one.
+            for row in &mut self.starting {
+                if row.session_id.as_str() == proposed {
+                    row.session_id = actual.clone();
+                }
+            }
+            self.forget_launch_view(proposed);
+        }
+        self.fold_fleet();
+        if shown {
+            if actual.as_str() != proposed {
+                self.tiles = vec![actual.to_string()];
+                self.tile_focus = 0;
+                self.focus_agent_inner(actual.into_string(), false);
+            } else {
+                // Now that the session exists: warm its terminal, or read its
+                // transcript, as opening it would have.
+                self.enter_active_tab();
+            }
+        }
+    }
+
+    /// A launch shown under `proposed` was refused: its row goes, and a view
+    /// that was on it returns to the list.
+    pub(in crate::app) fn launch_refused(&mut self, proposed: &str) {
+        if !self.launching.remove(proposed) {
+            return;
+        }
+        self.starting
+            .retain(|row| row.session_id.as_str() != proposed);
+        if self.open_agent_id() == Some(proposed) {
+            self.close_chat();
+        }
+        self.forget_launch_view(proposed);
+        self.fold_fleet();
+    }
+
+    /// Drop what focusing a proposed id left behind: its workspace, fold and
+    /// places in the jump history.
+    fn forget_launch_view(&mut self, proposed: &str) {
+        self.workspaces.remove(proposed);
+        self.folds.remove(proposed);
+        self.jumplist.retain(|id| id != proposed);
+        self.jump_idx = self.jump_idx.min(self.jumplist.len().saturating_sub(1));
+        if self.prev_focus.as_deref() == Some(proposed) {
+            self.prev_focus = None;
+        }
+        self.tiles.retain(|id| id != proposed);
+    }
+
     /// How many of a session's newest items its transcript reads ask for:
     /// one page, until the user has scrolled up for more.
     pub(in crate::app) fn conv_limit(&self, session_id: &str) -> usize {
