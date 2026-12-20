@@ -301,6 +301,10 @@ impl SpawnCoordinator {
         if admission.provider() == "acp" {
             bail!("ACP agents launch only on the hub whose config lists them, not from a peer");
         }
+        // The lease names this launch's session; nothing else may.
+        if input.get("sessionId").is_some_and(|id| !id.is_null()) {
+            bail!("sessionId cannot be proposed for a leased remote launch");
+        }
         let mut params = json!({"provider":admission.provider(),"cwd":admission.cwd(),"transport":"stream","manager":false,"trackTask":false,"toolScope":"operator"});
         // Remote provenance is deliberately not a local parent authority. Shared
         // caller sanitization has already attenuated model and permission fields.

@@ -459,11 +459,12 @@
       "rust": {
         "observed": true,
         "disposition": "supported",
-        "reason": "A client-proposed id for a new session only: the launch coordinator removes the key, accepts a fresh lowercase hyphenated version 4 UUID that names nothing this hub or its engine has recorded, and refuses it beside resumeSessionId or a leased remote launch. Adopts, resumes and replaces nothing; grants nothing.",
+        "reason": "A client-proposed id for a new session only: the launch coordinator removes the key, accepts a fresh lowercase hyphenated version 4 UUID that names nothing this hub or its engine has recorded, holds it against a second launch proposing it until this one settles, and refuses it beside resumeSessionId or a leased remote launch. A paired launch and a launch forwarded to another hub refuse it where they are routed. Adopts, resumes and replaces nothing; grants nothing.",
         "evidenceKind": "implementation",
         "evidence": [
           "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|map.remove(\"sessionId\")",
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.admit_proposed_id(&proposed).await?;",
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|_proposed_id = Some(self.admit_proposed_id(&proposed).await?);",
+          "services::launch::agent_spawn::SpawnCoordinator::admit_proposed_id|self.proposing.reserve(id)",
           "services::launch::agent_spawn::SpawnCoordinator::admit_proposed_id|uuid.get_version_num() == 4 && uuid.as_hyphenated().to_string() == id",
           "services::launch::agent_spawn::SpawnCoordinator::admit_proposed_id|self.lifecycle.engine_knows(id).await?"
         ]
