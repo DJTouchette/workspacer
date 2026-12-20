@@ -312,6 +312,14 @@ fn report_failure(
     );
 }
 
+/// Whether a shim's journal holds nothing written to the agent: no engine
+/// ever got as far as `initialize`, the first line a driver sends.
+fn never_told(records: &[crate::agent_shim::Record]) -> bool {
+    !records
+        .iter()
+        .any(|record| record.stream == crate::agent_shim::Stream::Stdin)
+}
+
 /// A reattached shim's journal, and who waits for it to be replayed.
 struct Reattach {
     records: Vec<Record>,
@@ -1778,6 +1786,20 @@ async fn drive<P: Preset>(
     }
     acc.seed_model(run.model.as_deref());
 
+    // An agent whose journal shows nothing was ever written to it was never
+    // initialized: `initialize` is the first thing any driver writes. The
+    // engine that started it stopped in the instant between the process
+    // coming up and that write. Replaying an empty conversation and then
+    // waiting would leave it silent for good, so it is driven as the fresh
+    // agent it is; whoever waits on the replay is told once it is under way.
+    let (reattach, mut untold) = match reattach {
+        Some(found) if never_told(&found.records) => {
+            tracing::info!(session = %session_id, agent = %preset.label(), "ACP: the reattached agent was never initialized; starting its session");
+            (None, found.replayed)
+        }
+        other => (other, None),
+    };
+
     let mut d = Driver {
         preset: preset.clone(),
         store: store.clone(),
@@ -1842,6 +1864,9 @@ async fn drive<P: Preset>(
             PendingRpc::Initialize,
         )
         .await?;
+        if let Some(waiter) = untold.take() {
+            let _ = waiter.send(());
+        }
     }
 
     let mut stdout_lines = BoundedLines::new(BufReader::new(io.stdout), MAX_STDOUT_LINE);
@@ -2117,4 +2142,37 @@ pub async fn probe_session(
         .map_err(|_| anyhow::anyhow!("timed out waiting for {label}'s model catalog"))?;
     let _ = child.kill().await;
     outcome
+}
+
+#[cfg(test)]
+mod reattach_tests {
+    use super::never_told;
+    use crate::agent_shim::{Record, Stream};
+
+    fn record(stream: Stream, data: &str) -> Record {
+        Record {
+            stream,
+            data: data.as_bytes().to_vec(),
+        }
+    }
+
+    /// A reattached agent is initialized afresh exactly when its journal
+    /// shows no engine ever wrote to it. What the agent itself printed does
+    /// not count, and any line written to it means a driver got as far as
+    /// `initialize` (its first write), so the journal is replayed instead.
+    #[test]
+    fn an_agent_is_untold_only_when_nothing_was_written_to_it() {
+        assert!(never_told(&[]));
+        assert!(never_told(&[
+            record(Stream::Stdout, "banner\n"),
+            record(Stream::Stderr, "warning\n"),
+        ]));
+        assert!(!never_told(&[
+            record(Stream::Stdout, "banner\n"),
+            record(
+                Stream::Stdin,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n"
+            ),
+        ]));
+    }
 }
