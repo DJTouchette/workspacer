@@ -207,6 +207,9 @@ pub struct SessionStore {
     proof_retries: Arc<super::background_tasks::ProofRetries>,
     /// Turn checkpoints: per-session workers and their settings source.
     checkpoints: super::checkpoints::Checkpoints,
+    /// The engine's one pre-warmed Claude stream CLI, if any (see
+    /// [`crate::providers::claude_stream::warm`]).
+    pub(crate) warm: crate::providers::claude_stream::warm::WarmSlot,
 }
 
 impl SessionStore {
@@ -242,6 +245,7 @@ impl SessionStore {
             idle_shutdown_source: Arc::new(std::sync::RwLock::new(None)),
             proof_retries: Arc::default(),
             checkpoints: super::checkpoints::Checkpoints::default(),
+            warm: Default::default(),
         }
     }
     /// The turn checkpoint service (see [`super::checkpoints`]).

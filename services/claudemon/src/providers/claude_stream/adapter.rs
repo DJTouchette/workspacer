@@ -24,6 +24,33 @@ pub struct ClaudeStreamAdapter;
 /// [`crate::providers::adapter::managed_adapter`] for Claude.
 pub static ADAPTER: ClaudeStreamAdapter = ClaudeStreamAdapter;
 
+/// The CLI launch a managed spawn request asks for. A pre-warm builds it the
+/// same way, so the spawn that claims it can tell whether it asked for the
+/// same launch (see [`super::warm`]).
+pub(crate) fn spawn_config(
+    session_id: &str,
+    payload: &SpawnManagedPayload,
+    bin: String,
+    fork: Option<&ForkPlan>,
+    facade: crate::providers::Facade,
+) -> SpawnConfig {
+    SpawnConfig {
+        session_id: session_id.to_string(),
+        cwd: payload.cwd.clone(),
+        bin,
+        model: payload.model.clone(),
+        effort: payload.effort.clone(),
+        permission_mode: payload.permission_mode.clone(),
+        resume: payload.resume.clone(),
+        fork_session: fork.is_some(),
+        resume_at: fork.and_then(|plan| plan.resume_at.clone()),
+        extra_args: payload.extra_args.clone(),
+        env: payload.env.clone(),
+        yolo: payload.yolo,
+        facade,
+    }
+}
+
 impl ProviderAdapter for ClaudeStreamAdapter {
     fn provider(&self) -> Provider {
         Provider::Claude
@@ -41,21 +68,13 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         spawn_session(
             launch.store.clone(),
             launch.conv.clone(),
-            SpawnConfig {
-                session_id: launch.session_id.to_string(),
-                cwd: payload.cwd.clone(),
-                bin: launch.bin,
-                model: payload.model.clone(),
-                effort: payload.effort.clone(),
-                permission_mode: payload.permission_mode.clone(),
-                resume: payload.resume.clone(),
-                fork_session: launch.fork.is_some(),
-                resume_at: launch.fork.and_then(|plan| plan.resume_at.clone()),
-                extra_args: payload.extra_args.clone(),
-                env: payload.env.clone(),
-                yolo: payload.yolo,
-                facade: launch.facade,
-            },
+            spawn_config(
+                launch.session_id,
+                payload,
+                launch.bin,
+                launch.fork,
+                launch.facade,
+            ),
         );
     }
 

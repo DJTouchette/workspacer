@@ -2525,7 +2525,7 @@ mod replay {
                     replayed: Some(replayed),
                     stdin_unjournaled,
                 }),
-                std::time::Instant::now(),
+                std::time::Instant::now().into(),
             )
             .await
         });
@@ -2682,7 +2682,7 @@ fn the_initialize_reply_records_the_logins_models() {
     line.store.set_config_root("sid-e", "/profiles/work");
     line.controls.insert(
         "wks-1".into(),
-        PendingControl::Initialize(std::time::Instant::now()),
+        PendingControl::Initialize(std::time::Instant::now().into()),
     );
     line.feed(json!({ "type": "control_response", "response": {
         "subtype": "success", "request_id": "wks-1", "response": {

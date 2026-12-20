@@ -32,6 +32,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 mod translate;
+pub(crate) mod warm;
 
 use config::*;
 use control::*;
@@ -40,6 +41,7 @@ use driver::*;
 use test_support::*;
 use translate::*;
 
+pub(crate) use adapter::spawn_config;
 pub use adapter::{ClaudeStreamAdapter, ADAPTER};
 pub(crate) use config::cli_version;
 pub(crate) use config::todo_tools_env;

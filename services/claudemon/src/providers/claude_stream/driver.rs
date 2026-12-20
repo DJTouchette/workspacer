@@ -128,13 +128,28 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
             })
         });
         let startup_started = std::time::Instant::now();
-        let spawned = spawn_cli(&cfg).await;
+        // A CLI pre-warmed for exactly this launch is already running; it
+        // was claimed by the spawn request that led here (see `warm`).
+        let (spawned, startup) = match store.warm.adopt(&cfg).await {
+            Some(adopted) => {
+                tracing::info!(session = %session_id, provider = "claude", stage = "prewarm_adopted",
+                    warm_age_ms = adopted.started.elapsed().as_millis() as u64, "spawn-timing");
+                (
+                    Ok(adopted.process),
+                    Startup {
+                        started: adopted.started,
+                        prewarmed: true,
+                    },
+                )
+            }
+            None => (spawn_cli(&cfg).await, startup_started.into()),
+        };
         let tasks = match seed {
             Some(seed) => seed.await.unwrap_or_default(),
             None => TaskFold::default(),
         };
         let result = match spawned {
-            Ok(group) => drive(&store, &conv, &cfg, group, tasks, None, startup_started).await,
+            Ok(group) => drive(&store, &conv, &cfg, group, tasks, None, startup).await,
             Err(err) => Err(err),
         };
         if let Err(err) = result {
@@ -422,9 +437,51 @@ pub(super) fn insert_after_fixed_head(argv: &mut Vec<String>, flags: Vec<String>
     argv.splice(at..at, flags);
 }
 
+/// The `first_reply` spawn-timing span of one driver life: from the first
+/// message written to the CLI to the first assistant output it draws.
+#[derive(Default)]
+pub(super) struct FirstReply {
+    sent: Option<std::time::Instant>,
+    done: bool,
+}
+
+impl FirstReply {
+    pub(super) fn sent(&mut self) {
+        if !self.done && self.sent.is_none() {
+            self.sent = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Logs once, at the first `stream_event` or `assistant` frame after the
+    /// first message. Returns whether this frame closed the span.
+    pub(super) fn observe(&mut self, frame: &Value, session_id: &str, prewarmed: bool) -> bool {
+        let Some(sent) = self.sent else {
+            return false;
+        };
+        if !matches!(
+            frame.get("type").and_then(Value::as_str),
+            Some("stream_event" | "assistant")
+        ) {
+            return false;
+        }
+        self.sent = None;
+        self.done = true;
+        tracing::info!(session = %session_id, provider = "claude", stage = "first_reply",
+            elapsed_ms = sent.elapsed().as_millis() as u64, prewarmed, "spawn-timing");
+        true
+    }
+}
+
 /// Start the CLI for `cfg`: version-gated flags, environment, and its own
 /// process group (under an agent shim when shims are on).
 async fn spawn_cli(cfg: &SpawnConfig) -> anyhow::Result<AgentProcess> {
+    spawn_cli_as(cfg, true).await
+}
+
+/// [`spawn_cli`], with `shimmed: false` never under a shim: a pre-warmed CLI
+/// (see [`super::warm`]) must not outlive this engine, or a later engine
+/// would reattach it as a session that was never launched.
+pub(super) async fn spawn_cli_as(cfg: &SpawnConfig, shimmed: bool) -> anyhow::Result<AgentProcess> {
     let mut argv = build_argv(cfg);
     // ONE `--version` probe per spawn (`cli_version`: cached per resolved
     // binary, negative-cached, single-flight) decides every version-gated
@@ -466,8 +523,8 @@ async fn spawn_cli(cfg: &SpawnConfig) -> anyhow::Result<AgentProcess> {
         .no_console_window();
     // Under an agent shim when shims are on, so the CLI survives this engine
     // restarting (see `crate::agent_shim`); otherwise directly.
-    let record = shim_record(cfg);
-    AgentProcess::spawn(&mut command, Some(&record))
+    let record = shimmed.then(|| shim_record(cfg));
+    AgentProcess::spawn(&mut command, record.as_ref())
         .await
         .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))
 }
@@ -502,7 +559,7 @@ pub(super) async fn drive(
     mut group: AgentProcess,
     seeded_tasks: TaskFold,
     reattach: Option<Reattach>,
-    startup_started: std::time::Instant,
+    startup: Startup,
 ) -> anyhow::Result<()> {
     let session_id = cfg.session_id.clone();
     let io = group.take_io().context("claude stream: no pipes")?;
@@ -594,11 +651,14 @@ pub(super) async fn drive(
             &mut next_ctl,
             &mut pending_controls,
             json!({ "subtype": "initialize", "hooks": null }),
-            PendingControl::Initialize(startup_started),
+            PendingControl::Initialize(startup),
         );
     }
 
     let mut cur_mode = SessionMode::Input;
+    // spawn-timing: this life's first message to the first assistant output
+    // it draws, pre-warmed or cold (`startup.prewarmed`).
+    let mut first_reply = FirstReply::default();
     let mut acc = UsageAcc::new();
     acc.seed_model(cfg.model.as_deref());
     let mut totals = StreamTotals {
@@ -671,7 +731,7 @@ pub(super) async fn drive(
                 &mut next_ctl,
                 &mut pending_controls,
                 json!({ "subtype": "initialize", "hooks": null }),
-                PendingControl::Initialize(startup_started),
+                PendingControl::Initialize(startup),
             );
         }
         if let Some(replayed) = replayed {
@@ -689,6 +749,7 @@ pub(super) async fn drive(
                         tracing::debug!(session = %session_id, line = %line, "claude stream: unparsed stdout line");
                         continue;
                     };
+                    first_reply.observe(&value, &session_id, startup.prewarmed);
                     if live_status.observe(&value, store, conv, &session_id, &totals.protocol, &out_tx) {
                         continue;
                     }
@@ -763,6 +824,7 @@ pub(super) async fn drive(
                     }
                     totals.protocol.remember_sent(uuid);
                     let _ = out_tx.send(frame);
+                    first_reply.sent();
                     note_user_send(store, &session_id, &mut cur_mode);
                 }
                 None => break, // managed input dropped → terminated
@@ -944,7 +1006,7 @@ pub fn reattach_session(
                     group,
                     TaskFold::default(),
                     Some(reattach),
-                    std::time::Instant::now(),
+                    std::time::Instant::now().into(),
                 )
                 .await
             }
@@ -1106,7 +1168,7 @@ fn replay_sent(
             // Requests whose callers are gone with the previous engine are
             // still understood when their response arrives.
             let pending = match value["request"]["subtype"].as_str() {
-                Some("initialize") => PendingControl::Initialize(std::time::Instant::now()),
+                Some("initialize") => PendingControl::Initialize(std::time::Instant::now().into()),
                 Some("interrupt") => PendingControl::Interrupt,
                 _ => return,
             };
@@ -1555,9 +1617,9 @@ pub(super) fn handle_line(
                         .to_string()
                 });
             match (pending, error) {
-                (PendingControl::Initialize(started), None) => {
+                (PendingControl::Initialize(startup), None) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
-                        elapsed_ms = started.elapsed().as_millis() as u64, outcome = "ok", "spawn-timing");
+                        elapsed_ms = startup.started.elapsed().as_millis() as u64, prewarmed = startup.prewarmed, outcome = "ok", "spawn-timing");
                     // The same catalog `commands_changed` carries (see translate).
                     if let Some(commands) = response
                         .pointer("/response/commands")
@@ -1582,9 +1644,9 @@ pub(super) fn handle_line(
                         store.set_claude_models(&root, models);
                     }
                 }
-                (PendingControl::Initialize(started), Some(err)) => {
+                (PendingControl::Initialize(startup), Some(err)) => {
                     tracing::info!(session = %session_id, provider = "claude", stage = "provider_initialized",
-                        elapsed_ms = started.elapsed().as_millis() as u64, outcome = "error", "spawn-timing");
+                        elapsed_ms = startup.started.elapsed().as_millis() as u64, prewarmed = startup.prewarmed, outcome = "error", "spawn-timing");
                     tracing::warn!(session = %session_id, error = %err, "claude stream: initialize failed");
                 }
                 (PendingControl::StopTask(stop), err) => {

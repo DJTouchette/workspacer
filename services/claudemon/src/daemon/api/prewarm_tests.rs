@@ -1,0 +1,143 @@
+//! `POST /sessions/prewarm` and `/sessions/prewarm/discard` at the router:
+//! what is refused, what is skipped, and that a pre-warm publishes nothing.
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+
+use crate::daemon::api::test_support::{post_json, request, test_state};
+
+fn payload(cwd: &std::path::Path, bin: &str) -> Value {
+    json!({
+        "provider": "claude", "cwd": cwd, "bin": bin, "resume": "paused-1",
+        "warm": "tok", "env": {"CLAUDE_CONFIG_DIR": cwd.join("config")},
+    })
+}
+
+fn scratch() -> std::path::PathBuf {
+    let dir = crate::testtmp::dir().join(format!("prewarm-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    dir
+}
+
+/// A provider stand-in that waits on its stdin and says nothing.
+#[cfg(unix)]
+fn quiet_bin(dir: &std::path::Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("quiet-claude");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.300 (Claude Code)'; exit 0;; esac\nexec cat >/dev/null\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+async fn post(state: &crate::daemon::api::ApiState, uri: &str, body: Value) -> (StatusCode, Value) {
+    let (status, body) = request(state.clone(), post_json(uri, body)).await;
+    let body =
+        serde_json::from_slice(&body).unwrap_or_else(|_| json!(String::from_utf8_lossy(&body)));
+    (status, body)
+}
+
+#[tokio::test]
+async fn a_prewarm_that_is_not_a_plain_claude_resume_is_refused() {
+    let state = test_state();
+    let dir = scratch();
+    for (change, why) in [
+        (json!({"provider": "codex"}), "only Claude"),
+        (json!({"warm": null}), "warm token"),
+        (json!({"resume": null}), "only a resume"),
+        (json!({"fork": true}), "only a resume"),
+        (json!({"first_message": "hi"}), "no message"),
+        (json!({"session_id": "other"}), "its own session"),
+    ] {
+        let mut body = payload(&dir, "/bin/sh");
+        for (key, value) in change.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let (status, answer) = post(&state, "/sessions/prewarm", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{change}");
+        assert!(answer.as_str().unwrap().contains(why), "{change}: {answer}");
+    }
+    assert!(state.store.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_live_session_or_a_session_start_hook_is_not_prewarmed() {
+    let state = test_state();
+    let dir = scratch();
+    state
+        .store
+        .register_managed("paused-1", &dir.to_string_lossy(), "claude");
+    let (status, answer) = post(&state, "/sessions/prewarm", payload(&dir, "/bin/sh")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, json!({"prewarmed": false, "reason": "live"}));
+
+    let state = test_state();
+    std::fs::create_dir_all(dir.join(".claude")).unwrap();
+    std::fs::write(
+        dir.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}"#,
+    )
+    .unwrap();
+    let (status, answer) = post(&state, "/sessions/prewarm", payload(&dir, "/bin/sh")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        json!({"prewarmed": false, "reason": "session-start-hook"})
+    );
+    assert_eq!(state.store.warm.session(), None);
+
+    let state = test_state();
+    let reference = crate::execution::EngineRef {
+        id: "unknown".into(),
+        ..Default::default()
+    };
+    state
+        .db
+        .claim_execution_lease("paused-1", None, &reference)
+        .unwrap();
+    let (_, answer) = post(&state, "/sessions/prewarm", payload(&scratch(), "/bin/sh")).await;
+    assert_eq!(answer, json!({"prewarmed": false, "reason": "engine"}));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_prewarm_publishes_nothing_and_is_discarded_on_request() {
+    let state = test_state();
+    let dir = scratch();
+    let bin = quiet_bin(&dir);
+    let (status, answer) = post(&state, "/sessions/prewarm", payload(&dir, &bin)).await;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::OK, json!({"prewarmed": true}))
+    );
+    assert_eq!(state.store.warm.session().as_deref(), Some("paused-1"));
+    assert!(state.store.list().is_empty(), "no row");
+    assert!(
+        state.db.execution_lease("paused-1").unwrap().is_none(),
+        "no lease"
+    );
+
+    let (_, answer) = post(
+        &state,
+        "/sessions/prewarm/discard",
+        json!({"session_id": "other"}),
+    )
+    .await;
+    assert_eq!(
+        answer,
+        json!({"discarded": false}),
+        "only the session named"
+    );
+    let (_, answer) = post(
+        &state,
+        "/sessions/prewarm/discard",
+        json!({"session_id": "paused-1"}),
+    )
+    .await;
+    assert_eq!(answer, json!({"discarded": true}));
+    assert_eq!(state.store.warm.session(), None);
+    let (_, answer) = post(&state, "/sessions/prewarm/discard", json!({})).await;
+    assert_eq!(answer, json!({"discarded": false}));
+}

@@ -239,6 +239,9 @@ pub async fn handle(
     set_context_window_in_argv(&mut payload.argv, input_provider, effective_context_window);
     if !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref()) {
         if let Some(source) = resume_from_argv(&payload.argv) {
+            // A PTY resume never drives a pre-warmed stream CLI: one held
+            // for this session must not run beside it.
+            store.warm.discard(Some(&source));
             restore_history_transcript(&db, &source).await;
         }
         attach_launch_hooks(&mut payload).await;
@@ -791,6 +794,13 @@ pub struct SpawnManagedPayload {
     /// is refused, or the session ends with an error, instead.
     #[serde(default)]
     pub require_resume: bool,
+    /// Claude stream only: the token of the pre-warm (`/sessions/prewarm`)
+    /// this spawn claims. The pre-warmed CLI is driven only when this matches
+    /// and the spawn asks for exactly the launch it was started with;
+    /// otherwise, or with no token, any pre-warm of the session is discarded
+    /// and a CLI started as usual.
+    #[serde(default)]
+    pub warm: Option<String>,
 }
 
 /// Why a `require_resume` spawn cannot rejoin its conversation, checked
@@ -967,6 +977,9 @@ pub async fn handle_managed(
             Ok(prepared) => prepared,
             Err(err) => return (StatusCode::SERVICE_UNAVAILABLE, err.to_string()).into_response(),
         };
+    // Last, once nothing below can refuse: a pre-warm of this session is
+    // this spawn's now, or (no or another token) discarded before it starts.
+    let claimed = store.warm.claim(&session_id, payload.warm.as_deref());
     let first_message_queued = match registry.start(
         prepared,
         &store,
@@ -978,10 +991,15 @@ pub async fn handle_managed(
         persisted_selection,
     ) {
         Ok(queued) => queued,
-        Err(err) => return (StatusCode::CONFLICT, err.to_string()).into_response(),
+        Err(err) => {
+            if claimed {
+                store.warm.release(&session_id);
+            }
+            return (StatusCode::CONFLICT, err.to_string()).into_response();
+        }
     };
 
-    tracing::info!(%session_id, first_message_queued, "spawned managed session");
+    tracing::info!(%session_id, first_message_queued, prewarmed = claimed, "spawned managed session");
 
     // The caller's CONFIRMATION that the first prompt was accepted for
     // delivery — see the PTY route for why it is reported rather than assumed.
@@ -991,6 +1009,136 @@ pub async fn handle_managed(
         "first_message_queued": first_message_queued,
     }))
     .into_response()
+}
+
+/// `POST /sessions/prewarm` — start a paused Claude stream session's
+/// `--resume` CLI ahead of its next message, held out of sight until the
+/// `/sessions/spawn-managed` that presents `warm` claims it (see
+/// [`crate::providers::claude_stream::warm`]). The body is that spawn's,
+/// without `first_message`. Nothing is registered, recorded or published:
+/// the row stays exactly as it was.
+///
+/// Answers `{"prewarmed": true}`, or `{"prewarmed": false, "reason"}` when
+/// this session is not pre-warmed (it is live, its engine is not this one, a
+/// `SessionStart` hook is configured). A malformed request is a 400.
+pub async fn handle_prewarm(
+    State(store): State<SessionStore>,
+    State(db): State<crate::store::Db>,
+    Json(mut payload): Json<SpawnManagedPayload>,
+) -> impl IntoResponse {
+    let skip = |reason: &str| Json(json!({ "prewarmed": false, "reason": reason })).into_response();
+    if payload.provider != Provider::Claude {
+        return (
+            StatusCode::BAD_REQUEST,
+            "only Claude stream sessions are pre-warmed",
+        )
+            .into_response();
+    }
+    let Some(token) = payload.warm.clone().filter(|t| !t.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, "a pre-warm needs its warm token").into_response();
+    };
+    let Some(resume) = payload.resume.clone().filter(|_| !payload.fork) else {
+        return (StatusCode::BAD_REQUEST, "only a resume is pre-warmed").into_response();
+    };
+    if payload.first_message.is_some() {
+        return (StatusCode::BAD_REQUEST, "a pre-warm carries no message").into_response();
+    }
+    if payload.session_id.as_deref().is_some_and(|id| id != resume) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "a pre-warm resumes its own session",
+        )
+            .into_response();
+    }
+    if !crate::daemon::api::valid_session_id(&resume) {
+        return (StatusCode::BAD_REQUEST, "invalid session_id").into_response();
+    }
+    if let Some(problem) = cwd_problem(&payload.cwd) {
+        return (StatusCode::BAD_REQUEST, problem).into_response();
+    }
+    let adapter = &crate::providers::claude_stream::ADAPTER
+        as &dyn crate::providers::adapter::ProviderAdapter;
+    // The same normalization `handle_managed` applies, so the launch built
+    // here is the one the claiming spawn builds.
+    adapter.prepare_spawn(&mut payload);
+    match normalize_model_input(
+        payload.provider.as_str(),
+        payload.model.as_deref(),
+        payload.model_identity.as_deref(),
+        payload.context_window,
+    ) {
+        Ok(Some(selection)) => payload.model = Some(selection.legacy_model),
+        Ok(None) => {}
+        Err(err) => return (StatusCode::BAD_REQUEST, err.code()).into_response(),
+    }
+    if store.is_managed(&resume)
+        || store
+            .get(&resume)
+            .is_some_and(|state| state.mode != crate::session::state::SessionMode::Stopped)
+    {
+        return skip("live");
+    }
+    let bin = payload
+        .bin
+        .clone()
+        .unwrap_or_else(|| resolve_provider_bin(payload.provider.as_str()));
+    let lease = |id: &str| db.execution_lease(id);
+    let prepared = match lease(&resume).and_then(|pinned| {
+        store
+            .engines
+            .prepare_resume(pinned.as_ref(), pinned.as_ref(), &payload, &bin)
+    }) {
+        Ok(prepared) => prepared,
+        Err(_) => return skip("engine"),
+    };
+    if !prepared.is_native() {
+        return skip("engine");
+    }
+    if let Some(found) = crate::providers::claude_stream::warm::session_start_hook(
+        &payload.cwd,
+        &payload.env,
+        &payload.extra_args,
+    ) {
+        tracing::info!(session = %resume, hook = %found.display(), "claude pre-warm skipped: a SessionStart hook is configured");
+        return skip("session-start-hook");
+    }
+    let facade = crate::providers::Facade {
+        mcp_url: payload.mcp.clone(),
+        instructions: payload.instructions.clone(),
+    };
+    let cfg = crate::providers::claude_stream::spawn_config(&resume, &payload, bin, None, facade);
+    match crate::providers::claude_stream::warm::prewarm(
+        &store.warm,
+        &token,
+        cfg,
+        crate::providers::claude_stream::warm::WARM_TTL,
+    )
+    .await
+    {
+        Ok(()) => Json(json!({ "prewarmed": true })).into_response(),
+        Err(err) => {
+            tracing::warn!(?err, session = %resume, "claude pre-warm failed to start");
+            skip("start-failed")
+        }
+    }
+}
+
+/// `POST /sessions/prewarm/discard` body.
+#[derive(Debug, Default, Deserialize)]
+pub struct PrewarmDiscardPayload {
+    /// Only this session's pre-warm; absent = whichever is held.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// `POST /sessions/prewarm/discard` — stop the held pre-warm (of one session
+/// when named) unless a spawn has claimed it. `{"discarded": bool}`.
+pub async fn handle_prewarm_discard(
+    State(store): State<SessionStore>,
+    Json(payload): Json<PrewarmDiscardPayload>,
+) -> impl IntoResponse {
+    let discarded = store.warm.discard(payload.session_id.as_deref());
+    Json(json!({ "discarded": discarded }))
 }
 
 /// Why an ACP spawn cannot start: no agent id, or no usable command.

@@ -247,6 +247,16 @@
     },
     {
       "method": "POST",
+      "pattern": "/sessions/prewarm",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
+      "pattern": "/sessions/prewarm/discard",
+      "server": "claudemon-api"
+    },
+    {
+      "method": "POST",
       "pattern": "/sessions/spawn",
       "server": "claudemon-api"
     },

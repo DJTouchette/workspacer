@@ -66,10 +66,28 @@ pub(super) fn pending_id(request_id: &Value) -> String {
         .unwrap_or_else(|| request_id.to_string())
 }
 
+/// When this driver life's CLI started, for the `provider_initialized`
+/// spawn-timing line: a pre-warmed CLI (see [`super::warm`]) started when it
+/// was pre-warmed, before any message, so its span runs from the pre-warm.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Startup {
+    pub(super) started: std::time::Instant,
+    pub(super) prewarmed: bool,
+}
+
+impl From<std::time::Instant> for Startup {
+    fn from(started: std::time::Instant) -> Self {
+        Self {
+            started,
+            prewarmed: false,
+        }
+    }
+}
+
 /// What we're waiting on for a control request *we* sent to the CLI.
 #[derive(Debug)]
 pub(super) enum PendingControl {
-    Initialize(std::time::Instant),
+    Initialize(Startup),
     Interrupt,
     SetModel {
         model: String,

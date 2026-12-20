@@ -325,7 +325,10 @@ async fn run_controlled(
             let gate = spawn_gate.clone();
             async move {
                 let path = request.uri().path();
-                if matches!(path, "/sessions/spawn" | "/sessions/spawn-managed") {
+                if matches!(
+                    path,
+                    "/sessions/spawn" | "/sessions/spawn-managed" | "/sessions/prewarm"
+                ) {
                     let closed = gate.read().await;
                     if *closed {
                         use axum::response::IntoResponse;
@@ -379,6 +382,8 @@ async fn run_controlled(
             "timed out draining active spawn requests during shutdown"
         )),
     };
+    // A pre-warmed CLI is no session: nothing keeps it across a restart.
+    store_for_shutdown.warm.discard(None);
     store_for_shutdown.shutdown_children().await;
     // Let managed drivers observe closed input channels and run their teardown.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

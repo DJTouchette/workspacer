@@ -291,6 +291,14 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
             post(crate::daemon::spawn::handle_managed),
         )
         .route(
+            "/sessions/prewarm",
+            post(crate::daemon::spawn::handle_prewarm),
+        )
+        .route(
+            "/sessions/prewarm/discard",
+            post(crate::daemon::spawn::handle_prewarm_discard),
+        )
+        .route(
             "/providers/:provider/models",
             get(crate::daemon::spawn::handle_provider_models),
         )
@@ -394,6 +402,8 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
         .with_state(state)
 }
 
+#[cfg(test)]
+mod prewarm_tests;
 #[cfg(test)]
 mod test_support;
 
