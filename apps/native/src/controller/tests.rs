@@ -468,6 +468,96 @@ mod republish_tests {
         assert_eq!(ctl.view.conversation.transcript.rows.len(), 1);
         assert!(ctl.take_urgent(), "the rows the loader was waiting on");
     }
+
+    /// A launch's bubble is retired by the echo of its own message, whatever
+    /// the hub made of the text, and never by the echo of a message sent
+    /// after it. Once that later echo is here the launch's message was not
+    /// recorded, and its bubble goes too; so it does when the session stops.
+    #[tokio::test]
+    async fn a_launch_bubble_takes_only_its_own_echo_and_does_not_outstay_the_session() {
+        use crate::sessions::state::PendingMessage;
+        let pending = |number: u64, text: &str, launch: bool| PendingMessage {
+            number,
+            session: "a".into(),
+            text: text.into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch,
+        };
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        let read = |ctl: &mut ControllerLoop, texts: &[&str]| {
+            let items: Vec<Value> = texts
+                .iter()
+                .map(|text| json!({"kind":"user_message","text":text}))
+                .collect();
+            ctl.conversation_pending = true;
+            Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(json!({"seq":texts.len(),"first_seq":1,"items":items})),
+            )
+        };
+        let texts = |ctl: &ControllerLoop| {
+            ctl.view
+                .sessions
+                .pending_messages
+                .iter()
+                .map(|p| p.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let empty = read(&mut ctl, &[]);
+        ctl.complete(empty).await;
+
+        // The launch's message was never recorded; the next send's echo is
+        // that send's, and shows the launch's is not coming.
+        ctl.view.sessions.pending_messages =
+            vec![pending(1, "hello", true), pending(2, "second", false)];
+        ctl.reconcile_messages();
+        assert_eq!(texts(&ctl), ["hello", "second"], "nothing echoed yet");
+        let only_second = read(&mut ctl, &["second"]);
+        ctl.complete(only_second).await;
+        ctl.reconcile_messages();
+        assert!(texts(&ctl).is_empty(), "{:?}", texts(&ctl));
+
+        // Rewritten by the hub, it is still the launch's echo, and the send
+        // after it keeps its own.
+        let after_last = |ctl: &ControllerLoop| {
+            let rows = &ctl.view.conversation.transcript.rows;
+            crate::conversation::reading::Anchor::at(rows, rows.len() - 1)
+        };
+        let mut launch = pending(3, "hello", true);
+        launch.before = after_last(&ctl);
+        ctl.view.sessions.pending_messages = vec![launch, pending(4, "third", false)];
+        let rewritten = read(&mut ctl, &["second", "hello\n\n(preamble)"]);
+        ctl.complete(rewritten).await;
+        ctl.reconcile_messages();
+        assert_eq!(texts(&ctl), ["third"]);
+
+        // No echo and no later send: the bubble lasts as long as the agent.
+        let mut launch = pending(5, "again", true);
+        launch.before = after_last(&ctl);
+        ctl.view.sessions.pending_messages = vec![launch];
+        ctl.reconcile_messages();
+        assert_eq!(texts(&ctl), ["again"]);
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"stopped"}),
+        ))
+        .await;
+        ctl.reconcile_messages();
+        assert!(texts(&ctl).is_empty(), "the session stopped");
+    }
 }
 
 mod access_tests {

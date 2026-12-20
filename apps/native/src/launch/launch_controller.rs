@@ -308,6 +308,12 @@ impl ControllerLoop {
         let Some(shown) = self.sessions.get(&id).cloned() else {
             return;
         };
+        // One launch at a time speaks for a session: an earlier launch's
+        // bubble still waiting here would take this message's echo.
+        self.view
+            .sessions
+            .pending_messages
+            .retain(|p| !(p.launch && p.session == id));
         let text = request.message.trim();
         if !text.is_empty() && self.view.sessions.pending_messages.len() < 32 {
             let rows = &self.view.conversation.transcript.rows;
@@ -349,6 +355,9 @@ impl ControllerLoop {
         match delivered {
             None => pending.retain(|p| !(p.launch && p.number == number)),
             Some((id, text)) => {
+                // As in `show_resume`: an earlier launch's bubble for this
+                // session would take this message's echo.
+                pending.retain(|p| !(p.launch && p.session == *id && p.number != number));
                 if let Some(shown) = pending.iter_mut().find(|p| p.launch && p.number == number) {
                     shown.accepted = true;
                 } else if pending.len() < 32 {

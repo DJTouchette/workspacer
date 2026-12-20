@@ -16,13 +16,36 @@ use crate::wire::dto::session::{ActionReply, SessionPatch};
 
 impl ControllerLoop {
     pub(crate) fn reconcile_messages(&mut self) {
+        // A launch's message that the hub took is echoed by the agent it
+        // started. Once that session has stopped no echo is coming (the
+        // agent died first, or the row was closed): the bubble goes rather
+        // than read "Starting…" for good, or wait there for the echo of the
+        // next resume's message.
+        let sessions = &self.sessions;
+        self.view.sessions.pending_messages.retain(|pending| {
+            !(pending.launch
+                && pending.accepted
+                && sessions.get(&pending.session).is_some_and(Session::stopped))
+        });
         if self.view.conversation.loading {
             return;
         }
         let rows = &self.view.conversation.transcript.rows;
+        let selected = self.view.sessions.selected.clone();
+        // What the user sent after a launch: a row echoing one of these is
+        // that send's, never the launch's, whatever the launch's text became.
+        let sent: Vec<String> = self
+            .view
+            .sessions
+            .pending_messages
+            .iter()
+            .filter(|p| !p.launch && selected.as_ref() == Some(&p.session))
+            .map(|p| p.text.clone())
+            .collect();
         let mut consumed_through: Option<usize> = None;
+        let mut send_echoed = false;
         self.view.sessions.pending_messages.retain_mut(|pending| {
-            if self.view.sessions.selected.as_ref() != Some(&pending.session) {
+            if selected.as_ref() != Some(&pending.session) {
                 return true;
             }
             let start = match &pending.before {
@@ -33,13 +56,12 @@ impl ControllerLoop {
                 None => 0,
             };
             let start = start.max(consumed_through.map_or(0, |ix| ix + 1));
-            if let Some((ix, _)) = rows
-                .iter()
-                .enumerate()
-                .skip(start)
-                .find(|(_, r)| r.role == "You" && (pending.launch || r.text == pending.text))
-            {
+            if let Some((ix, _)) = rows.iter().enumerate().skip(start).find(|(_, r)| {
+                r.role == "You"
+                    && (r.text == pending.text || (pending.launch && !sent.contains(&r.text)))
+            }) {
                 consumed_through = Some(ix);
+                send_echoed |= !pending.launch;
                 false
             } else {
                 // Retain the consumed boundary across frames. Otherwise a second
@@ -50,6 +72,14 @@ impl ControllerLoop {
                 true
             }
         });
+        // Messages are echoed in the order they were sent: once a later
+        // send's echo is here, a launch message still waiting was never
+        // recorded and will not be.
+        if send_echoed {
+            self.view.sessions.pending_messages.retain(|pending| {
+                !(pending.launch && pending.accepted && selected.as_ref() == Some(&pending.session))
+            });
+        }
     }
 
     pub(crate) fn fetch_fleet(&mut self) {
