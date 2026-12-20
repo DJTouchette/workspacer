@@ -421,6 +421,10 @@ impl ControllerLoop {
         if busy {
             if asked {
                 self.view.shell.notice = STILL_STARTING.into();
+            } else {
+                // Not shown in the slot, but still made once the session is
+                // real (if that write has settled by then).
+                self.starting_reads.insert(key, (request, false));
             }
             return;
         }
@@ -434,7 +438,7 @@ impl ControllerLoop {
         let error = if asked {
             STILL_STARTING
         } else {
-            self.starting_reads.insert(key, request.clone());
+            self.starting_reads.insert(key, (request.clone(), true));
             STILL_STARTING_READ
         };
         if let Some(slot) = self.view.slot_mut(key) {
@@ -447,19 +451,33 @@ impl ControllerLoop {
     /// they are about no session, and their slots let go of the "still
     /// starting" they hold. A slot that has since been asked something
     /// else keeps that; one the receipt's switch emptied is read again.
+    /// A read that cannot be made now (this hub does not offer it, the
+    /// connection dropped) lets go of the slot too: it never stays "still
+    /// starting". One whose slot was busy with a write when it was asked
+    /// is made if that write has settled.
     fn replay_starting_reads(&mut self, shown: &SessionId, confirmed: bool) {
-        for (key, read) in std::mem::take(&mut self.starting_reads) {
-            let current = self
-                .view
-                .slot(key)
-                .and_then(|slot| slot.status())
-                .is_none_or(|status| status.error == Some(STILL_STARTING_READ));
+        for (key, (read, settled)) in std::mem::take(&mut self.starting_reads) {
+            let starting = |this: &Self| {
+                this.view
+                    .slot(key)
+                    .and_then(|slot| slot.status())
+                    .is_some_and(|status| status.error == Some(STILL_STARTING_READ))
+            };
+            let current = !settled
+                || starting(self)
+                || self
+                    .view
+                    .slot(key)
+                    .is_some_and(|slot| slot.status().is_none());
             if !current {
                 continue;
             }
             if confirmed && read.sessions().contains(&shown.as_str()) {
                 self.request(read);
-            } else if let Some(slot) = self.view.slot_mut(key) {
+            }
+            if starting(self)
+                && let Some(slot) = self.view.slot_mut(key)
+            {
                 slot.clear();
             }
         }

@@ -1118,6 +1118,96 @@ mod republish_tests {
         );
     }
 
+    /// A read asked while a launch starts never stays "still starting": a
+    /// refused launch, one the hub named otherwise, and a read the hub can
+    /// no longer answer at the receipt each let go of its slot.
+    #[tokio::test]
+    async fn a_starting_read_lets_go_when_it_will_not_be_made() {
+        use crate::requests::SessionsRequest as R;
+        let launched = |ctl: &mut ControllerLoop| {
+            let proposed = ctl.view.launch.shown.clone().expect("shown early");
+            ctl.request(R::Checkpoints {
+                session: proposed.to_string(),
+            });
+            let status = ctl.view.status("checkpoints").expect("settled");
+            assert_eq!(status.error, Some(STILL_STARTING_READ));
+            proposed
+        };
+        for outcome in ["refused", "renamed", "not offered"] {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            ctl.handle_command(Command::Create(launch(None))).await;
+            let number = ctl.action_number;
+            let proposed = launched(&mut ctl);
+            let reply = match outcome {
+                "refused" => Err(anyhow!("codex is not installed")),
+                "renamed" => Ok(json!({"sessionId":"real","messageQueued":true})),
+                _ => {
+                    // This hub does not read checkpoints after all.
+                    ctl.view.shell.methods = Some(Arc::new(vec!["launch.*".into()]));
+                    Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true}))
+                }
+            };
+            ctl.complete(Completion::Spawn(number, launch(None), None, reply))
+                .await;
+            assert!(
+                ctl.view.status("checkpoints").is_none(),
+                "{outcome}: {:?}",
+                ctl.view.status("checkpoints")
+            );
+        }
+    }
+
+    /// A read asked while its slot holds another session's write on the
+    /// way is not shown there, but is still made once the session is real
+    /// and that write has settled.
+    #[tokio::test]
+    async fn a_starting_read_behind_a_write_is_made_after_it() {
+        use crate::requests::SessionsRequest as R;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let rewind = R::RewindFiles {
+            session: "a".into(),
+            message: "m".into(),
+            preview: false,
+        };
+        ctl.request(rewind.clone());
+        let writing = ctl.view.status("rewind-files").expect("sent").number;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        ctl.request(R::RewindFiles {
+            session: proposed.to_string(),
+            message: "m".into(),
+            preview: true,
+        });
+        assert_eq!(ctl.view.status("rewind-files").unwrap().number, writing);
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Request(
+            epoch,
+            writing,
+            rewind.into(),
+            Ok(json!({"ok":true})),
+        ))
+        .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
+        ))
+        .await;
+        let preview = ctl
+            .view
+            .slot("rewind-files")
+            .and_then(|slot| slot.request());
+        assert!(
+            matches!(&preview, Some(ContextRequest::Sessions(R::RewindFiles { preview: true, session, .. })) if session == proposed.as_str()),
+            "{preview:?}"
+        );
+        assert!(ctl.view.status("rewind-files").unwrap().loading);
+    }
+
     /// Picking a launch not yet confirmed again (after another session, or
     /// on a reconnect mid-launch) shows its bubble, never a loader that
     /// only its receipt would end.

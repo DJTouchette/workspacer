@@ -339,7 +339,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
     /// Reads about that session, by slot, settled as still starting: made
     /// once its receipt confirms it.
-    pub(crate) starting_reads: BTreeMap<&'static str, ContextRequest>,
+    /// (`true`: its slot says so; `false`: the slot held a write on its
+    /// way, and was left to it.)
+    pub(crate) starting_reads: BTreeMap<&'static str, (ContextRequest, bool)>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -750,6 +752,13 @@ impl ControllerLoop {
 
     pub(crate) fn request(&mut self, request: impl Into<ContextRequest>) {
         let mut request = request.into();
+        // Not offered by this hub, or no hub to ask: nothing is made, and
+        // nothing is settled either (a launch's "still starting" included).
+        if request.method().is_some_and(|m| !self.view.may_call(m))
+            || !self.view.shell.connected && request.method().is_some()
+        {
+            return;
+        }
         // Nothing can be asked about a launch shown ahead of its receipt:
         // the hub may not know the session yet. A write that names other
         // sessions too goes ahead for those. A change the user asked for
@@ -785,11 +794,6 @@ impl ControllerLoop {
                         .iter()
                         .any(|child| child.is(agent.as_str()))
                 }))
-        {
-            return;
-        }
-        if request.method().is_some_and(|m| !self.view.may_call(m))
-            || !self.view.shell.connected && request.method().is_some()
         {
             return;
         }
