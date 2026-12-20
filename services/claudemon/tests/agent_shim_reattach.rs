@@ -846,7 +846,7 @@ fn a_copilot_session_survives_restarts_mid_turn_and_between_turns() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         assert!(
-            agent_shim::discover(&settings).is_empty(),
+            settles(|| agent_shim::discover(&settings).is_empty()).await,
             "no turn running"
         );
         let dormant = agent_shim::discover_dormant(&settings);
