@@ -57,6 +57,9 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(TAIL_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Which of the sessions behind starts the pass: moved on every pass,
+        // so the same ones are not always last to their slots and budget.
+        let mut rotation = 0usize;
         loop {
             interval.tick().await;
             let started = std::time::Instant::now();
@@ -70,7 +73,15 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             let targets = sessions.list_where(|state| {
                 needs_tail_pass(state, now, || conv.logs.contains_key(&state.session_id))
             });
-            tail_pass(&sessions, &conv, targets, started + CATCH_UP_BUDGET).await;
+            tail_pass(
+                &sessions,
+                &conv,
+                targets,
+                started + CATCH_UP_BUDGET,
+                rotation,
+            )
+            .await;
+            rotation = rotation.wrapping_add(1);
             if started.elapsed() > TAIL_INTERVAL {
                 tracing::warn!(
                     duration_ms = started.elapsed().as_millis(),
@@ -87,14 +98,16 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
 /// reads on only until `deadline`, which the whole pass shares, so the
 /// pass's catch-up costs at most that much however many sessions are behind.
 /// Sessions that are not behind go first: their reads are what live readers
-/// wait on, and a catch-up must not hold a slot ahead of them.
+/// wait on, and a catch-up must not hold a slot ahead of them. The sessions
+/// behind start at `rotation` (see [`order_for_pass`]).
 pub(super) async fn tail_pass(
     sessions: &SessionStore,
     conv: &ConversationStore,
     mut targets: Vec<SessionState>,
     deadline: std::time::Instant,
+    rotation: usize,
 ) {
-    order_for_pass(conv, &mut targets);
+    order_for_pass(conv, &mut targets, rotation);
     futures::stream::iter(targets)
         .for_each_concurrent(TAIL_CONCURRENCY, |state| {
             tail_session(sessions, conv, state, deadline)
@@ -102,14 +115,30 @@ pub(super) async fn tail_pass(
         .await;
 }
 
-/// Sessions that are not behind first; within each group the store's order
-/// is kept.
-pub(super) fn order_for_pass(conv: &ConversationStore, targets: &mut [SessionState]) {
-    targets.sort_by_key(|state| {
-        conv.logs
-            .get(&state.session_id)
-            .is_some_and(|log| log.main_backlog)
-    });
+/// Sessions that are not behind first, in the store's order; then those
+/// behind, in the store's order rotated by `rotation`, so that across passes
+/// each of them is first in turn rather than the same ones always last.
+///
+/// A session whose transcript this tailer reads but has no log yet is behind:
+/// its first read starts at byte 0, and a large transcript is many reads.
+pub(super) fn order_for_pass(
+    conv: &ConversationStore,
+    targets: &mut [SessionState],
+    rotation: usize,
+) {
+    let behind = |state: &SessionState| match conv.logs.get(&state.session_id) {
+        Some(log) => log.main_backlog,
+        // A stream session's log is its driver's; this tailer never reads
+        // its main transcript.
+        None => state.transport != Transport::Stream,
+    };
+    targets.sort_by_key(|state| behind(state));
+    let first_behind = targets.partition_point(|state| !behind(state));
+    let behind = &mut targets[first_behind..];
+    if !behind.is_empty() {
+        let len = behind.len();
+        behind.rotate_left(rotation % len);
+    }
 }
 
 /// One session's share of a tail pass (see [`tail_pass`]).

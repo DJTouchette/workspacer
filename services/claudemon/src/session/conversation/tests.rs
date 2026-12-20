@@ -2063,7 +2063,7 @@ async fn a_spent_pass_budget_leaves_each_session_one_read() {
         })
         .collect();
 
-    tail_pass(&store, &conv, targets.clone(), std::time::Instant::now()).await;
+    tail_pass(&store, &conv, targets.clone(), std::time::Instant::now(), 0).await;
     for target in &targets {
         let log = conv.logs.get(&target.session_id).unwrap();
         assert_eq!(log.offset, MAX_TAIL_READ_BYTES, "{}", target.session_id);
@@ -2076,6 +2076,7 @@ async fn a_spent_pass_budget_leaves_each_session_one_read() {
         &conv,
         targets.clone(),
         std::time::Instant::now() + std::time::Duration::from_secs(60),
+        0,
     )
     .await;
     for target in &targets {
@@ -2097,11 +2098,74 @@ async fn a_pass_serves_sessions_that_are_not_behind_first() {
         .await
         .unwrap();
     assert!(conv.logs.get("a").unwrap().main_backlog);
-    let b = pass_target(&store, "b", &path);
-    let c = pass_target(&store, "c", &path);
+    // Two that are caught up: a short transcript read to its end.
+    let short = dir.join("short.jsonl");
+    std::fs::write(
+        &short,
+        json!({ "type": "user", "message": { "role": "user", "content": "hi" } }).to_string()
+            + "\n",
+    )
+    .unwrap();
+    let short = short.to_string_lossy().to_string();
+    let b = pass_target(&store, "b", &short);
+    let c = pass_target(&store, "c", &short);
+    for id in ["b", "c"] {
+        tail_catching_up(&store, &conv, id, &short, std::time::Instant::now())
+            .await
+            .unwrap();
+        assert!(!conv.logs.get(id).unwrap().main_backlog);
+    }
 
     let mut targets = vec![a, b, c];
-    order_for_pass(&conv, &mut targets);
+    order_for_pass(&conv, &mut targets, 0);
     let order: Vec<_> = targets.iter().map(|t| t.session_id.as_str()).collect();
     assert_eq!(order, ["b", "c", "a"]);
+}
+
+/// A session this tailer has not read yet is behind (its first read starts
+/// at byte 0), unless its log is a stream driver's; and the sessions behind
+/// take turns at the front of the group from one pass to the next.
+#[tokio::test]
+async fn a_pass_counts_an_unread_transcript_as_behind_and_rotates_those_behind() {
+    let dir = crate::testtmp::dir().join(format!("tail-rotate-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let short = dir.join("short.jsonl");
+    std::fs::write(
+        &short,
+        json!({ "type": "user", "message": { "role": "user", "content": "hi" } }).to_string()
+            + "\n",
+    )
+    .unwrap();
+    let short = short.to_string_lossy().to_string();
+    let read = pass_target(&store, "read", &short);
+    tail_catching_up(&store, &conv, "read", &short, std::time::Instant::now())
+        .await
+        .unwrap();
+    let mut streamed = pass_target(&store, "streamed", &short);
+    streamed.transport = crate::session::Transport::Stream;
+    let x = pass_target(&store, "x", &short);
+    let y = pass_target(&store, "y", &short);
+    let z = pass_target(&store, "z", &short);
+
+    let order = |rotation: usize| {
+        let mut targets = vec![
+            x.clone(),
+            read.clone(),
+            y.clone(),
+            streamed.clone(),
+            z.clone(),
+        ];
+        order_for_pass(&conv, &mut targets, rotation);
+        targets
+            .iter()
+            .map(|t| t.session_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(0), ["read", "streamed", "x", "y", "z"]);
+    assert_eq!(order(1), ["read", "streamed", "y", "z", "x"]);
+    assert_eq!(order(2), ["read", "streamed", "z", "x", "y"]);
+    assert_eq!(order(3), order(0));
 }
