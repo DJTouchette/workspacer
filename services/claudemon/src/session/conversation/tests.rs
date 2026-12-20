@@ -1,6 +1,6 @@
 use super::tail::{
-    needs_tail_pass, stopped_drain_finished, tail_one, tail_subagents, MAX_TAIL_READ_BYTES,
-    STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
+    needs_tail_pass, stopped_drain_finished, tail_catching_up, tail_one, tail_subagents,
+    MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
 };
 use super::tasks::parse_created_task_id;
 use super::*;
@@ -258,6 +258,82 @@ fn drained_stopped_sessions_without_a_log_are_skipped_before_any_io() {
     store.register_managed("live", "/project", "claude");
     assert_eq!(store.list_where(|s| s.session_id == "live").len(), 1);
     assert!(store.list_where(|_| false).is_empty());
+}
+
+/// A transcript many reads long (a resumed PTY session's whole history) is
+/// read to its end in one pass, in order, and its plan is the last one in the
+/// file: nothing is skipped to get there.
+#[tokio::test]
+async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
+    let dir = crate::testtmp::dir().join(format!("tail-catch-up-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let path = dir.join("long.jsonl");
+    let row = |content: &str| {
+        json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
+            + "\n"
+    };
+    let todo = |content: &str| {
+        json!({ "type": "assistant", "message": { "role": "assistant", "content": [{
+            "type": "tool_use", "id": format!("todo-{content}"), "name": "TodoWrite",
+            "input": { "todos": [{ "content": content, "status": "pending", "activeForm": content }] },
+        }] } })
+        .to_string()
+            + "\n"
+    };
+    let filler = "y".repeat(40 * 1024);
+    let rows = 4 * MAX_TAIL_READ_BYTES as usize / filler.len();
+    let mut body = todo("first plan");
+    for at in 0..rows {
+        body += &row(&format!("{at} {filler}"));
+    }
+    body += &todo("last plan");
+    body += &row("the end");
+    assert!(body.len() as u64 > 3 * MAX_TAIL_READ_BYTES);
+    std::fs::write(&path, &body).unwrap();
+
+    let store = SessionStore::new();
+    store.register_managed("long", "/project", "claude");
+    let conv = ConversationStore::new();
+    let path = path.to_string_lossy().to_string();
+
+    // With no time to spare a pass is one bounded read, as before.
+    tail_catching_up(&store, &conv, "long", &path, std::time::Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(conv.logs.get("long").unwrap().offset, MAX_TAIL_READ_BYTES);
+    assert!(conv.logs.get("long").unwrap().main_backlog);
+
+    tail_catching_up(
+        &store,
+        &conv,
+        "long",
+        &path,
+        std::time::Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    let log = conv.logs.get("long").unwrap();
+    assert!(!log.main_backlog, "read to the end in the one pass");
+    assert_eq!(log.offset, body.len() as u64);
+    drop(log);
+    let (_, items) = conv.snapshot("long").unwrap();
+    let users: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users.len(), rows + 1);
+    assert!(users[0].starts_with("0 ") && users[rows - 1].starts_with(&format!("{} ", rows - 1)));
+    assert_eq!(users[rows], "the end");
+    let plan = store.get("long").unwrap().plan.expect("a plan was folded");
+    let plan = serde_json::to_string(&plan).unwrap();
+    assert!(
+        plan.contains("last plan") && !plan.contains("first plan"),
+        "the plan is the file's last: {plan}"
+    );
 }
 
 #[tokio::test]

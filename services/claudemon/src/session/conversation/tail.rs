@@ -19,6 +19,10 @@ use super::{ConversationDelta, ConversationStore, SideCursor};
 const TAIL_INTERVAL: Duration = Duration::from_millis(400);
 pub(super) const MAX_TAIL_READ_BYTES: u64 = 256 * 1024;
 const TAIL_CONCURRENCY: usize = 8;
+/// How long one session may keep reading in a single pass while it is behind
+/// (see [`tail_catching_up`]). Under the tick interval, so a pass that is all
+/// catch-up still ends before the next one is due.
+const CATCH_UP_BUDGET: Duration = Duration::from_millis(250);
 const SIDE_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const SIDE_IDLE_INTERVAL: Duration = Duration::from_secs(5);
 /// Keep draining a stopped session's transcript briefly — the final
@@ -91,7 +95,7 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
                 // Stream driver owns the parent conversation. Artifact discovery
                 // must not replay it over the live driver log.
                 if state.transport != Transport::Stream {
-                    if let Err(err) = tail_one(sessions, conv, &state.session_id, &path).await {
+                    if let Err(err) = tail_catching_up(sessions, conv, &state.session_id, &path, CATCH_UP_BUDGET).await {
                         tracing::debug!(?err, session = %state.session_id, "transcript tail failed");
                     }
                 }
@@ -117,6 +121,39 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             }
         }
     });
+}
+
+/// One tail pass for a session, continued while it is behind.
+///
+/// Each read stays bounded ([`MAX_TAIL_READ_BYTES`]), but a session that is
+/// more than one read behind (a resumed PTY session's whole transcript, read
+/// from its first byte) is read again at once instead of a tick later: at one
+/// bounded read per tick a 20 MB transcript took half a minute to catch up,
+/// and `/conversation` served its oldest part meanwhile. The reads are still
+/// from the top and in order, because the plan, task and background-task
+/// folds are built from every row; only the waiting between them goes.
+/// `budget` bounds one session's share of a pass, so the others still run
+/// and the next tick carries on where this one stopped.
+pub(super) async fn tail_catching_up(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    session_id: &str,
+    path: &str,
+    budget: Duration,
+) -> std::io::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        tail_one(store, conv, session_id, path).await?;
+        let behind = conv
+            .logs
+            .get(session_id)
+            .is_some_and(|log| log.main_backlog);
+        if !behind || started.elapsed() >= budget {
+            return Ok(());
+        }
+        // Let the other sessions' passes and the runtime's other work in.
+        tokio::task::yield_now().await;
+    }
 }
 
 /// Read new bytes for one session and broadcast a delta if anything parsed.
