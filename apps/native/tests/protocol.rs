@@ -1809,9 +1809,26 @@ async fn disconnected_spawn_is_reported_and_never_replayed() {
         .command(Command::Create(launch_request()))
         .unwrap();
     let spawn = hub.frame("call", Some("launch.spawn")).await;
+    let proposed = proposed_id(&spawn.value["params"]);
+    view(&controller, |v| v.launch.shown.is_some()).await;
     spawn.send.send(Message::Close(None)).await.unwrap();
+    // At once, not at the spawn's own deadline: the call fails with the
+    // connection, and what the launch showed early is taken back.
     let failed = view(&controller, |v| v.launch.spawn_receipt.is_some()).await;
     assert!(!failed.launch.creating);
+    assert!(failed.launch.shown.is_none());
+    assert!(
+        !failed
+            .sessions
+            .roster
+            .iter()
+            .any(|s| s.id == proposed.as_str()),
+        "no placeholder row is left"
+    );
+    assert!(
+        failed.sessions.pending_messages.is_empty(),
+        "nor its bubble"
+    );
     assert!(
         failed
             .launch
