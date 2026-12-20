@@ -18,6 +18,9 @@ use workspacer_hub::services::{
     shell::config::Config,
     workspace::worktrees::Worktrees,
 };
+/// Which inventory read to hold (1-based), the signal that it was reached,
+/// and the permit that lets it answer.
+type HeldRead = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
@@ -32,7 +35,7 @@ struct Fake {
     inventory_reads: std::sync::atomic::AtomicUsize,
     /// One inventory read to hold: which one (1-based), a signal that it was
     /// reached, and the permit that lets it answer.
-    held_inventory: Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    held_inventory: Mutex<Option<HeldRead>>,
 }
 impl Fake {
     /// Hold the `nth` inventory read until the second notify is signalled;
