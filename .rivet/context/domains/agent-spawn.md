@@ -176,7 +176,12 @@ session to resume, or focusing its composer, asks the hub to start the
   resume took 1.0-1.05 s from spawn to the first stream frame, about 0.3 s
   of it CLI boot to `initialize`. A pre-warmed one took 0.6-0.66 s from the
   message, with `initialize` answering in 6-7 ms. The saving is the boot,
-  which grows with plugins, MCP servers and the machine.
+  which grows with plugins, MCP servers and the machine. End to end
+  (`native-harness live-prewarm`: native Controller, `workspacer serve`,
+  real CLI), message to reply was 1066-1125 ms cold and 714-906 ms
+  pre-warmed over three runs. The pre-warmed CLI's pid served the reply,
+  and a discarded pre-warm left the row, unseen mark and transcript as
+  they were.
 - **Timing (`spawn-timing`):**
   - engine: `prewarm_spawned`, `prewarm_adopted` (`warm_age_ms`),
     `provider_initialized` (`prewarmed=`), and `first_reply` (message sent to
