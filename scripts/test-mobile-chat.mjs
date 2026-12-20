@@ -25,7 +25,28 @@ const check = (ok, what) => { if (!ok) failures.push(what); };
 // from `window.__bus` and records them in `window.__calls`.
 function fakeBus() {
   window.__calls = [];
+  // The engine's log as claudemon keeps it: one entry per item, each with
+  // its id (the seq it was first pushed at) and the seq of its last update.
+  // `seq` counts every fragment pushed, so a fragment folded into the last
+  // item advances it without adding one: ids are not dense, and `seq` less
+  // the item count names no item. `epoch` is the log's sequence space.
   window.__log = [];
+  window.__seq = 0;
+  window.__epoch = 1;
+  window.__push = (item) => {
+    const seq = ++window.__seq;
+    const last = window.__log.at(-1);
+    if (item.kind === 'assistant_text' && last && last.item.kind === 'assistant_text') {
+      last.item = { ...last.item, text: last.item.text + item.text };
+      last.at = seq;
+    } else {
+      window.__log.push({ item, id: seq, at: seq });
+    }
+  };
+  // A message the agent streamed: its text in two fragments, folded into one.
+  window.__say = (text) => { const cut = Math.ceil(text.length / 2); window.__push({ kind: 'assistant_text', text: text.slice(0, cut) }); window.__push({ kind: 'assistant_text', text: text.slice(cut) }); };
+  // A rebuilt log: numbered from 1 again, in a new epoch.
+  window.__rebuild = () => { window.__log = []; window.__seq = 0; window.__epoch++; };
   window.__fleet = [];
   window.__spawnGate = null;      // a promise launch.spawn waits on, if set
   window.__snapshotsGate = null;  // likewise sessions.snapshots
@@ -41,10 +62,16 @@ function fakeBus() {
     }
     if (method === 'sessions.conversation') {
       if (window.__convHook) await window.__convHook(params);
-      const log = window.__log, seq = log.length;
-      let from = params.sinceSeq || 0;
-      if (params.limit && seq - from > params.limit) from = seq - params.limit;
-      return { session_id: params.sessionId, seq, first_seq: seq ? 1 : 0, window_first_seq: from + 1, items: log.slice(from) };
+      const log = window.__log, seq = window.__seq;
+      let from = log.findIndex((e) => e.at > (params.sinceSeq || 0));
+      if (from < 0) from = log.length;
+      if (params.limit && log.length - from > params.limit) from = log.length - params.limit;
+      const page = log.slice(from);
+      return {
+        session_id: params.sessionId, seq, epoch: window.__epoch,
+        first_seq: log.length ? log[0].at : seq, window_first_seq: page.length ? page[0].at : null,
+        items: page.map((e) => e.item), item_ids: page.map((e) => e.id),
+      };
     }
     if (method === 'config.get') return { directories: { favourites: ['/w'] } };
     if (method === 'federation.peers' || method === 'library.list' || method === 'launch.providers') return [];
@@ -96,9 +123,12 @@ try {
   // ── a long thread: one page, earlier messages on demand ───────────────────
   const page = await open('http://hub.test/m?agent=s1', () => {
     window.__fleet = [window.__row('s1')];
-    for (let i = 1; i <= 500; i++) window.__log.push({ kind: i % 2 ? 'user_message' : 'assistant_text', text: `message ${i}` });
-    // Message text is data: markup in it must reach the screen as text.
-    window.__log[497] = { kind: 'user_message', text: '<img src=x onerror="window.__xss=1"> message 498' };
+    for (let i = 1; i <= 500; i++) {
+      // Message text is data: markup in it must reach the screen as text.
+      if (i === 498) window.__push({ kind: 'user_message', text: '<img src=x onerror="window.__xss=1"> message 498' });
+      else if (i % 2) window.__push({ kind: 'user_message', text: `message ${i}` });
+      else window.__say(`message ${i}`);
+    }
   });
   await page.getByText('message 500', { exact: true }).waitFor();
   let reads = await conversationCalls(page);
@@ -110,10 +140,11 @@ try {
   check(await page.getByText('<img src=x onerror="window.__xss=1"> message 498').count() === 1, 'the markup is shown as text');
 
   // A poll that adds a message leaves the bubbles already on screen alone.
+  const heldSeq = await page.evaluate(() => window.__seq);
   await page.evaluate(() => {
     // Each block is a wrapper around the bubble or card it draws.
     for (const el of document.querySelectorAll('#main .body > div > *')) el.dataset.kept = '1';
-    window.__log.push({ kind: 'user_message', text: 'message 501' });
+    window.__push({ kind: 'user_message', text: 'message 501' });
   });
   await page.getByText('message 501', { exact: true }).waitFor();
   const blocks = await page.evaluate(() => {
@@ -122,7 +153,7 @@ try {
   });
   check(blocks.kept >= blocks.total - 2 && blocks.kept > 100, `unchanged blocks are the same elements: ${JSON.stringify(blocks)}`);
   reads = await conversationCalls(page);
-  check(reads.at(-1).sinceSeq === 500 && reads.at(-1).limit === undefined, `a poll reads past the held sequence: ${JSON.stringify(reads.at(-1))}`);
+  check(reads.at(-1).sinceSeq === heldSeq && reads.at(-1).limit === undefined, `a poll reads past the held sequence: ${JSON.stringify(reads.at(-1))}`);
 
   // Earlier messages load above the view without moving it.
   // The button is at the top, so that is where the view is when it is pressed.
@@ -145,9 +176,12 @@ try {
   // ── state kept per turn stays on its turn when earlier messages arrive ────
   const keyed = await open('http://hub.test/m?agent=s1', () => {
     window.__fleet = [{ ...window.__row('s1'), pendingQuestions: [{ question: 'Go on?', options: [{ label: 'Yes' }] }] }];
-    for (let i = 1; i <= 500; i++) window.__log.push({ kind: i % 2 ? 'user_message' : 'assistant_text', text: `message ${i}` });
-    // A tool call with no id: its card can only be keyed by where it is.
-    window.__log[449] = { kind: 'tool_use', name: 'Bash', input: { command: 'ls /keyed' } };
+    for (let i = 1; i <= 500; i++) {
+      // A tool call with no id: its card can only be keyed by its turn.
+      if (i === 450) window.__push({ kind: 'tool_use', name: 'Bash', input: { command: 'ls /keyed' } });
+      else if (i % 2) window.__push({ kind: 'user_message', text: `message ${i}` });
+      else window.__say(`message ${i}`);
+    }
   });
   await keyed.getByText('message 500', { exact: true }).waitFor();
   await keyed.locator('#main [data-work]').first().click();
@@ -166,18 +200,41 @@ try {
   const held = await placed();
   check(held.before === 'message 500', `the trace follows the last turn: ${JSON.stringify(held)}`);
   check(held.open.length === 1 && held.open[0] === 'message 449', `the opened card follows message 449: ${JSON.stringify(held)}`);
+  // The agent streams on into the last message before earlier ones are
+  // read: `seq` advances by the fragments folded in, the items do not.
+  await keyed.evaluate(() => { for (const bit of [' and', ' more']) window.__push({ kind: 'assistant_text', text: bit }); });
+  await keyed.getByText('message 500 and more', { exact: true }).waitFor();
   await keyed.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
   await keyed.getByText('Load earlier messages').click();
   await keyed.getByText('message 150', { exact: true }).waitFor({ state: 'attached' });
   const moved = await placed();
-  check(moved.before === 'message 500', `the trace stays after its turn once earlier messages are in: ${JSON.stringify(moved)}`);
+  check(moved.before === 'message 500 and more', `the trace stays after its turn once earlier messages are in: ${JSON.stringify(moved)}`);
   check(moved.open.length === 1 && moved.open[0] === 'message 449', `the opened card stays open on its turn: ${JSON.stringify(moved)}`);
+  // The log is rebuilt and refills past the seq held, with an id-less card
+  // where the opened one's id was: the page reads it whole, and the card
+  // there is another turn's, so it is not drawn open.
+  await keyed.evaluate(() => {
+    const was = window.__log.find((e) => e.item.kind === 'tool_use').id;
+    const upTo = window.__seq + 5;
+    window.__rebuild();
+    while (window.__seq < upTo) {
+      if (window.__seq + 1 === was) window.__push({ kind: 'tool_use', name: 'Bash', input: { command: 'ls /rebuilt' } });
+      else window.__push({ kind: 'user_message', text: `rebuilt ${window.__seq + 1}` });
+    }
+  });
+  await keyed.getByText('message 500 and more', { exact: true }).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+  check(await keyed.getByText('message 500 and more', { exact: true }).count() === 0, 'a rebuilt log is read again whole, even at a higher seq');
+  const rebuilt = await keyed.evaluate(() => ({
+    open: document.querySelectorAll('#main [data-work] .chev.open').length,
+    cards: document.querySelectorAll('#main [data-work]').length,
+  }));
+  check(rebuilt.cards >= 1 && rebuilt.open === 0, `a card in the rebuilt log does not inherit an old one's state: ${JSON.stringify(rebuilt)}`);
   await keyed.context().close();
 
   // ── a failed wider read gives the control back; a tap during a poll waits ─
   const flaky = await open('http://hub.test/m?agent=s1', () => {
     window.__fleet = [window.__row('s1')];
-    for (let i = 1; i <= 500; i++) window.__log.push({ kind: i % 2 ? 'user_message' : 'assistant_text', text: `message ${i}` });
+    for (let i = 1; i <= 500; i++) window.__push({ kind: i % 2 ? 'user_message' : 'assistant_text', text: `message ${i}` });
   });
   await flaky.getByText('message 500', { exact: true }).waitFor();
   await flaky.evaluate(() => { window.__convHook = async (p) => { if (p.limit === 400) { window.__convHook = null; throw new Error('read refused'); } }; });

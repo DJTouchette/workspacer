@@ -1868,6 +1868,47 @@ fn truncate_before_user_resets_to_the_kept_prefix() {
     assert_eq!((seq, first_seq, items.len()), (2, 1, 2));
     conv.push("s", vec![assistant("after")]);
     assert_eq!(conv.snapshot("s").unwrap().0, 3);
+    // The kept items are numbered afresh with the sequence space; "after"
+    // folds into "one", which keeps its id.
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.item_ids, vec![1, 2]);
+}
+
+/// Item ids are the sequence an item was first pushed at, whatever folds
+/// into it later; a replay numbers one per item.
+#[test]
+fn item_ids_are_first_push_sequences() {
+    let conv = ConversationStore::new();
+    conv.push("s", vec![user_with("u1", "first")]);
+    conv.push("s", vec![assistant("a")]);
+    conv.push("s", vec![assistant("b")]);
+    conv.push("s", vec![assistant("c")]);
+    conv.push("s", vec![user_with("u2", "second"), assistant("d")]);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.seq, 6);
+    assert_eq!(window.item_ids, vec![1, 2, 5, 6]);
+    // A narrower window names the same items the same way.
+    let tail = conv.snapshot_window("s", None, None, Some(2)).unwrap();
+    assert_eq!(tail.item_ids, vec![5, 6]);
+    // `before` pages back over the ids it covers.
+    let older = conv
+        .snapshot_window("s", None, tail.window_first_seq, Some(5))
+        .unwrap();
+    assert_eq!(older.item_ids, vec![1, 2]);
+    assert_eq!(older.items.len(), older.item_ids.len());
+
+    let replayed = ReplayedLog::new(
+        Arc::new(vec![assistant("x"), assistant("y"), assistant("z")]),
+        Default::default(),
+    );
+    assert_eq!(
+        replayed.snapshot_window("s", None, None, Some(2)).item_ids,
+        vec![2, 3]
+    );
+    assert_eq!(
+        replayed.snapshot_window("s", Some(1), None, None).item_ids,
+        vec![2, 3]
+    );
 }
 
 /// Transcript rows carry what the stream frames do: the user row's uuid,

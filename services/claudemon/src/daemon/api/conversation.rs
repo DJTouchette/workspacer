@@ -709,7 +709,8 @@ pub(super) async fn get_conversation(
     else {
         // Nothing replayed, so nothing named: a reader cannot be told that a
         // file which was not there still is not, and reads again after ready.
-        let mut reply = json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [] });
+        let mut reply =
+            json!({ "session_id": id, "seq": 0, "first_seq": 0, "items": [], "item_ids": [] });
         if q.clip.is_some() {
             // Nothing to cut, said as plainly as for a full window: a reply
             // without the list reads as an engine that ignored `clip`.
@@ -753,6 +754,11 @@ pub(super) async fn get_conversation(
         "first_seq": window.first_seq,
         "window_first_seq": window.window_first_seq,
         "items": window.items,
+        // Each item's identity, by position: the sequence it was first
+        // pushed at, which a fragment folded into it later never moves. A
+        // reader keys per-item state on (`epoch`, id), never on `seq` less
+        // the item count, which coalescing makes wrong.
+        "item_ids": window.item_ids,
     });
     // A live log's sequence space, so a reader can tell a `ready` naming the
     // same `seq` in the same epoch from one after the log was rebuilt.
@@ -1313,6 +1319,55 @@ mod tests {
         let (_, body) = request(state, get("/sessions/poll-stream/conversation?since=103")).await;
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert!(v["items"].as_array().unwrap().is_empty());
+    }
+
+    /// Each item names itself by the sequence it was first pushed at, which
+    /// a fragment folded into it later never moves: a wider read and a
+    /// narrower one, with fragments folded in between, name every item alike,
+    /// though `seq` less the item count no longer lands on any of them.
+    #[tokio::test]
+    async fn get_conversation_item_ids_survive_coalescing_between_reads() {
+        let state = test_state();
+        let user = |text: &str| ConversationItem::UserMessage {
+            text: text.into(),
+            uuid: None,
+            timestamp: None,
+        };
+        let chunk = |text: &str| ConversationItem::AssistantText {
+            text: text.into(),
+            timestamp: None,
+        };
+        state.conv.push("ids", vec![user("ask")]); // 1
+        state.conv.push("ids", vec![chunk("a")]); // 2
+        state.conv.push("ids", vec![chunk("b")]); // 3, folded into 2
+        state.conv.push("ids", vec![user("again")]); // 4
+        state.conv.push("ids", vec![chunk("c")]); // 5
+        let read = |query: &'static str| {
+            let state = state.clone();
+            async move {
+                let (_, body) =
+                    request(state, get(&format!("/sessions/ids/conversation{query}"))).await;
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let whole = read("").await;
+        assert_eq!(whole["item_ids"], json!([1, 2, 4, 5]));
+        assert_eq!(whole["items"][1]["text"], "ab");
+        let narrow = read("?limit=2").await;
+        assert_eq!(narrow["item_ids"], json!([4, 5]));
+        // More fragments fold into the last item: its id stays.
+        state.conv.push("ids", vec![chunk("d")]); // 6, folded into 5
+        state.conv.push("ids", vec![chunk("e")]); // 7, folded into 5
+        let wider = read("?limit=3").await;
+        assert_eq!(wider["seq"], 7);
+        assert_eq!(wider["item_ids"], json!([2, 4, 5]));
+        assert_eq!(wider["items"][2]["text"], "cde");
+        // An increment re-sends the grown item under the same id.
+        let since = read("?since=5").await;
+        assert_eq!(since["item_ids"], json!([5]));
+        let unknown = request(state, get("/sessions/none/conversation")).await.1;
+        let unknown: Value = serde_json::from_slice(&unknown).unwrap();
+        assert_eq!(unknown["item_ids"], json!([]));
     }
 
     #[tokio::test]

@@ -2261,10 +2261,17 @@
       st.at = Date.now();
       const seq = (r && typeof r.seq === 'number') ? r.seq : 0;
       const items = (r && Array.isArray(r.items)) ? r.items : [];
-      if (!whole && seq < st.seq) {   // daemon rebuilt its log — resync
-        st.seq = 0; st.turns = []; st.toolIds = new Set(); st.inflight = false;
+      // The sequence space `seq` counts in: a live log's epoch, or the name
+      // of what a read with no live log replayed. An engine that says
+      // neither leaves it unknown.
+      const space = r && (typeof r.epoch === 'number' ? r.epoch : typeof r.idle_epoch === 'number' ? r.idle_epoch : null);
+      // The daemon rebuilt its log (a lower seq, or another space even at
+      // the same or a higher one): what is held is void — resync.
+      if (!whole && (seq < st.seq || (space != null && st.space != null && space !== st.space))) {
+        st.seq = 0; st.space = null; st.turns = []; st.toolIds = new Set(); st.inflight = false;
         return fetchConv(id);
       }
+      if (whole || space != null) st.space = space;
       if (whole) {
         // The window starts past the log's first retained item: there is
         // older history to offer. A hub that ignored `limit` names neither.
@@ -2279,9 +2286,15 @@
       // yet to take a turn.
       changed = items.length > 0 || (st.seq === 0 && seq > 0);
       st.seq = seq;
-      // Items are numbered one apiece up to `seq`, so the first one here is
-      // `seq - items.length + 1`: each turn is keyed by its first item's seq.
-      if (items.length) applyConvItems(st, items, sessions.get(id), seq - items.length + 1);
+      // Each turn is keyed by the id of the item that began it, in the
+      // reply's sequence space: the seq that item was first pushed at, which
+      // fragments folded into it later never move. `seq - items.length` is
+      // no stand-in: `seq` counts every fragment, folded or not. An engine
+      // without `item_ids` gets that guess, the best it allows.
+      const ids = r && Array.isArray(r.item_ids) && r.item_ids.length === items.length ? r.item_ids : null;
+      const ns = 'q' + (st.space != null ? st.space : '') + ':';
+      const keyOf = ids ? (n) => ns + ids[n] : (n) => ns + (seq - items.length + 1 + n);
+      if (items.length) applyConvItems(st, items, sessions.get(id), keyOf);
     } catch (e) {
       st.at = Date.now();
       if (st.widen) {
@@ -2324,16 +2337,16 @@
     st.keepFromBottom = main.scrollHeight - main.scrollTop;
     fetchConv(id);
   }
-  function applyConvItems(st, items, s, firstSeq) {
+  function applyConvItems(st, items, s, keyOf) {
     // Managed adapters stream assistant text as growing snapshots or deltas —
     // coalesce; PTY claude emits whole blocks that repeat around compaction —
     // dedup instead (the same rule the desktop applier uses).
     const streaming = !!s && (s.transport === 'stream' || (s.provider && s.provider !== 'claude'));
     for (let n = 0; n < items.length; n++) {
       const it = items[n];
-      // A turn's key is the seq of the item that began it: stable when
+      // A turn's key is the id of the item that began it: stable when
       // earlier messages are read in above it or the window shrinks.
-      const key = typeof firstSeq === 'number' ? 'q' + (firstSeq + n) : undefined;
+      const key = keyOf ? keyOf(n) : undefined;
       const kind = it.kind || it.type;
       if (kind === 'user_message') {
         const text = it.text || '';
@@ -2364,7 +2377,7 @@
       }
     }
   }
-  /** A turn's stable key: its first item's seq for a read conversation, its
+  /** A turn's stable key: its first item's id for a read conversation, its
    *  index for one that came with the session (which is never paged). */
   const turnKey = (t, i) => (t && t.key) || ('i' + i);
   /** Where an answered question's trace goes: after the turn that was last

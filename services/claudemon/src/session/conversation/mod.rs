@@ -67,6 +67,10 @@ pub struct ConversationWindow {
     /// Sequence of `items[0]`; `None` when the window is empty.
     pub window_first_seq: Option<u64>,
     pub items: Vec<ConversationItem>,
+    /// Each item's identity, parallel to `items`: the sequence it was first
+    /// pushed at, kept when later fragments fold into it. See
+    /// [`TailLog::item_ids`].
+    pub item_ids: Vec<u64>,
 }
 
 /// One structured event parsed out of the transcript, in timeline order.
@@ -311,6 +315,13 @@ struct TailLog {
     /// for any `since` before the last fragment folded into it — which is what a
     /// client polling mid-stream needs.
     item_seqs: Vec<u64>,
+    /// Each retained item's identity — parallel to `items`: the sequence it
+    /// was first pushed at. Unlike [`Self::item_seqs`] a coalesced fragment
+    /// never moves it, so a reader can key per-item state (an expanded card,
+    /// an answer's anchor) on it across reads, wider or narrower, however
+    /// many fragments were folded in between. Unique within one [`LogEpoch`]
+    /// only: a rebuild numbers from 1 again.
+    item_ids: Vec<u64>,
     history_truncated: bool,
     /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
     /// TodoWrite plan, carried across batches because task edits are
@@ -333,12 +344,14 @@ impl TailLog {
         self.items.extend(new);
         for i in 0..(self.items.len() - before) {
             self.item_seqs.push(first_of + i as u64);
+            self.item_ids.push(first_of + i as u64);
         }
         if self.items.len() > MAX_CONVERSATION_ITEMS {
             self.history_truncated = true;
             let overflow = self.items.len() - MAX_CONVERSATION_ITEMS;
             self.items.drain(0..overflow);
             self.item_seqs.drain(0..overflow);
+            self.item_ids.drain(0..overflow);
         }
     }
 
@@ -354,6 +367,7 @@ impl TailLog {
     fn reset_log(&mut self) {
         self.items.clear();
         self.item_seqs.clear();
+        self.item_ids.clear();
         self.seq = 0;
         self.epoch = LogEpoch::default();
         self.history_truncated = false;
@@ -569,6 +583,7 @@ impl ConversationStore {
                 first_seq: l.first_seq(),
                 window_first_seq: (start < end).then(|| l.item_seqs[start]),
                 items: l.items[start..end].to_vec(),
+                item_ids: l.item_ids[start..end].to_vec(),
             }
         })
     }
@@ -691,6 +706,7 @@ impl ConversationStore {
             let kept = log.items.len() as u64;
             log.seq = kept;
             log.item_seqs = (1..=kept).collect();
+            log.item_ids = (1..=kept).collect();
             // The same count may come round again with different items.
             log.epoch = LogEpoch::default();
             ConversationDelta {
