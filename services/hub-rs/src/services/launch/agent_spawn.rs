@@ -727,6 +727,10 @@ impl SpawnCoordinator {
             && (lookout
                 || remote.is_some()
                 || fork.is_some()
+                // A session another hub dispatched here answers to that hub.
+                || previous
+                    .as_ref()
+                    .is_some_and(|prior| prior.metadata.get("remoteOrigin").is_some())
                 || [
                     "worktree",
                     "template",

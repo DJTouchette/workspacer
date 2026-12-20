@@ -1494,6 +1494,44 @@ async fn a_prewarmed_resume_is_adopted_by_the_launch_with_the_same_params() {
             "{refused}"
         );
     }
+    // A session another hub dispatched here is never pre-warmed.
+    let mut dispatched = workspacer_hub::services::launch::spawn_plan::resolve(
+        &params(json!({"label":"Dispatched"})),
+        &json!({}),
+        None,
+        std::path::Path::new(&fixture.project),
+        "dispatched",
+        false,
+    )
+    .unwrap();
+    dispatched.metadata["remoteOrigin"] = json!({"hub": "peer"});
+    fixture
+        .coordinator
+        .lifecycle
+        .launch(dispatched)
+        .await
+        .unwrap();
+    let dispatched_generation = fixture.coordinator.lifecycle.records()["dispatched"]
+        .generation
+        .clone();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped("dispatched", &dispatched_generation)
+        .await
+        .unwrap();
+    fixture.fake.plans.lock().unwrap().clear();
+    assert_eq!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(params(
+                json!({"resumeSessionId":"dispatched","label":"Dispatched"})
+            ))
+            .await
+            .unwrap()["reason"],
+        "unsupported"
+    );
+    assert!(fixture.fake.prewarms.lock().unwrap().is_empty());
     let mut with_message = resume.clone();
     with_message["message"] = json!("hi");
     assert!(
