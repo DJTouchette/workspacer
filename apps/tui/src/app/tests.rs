@@ -2244,3 +2244,34 @@ async fn a_resume_is_not_shown_under_a_new_row() {
     assert_eq!(app.all_agents.len(), before);
     assert!(app.launching.is_empty());
 }
+
+/// A first message the hub could not confirm comes back to the user in its
+/// session's composer, never sent again on its own.
+#[tokio::test]
+async fn an_unconfirmed_first_message_is_kept_in_its_chats_composer() {
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("m1", "/w", "input"),
+    ]);
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.open_agent_id(), Some("s0"));
+
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "m1".into(),
+        text: "do the thing".into(),
+        error: "do not retry automatically: gone".into(),
+    });
+    assert!(
+        app.input.is_empty(),
+        "another chat's composer is left alone"
+    );
+    assert!(app.toast().is_some_and(|t| t.contains("not confirmed")));
+
+    app.selected = 2;
+    app.open_agent();
+    assert_eq!(app.open_agent_id(), Some("m1"));
+    assert_eq!(app.input, "do the thing", "its own chat gets it back");
+    assert!(app.unsent.is_empty());
+}

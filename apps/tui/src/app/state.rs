@@ -66,6 +66,14 @@ pub enum AppMsg {
         proposed: String,
         error: String,
     },
+    /// A launch's first message is not known to have been delivered (the hub
+    /// said so, or the send after the launch failed). It is not sent again on
+    /// its own: the text goes back to the user, in that session's composer.
+    FirstMessageUnsent {
+        session_id: SessionId,
+        text: String,
+        error: String,
+    },
     /// A managed (Codex/OpenCode/Pi) session spawned — record its provider so the
     /// model picker and permission-mode cycle pick the managed behaviour for it.
     ManagedSpawned {

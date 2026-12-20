@@ -337,7 +337,8 @@ impl App {
                 )
                 .await
             {
-                Ok(sid) => {
+                Ok(launch) => {
+                    let sid = launch.session_id;
                     let _ = tx.send(AppMsg::ManagedSpawned {
                         session_id: sid.clone(),
                         provider: provider.clone(),
@@ -348,8 +349,17 @@ impl App {
                     fetch_agents(&drv.claudemon, &tx).await;
                     let _ = tx.send(AppMsg::Spawned {
                         proposed,
-                        session_id: sid,
+                        session_id: sid.clone(),
                     });
+                    // After the confirmation, so the text lands in the chat
+                    // the view has moved to.
+                    if let (Some(error), Some(text)) = (launch.message_error, initial_prompt) {
+                        let _ = tx.send(AppMsg::FirstMessageUnsent {
+                            session_id: sid,
+                            text,
+                            error,
+                        });
+                    }
                 }
                 Err(e) => {
                     let _ = tx.send(AppMsg::SpawnFailed {

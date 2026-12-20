@@ -661,6 +661,7 @@ impl Driver {
     ) -> Result<SessionId> {
         self.spawn_managed_as(provider, cwd, model, effort, yolo, None, None)
             .await
+            .map(|launch| launch.session_id)
     }
 
     /// [`Self::spawn_managed`], optionally under an id the caller already
@@ -668,9 +669,13 @@ impl Driver {
     ///
     /// Over the bus the message rides the launch itself, so the hub queues it
     /// with the spawn instead of the caller making a second call once the
-    /// first returns. It is sent separately only when the hub's receipt does
-    /// not say it was queued, and on the direct path, whose spawn takes none.
-    /// A message that cannot be delivered does not fail the spawn.
+    /// first returns. It is sent separately only when the hub's receipt has
+    /// no `messageQueued` at all (a hub that predates the key), and on the
+    /// direct path, whose spawn takes none. A receipt that names the key with
+    /// anything but `true` means the hub already tried and could not confirm
+    /// delivery: sending again could deliver it twice, so the reason comes
+    /// back in [`ManagedLaunch::message_error`] instead. A message that cannot
+    /// be delivered does not fail the spawn.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_managed_as(
         &self,
@@ -681,7 +686,7 @@ impl Driver {
         yolo: bool,
         proposed: Option<&str>,
         message: Option<&str>,
-    ) -> Result<SessionId> {
+    ) -> Result<ManagedLaunch> {
         let message = message.filter(|text| !text.trim().is_empty());
         match &self.bus {
             Some(b) => {
@@ -704,26 +709,83 @@ impl Driver {
                     params["effort"] = json!(e);
                 }
                 let res = check_ok(call_proposing(b, params, proposed).await?)?;
-                let queued = res.get("messageQueued").and_then(Value::as_bool) == Some(true);
-                let sid = launched_id(res)?;
-                if let Some(text) = message.filter(|_| !queued) {
-                    let _ = self.message(sid.as_str(), text).await;
-                }
-                Ok(sid)
+                let receipt = first_message_receipt(&res);
+                let session_id = launched_id(res)?;
+                let message_error = match (message, receipt) {
+                    (None, _) | (Some(_), FirstMessage::Queued) => None,
+                    (Some(_), FirstMessage::Unconfirmed(reason)) => Some(reason),
+                    // Only a hub that never said either way is sent it here.
+                    (Some(text), FirstMessage::NotReported) => self
+                        .message(session_id.as_str(), text)
+                        .await
+                        .err()
+                        .map(|e| e.to_string()),
+                };
+                Ok(ManagedLaunch {
+                    session_id,
+                    message_error,
+                })
             }
             None => {
-                let sid = self
+                let session_id = self
                     .claudemon
                     .spawn_managed(provider, cwd, model, effort, yolo, proposed.unwrap_or(""))
                     .await?;
+                let mut message_error = None;
                 if let Some(text) = message {
                     // Managed adapters boot asynchronously; the message
                     // pipeline queues until the agent is ready.
-                    let _ = self.claudemon.message(sid.as_str(), text).await;
+                    message_error = self
+                        .claudemon
+                        .message(session_id.as_str(), text)
+                        .await
+                        .err()
+                        .map(|e| e.to_string());
                 }
-                Ok(sid)
+                Ok(ManagedLaunch {
+                    session_id,
+                    message_error,
+                })
             }
         }
+    }
+}
+
+/// A managed launch the hub accepted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManagedLaunch {
+    pub session_id: SessionId,
+    /// Set when a first message was asked for and is not known to have been
+    /// delivered: the hub's reason, or the error of the send made here. The
+    /// caller must not send it again on its own; it hands the text back to
+    /// the user instead.
+    pub message_error: Option<String>,
+}
+
+/// What a `launch.spawn` receipt says about the first message.
+#[derive(Debug, PartialEq)]
+enum FirstMessage {
+    /// `messageQueued: true`.
+    Queued,
+    /// `messageQueued` present with any other value: the hub tried, and
+    /// delivery is unconfirmed. Carries its `messageError` (or a stand-in).
+    Unconfirmed(String),
+    /// No `messageQueued` key at all: a hub that predates it.
+    NotReported,
+}
+
+fn first_message_receipt(receipt: &Value) -> FirstMessage {
+    match receipt.get("messageQueued") {
+        None => FirstMessage::NotReported,
+        Some(Value::Bool(true)) => FirstMessage::Queued,
+        Some(_) => FirstMessage::Unconfirmed(
+            receipt
+                .get("messageError")
+                .and_then(Value::as_str)
+                .filter(|e| !e.is_empty())
+                .unwrap_or("the hub could not confirm the first message was delivered")
+                .to_string(),
+        ),
     }
 }
 
@@ -1318,11 +1380,12 @@ mod tests {
             listener,
             vec![json!({ "sessionId": "m-1", "messageQueued": true })],
         );
-        let sid = bus_driver(addr)
+        let launch = bus_driver(addr)
             .spawn_managed_as("codex", "/w", None, None, false, Some("m-1"), Some("go"))
             .await
             .expect("spawn ok");
-        assert_eq!(sid, "m-1");
+        assert_eq!(launch.session_id, "m-1");
+        assert_eq!(launch.message_error, None);
         let (method, params) = next_call(&mut rx).await;
         assert_eq!(method, "launch.spawn");
         assert_eq!(params["message"], json!("go"));
@@ -1334,6 +1397,56 @@ mod tests {
             ),
             "a queued message is not sent a second time"
         );
+    }
+
+    #[tokio::test]
+    async fn a_first_message_the_hub_could_not_confirm_is_not_sent_again() {
+        // `messageQueued: false` is the hub saying it already tried: sending
+        // again could deliver the prompt twice, so the reason comes back.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut rx = scripted_hub(
+            listener,
+            vec![json!({
+                "sessionId": "m-3",
+                "messageQueued": false,
+                "messageError": "Initial message acknowledgement unavailable; do not retry automatically: gone",
+            })],
+        );
+        let launch = bus_driver(addr)
+            .spawn_managed_as("codex", "/w", None, None, false, None, Some("go"))
+            .await
+            .expect("the spawn itself succeeded");
+        assert_eq!(launch.session_id, "m-3");
+        assert!(launch
+            .message_error
+            .as_deref()
+            .is_some_and(|e| e.contains("do not retry automatically")));
+        next_call(&mut rx).await;
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_millis(200), rx.recv()).await,
+                Ok(Some(_))
+            ),
+            "an unconfirmed first message is not sent a second time"
+        );
+    }
+
+    #[test]
+    fn a_receipt_names_the_first_message_only_by_the_key() {
+        assert_eq!(
+            first_message_receipt(&json!({ "sessionId": "s" })),
+            FirstMessage::NotReported
+        );
+        assert_eq!(
+            first_message_receipt(&json!({ "messageQueued": true })),
+            FirstMessage::Queued
+        );
+        // Present but not true, even without a reason, is not a missing key.
+        assert!(matches!(
+            first_message_receipt(&json!({ "messageQueued": null })),
+            FirstMessage::Unconfirmed(_)
+        ));
     }
 
     #[tokio::test]

@@ -275,13 +275,20 @@ impl App {
                     )
                     .await
                 {
-                    Ok(new_sid) => {
+                    Ok(launch) => {
                         let _ = tx.send(AppMsg::ManagedSpawned {
-                            session_id: new_sid.clone(),
+                            session_id: launch.session_id.clone(),
                             provider: target.clone(),
                         });
                         let _ = tx.send(AppMsg::Toast(format!("Handed off → {target}")));
                         fetch_agents(&drv.claudemon, &tx).await;
+                        if let Some(error) = launch.message_error {
+                            let _ = tx.send(AppMsg::FirstMessageUnsent {
+                                session_id: launch.session_id,
+                                text: prompt,
+                                error,
+                            });
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(AppMsg::Toast(format!("Successor spawn failed: {e}")));

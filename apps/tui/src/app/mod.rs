@@ -260,6 +260,10 @@ pub struct App {
     /// Ids in `starting` whose launch has not been answered yet: nothing is
     /// attached to or read from a session the daemon may not know.
     pub launching: HashSet<String>,
+    /// First messages a launch could not confirm delivering, per session,
+    /// until that session's chat is shown with an empty composer (see
+    /// [`App::restore_unsent`]).
+    pub unsent: HashMap<SessionId, String>,
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
@@ -376,6 +380,7 @@ impl App {
             transcript_parked: Vec::new(),
             starting: Vec::new(),
             launching: HashSet::new(),
+            unsent: HashMap::new(),
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
             chat_total: 0,
@@ -592,6 +597,17 @@ impl App {
             AppMsg::SpawnFailed { proposed, error } => {
                 self.launch_refused(&proposed);
                 self.set_toast(format!("Spawn failed: {error}"));
+            }
+            AppMsg::FirstMessageUnsent {
+                session_id,
+                text,
+                error,
+            } => {
+                self.unsent.insert(session_id, text);
+                self.restore_unsent();
+                self.set_toast(format!(
+                    "First message not confirmed delivered ({error}); it is kept in that chat's composer"
+                ));
             }
             AppMsg::ManagedSpawned {
                 session_id,

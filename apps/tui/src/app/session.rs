@@ -262,6 +262,20 @@ impl App {
         self.tiles.retain(|id| id != proposed);
     }
 
+    /// Put a first message a launch could not confirm back in the composer,
+    /// once its session's chat is the one shown and nothing else is typed.
+    pub(in crate::app) fn restore_unsent(&mut self) {
+        if !self.input.is_empty() {
+            return;
+        }
+        let Some(sid) = self.chat_session_id() else {
+            return;
+        };
+        if let Some(text) = self.unsent.remove(sid.as_str()) {
+            self.input = text;
+        }
+    }
+
     /// How many of a session's newest items its transcript reads ask for:
     /// one page, until the user has scrolled up for more.
     pub(in crate::app) fn conv_limit(&self, session_id: &str) -> usize {

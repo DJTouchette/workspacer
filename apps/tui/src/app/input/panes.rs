@@ -93,6 +93,7 @@ impl App {
         let Some(tab) = self.active_tab().cloned() else {
             return;
         };
+        self.restore_unsent();
         // Headless stream sessions, known no-PTY sessions, and remote
         // (peer-hub) sessions are proactively transcript-only — never warm a
         // PTY stream that can't exist here.
