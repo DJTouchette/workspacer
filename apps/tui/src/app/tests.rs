@@ -1561,12 +1561,57 @@ async fn send_failure_restores_the_composer_and_drops_the_echo() {
     assert!(app.pending_echo.is_some());
 
     app.apply_msg(AppMsg::SendFailed {
+        session_id: "s1".into(),
         text: "ship it".into(),
         error: "connection refused".into(),
     });
     assert!(app.pending_echo.is_none());
     assert_eq!(app.input, "ship it", "the message comes back to retry");
     assert_eq!(app.toast(), Some("Failed: connection refused"));
+}
+
+/// A failed send's text goes back to its own session's composer, never to
+/// the one open now, and leaves the open chat's echo alone.
+#[tokio::test]
+async fn a_failed_send_goes_back_to_its_own_session_only() {
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s1", "/repo", "input"),
+        agent_cwd("s2", "/other", "input"),
+    ]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "for s1".into();
+    app.send_input();
+    assert!(app.pending_echo.is_some());
+    app.input = "typing".into();
+    app.apply_msg(AppMsg::SendFailed {
+        session_id: "s2".into(),
+        text: "for s2".into(),
+        error: "connection refused".into(),
+    });
+    assert_eq!(app.input, "typing", "not into another chat's composer");
+    assert_eq!(app.drafts.get("s2").map(String::as_str), Some("for s2"));
+    assert!(app.pending_echo.is_some(), "s1's echo is not s2's");
+}
+
+/// A first message handed back unsent takes its echo with it.
+#[tokio::test]
+async fn an_unsent_first_message_retires_its_echo() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "first".into();
+    app.send_input();
+    assert!(app.pending_echo.is_some());
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "s1".into(),
+        text: "first".into(),
+        error: "gone".into(),
+    });
+    assert!(app.pending_echo.is_none());
+    assert_eq!(app.input, "first");
 }
 
 #[tokio::test]
@@ -3080,6 +3125,28 @@ async fn a_launch_prompt_is_never_lost_or_sent_twice() {
     press(&mut app, 'p');
     assert_eq!(app.input, "rode along", "p puts it in the composer");
     assert!(app.unconfirmed_first.is_empty());
+
+    // `p` before the launch turns up: it may still have arrived.
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode along".into()));
+    let p = in_flight(&app);
+    app.launches.get_mut(&p).unwrap().prompt_rides = true;
+    refuse(&mut app, &p, true);
+    app.insert_mode = false;
+    app.chat_mode = ChatMode::Transcript;
+    press(&mut app, 'p');
+    assert_eq!(app.input, "rode along");
+    assert!(app.toast().is_some_and(|t| t.contains("may have arrived")));
+    let mut late = agent_cwd(&p, "/m", "input");
+    late.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![late]));
+    assert!(app.launches.is_empty());
+    assert!(
+        app.toast()
+            .is_some_and(|t| t.contains("may have arrived") && !t.contains("not sent")),
+        "{:?}",
+        app.toast()
+    );
     // A refused bus launch delivered nothing: the prompt comes back.
     app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("refused one".into()));
     let p = in_flight(&app);
@@ -3149,7 +3216,7 @@ async fn spawning_claudemon(
 /// launch, so a slow first message never makes an answered launch look
 /// unanswered. The confirmation carries it, for the app to send.
 #[tokio::test]
-async fn a_direct_managed_launch_that_times_out_never_sent_its_prompt() {
+async fn a_direct_managed_launch_is_confirmed_before_its_slow_first_message() {
     let mut app = test_app();
     let (cm, mut rx) = spawning_claudemon(true).await;
     app.claudemon = cm;
@@ -3280,9 +3347,25 @@ async fn a_relaunch_is_never_sent_for_a_launch_that_started() {
     let mut late = agent_cwd(&p, "/w", "input");
     late.provider = Provider::Codex;
     app.apply_msg(AppMsg::Agents(vec![late]));
-    assert!(app.spawn_form.is_none(), "the relaunch form is closed");
+    let form = app
+        .spawn_form
+        .as_ref()
+        .expect("left open: keys still land in it");
+    assert!(form
+        .warning
+        .as_deref()
+        .is_some_and(|w| w.contains("started after all")));
     assert!(app.toast().is_some_and(|t| t.contains("relaunch form")));
     assert!(app.launching.is_empty() && app.launches.is_empty());
+    press(&mut app, 'q');
+    assert!(
+        !app.should_quit && app.spawn_form.is_some(),
+        "typed, not run"
+    );
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.spawn_form.is_none());
+    assert!(app.launching.is_empty(), "nothing relaunched");
+    assert!(app.toast().is_some_and(|t| t.contains("not sent")));
 
     // A form whose launch is no longer a failed one does not submit.
     let mut app = test_app();
@@ -3438,14 +3521,37 @@ async fn a_repeated_colon_q_confirms_the_quit() {
 /// runs (Ctrl-C quits), any other does nothing.
 #[tokio::test]
 async fn ctrl_chords_in_the_composer_are_bindings_not_text() {
+    use crossterm::event::{KeyCode, KeyModifiers};
     let mut app = test_app();
-    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.set_agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("s1", "/other", "input"),
+    ]);
+    // s1 then s0: jumping back, or to the alternate chat, would go to s1.
+    app.focus_agent("s1".into());
     app.focus_agent("s0".into());
     app.insert_mode = true;
     press(&mut app, 'a');
     ctrl(&mut app, 'x');
     assert_eq!(app.input, "a", "an unbound chord is ignored");
     assert!(!app.should_quit);
+    // AltGr (Ctrl+Alt on Windows consoles) is text, shifted or not.
+    for (c, mods) in [
+        ('@', KeyModifiers::CONTROL | KeyModifiers::ALT),
+        (
+            '|',
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ),
+    ] {
+        app.handle_key(crossterm::event::KeyEvent::new(KeyCode::Char(c), mods));
+    }
+    assert_eq!(app.input, "a@|");
+    // A chord that would move to another chat does nothing here.
+    ctrl(&mut app, 'o');
+    ctrl(&mut app, '6');
+    assert_eq!(app.open_agent_id(), Some("s0"));
+    assert!(app.insert_mode);
+    app.input = "a".into();
     ctrl(&mut app, 'c');
     assert_eq!(app.input, "a", "not typed");
     assert!(

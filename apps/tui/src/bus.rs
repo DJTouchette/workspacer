@@ -240,9 +240,12 @@ async fn run(
                             if let Ok(v) = serde_json::from_str::<Value>(&txt) {
                                 if v.get("op").and_then(Value::as_str) == Some("hello") {
                                     let mismatch = hello_protocol_mismatch(&v);
-                                    if let Some(reason) = &mismatch {
+                                    // Calls written before the greeting was
+                                    // read went out: what came of them is
+                                    // unknown. Later ones are refused unsent.
+                                    if mismatch.is_some() {
                                         for (_, tx) in pending.drain() {
-                                            let _ = tx.send(Err(anyhow!("{reason}")));
+                                            let _ = tx.send(Err(OutcomeUnknown("bus hub speaks another protocol").into()));
                                         }
                                     }
                                     *incompatible.lock().unwrap_or_else(|e| e.into_inner()) = mismatch;
@@ -1422,6 +1425,35 @@ mod tests {
             .spawn_managed_as("codex", "/w", None, None, false, Some("mine"), Some("hi"))
             .await
             .expect_err("no answer came");
+        assert!(err.is::<OutcomeUnknown>(), "{err}");
+    }
+
+    /// A call written before the hub's greeting showed it speaks another
+    /// protocol went out: its outcome is unknown, not a refusal.
+    #[tokio::test]
+    async fn a_call_written_before_a_mismatched_greeting_has_an_unknown_outcome() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (mut write, mut read) = ws.split();
+            // Greet only once the call is in, then stay up, unanswering.
+            while let Some(Ok(msg)) = read.next().await {
+                if matches!(msg, Message::Text(ref txt) if txt.contains("\"call\"")) {
+                    let hello = json!({ "op": "hello", "hubProtocol": 1 });
+                    let _ = write.send(Message::Text(hello.to_string())).await;
+                }
+            }
+        });
+        let (client, _events) = BusClient::connect(format!("ws://{addr}/bus"), None);
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.call("launch.spawn", json!({})),
+        )
+        .await
+        .expect("answered by the drain")
+        .expect_err("the hub speaks another protocol");
         assert!(err.is::<OutcomeUnknown>(), "{err}");
     }
 

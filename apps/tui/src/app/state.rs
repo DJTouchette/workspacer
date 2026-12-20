@@ -34,8 +34,10 @@ pub enum AppMsg {
     ConvDelta(Box<crate::claudemon::ConvDelta>),
     Toast(String),
     /// A chat send failed after its optimistic echo was drawn: drop the echo,
-    /// restore the composer text, and toast the error.
+    /// hand the text back to that session's composer (never another's), and
+    /// toast the error.
     SendFailed {
+        session_id: SessionId,
         text: String,
         error: String,
     },
@@ -262,6 +264,9 @@ pub struct LaunchFailure {
     /// the request may have gone through: shown in its chat as possibly
     /// delivered, never put in a composer where Enter would send it again.
     pub prompt_maybe_sent: Option<String>,
+    /// There was such a first message: it may have arrived even once `p`
+    /// has taken it out of `prompt_maybe_sent` into the composer.
+    pub first_may_have_arrived: bool,
 }
 
 impl LaunchFailure {

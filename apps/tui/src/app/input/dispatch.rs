@@ -366,15 +366,22 @@ impl App {
             KeyCode::Backspace => {
                 self.input.pop();
             }
-            // Ctrl/Alt chords are never text: one bound globally (Ctrl-C
-            // quits, Ctrl-K opens the palette) runs; any other is ignored.
+            // Ctrl/Alt chords are never text: a global one that keeps the
+            // user in this composer (Ctrl-C asks to quit, Ctrl-K opens the
+            // palette) runs; any other is ignored. Ctrl+Alt together is
+            // AltGr on Windows consoles (`@ { } [ ] \ | ~ €`): text.
             KeyCode::Char(_)
                 if key
                     .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && !key
+                        .modifiers
+                        .contains(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 let chord = Chord::from_event(&key);
-                if let Some(action) = self.keymap.action(Context::Global, chord) {
+                if let Some(action @ (Action::Quit | Action::Palette)) =
+                    self.keymap.action(Context::Global, chord)
+                {
                     self.dispatch_action(action);
                 }
             }
@@ -498,6 +505,7 @@ impl App {
             if let Some(held) = held {
                 if let Err(e) = drv.message(sid.as_str(), &held).await {
                     let _ = tx.send(AppMsg::SendFailed {
+                        session_id: sid,
                         text: held,
                         error: e.to_string(),
                     });
@@ -547,6 +555,7 @@ impl App {
                 }
                 Err(e) => {
                     let _ = tx.send(AppMsg::SendFailed {
+                        session_id: sid,
                         text,
                         error: e.to_string(),
                     });

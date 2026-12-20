@@ -120,13 +120,17 @@ request (`Launch::prompt_rides`): when the outcome is unknown it may have
 been delivered, so it is shown as such and kept out of the composer, and a
 relaunch carries it with a duplicate warning. A failed row is adopted
 (`resolve_late_launches`) only when the roster lists its proposed id: there
-is no matching by directory or provider. Adoption closes a relaunch form open
-for it, and a first message that may have gone stays visible in the chat
+is no matching by directory or provider. A relaunch form open for it stays
+open (so typed keys never become commands) and says the launch started;
+submitting it sends nothing. A first message that may have gone stays visible in the chat
 (`App::unconfirmed_first`, under the composer); `p` puts it in the composer.
 A hub-minted id never overwrites text: drafts are appended (`add_draft`).
 Quit asks twice (`Armed::Quit`) while there are failed launches, drafts, held
 messages, unconfirmed first messages or composer text, and a repeated `:q`
-counts as the second press; nothing of them is persisted. Drafts are pruned only when their session leaves the unfiltered
+counts as the second press. In the composer a Ctrl or Alt chord is never
+text, except Ctrl+Alt together (AltGr on Windows consoles); only the global
+bindings that keep focus there (quit, palette) run. A failed send's text goes
+back to its own session (`hand_back`), never the open composer; nothing of them is persisted. Drafts are pruned only when their session leaves the unfiltered
 roster, not when "show all" hides it. A scroll-up read is recorded in
 `wide_reads`; a wide read landing with any other limit (asked before a close
 or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).

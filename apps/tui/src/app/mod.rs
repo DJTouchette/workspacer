@@ -524,6 +524,15 @@ impl App {
     /// what is in the composer. Then the first request says what would be
     /// lost, and only a second one in a row quits. (Nothing of it is kept
     /// across a restart, so it is asked rather than persisted.)
+    /// Retire the optimistic echo of a message to `session_id` whose send
+    /// failed: it is only ever drawn in that session's chat.
+    fn drop_echo_for(&mut self, session_id: &str) {
+        if self.pending_echo.is_some() && self.chat_session_id().as_deref() == Some(session_id) {
+            self.pending_echo = None;
+            self.invalidate_transcript_cache();
+        }
+    }
+
     /// Carry an armed quit across a key that is part of asking again
     /// (the keys of a repeated `:q`).
     pub(super) fn keep_quit_armed(&mut self) {
@@ -732,15 +741,20 @@ impl App {
                 self.runs.insert(session_id, *runs);
             }
             AppMsg::Toast(t) => self.set_toast(t),
-            AppMsg::SendFailed { text, error } => {
-                self.pending_echo = None;
-                self.invalidate_transcript_cache();
-                // Give the user their message back to retry (unless they've
-                // already started typing something else).
-                if self.input.is_empty() {
-                    self.input = text;
-                }
-                self.set_toast(format!("Failed: {error}"));
+            AppMsg::SendFailed {
+                session_id,
+                text,
+                error,
+            } => {
+                self.drop_echo_for(session_id.as_str());
+                // Back to its own session's composer, ahead of anything typed
+                // since, to retry.
+                let here = self.hand_back(session_id.as_str(), text);
+                self.set_toast(if here {
+                    format!("Failed: {error}")
+                } else {
+                    format!("Failed: {error}; the message is back in that chat's composer")
+                });
             }
             AppMsg::TerminalUnavailable(sid) => self.mark_no_terminal(sid),
             AppMsg::ShellSpawned {
@@ -819,6 +833,7 @@ impl App {
                 text,
                 error,
             } => {
+                self.drop_echo_for(session_id.as_str());
                 let here = self.hand_back(session_id.as_str(), text);
                 self.set_toast(format!(
                     "First message not confirmed delivered ({error}); it is back in {} composer",

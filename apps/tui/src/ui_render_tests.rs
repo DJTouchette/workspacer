@@ -996,6 +996,7 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
                 at: std::time::Instant::now(),
                 given_up: false,
                 prompt_maybe_sent: Some("the first message".into()),
+                first_may_have_arrived: true,
             }),
         },
     );

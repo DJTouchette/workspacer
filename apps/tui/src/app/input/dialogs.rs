@@ -579,14 +579,36 @@ mod tests {
     use super::*;
 
     /// Only a refusal, or a failure before the request went out, says a
-    /// launch did not start: a timeout or a lost answer leaves it unknown.
-    #[test]
-    fn a_launch_is_refused_only_when_the_hub_said_so() {
-        assert!(outcome_unknown(&LaunchTimedOut(360).into()));
-        assert!(outcome_unknown(
-            &crate::bus::OutcomeUnknown("bus disconnected").into()
-        ));
-        assert!(!outcome_unknown(&anyhow::anyhow!("no such provider")));
-        assert!(!outcome_unknown(&anyhow::anyhow!("bus write failed")));
+    /// launch did not start: a launch the deadline cut off, or whose answer
+    /// was lost, is unknown. Classified as the launch task meets them, after
+    /// the deadline wrapper, and through the context a caller may add.
+    #[tokio::test]
+    async fn a_launch_is_refused_only_when_the_hub_said_so() {
+        let short = std::time::Duration::from_millis(20);
+        let long = std::time::Duration::from_secs(5);
+        let cut_off =
+            within_launch_deadline(short, std::future::pending::<anyhow::Result<()>>()).await;
+        assert!(outcome_unknown(&cut_off.unwrap_err()));
+        let lost = within_launch_deadline(long, async {
+            Err::<(), _>(anyhow::Error::new(crate::bus::OutcomeUnknown(
+                "bus disconnected",
+            )))
+        })
+        .await
+        .unwrap_err()
+        .context("launch.spawn");
+        assert!(outcome_unknown(&lost), "{lost:#}");
+        let refused = within_launch_deadline(long, async {
+            Err::<(), _>(anyhow::anyhow!("no such provider"))
+        })
+        .await
+        .unwrap_err();
+        assert!(!outcome_unknown(&refused));
+        let unsent = within_launch_deadline(long, async {
+            Err::<(), _>(anyhow::anyhow!("bus write failed"))
+        })
+        .await
+        .unwrap_err();
+        assert!(!outcome_unknown(&unsent));
     }
 }

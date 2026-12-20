@@ -307,9 +307,8 @@ impl App {
     /// what they type lands there too. Relaunching (`S`) and dismissing
     /// (`X`) its row are explicit.
     ///
-    /// A timeout is no refusal: the row is adopted should the agent turn up,
-    /// under the proposed id or one the hub minted (see
-    /// [`App::resolve_late_launches`]).
+    /// An unknown outcome is no refusal: the row is adopted should the agent
+    /// turn up under its proposed id (see [`App::resolve_late_launches`]).
     pub(in crate::app) fn launch_refused(&mut self, proposed: &str, error: &str, timed_out: bool) {
         if !self.launching.remove(proposed) {
             return;
@@ -333,6 +332,9 @@ impl App {
             timed_out,
             at: Instant::now(),
             given_up: false,
+            first_may_have_arrived: prompt_maybe_sent
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty()),
             prompt_maybe_sent,
         });
         let cwd = launch.cwd.clone();
@@ -413,9 +415,10 @@ impl App {
 
     /// A failed launch turned out to have started under its proposed id: it
     /// is confirmed as if it had been answered (see [`App::launch_confirmed`]).
-    /// A relaunch form open for it is closed, and a first message that may
-    /// have gone with the launch stays visible in its chat, one key from the
-    /// composer (see [`App::unconfirmed_first`]).
+    /// A relaunch form open for it stays open (keys typed into it must not
+    /// turn into commands) and says so; submitting it sends nothing. A first
+    /// message that may have gone with the launch stays visible in its chat,
+    /// one key from the composer (see [`App::unconfirmed_first`]).
     fn adopt_late(&mut self, proposed: &str) {
         let Some(launch) = self.launches.get(proposed).cloned() else {
             return;
@@ -426,12 +429,16 @@ impl App {
             self.managed_providers
                 .insert(actual.clone(), launch.provider.clone());
         }
-        let relaunching = self
+        let relaunch_form = self
             .spawn_form
-            .as_ref()
-            .is_some_and(|form| form.relaunch_of.as_deref() == Some(proposed));
-        if relaunching {
-            self.spawn_form = None;
+            .as_mut()
+            .filter(|form| form.relaunch_of.as_deref() == Some(proposed));
+        let relaunching = relaunch_form.is_some();
+        if let Some(form) = relaunch_form {
+            form.warning = Some(
+                "That launch started after all: submitting will not relaunch it (Esc closes this)"
+                    .to_string(),
+            );
         }
         self.launching.insert(proposed.to_string());
         // Nothing is held for a failed launch: it went to the composer.
@@ -441,13 +448,15 @@ impl App {
         }
         let first = if failure.prompt_maybe_sent.is_some() {
             " — its first message may have arrived: see its chat (p puts it in the composer)"
+        } else if failure.first_may_have_arrived {
+            " — its first message may have arrived: check its chat before sending what is in its composer"
         } else if self.has_text_for(actual.as_str()) {
             " — what was meant for it is in its composer, not sent"
         } else {
             ""
         };
         let closed = if relaunching {
-            "; the relaunch form for it was closed"
+            "; its relaunch form will not relaunch it"
         } else {
             ""
         };
@@ -477,7 +486,7 @@ impl App {
                 self.hand_back(&sid, text);
                 self.invalidate_transcript_cache();
                 self.set_toast(
-                    "Its first message is in the composer: check the chat before sending",
+                    "Its first message, which may have arrived, is in the composer: check the chat before sending",
                 );
             }
             None => self.set_toast("no unconfirmed first message here"),
