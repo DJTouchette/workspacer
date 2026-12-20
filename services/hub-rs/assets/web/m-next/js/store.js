@@ -937,8 +937,10 @@ export function loadLookout() {
   return call('lookout.status', {})
     .then((st) => {
       if (seq !== lookoutReadSeq || lookoutEventSinceRead) return false;
+      const skillsBefore = lookout ? lookout.skillsVersion : undefined;
       const ok = applyLookout(st);
       changed();
+      if (ok && skillList !== null && lookout.skillsVersion !== skillsBefore) loadSkills();
       return ok;
     })
     .catch(() => false);
@@ -1028,6 +1030,54 @@ export async function setFreshAfterIdleHours(hours) {
     const held = lookoutConfig(saved).freshAfterIdleHours;
     if (held !== want) return 'The hub did not save the setting. Its config may be locked by another writer; try again.';
     keepLookoutConfig('freshAfterIdleHours', want);
+    return '';
+  } catch (e) { return errText(e); }
+}
+/** The user's own skills (`lookout.skills`): null until read, then
+ *  `{ skills: [{ name, description, by, request }], error }`. Every session
+ *  the hub starts loads them; the assistant writes them on request. */
+let skillList = null;
+export const userSkills = () => skillList;
+/** Whether this token may read the user's skills. */
+export const canReadSkills = () => !!lookout && can('lookout.skills');
+/** Whether this token may delete one (an operator token the hub allows). */
+export const canRemoveSkills = () => canReadSkills() && isOperator() && can('lookout.skillRemove');
+const skillRow = (s) => ({
+  name: String(s && s.name || ''),
+  description: String(s && s.description || ''),
+  by: String(s && s.by || ''),
+  request: String(s && s.request || ''),
+});
+let skillsLoading = null;
+/** Read the user's skills (one read at a time). Resolves '' or an error
+ *  text. The hub bumps `lookout.status`'s `skillsVersion` on every change,
+ *  and a list already read is read again then. */
+export function loadSkills() {
+  if (!skillsLoading) skillsLoading = readSkills().finally(() => { skillsLoading = null; });
+  return skillsLoading;
+}
+async function readSkills() {
+  if (!canReadSkills()) { skillList = null; return ''; }
+  try {
+    const r = await call('lookout.skills', {});
+    const rows = Array.isArray(r && r.skills) ? r.skills.map(skillRow).filter((s) => s.name) : [];
+    skillList = { skills: rows, error: '' };
+    changed();
+    return '';
+  } catch (e) {
+    skillList = { skills: (skillList && skillList.skills) || [], error: errText(e) };
+    changed();
+    return skillList.error;
+  }
+}
+/** Who wrote a skill, for its second line. */
+export const skillAuthor = (s) => (!s || !s.by ? '' : s.by === 'assistant' ? `Written by ${assistantName()}` : 'Written by you');
+/** Delete one of the user's skills. Resolves '' or an error text. */
+export async function removeSkill(name) {
+  if (!canRemoveSkills()) return 'This token cannot delete skills.';
+  try {
+    await call('lookout.skillRemove', { name: String(name || '') });
+    if (skillList) { skillList = { ...skillList, skills: skillList.skills.filter((s) => s.name !== name) }; changed(); }
     return '';
   } catch (e) { return errText(e); }
 }
@@ -1529,7 +1579,9 @@ onBus('event', (ev) => {
     if (applyTriage(ev.data, false)) changed();
   } else if (t === 'lookout.changed' && !peer) {
     lookoutEventSinceRead = true;
+    const skillsBefore = lookout ? lookout.skillsVersion : undefined;
     if (applyLookout(ev.data)) changed();
+    if (skillList !== null && lookout && lookout.skillsVersion !== skillsBefore) loadSkills();
   } else if (t === 'sessionArchive.changed' && !peer) {
     archiveEventSinceRead = true;
     if (applyArchive(ev.data, false)) changed();

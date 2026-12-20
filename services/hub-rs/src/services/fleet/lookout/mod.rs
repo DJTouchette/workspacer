@@ -34,7 +34,11 @@
 //! but the hub's own connections and the facade's delegated one). A Peer's Lookout reaches this one through
 //! `lookout.ask` (model-free) and `lookout.tell` (a labelled message), each
 //! one hop, rate-limited, and named by the Peer's credential, never by a
-//! claim in the call.
+//! claim in the call. The user's skills (`lookout.skills`, `.skillWrite`,
+//! `.skillRemove`) answer the current Lookout session and the user's own
+//! clients, never another session or a Peer; the Lookout's jobs
+//! (`lookout.jobWrite`, `.jobRemove`) answer only the Lookout (see
+//! [`skills`]).
 pub mod events;
 pub mod fresh;
 pub mod guards;
@@ -43,6 +47,7 @@ pub mod notes;
 pub mod picture;
 pub mod reading;
 pub mod resume;
+pub mod skills;
 
 use crate::{
     Caller, Handle, Registrar,
@@ -556,6 +561,9 @@ struct State {
     published_at: i64,
     /// A coalesced `counts.working` change waits to be published.
     deferred: bool,
+    /// Bumped on every write or removal of the user's skills, published as
+    /// `skillsVersion` so clients re-read the list (0: none since start).
+    skills_version: u64,
 }
 
 impl State {
@@ -606,6 +614,9 @@ impl State {
             "unread": unread,
             "counts": {"needsYou": needs, "working": working},
         });
+        if self.skills_version > 0 {
+            status["skillsVersion"] = json!(self.skills_version);
+        }
         if let Some(record) = &self.record {
             status["sessionId"] = json!(record.session_id);
             status["provider"] = json!(record.provider);
@@ -1004,8 +1015,12 @@ pub struct Lookout {
     reviver: OnceLock<Arc<dyn resume::Reviver>>,
     /// Threads being picked back up now.
     resuming: Mutex<BTreeSet<String>>,
-    /// The home folder the Lookout's own folder is under.
+    /// The home folder the Lookout's own folder is under (and the user's
+    /// skills store, `~/.workspacer/skills`).
     home: OnceLock<PathBuf>,
+    /// The hub's jobs, which the Lookout writes and removes its own of
+    /// (`lookout.jobWrite`, `lookout.jobRemove`).
+    job_service: OnceLock<Arc<crate::services::scheduling::jobs::Service>>,
     /// Where the Lookout is launched and ended (tests); else the
     /// coordinator.
     launcher_override: OnceLock<Arc<dyn fresh::Launcher>>,
@@ -1164,6 +1179,7 @@ impl Lookout {
             reviver: OnceLock::new(),
             resuming: Mutex::new(BTreeSet::new()),
             home: OnceLock::new(),
+            job_service: OnceLock::new(),
             launcher_override: OnceLock::new(),
             memory: Mutex::new(kept),
             recapping: AtomicBool::new(false),
@@ -3271,6 +3287,16 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
         lookout.clone(),
     );
     let catch_up = lookout.clone();
+    let (skills, skill_write, skill_remove, job_write, job_remove) = (
+        lookout.clone(),
+        lookout.clone(),
+        lookout.clone(),
+        lookout.clone(),
+        lookout.clone(),
+    );
+    if let Some(jobs) = &services.jobs {
+        lookout.attach_jobs(jobs.service.clone());
+    }
     let resume = lookout;
     registrar
         .handler(methods::LOOKOUT_STATUS, move |_, _| {
@@ -3341,6 +3367,56 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             move |caller: Caller, params: Resume| {
                 let lookout = resume.clone();
                 async move { lookout.resume(&caller, params).await }
+            },
+        )
+        // The user's skills and the Lookout's jobs read and write files:
+        // off the async runtime.
+        .typed(
+            methods::LOOKOUT_SKILLS,
+            move |caller: Caller, params: skills::Skills| {
+                let lookout = skills.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || lookout.skills(&caller, &params)).await?
+                }
+            },
+        )
+        .typed(
+            methods::LOOKOUT_SKILL_WRITE,
+            move |caller: Caller, params: skills::SkillWrite| {
+                let lookout = skill_write.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || lookout.skill_write(&caller, params))
+                        .await?
+                }
+            },
+        )
+        .typed(
+            methods::LOOKOUT_SKILL_REMOVE,
+            move |caller: Caller, params: skills::SkillRemove| {
+                let lookout = skill_remove.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || lookout.skill_remove(&caller, &params))
+                        .await?
+                }
+            },
+        )
+        .handler(
+            methods::LOOKOUT_JOB_WRITE,
+            move |caller: Caller, params: Value| {
+                let lookout = job_write.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || lookout.job_write(&caller, params)).await?
+                }
+            },
+        )
+        .typed(
+            methods::LOOKOUT_JOB_REMOVE,
+            move |caller: Caller, params: skills::JobRemove| {
+                let lookout = job_remove.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || lookout.job_remove(&caller, &params))
+                        .await?
+                }
             },
         );
 }

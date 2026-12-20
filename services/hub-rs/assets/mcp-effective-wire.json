@@ -1714,6 +1714,58 @@
         }
       }
     },
+    "list_skills": {
+      "type": "listSkillsIn",
+      "rule": {
+        "kind": "object"
+      }
+    },
+    "write_skill": {
+      "type": "writeSkillIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "body": {
+            "kind": "string"
+          },
+          "description": {
+            "kind": "string"
+          },
+          "name": {
+            "kind": "string"
+          },
+          "request": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "remove_skill": {
+      "type": "removeSkillIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "name": {
+            "kind": "string"
+          }
+        }
+      }
+    },
+    "write_job": {
+      "type": "@object",
+      "passthrough": "freeform object: a job spec, as propose_job takes it, plus run"
+    },
+    "remove_own_job": {
+      "type": "idIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "id": {
+            "kind": "string"
+          }
+        }
+      }
+    },
     "resume_session": {
       "type": "resumeSessionIn",
       "rule": {

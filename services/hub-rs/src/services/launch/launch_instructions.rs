@@ -4,11 +4,14 @@
 //! `assets/manager-doctrine.md` (see scripts/generate-rust-launch-assets.py)
 //! and written once to a
 //! content-addressed `~/.workspacer/agent-skills/<version>/`, laid out as one
-//! Claude Code plugin per role (`workspacer`, `workspacer-fleet`). A launch then
-//! hands its role's plugin to that session only: Claude via `--plugin-dir`,
-//! Codex via claudemon's `skill_roots` (the app-server's `skills/extraRoots/set`),
-//! other harnesses through an instruction line naming each SKILL.md. Nothing is
-//! written into the project or a harness discovery root.
+//! Claude Code plugin per role (`workspacer`, `workspacer-fleet`,
+//! `workspacer-lookout`). A launch then hands its role's plugin to that
+//! session only: Claude via `--plugin-dir`, Codex via claudemon's
+//! `skill_roots` (the app-server's `skills/extraRoots/set`), other harnesses
+//! through an instruction line naming each SKILL.md. The user's own skills
+//! ([`super::user_skills`]) ride the same rail as a second plugin,
+//! `workspacer-user`, in every role. Nothing is written into the project or a
+//! harness discovery root.
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use std::{
@@ -45,6 +48,48 @@ pub fn skill_version() -> &'static str {
 }
 pub const ORDINARY_PLUGIN: &str = "workspacer";
 pub const MANAGER_PLUGIN: &str = "workspacer-fleet";
+pub const LOOKOUT_PLUGIN: &str = "workspacer-lookout";
+
+/// Which role's plugin a launch carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkillRole {
+    Ordinary,
+    /// A Fleet Manager (`isWakeTarget`).
+    Manager,
+    /// The hub's Lookout (the user's assistant).
+    Lookout,
+}
+
+impl From<bool> for SkillRole {
+    /// `manager` as the older launch signature spelled it.
+    fn from(manager: bool) -> Self {
+        if manager {
+            Self::Manager
+        } else {
+            Self::Ordinary
+        }
+    }
+}
+
+impl SkillRole {
+    pub fn plugin(self) -> &'static str {
+        match self {
+            Self::Ordinary => ORDINARY_PLUGIN,
+            Self::Manager => MANAGER_PLUGIN,
+            Self::Lookout => LOOKOUT_PLUGIN,
+        }
+    }
+}
+
+/// The names of every skill Workspacer bundles, in any role's plugin. A
+/// user's skill may not take one.
+pub fn bundled_skill_names() -> BTreeSet<String> {
+    skill_files()
+        .keys()
+        .filter_map(|relative| relative.split('/').next())
+        .map(str::to_owned)
+        .collect()
+}
 
 /// How a launch hands its role's skills to the harness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +113,21 @@ pub struct SkillLaunch {
     pub args: Vec<String>,
     pub skill_roots: Vec<String>,
     pub instruction: String,
+    /// Claude permission rules that let the session read its own skill
+    /// folders without a prompt (`Read(//abs/dir/**)`): a skill loaded with
+    /// `--plugin-dir` lives outside the session's folder.
+    pub read_rules: Vec<String>,
+}
+
+/// A Claude rule allowing reads under `dir` (an absolute path is written
+/// with a leading `//`). None for a path `--allowedTools` would split (it
+/// takes a comma- or space-separated list): that session asks instead.
+pub fn read_rule(dir: &Path) -> Option<String> {
+    let dir = dir.to_string_lossy();
+    if !dir.starts_with('/') || dir.contains(|c: char| c == ',' || c.is_whitespace() || c == ')') {
+        return None;
+    }
+    Some(format!("Read(/{}/**)", dir.trim_end_matches('/')))
 }
 
 pub fn bundle_root(home: &Path) -> PathBuf {
@@ -179,28 +239,38 @@ pub fn skill_instruction(plugin_dir: &Path, plugin: &str, native: bool) -> Strin
     out
 }
 
-/// Prepare one launch's role skills. Pi gets nothing (no MCP bridge, so the
-/// tool-driven skills would be decorative). A materialization failure omits
-/// the skills rather than blocking the launch.
-pub fn prepare_skills(provider: &str, cwd: &Path, home: &Path, manager: bool) -> SkillLaunch {
+/// Prepare one launch's skills: its role's plugin and the user's own.
+/// Pi gets no role plugin (no MCP bridge, so the tool-driven skills would be
+/// decorative), only the user's skills. A materialization failure omits the
+/// skills rather than blocking the launch, and a malformed user skill is
+/// skipped (see [`super::user_skills::prepare`]).
+pub fn prepare_skills(
+    provider: &str,
+    cwd: &Path,
+    home: &Path,
+    role: impl Into<SkillRole>,
+) -> SkillLaunch {
     remove_legacy_skills(cwd, home);
-    if provider == "pi" {
-        return SkillLaunch::default();
-    }
-    let root = match materialize(home) {
-        Ok(root) => root,
-        Err(error) => {
-            eprintln!("could not prepare Workspacer agent skills: {error}");
-            return SkillLaunch::default();
+    let loading = loading(provider);
+    let mut launch = if provider == "pi" {
+        SkillLaunch::default()
+    } else {
+        match materialize(home) {
+            Ok(root) => role_skills(&root, role.into().plugin(), loading),
+            Err(error) => {
+                eprintln!("could not prepare Workspacer agent skills: {error}");
+                return SkillLaunch::default();
+            }
         }
     };
-    let plugin = if manager {
-        MANAGER_PLUGIN
-    } else {
-        ORDINARY_PLUGIN
-    };
+    if let Some(user) = super::user_skills::prepare(home) {
+        add_user_skills(&mut launch, &user, loading);
+    }
+    launch
+}
+
+fn role_skills(root: &Path, plugin: &str, loading: Loading) -> SkillLaunch {
     let plugin_dir = root.join(plugin);
-    let loading = loading(provider);
     SkillLaunch {
         args: if loading == Loading::PluginDir {
             vec![
@@ -216,7 +286,84 @@ pub fn prepare_skills(provider: &str, cwd: &Path, home: &Path, manager: bool) ->
             vec![]
         },
         instruction: skill_instruction(&plugin_dir, plugin, loading != Loading::Pointer),
+        read_rules: if loading == Loading::PluginDir {
+            read_rule(&plugin_dir).into_iter().collect()
+        } else {
+            vec![]
+        },
     }
+}
+
+/// Most of the user's skills a launch line names, in characters; the rest
+/// are counted and found under their folder.
+const USER_LINE_BUDGET: usize = 4_000;
+/// A user skill's description in a pointer line, in characters.
+const USER_DESCRIPTION_CLIP: usize = 150;
+
+/// Hand the user's skills over like the role's, and extend the one skills
+/// line (it stays the launch block's last line, which claudemon's preamble
+/// stripping relies on).
+fn add_user_skills(
+    launch: &mut SkillLaunch,
+    user: &super::user_skills::UserLaunch,
+    loading: Loading,
+) {
+    let dir = user.skills_dir();
+    match loading {
+        Loading::PluginDir => {
+            launch.args.extend([
+                "--plugin-dir".into(),
+                user.plugin_dir.to_string_lossy().into_owned(),
+            ]);
+            launch.read_rules.extend(read_rule(&user.plugin_dir));
+        }
+        Loading::SkillRoots => launch.skill_roots.push(dir.to_string_lossy().into_owned()),
+        Loading::Pointer => (),
+    }
+    let native = loading != Loading::Pointer;
+    let mut items = Vec::new();
+    let mut used = 0;
+    for skill in &user.skills {
+        let item = if native {
+            skill.name.clone()
+        } else {
+            let description: String = skill
+                .description
+                .chars()
+                .take(USER_DESCRIPTION_CLIP)
+                .collect();
+            format!(
+                "read {} ({description})",
+                quoted(&dir.join(&skill.name).join("SKILL.md"))
+            )
+        };
+        if used + item.len() > USER_LINE_BUDGET {
+            break;
+        }
+        used += item.len() + 2;
+        items.push(item);
+    }
+    let rest = user.skills.len() - items.len();
+    let mut list = items.join(if native { ", " } else { "; " });
+    if rest > 0 {
+        list.push_str(&format!(" and {rest} more under {}", quoted(&dir)));
+    }
+    let standalone = launch.instruction.is_empty();
+    let sentence = match (native, standalone) {
+        (true, false) => format!(
+            " The user's own skills load too: {list}. If one is missing from your available skills, read its SKILL.md under {}.",
+            quoted(&dir)
+        ),
+        (true, true) => format!(
+            "Workspacer loads these skills into this session: the user's own skills {list}. If one is missing from your available skills, read its SKILL.md under {}.",
+            quoted(&dir)
+        ),
+        (false, false) => format!(" The user's own skills: {list}."),
+        (false, true) => {
+            format!("Workspacer provides these skills: the user's own skills: {list}.")
+        }
+    };
+    launch.instruction.push_str(&sentence);
 }
 
 fn safe_project(cwd: &Path, home: &Path) -> Result<PathBuf> {
@@ -322,11 +469,12 @@ pub fn launch(
     provider: &str,
     cwd: &Path,
     home: &Path,
-    manager: bool,
+    role: impl Into<SkillRole>,
 ) -> LaunchInstructions {
-    let skills = prepare_skills(provider, cwd, home, manager);
+    let role = role.into();
+    let skills = prepare_skills(provider, cwd, home, role);
     let mut parts = vec![format!("You are running inside Workspacer session {session} with access to the local workspacer MCP facade."),"Use the workspacer MCP tools when they are relevant to the task. Your tool scope for this session is operator.".into()];
-    if manager {
+    if role == SkillRole::Manager {
         parts.push(manager_doctrine().into());
     }
     if !skills.instruction.is_empty() {

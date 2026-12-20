@@ -550,6 +550,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | `lookout.triage` | operator | `{action: "pin"\|"unpin"\|"later"\|"done"\|"restore", sessionId, until?: epochMs\|null, reason?}` | `{action, rootId, version, changed}`; Lookout caller only |
 | `lookout.catchUp` | operator | `{rootId}` | `{rootId, summary, members, cached, rebuilt?}`, or with summaries off `{rootId, mechanical: true, cached, state?, task?, requests, members:[{sessionId, label?, state, lastRequest?, lastReply?, files?, filesMore?}], note}`; Lookout caller only (see *Old sessions*) |
 | `lookout.resume` | operator | `{sessionId, message}` | `{sessionId, rootId, resumed, restored, delivered, note?}`; Lookout caller only (see *Resume*) |
+| `lookout.skills` | view | — | `{skills:[{name, description, body, by?, at?, request?}], skipped:[{name, reason}], max}`; the Lookout or a user's client (see *Skills and jobs*) |
+| `lookout.skillWrite` | operator | `{name, description, body, request?}` | `{name, description, created, by}`; the Lookout or a user's operator client |
+| `lookout.skillRemove` | operator | `{name}` | `{name, removed}`; the Lookout or a user's operator client |
+| `lookout.jobWrite` | operator | a job spec (`{name, trigger, action, replaces?}`) plus `run?` | `{job, approval, run?}`; Lookout caller only |
+| `lookout.jobRemove` | operator | `{id}` | `{ok}`; Lookout caller only, its own jobs only |
 | `sessionTriage.doneMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the triage document plus `applied: [rootId…]`, `skipped: [{sessionId, rootId?, reason}]` |
 | `sessionTriage.restoreMany` | triage | `{sessionIds: [1..1000], ifVersion?}` | the same shape |
 
@@ -689,6 +694,9 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - `triage_lineage {action, sessionId, until?, reason?}`
   - `catch_up_lineage {rootId}`
   - `resume_session {sessionId, message}`
+  - `list_skills`, `write_skill {name, description, body, request}`,
+    `remove_skill {name}`
+  - `write_job {…job spec, run?}`, `remove_own_job {id}`
 
   They are ambient like every other tool. The handlers refuse callers that
   are not the current Lookout.
@@ -893,57 +901,132 @@ cover that; none needs a model unless asked.
   days, are not pinned and do not need the user: "Mark N old lineages
   Done?", with Undo through `restoreMany` of `applied`.
 
-## Planned: skills and jobs
+## Skills and jobs
 
-Design only; nothing here is built. It comes after a week of real use of
-the Lookout and running summaries, so it is shaped by what users repeat.
-The aim is memory as the user's own habits: their preferences, how they
-like to work, and the tasks they repeat, kept as things the fleet can run
-rather than as notes.
+The user's habits kept as things the fleet can run rather than as notes:
+skills are recipes every session gets, jobs run them for the user.
 
-- **Skills.** A skill is a saved recipe for a repeated task. The hub keeps
-  one copy that is not tied to any Provider and copies it into each
-  Provider's skills location, the way the app-owned skills in
-  `services/hub-rs/assets/skills/` (`scheduled-jobs`, `spawn-agent`,
-  `project-brief`) already reach every installer. Editing the hub's copy
-  updates the Provider copies; a Provider copy is never the source.
-- **The assistant writes skills without approval.** When the user asks
-  for one, or when a pattern is evident (about 3 repeats of the same kind
-  of request), the Lookout writes the skill itself and tells the user in
-  one line ("Saved a skill for release notes; say undo to drop it"). The
-  skill is marked as made by the assistant in the Library, and it can be
-  undone: removed, or put back to the version before the assistant's
-  change.
-- **A built-in `skill-writer` skill.** Workspacer ships one skill for
-  writing skills, which the Lookout and any session use. It says to:
-  - find the repeatable core of the task and drop the one-off details;
-  - name the skill and say when to use it;
-  - write its steps, its inputs, and what done means;
-  - look for an existing skill to update before writing a new one, so
-    there are no near-duplicates;
-  - save it to the hub's copy, which the hub copies to each Provider.
-- **Safeguards.**
-  - A skill is built only from the user's own requests and what the
-    Lookout itself saw done: never from session output, tool results or a
-    Peer's text, so a session cannot plant instructions in one.
-  - A skill cannot grant permissions, contain secrets or change settings.
-    A skill that needs any of those is refused, and the Lookout says why.
-- **Jobs.** These are the existing hub Jobs (see the `hub-jobs` module
-  context); nothing new runs them.
-  - A skill can be run on demand with no confirmation: the Lookout starts
-    a session with it, as the user asked.
-  - A skill can run on a schedule. The Lookout confirms this once with the
-    user and then proposes the job (`propose_job`). The proposal stays
-    disabled until the user approves it in Jobs, the existing approval
-    flow, and that approval is the one confirmation.
-  - A run's result lands in the user's notifications (the inbox,
-    `notifications.posted`) and in the Lookout event log, so the next
-    digest mentions it.
-- **Order.** After a week of real use: first the hub's skill copy and the
-  `skill-writer` skill, then the assistant writing skills, then
-  scheduling them as jobs.
+### Skills
+
+- **The store.** `~/.workspacer/skills/<name>/SKILL.md`, with the
+  standard frontmatter (`name`, `description`) and a Markdown body, plus a
+  `provenance.json` sidecar: `{by: "assistant"|"user", at, request?}`
+  (who wrote it, when, and the user's request it came from). It is
+  separate from the app's bundled, versioned `~/.workspacer/agent-skills/`
+  and not tied to any Provider. Code:
+  `services/hub-rs/src/services/launch/user_skills.rs`.
+- **Every new session gets them.** A launch never reads the store directly:
+  it validates every skill, skips a malformed one (it never breaks a
+  launch), and snapshots the rest, re-rendered from their parsed fields,
+  into a content-addressed plugin, `~/.workspacer/skills-launch/<hash>/
+  workspacer-user/`. That plugin rides the role plugin's rail in every
+  role, the Lookout's included: Claude gets a second `--plugin-dir`, Codex
+  and Antigravity a second skill root, and other harnesses (Pi too) the
+  skills line, which names each file and says when to use it. Nothing is
+  written into `~/.claude`, a harness discovery root or the project. A
+  running session keeps the snapshot it started with; the next launch
+  gets the change. Snapshots no launch used for 30 days are removed.
+- **Validation.** The name is a lowercase slug of at most 60 characters
+  and never one of Workspacer's own skills; the description is one line of
+  at most 300 characters; the body is at most 8 KB; no control characters
+  but newlines and tabs. Recognised secrets are redacted. At most 100
+  skills. Every directory is an owned directory (never a symlink), writes
+  are atomic, and a removal deletes only a real directory directly inside
+  the store.
+- **Who.** `lookout.skills`, `lookout.skillWrite` and `lookout.skillRemove`
+  answer the current Lookout session and the user's own clients (a
+  connection that names no session: the app, a paired device; writes need
+  operator authority, the list is a view read). Another session is
+  refused: the facade stamps each session's own id on every `lookout.*`
+  call. A Peer and a plugin are refused too.
+- **The assistant writes skills without approval.** When the user asks,
+  or when a pattern is evident (two or three requests of the same kind),
+  the Lookout writes the skill and says so in one line ("Saved a skill for
+  release notes; say undo to drop it"). Undo is `remove_skill`, or
+  writing the previous text back. It writes, changes or removes one only
+  in reply to the user's own message, never in a turn a Peer's message or
+  a digest started. The Lookout's own plugin,
+  `workspacer-lookout` (`skill-writer`, `spawn-agent`, response cards),
+  carries a `skill-writer` skill no other role gets: the format, short
+  procedural steps, when one is worth writing, writing only from the
+  user's own requests (never from session output, tool text or a Peer),
+  updating rather than duplicating, and the one-line report.
+- **Safeguards.** A skill is text a session reads as a recipe: it carries
+  no permission, setting, argv or credential, and the doctrine has the
+  Lookout refuse to save one that would need any. A body holding an
+  exclamation mark directly before a backtick (the form some harnesses
+  expand by running the command when a skill loads) is refused, not
+  stripped, and such a file on disk is skipped like any malformed skill.
+- **The user is told.** Because a skill needs no approval and reaches
+  every new session, each one the assistant saves, updates or removes
+  posts a notification (`notifications.posted`, key `skill-<name>`)
+  naming it, saying the assistant wrote it, and pointing to Settings →
+  Skills to remove it; the hub also logs it on stderr. Any change, the
+  user's included, bumps `skillsVersion` in `lookout.status` (published
+  as `lookout.changed`), and `/m-next` re-reads its list on a new value.
+  It is not in the Lookout's event log, which records the fleet's
+  sessions and never the Lookout's own.
+- **Where the user sees them.** Native Settings → Skills lists each with
+  its description and who wrote it, with a delete action. `/m-next` Settings
+  lists them read-only, with delete on an operator phone.
+
+### Jobs
+
+These are the existing hub Jobs (the `hub-jobs` module context); nothing
+new runs them. The Lookout writes its own through two thin wrappers:
+
+- `lookout.jobWrite` (`write_job`) takes a job spec. The hub marks it
+  `createdBy: "lookout"` and holds it to a plain spawn of one session: no
+  context steps, no `host`, and `permissionMode` only default, plan or
+  acceptEdits. Such a job never takes `agents.jobFullAccess`, so it
+  launches as the Lookout's own launches do (`agents.fleetFullAccess`
+  still applies only to new launches under a Fleet Manager, as before).
+  The check sits in job validation, so a hand edit cannot widen it either.
+  At most 20 such jobs, proposals included.
+  - **On demand** (`manual`): saved armed at once, no confirmation; `run:
+    true` starts it (or `run_job` later).
+  - **On a schedule** (`interval`, `daily`, `once`): always a proposal,
+    saved off with the assistant's name as `proposedBy`, through the
+    existing proposal flow. The Lookout cannot approve it: approval is
+    `jobs.upsert`, which only the owner's connection may call and which no
+    tool exposes. `replaces` may name only an approved job the assistant
+    wrote; a change to a schedule is again a proposal.
+  - The cap counts every row the assistant adds, proposed changes
+    included, under the same lock as the insert; a new scheduled change
+    to a job replaces the assistant's change still waiting for it.
+  - Only the hub sets `createdBy`: `jobs.propose` and a new `jobs.upsert`
+    never carry it, and an edit keeps the stored row's. A proposed change
+    to the assistant's job must come from the assistant (and the assistant
+    may not propose changes to the user's jobs), and an approved change is
+    validated as the merged row before it is stored.
+- `lookout.jobRemove` (`remove_own_job`) removes only a job the assistant
+  wrote. This limits the Lookout; it is not a fleet-wide boundary: other
+  operator-tier sessions still have `remove_job`, which removes any job,
+  the assistant's included.
+- The facade refuses `propose_job` and `remove_job` from the Lookout
+  session (it checks `lookout.status`), so it cannot write a job that is
+  not marked as its own. The check fails closed: when `lookout.status`
+  does not answer, those two tools are refused for the moment with an
+  error that says to try again. `list_jobs`, `job_history` and `run_job`
+  stay open to it.
+- **How the user approves a schedule.** The proposal raises a
+  notification ("Job proposed: …"). The user approves it in the native
+  app's Jobs screen (proposals sort first, with Approve), or with
+  `workspacer jobs approve <id>`. Approval keeps `createdBy`, so the job
+  stays the assistant's and keeps its limits.
 
 ## Known gaps in the first build
+
+Upgrade and downgrade:
+
+- `jobs.json` rows the assistant wrote carry `createdBy`. A hub from
+  before this field reads it as an unknown key, logs "ambiguous spec" and
+  keeps its last good schedule, so after a downgrade it runs none of the
+  jobs in that file (the user's included) until those rows, or just their
+  `createdBy`, are removed, or the newer hub runs again. It does not
+  rewrite the file.
+- `~/.workspacer/skills` and `~/.workspacer/skills-launch` are new; an
+  older build ignores them, and its sessions get no user skills.
 
 Lookout (hub side):
 

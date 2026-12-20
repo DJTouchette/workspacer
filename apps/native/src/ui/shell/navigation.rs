@@ -408,6 +408,14 @@ impl Workspace {
         {
             self.request(wks_native::requests::WorkspaceRequest::TicketProviders, cx);
         }
+        // The user's skills are read fresh each visit; a pending delete
+        // confirmation does not outlive it.
+        if screen == Screen::Settings {
+            self.extras.skill_confirm_remove = None;
+            if !self.demo && self.skills_readable() && !self.view.fleet.skills.is_loading() {
+                self.request(wks_native::requests::FleetRequest::Skills, cx);
+            }
+        }
         if screen == Screen::Settings {
             self.load_terminal_shell(cx);
             self.load_provider_clis(cx);

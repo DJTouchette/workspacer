@@ -235,6 +235,11 @@ fn method(name: &str) -> Option<&'static str> {
         "triage_lineage" => "lookout.triage",
         "catch_up_lineage" => "lookout.catchUp",
         "resume_session" => "lookout.resume",
+        "list_skills" => "lookout.skills",
+        "write_skill" => "lookout.skillWrite",
+        "remove_skill" => "lookout.skillRemove",
+        "write_job" => "lookout.jobWrite",
+        "remove_own_job" => "lookout.jobRemove",
         "set_model" => "sessions.setModel",
         "terminal_input" => "sessions.terminalInput",
         "terminal_resize" => "sessions.terminalResize",
@@ -275,6 +280,42 @@ pub(crate) fn supports_owned_launch() -> bool {
     ]
     .iter()
     .all(|name| method(name).is_some())
+}
+/// Whether `session` is the hub's current Lookout (`lookout.status`), or
+/// an error when the hub could not say. A session-less caller never is.
+async fn lookout_check(client: &Client, session: &str) -> anyhow::Result<bool> {
+    if session.is_empty() {
+        return Ok(false);
+    }
+    let status = client
+        .call_with_timeout(
+            "lookout.status",
+            json!({}),
+            std::time::Duration::from_secs(5),
+        )
+        .await?;
+    Ok(status["sessionId"] == session)
+}
+/// [`lookout_check`] where an unknown answer may read as "not the
+/// Lookout" (it only decides whether a spawn is parented).
+async fn is_lookout(client: &Client, session: &str) -> bool {
+    lookout_check(client, session).await.unwrap_or(false)
+}
+/// [`lookout_check`] for a path the Lookout must not take: an unknown
+/// answer refuses (fails closed) with an error the caller may retry.
+async fn not_the_lookout(client: &Client, session: &str, tool: &str) -> anyhow::Result<()> {
+    lookout_refusal(lookout_check(client, session).await, tool)
+}
+fn lookout_refusal(check: anyhow::Result<bool>, tool: &str) -> anyhow::Result<()> {
+    match check {
+        Ok(false) => Ok(()),
+        Ok(true) => anyhow::bail!(
+            "as the user's assistant, write a job with write_job and remove one you wrote with remove_own_job"
+        ),
+        Err(error) => anyhow::bail!(
+            "{tool}: the hub could not confirm who is calling ({error}); try again in a moment"
+        ),
+    }
 }
 fn identity(context: &RequestContext<RoleServer>) -> Result<Identity, ErrorData> {
     context
@@ -639,18 +680,26 @@ impl ServerHandler for Adapter {
                 workflow_dispatch::call(&client, params.clone(), &identity.session_id).await?
             } else if manager_context {
                 manager_context::call(&client, params.clone(), &identity.session_id).await?
+            } else if matches!(method.as_str(), "jobs.propose" | "jobs.remove") {
+                // The assistant writes and removes only its own jobs, which
+                // never launch wider than it could itself (write_job,
+                // remove_own_job); a proposal from propose_job would not be
+                // marked as its own. Fails closed: when the hub cannot say
+                // whether this is the Lookout, the call is refused.
+                not_the_lookout(&client, &identity.session_id, &request.name).await?;
+                client
+                    .call_with_timeout(
+                        &method,
+                        params.clone(),
+                        crate::protocol::provider_timeout(
+                            &method,
+                            std::time::Duration::from_secs(30),
+                        ),
+                    )
+                    .await?
             } else if spawning {
                 // Sessions the Lookout starts belong to the user, not to it.
-                if !identity.session_id.is_empty()
-                    && client
-                        .call_with_timeout(
-                            "lookout.status",
-                            json!({}),
-                            std::time::Duration::from_secs(5),
-                        )
-                        .await
-                        .is_ok_and(|status| status["sessionId"] == identity.session_id.as_str())
-                {
+                if is_lookout(&client, &identity.session_id).await {
                     spawn::unparent(&mut params);
                 }
                 spawn::call(&client, &method, params.clone()).await?
@@ -828,4 +877,24 @@ pub(crate) async fn serve(
     };
     legacy.shutdown().await;
     result
+}
+
+#[cfg(test)]
+mod lookout_refusal_tests {
+    use super::lookout_refusal;
+
+    #[test]
+    fn the_lookouts_job_tools_fail_closed() {
+        assert!(lookout_refusal(Ok(false), "propose_job").is_ok());
+        let error = lookout_refusal(Ok(true), "propose_job")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("write_job"), "{error}");
+        // The hub could not say (lookout.status timed out): refused, retryable.
+        let error = lookout_refusal(Err(anyhow::anyhow!("timed out")), "remove_job")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("could not confirm"), "{error}");
+        assert!(error.contains("try again"), "{error}");
+    }
 }

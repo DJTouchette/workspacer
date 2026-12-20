@@ -1361,3 +1361,79 @@ fn the_assistant_folder_and_idle_reset_settings_save_to_the_hub_config(cx: &mut 
     assert_eq!(sent[0].pointer, "/agents/lookout/freshAfterIdleHours");
     assert_eq!(sent[0].value, 24);
 }
+
+/// Settings → Appearance → "Skills": the user's own skills as the hub
+/// lists them, each with its author, and a delete that takes a second
+/// click and answers with the refreshed list.
+#[gpui::test]
+fn settings_lists_the_users_skills_and_deletes_one_on_a_second_click(cx: &mut TestAppContext) {
+    use wks_native::requests::{ContextRequest, FleetRequest};
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(4000.)));
+    let mut view = roster_with_lookout();
+    view.sessions.set_lookout(status(
+        serde_json::json!({"sessionId": "look", "state": "idle", "name": "Iris"}),
+    ));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(view.clone()), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.enter_settings_section(
+                crate::ui::shell::settings::SettingsSection::Appearance,
+                cx,
+            );
+        })
+    });
+    redraw(&mut visual);
+    assert!(
+        effects(&mut commands).iter().any(|c| matches!(
+            c,
+            Command::Request(ContextRequest::Fleet(FleetRequest::Skills))
+        )),
+        "opening Settings reads the skills"
+    );
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::Skills),
+        1,
+        serde_json::json!({"skills":[
+            {"name":"release-notes","description":"Draft release notes","by":"assistant"},
+            {"name":"weekly","description":"Weekly summary","by":"user"}
+        ]}),
+    );
+    redraw(&mut visual);
+    assert!(visual.debug_bounds("skill-row-0").is_some());
+    assert!(visual.debug_bounds("skill-row-1").is_some());
+    workspace.read_with(&visual, |this, _| {
+        let rows = this.skill_rows().unwrap();
+        assert_eq!(rows[0].author("Iris").as_deref(), Some("Written by Iris"));
+    });
+    // The first click only arms the delete.
+    click(&mut visual, "skill-remove-1");
+    assert!(!effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Fleet(FleetRequest::SkillRemove { .. }))
+    )));
+    click(&mut visual, "skill-remove-1");
+    assert!(effects(&mut commands).iter().any(|c| matches!(
+        c,
+        Command::Request(ContextRequest::Fleet(FleetRequest::SkillRemove { name })) if name == "weekly"
+    )));
+    request_state(
+        &workspace,
+        &mut visual,
+        ContextRequest::Fleet(FleetRequest::SkillRemove {
+            name: "weekly".into(),
+        }),
+        2,
+        serde_json::json!({"skills":[
+            {"name":"release-notes","description":"Draft release notes","by":"assistant"}
+        ]}),
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.skill_rows().unwrap().len(), 1);
+    });
+}

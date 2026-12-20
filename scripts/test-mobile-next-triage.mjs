@@ -16,6 +16,8 @@
 //     missing) on the row, its attribution lines and in search; renaming it
 //     through config.save where the token may, and switching running
 //     summaries (`lookout.status`'s `summaries`) the same way
+//   - the user's skills (`lookout.skills`) listed where the token may, and
+//     deleted only from an operator token
 //   - the Status view renders exactly what it rendered without triage
 process.env.TZ = 'UTC';
 import path from 'node:path';
@@ -575,11 +577,73 @@ check('idle: a choice outside Off/4/8/24 is not sent', /Choose/.test(odd) && cal
 reply('config.save', () => ({ agents: { lookout: { cwd: '/srv/juno' } } }));
 const unkept = await Promise.all([S.setAssistantFolder('/elsewhere'), settle(50)]).then(([r]) => r);
 check('folder: a save the hub did not keep is reported', /did not save/.test(unkept) && S.assistantFolder() === '/srv/juno');
+// ── 11. The user's skills ────────────────────────────────────────────────
+// Read through lookout.skills where the token may; deleted through
+// lookout.skillRemove only from an operator token the hub offers it to.
+let skillStore = [
+  { name: 'release-notes', description: 'Draft release notes', body: 'x', by: 'assistant', request: 'write release notes' },
+  { name: 'triage-bugs', description: 'Sort new bugs', body: 'y', by: 'user' },
+  { name: '', description: 'nameless rows are dropped' },
+];
+reply('lookout.skills', () => ({ skills: JSON.parse(JSON.stringify(skillStore)), skipped: [], max: 100 }));
+reply('lookout.skillRemove', (p) => { skillStore = skillStore.filter((sk) => sk.name !== p.name); return { name: p.name, removed: true }; });
+helloMethods = ['sessions.snapshots', 'federation.peers', 'sessionTriage.get', 'lookout.status', 'config.save'];
+await reconnect();
+n = callsOf('lookout.skills').length;
+check('skills: not read without the method', S.canReadSkills() === false && (await S.loadSkills()) === '' && S.userSkills() === null
+  && callsOf('lookout.skills').length === n);
+// Settings mounted before lookout.status arrives: no rows yet, then the
+// list is read as soon as the status lands (not stuck on Loading).
+helloMethods = ['sessions.snapshots', 'federation.peers', 'sessionTriage.get', 'config.save', 'lookout.skills', 'lookout.skillRemove'];
+await reconnect();
+const settingsView = await import(pathToFileURL(path.join(JS, 'views/settings.js')).href);
+const settingsRoot = stub();
+const settingsPage = settingsRoot.querySelector('[data-page]');
+const sv = settingsView.mount(settingsRoot, { go() {}, back() {} });
+await settle(20);
+check('skills: no rows before the assistant\'s status', S.canReadSkills() === false && !/data-skill/.test(settingsPage.innerHTML));
+n = callsOf('lookout.skills').length;
+helloMethods = [...helloMethods, 'lookout.status'];
+await reconnect();
+sv.update();
+await settle(50);
+sv.update();
+check('skills: read once the status lands, then listed', callsOf('lookout.skills').length === n + 1
+  && /data-skill-row="release-notes"/.test(settingsPage.innerHTML) && !/data-skills-loading/.test(settingsPage.innerHTML), settingsPage.innerHTML.slice(0, 200));
+check('skills: an operator token gets a delete button', /data-skill-remove="triage-bugs"/.test(settingsPage.innerHTML));
+// A change published as lookout.changed's skillsVersion re-reads the list.
+skillStore = [...skillStore, { name: 'standup', description: 'Write the standup', by: 'assistant' }];
+n = callsOf('lookout.skills').length;
+event('lookout.changed', { ...JSON.parse(JSON.stringify(lookout)), skillsVersion: 7 });
+await settle(50);
+check('skills: a new skillsVersion re-reads the list', callsOf('lookout.skills').length === n + 1
+  && S.userSkills().skills.some((sk) => sk.name === 'standup'));
+event('lookout.changed', { ...JSON.parse(JSON.stringify(lookout)), skillsVersion: 7, unread: 3 });
+await settle(50);
+check('skills: the same skillsVersion does not', callsOf('lookout.skills').length === n + 1);
+skillStore = skillStore.filter((sk) => sk.name !== 'standup');
+const skillsRead = await Promise.all([S.loadSkills(), settle(50)]).then(([r]) => r);
+const skillsListed = S.userSkills();
+check('skills: skillsListed with their author', skillsRead === '' && skillsListed && skillsListed.skills.length === 2
+  && skillsListed.skills[0].name === 'release-notes' && S.skillAuthor(skillsListed.skills[0]) === 'Written by Juno'
+  && S.skillAuthor(skillsListed.skills[1]) === 'Written by you' && S.skillAuthor({ name: 'old' }) === '', JSON.stringify(skillsListed));
+check('skills: an operator token may delete', S.canRemoveSkills() === true);
+const skillGone = await Promise.all([S.removeSkill('release-notes'), settle(50)]).then(([r]) => r);
+check('skills: a delete sends the name and drops the row', skillGone === ''
+  && callsOf('lookout.skillRemove').at(-1).params.name === 'release-notes'
+  && S.userSkills().skills.map((sk) => sk.name).join() === 'triage-bugs');
+reply('lookout.skills', () => { throw new Error('lookout: the hub is busy'); });
+const busySkills = await Promise.all([S.loadSkills(), settle(50)]).then(([r]) => r);
+check('skills: a failed read says why and keeps the list', /busy/.test(busySkills) && S.userSkills().skills.length === 1);
 helloScope = 'triage';
 await reconnect();
 check('rename: not from a narrower token', S.canRenameAssistant() === false);
+n = callsOf('lookout.skillRemove').length;
+const skillNarrow = await S.removeSkill('triage-bugs');
+check('skills: a narrower token reads but never deletes', S.canReadSkills() === true && S.canRemoveSkills() === false
+  && /cannot delete/.test(skillNarrow) && callsOf('lookout.skillRemove').length === n);
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, following a redirected send`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send`);
 process.exit(0);

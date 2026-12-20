@@ -6,7 +6,8 @@ import { bus, can, isOperator, stopMachine, machineIdleText, reconnectNow, offli
 import { peers, proposals, sessions, refresh, sidebarView, setSidebarView, triageSupported,
   lookout, assistantName, canRenameAssistant, renameAssistant, MAX_ASSISTANT_NAME,
   summariesOn, setSummaries, ASSISTANT_DEFAULT_FOLDER, FRESH_AFTER_IDLE_CHOICES,
-  assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours } from '../store.js';
+  assistantFolder, setAssistantFolder, freshAfterIdleHours, setFreshAfterIdleHours,
+  userSkills, canReadSkills, canRemoveSkills, loadSkills, removeSkill, skillAuthor } from '../store.js';
 import { esc, ic, errText } from '../util.js';
 import { notice, pick, ask, sheet } from '../ui.js';
 import { THEMES, pref, setPref, textSize, setTextSize, reduceMotion, setReduceMotion, resolved } from '../theme.js';
@@ -88,8 +89,30 @@ export function mount(root, ctx) {
     },
   });
 
+  // The user's own skills (`lookout.skills`): every new session loads them
+  // and the assistant writes them when asked. Listed read-only; deleted with
+  // a confirmation where this token may.
+  const skillRows = () => {
+    if (!canReadSkills()) return '';
+    const list = userSkills();
+    const hint = `Every new session loads these. Ask ${esc(assistantName())} to write or change one.`;
+    if (!list) return `<div class="gi" data-skills-loading><span class="tx">Skills<span class="s">Loading…</span></span></div>`;
+    if (list.error && !list.skills.length) return `<div class="gi" data-skills-error><span class="tx">Skills<span class="s">${esc(list.error)}</span></span></div>`;
+    if (!list.skills.length) return `<div class="gi" data-skills-empty><span class="tx">Skills: none yet<span class="s">${hint}</span></span></div>`;
+    const remove = canRemoveSkills();
+    return `<div class="gi" data-skills-head><span class="tx">Skills<span class="s">${hint}</span></span></div>`
+      + list.skills.map((sk) => {
+        const author = skillAuthor(sk);
+        return `<div class="gi" data-skill-row="${esc(sk.name)}"><span class="tx">${esc(sk.name)}<span class="s">${esc(sk.description)}${author ? ` · ${esc(author)}` : ''}</span></span>${remove
+          ? `<button class="ibtn" data-skill-remove="${esc(sk.name)}" aria-label="${esc(`Delete ${sk.name}`)}">${ic('x', 's16')}</button>` : ''}</div>`;
+      }).join('');
+  };
+
   const toggle = (on, attr, label) => `<button class="toggle${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(label)}" ${attr}></button>`;
   function update() {
+    // Read once the token may (lookout.status can arrive after this view
+    // mounts); the store re-reads on a change and calls back here.
+    if (canReadSkills() && userSkills() === null) loadSkills();
     const p = pref();
     const current = resolved();
     const perm = push.permission();
@@ -110,6 +133,7 @@ export function mount(root, ctx) {
         ${assistantRow()}
         ${summariesRow()}
         ${memoryRows()}
+        ${skillRows()}
       </div>
 
       <div class="glabel">Notifications</div>
@@ -170,6 +194,14 @@ export function mount(root, ctx) {
         const err = await setFreshAfterIdleHours(Number(v));
         if (err) notice(err, 'error');
         else update();
+      }
+    }
+    else if (b.dataset.skillRemove) {
+      const name = b.dataset.skillRemove;
+      if (await ask({ title: `Delete the skill ${name}?`, body: 'New sessions stop loading it. Sessions already running keep it until they end.', confirm: 'Delete', danger: true })) {
+        const err = await removeSkill(name);
+        if (err) notice(err, 'error');
+        else notice(`Deleted ${name}`);
       }
     }
     else if (b.hasAttribute('data-enable')) notice((await push.ensurePush(false)) || 'Notifications on');

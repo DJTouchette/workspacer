@@ -13,3 +13,4 @@ pub(super) mod portrait;
 pub(super) mod settings;
 pub(super) mod theme_editor;
 pub(super) mod updater;
+pub(super) mod user_skills;
