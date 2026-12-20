@@ -818,6 +818,10 @@ impl Core {
             || (bare == "launch.fork"
                 && !external_provider
                 && (qualified.is_some() || !self.launch_ready()))
+            // A pre-warm likewise: only for this hub's own launches.
+            || (bare == "launch.prewarm"
+                && !external_provider
+                && (qualified.is_some() || !self.launch_ready()))
         {
             self.send(
                 caller,

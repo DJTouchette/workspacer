@@ -24,6 +24,8 @@ type HeldRead = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
+    /// Every `launch.prewarm` the engine was asked for.
+    prewarms: Mutex<Vec<Plan>>,
     fail_prepare: AtomicBool,
     fail_spawn: AtomicBool,
     leave_message_unqueued: AtomicBool,
@@ -124,6 +126,12 @@ impl LaunchEngine for Fake {
     }
     fn stop<'a>(&'a self, _: &'a str) -> Operation<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+    fn prewarm<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
+        Box::pin(async move {
+            self.prewarms.lock().unwrap().push(plan.clone());
+            Ok(json!({"prewarmed": true}))
+        })
     }
 }
 struct Fixture {
@@ -1427,4 +1435,97 @@ async fn a_proposed_id_in_flight_is_refused_before_the_lifecycle_records_it() {
         .to_string();
     assert!(refused.contains("already in use"), "{refused}");
     assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
+}
+
+/// The resume a client sends after opening a paused Claude session, with and
+/// without its message: `launch.prewarm` resolves the same launch, so the
+/// `launch.spawn` that follows adopts it, and nothing is recorded first.
+#[tokio::test]
+async fn a_prewarmed_resume_is_adopted_by_the_launch_with_the_same_params() {
+    let fixture = Fixture::new();
+    let params = |extra: Value| {
+        let mut params = json!({"cwd":fixture.project,"provider":"claude","transport":"stream","skipPermissions":false,"permissionMode":"default"});
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        params
+    };
+    let first = fixture
+        .coordinator
+        .spawn_sanitized(params(json!({"label":"Kept","message":"start"})))
+        .await
+        .unwrap();
+    let id = first["sessionId"].as_str().unwrap().to_owned();
+    let generation = fixture.coordinator.lifecycle.records()[&id]
+        .generation
+        .clone();
+    fixture.fake.plans.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .lifecycle
+        .stopped(&id, &generation)
+        .await
+        .unwrap();
+    let resume = params(json!({"resumeSessionId":id,"label":"Kept"}));
+    // Off by default.
+    assert_eq!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(resume.clone())
+            .await
+            .unwrap(),
+        json!({"prewarmed": false, "reason": "off"})
+    );
+    let mut config = fixture.config.get();
+    config["sessions"]["prewarmResume"] = json!(true);
+    fixture.config.save(config, true).unwrap();
+    for refused in [
+        json!({"worktree": true}),
+        json!({"template": "review"}),
+        json!({"launchIntegrationId": "plugin"}),
+    ] {
+        let mut asked = resume.clone();
+        for (key, value) in refused.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        assert_eq!(
+            fixture.coordinator.prewarm_sanitized(asked).await.unwrap()["reason"],
+            "unsupported",
+            "{refused}"
+        );
+    }
+    let mut with_message = resume.clone();
+    with_message["message"] = json!("hi");
+    assert!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(with_message)
+            .await
+            .is_err()
+    );
+    let before = fixture.coordinator.lifecycle.records()[&id].clone();
+    assert_eq!(
+        fixture
+            .coordinator
+            .prewarm_sanitized(resume.clone())
+            .await
+            .unwrap(),
+        json!({"prewarmed": true})
+    );
+    let after = fixture.coordinator.lifecycle.records()[&id].clone();
+    assert_eq!(
+        after.generation, before.generation,
+        "the record is untouched"
+    );
+    assert_eq!(after.metadata, before.metadata);
+    assert_eq!(after.phase, before.phase);
+    let warm = fixture.fake.prewarms.lock().unwrap()[0].clone();
+    assert_eq!(warm.request["resume"], id.as_str());
+    let mut send = resume.clone();
+    send["message"] = json!("carry on");
+    fixture.coordinator.spawn_sanitized(send).await.unwrap();
+    let plans = fixture.fake.plans.lock().unwrap();
+    assert_eq!(plans[0].request["warm"], warm.request["warm"], "adopted");
+    assert_eq!(plans[0].request["first_message"], "carry on");
+    assert_eq!(fixture.coordinator.lifecycle.prewarmed(), None);
 }

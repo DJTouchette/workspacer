@@ -59,7 +59,12 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
-    if !matches!(method, "launch.spawn" | "agents.dispatchPrepare") {
+    // A pre-warm resolves exactly what the launch.spawn that adopts it
+    // will: the same params, rewritten the same way.
+    if !matches!(
+        method,
+        "launch.spawn" | "launch.prewarm" | "agents.dispatchPrepare"
+    ) {
         return Ok(params);
     }
     let Some(map) = params.as_object_mut() else {

@@ -17,6 +17,9 @@ use std::{
 };
 use workspacer_kernel::ProjectPath;
 
+mod prewarm;
+pub use prewarm::PREWARM_TTL;
+
 fn has_label(metadata: &Value) -> bool {
     metadata["label"]
         .as_str()
@@ -46,6 +49,15 @@ pub trait LaunchEngine: Send + Sync + 'static {
     fn message<'a>(&'a self, _session: &'a str, _content: &'a str) -> Operation<'a, ()> {
         Box::pin(async { bail!("initial message delivery is unavailable") })
     }
+    /// Start `plan`'s CLI ahead of its first message, held until a spawn
+    /// presents `plan.request["warm"]` (see `agent_lifecycle::prewarm`).
+    fn prewarm<'a>(&'a self, _plan: &'a Plan) -> Operation<'a, Value> {
+        Box::pin(async { Ok(json!({"prewarmed": false, "reason": "engine"})) })
+    }
+    /// Stop the pre-warmed CLI of `session`, unless a spawn has claimed it.
+    fn discard_prewarm<'a>(&'a self, _session: &'a str) -> Operation<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 impl LaunchEngine for EmbeddedClient {
     fn sessions(&self) -> Operation<'_, Value> {
@@ -68,6 +80,27 @@ impl LaunchEngine for EmbeddedClient {
                 payload: Some(plan.request.clone()),
             })
             .await
+        })
+    }
+    fn prewarm<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
+        Box::pin(async move {
+            self.request(Command::Request {
+                method: "POST".into(),
+                path: "/sessions/prewarm".into(),
+                payload: Some(plan.request.clone()),
+            })
+            .await
+        })
+    }
+    fn discard_prewarm<'a>(&'a self, session: &'a str) -> Operation<'a, ()> {
+        Box::pin(async move {
+            self.request(Command::Request {
+                method: "POST".into(),
+                path: "/sessions/prewarm/discard".into(),
+                payload: Some(json!({"session_id": session})),
+            })
+            .await?;
+            Ok(())
         })
     }
     fn message<'a>(&'a self, session: &'a str, content: &'a str) -> Operation<'a, ()> {
@@ -131,6 +164,8 @@ pub struct Lifecycle {
     operations: tokio::sync::Mutex<()>,
     closing: std::sync::atomic::AtomicBool,
     stopping: tokio::sync::Notify,
+    /// The one resume pre-warm, if any (see [`prewarm`]).
+    warm: Mutex<Option<prewarm::Warm>>,
 }
 /// Launch's facts on a session row: its lifecycle phase and launch settings.
 impl crate::services::sessions::snapshots::SnapshotEnricher for Lifecycle {
@@ -158,6 +193,7 @@ impl Lifecycle {
             operations: tokio::sync::Mutex::new(()),
             closing: std::sync::atomic::AtomicBool::new(false),
             stopping: tokio::sync::Notify::new(),
+            warm: Mutex::new(None),
         }))
     }
     /// Serializes explicit session teardown with launch and resume.
@@ -581,6 +617,7 @@ impl Lifecycle {
     pub async fn close(&self) {
         self.request_close();
         let _operation = self.operations.lock().await;
+        self.discard_prewarm(None).await;
     }
     async fn launch_owned(&self, mut plan: Plan) -> Result<Value> {
         let _operation = self.operations.lock().await;
@@ -609,7 +646,13 @@ impl Lifecycle {
         let endpoint = plan.endpoint;
         let provider = plan.provider.clone();
         let cwd = plan.request["cwd"].clone();
-        let generation = uuid::Uuid::new_v4().to_string();
+        // A resume pre-warmed for exactly this launch is already prepared and
+        // its CLI already running: it keeps that generation's credential.
+        let warm = self.adopt_prewarm(&plan).await;
+        let generation = warm.as_ref().map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            |warm| warm.generation().to_owned(),
+        );
         // What a restart replays from a launch that never reached the engine
         // is its admission evidence (`recover_tracking` releases the workflow
         // reservation and settles the task). A launch carrying none, a resume,
@@ -648,11 +691,19 @@ impl Lifecycle {
         let mut engine_started = false;
         let mut engine_attempted = false;
         let result = async {
-            self.phase(
-                "preparation",
-                self.preparation.prepare(&mut plan, &generation),
-            )
-            .await?;
+            match &warm {
+                Some(warm) => {
+                    plan.request = warm.request(&plan.request);
+                    tracing::info!(session = %session, "agent launch adopts its pre-warm");
+                }
+                None => {
+                    self.phase(
+                        "preparation",
+                        self.preparation.prepare(&mut plan, &generation),
+                    )
+                    .await?
+                }
+            }
             // Preparation may add arguments and environment, but must not switch
             // the identity or endpoint whose attribution was preregistered.
             validate(&plan)?;
@@ -747,6 +798,14 @@ impl Lifecycle {
                 } else {
                     Ok(())
                 };
+                if warm.is_some() && !engine_attempted {
+                    // Never asked, so never claimed: the engine still holds it.
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        self.engine.discard_prewarm(&session),
+                    )
+                    .await;
+                }
                 let revoke = tokio::time::timeout(
                     std::time::Duration::from_secs(5),
                     self.preparation.revoke(&session, &generation),
@@ -792,6 +851,9 @@ impl Lifecycle {
             .as_array()
             .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
         let mut active = std::collections::BTreeSet::new();
+        // A pre-warm's credential is in use by its CLI, though no session is
+        // live yet.
+        active.extend(self.prewarmed());
         for row in rows {
             let id = row["session_id"]
                 .as_str()

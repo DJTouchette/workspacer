@@ -116,6 +116,9 @@ enum Role {
     User,
     Lookout,
     Rejoin,
+    /// `launch.prewarm`: resolve a resume exactly as `launch.spawn` would,
+    /// then pre-warm it instead of launching it.
+    Prewarm,
 }
 /// Names the recorded Lookout's session, if there is one.
 pub type LookoutSession = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -184,6 +187,48 @@ impl SpawnCoordinator {
         params: Value,
     ) -> Result<Value> {
         self.spawn_admitted(params, Some(caller), None, None, Role::User)
+            .await
+    }
+    /// `launch.prewarm`: with `launch.spawn`'s params for resuming a paused
+    /// Claude stream session (no message), start its CLI now so the message
+    /// that resumes it does not wait for the CLI to boot; the `launch.spawn`
+    /// that follows with the same params adopts it. `{cancel: true,
+    /// resumeSessionId?}` discards it instead. Off unless
+    /// `sessions.prewarmResume` is on. Answers `{prewarmed, reason?}` or
+    /// `{discarded}`.
+    pub async fn prewarm_for(
+        self: &Arc<Self>,
+        _caller: crate::Caller,
+        params: Value,
+    ) -> Result<Value> {
+        self.prewarm_sanitized(params).await
+    }
+    /// [`Self::prewarm_for`] for params already sanitized. A pre-warm never
+    /// takes a launch integration, the one thing the caller decides.
+    pub async fn prewarm_sanitized(self: &Arc<Self>, mut params: Value) -> Result<Value> {
+        let map = params
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("launch.prewarm parameters must be an object"))?;
+        if map.remove("cancel").is_some_and(|c| c == true) {
+            let session = match map.get("resumeSessionId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.clone()),
+                Some(_) => bail!("resumeSessionId must be a string"),
+            };
+            return Ok(
+                json!({"discarded": self.lifecycle.discard_prewarm(session.as_deref()).await}),
+            );
+        }
+        if !crate::services::shell::config::prewarm_resume(&self.config.get()) {
+            return Ok(json!({"prewarmed": false, "reason": "off"}));
+        }
+        if text(&params, "resumeSessionId").is_empty() {
+            return Ok(json!({"prewarmed": false, "reason": "unsupported"}));
+        }
+        if params.get("message").is_some_and(|m| !m.is_null()) {
+            bail!("launch.prewarm carries no message");
+        }
+        self.spawn_admitted(params, None, None, None, Role::Prewarm)
             .await
     }
     /// `launch.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
@@ -652,6 +697,7 @@ impl SpawnCoordinator {
     ) -> Result<Value> {
         let lookout = role == Role::Lookout;
         let rejoin = role == Role::Rejoin;
+        let prewarm = role == Role::Prewarm;
         let map = params
             .as_object_mut()
             .ok_or_else(|| anyhow!("spawn parameters must be an object"))?;
@@ -674,6 +720,27 @@ impl SpawnCoordinator {
                 .is_some_and(|prior| prior.metadata["lookout"] == true);
         if rejoin && lookout {
             bail!("an assistant's own session is not picked back up as a thread");
+        }
+        // Only a plain resume is pre-warmed: nothing that admits, reserves
+        // or creates anything before the launch, and never the assistant.
+        if prewarm
+            && (lookout
+                || remote.is_some()
+                || fork.is_some()
+                || [
+                    "worktree",
+                    "template",
+                    "workflowStepId",
+                    "launchIntegrationId",
+                ]
+                .iter()
+                .any(|key| {
+                    params
+                        .get(*key)
+                        .is_some_and(|v| !v.is_null() && v != false && v != "")
+                }))
+        {
+            return Ok(json!({"prewarmed": false, "reason": "unsupported"}));
         }
         if lookout && (remote.is_some() || fork.is_some()) {
             bail!("the assistant launches only on its own hub, never as a fork");
@@ -961,6 +1028,11 @@ impl SpawnCoordinator {
             plan.metadata["launchOperationId"]=json!(operation);
             if let Some(admission)=&admission { plan.metadata["workflowReservationToken"]=json!(admission.token); }
             plan.metadata["projectCwd"]=remote.as_ref().map(|r|json!(r.repo_cwd())).or_else(||previous.as_ref().and_then(|prior|prior.metadata.get("projectCwd")).cloned()).or_else(||fork.as_ref().filter(|f|f.cwd==project).and_then(|f|f.project.clone()).map(|p|json!(p))).unwrap_or(json!(project));if let Some(worktree)=&worktree{plan.metadata["worktree"]=worktree.clone();}
+            // A pre-warm stops here: nothing is remembered, journaled or
+            // published until the launch that adopts it.
+            if prewarm {
+                return self.lifecycle.prewarm(plan).await;
+            }
             if let Some(state)=&replacements {
                 let mut metadata=plan.metadata.clone();metadata["sessionId"]=json!(id);metadata["cwd"]=json!(execution);metadata["provider"]=json!(plan.provider);
                 state.remember_child(metadata)?;

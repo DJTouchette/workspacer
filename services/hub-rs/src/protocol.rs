@@ -182,6 +182,8 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
     };
     let seconds = match method {
         "launch.spawn" => 360,
+        // Inventory, preparation and the engine starting a CLI.
+        "launch.prewarm" => 90,
         "launch.handoffAgentBrief" => 180,
         "launch.handoffSummaryBrief" => 150,
         "app.diagnose" => 120,
