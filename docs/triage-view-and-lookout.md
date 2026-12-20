@@ -738,7 +738,15 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - Each Peer credential gets at most 20 tells an hour.
 
   Text from a Peer is labelled as Peer data and fenced in the delivered
-  message.
+  message. `lookout.tell` is a Peer's only way into the Lookout: a Peer's
+  `sessions.sendMessage` to any of the Lookout's conversations (the current
+  one, one a reset replaced, resumed or not, or a row marked `lookout`) is
+  refused and points it at `lookout.tell`, which is labelled, fenced and
+  held to the depth and hourly limits. And federation is one hop at the
+  bus: a federated caller's qualified call (`hub:<peer>/<method>`, any
+  method) is refused (`a peer hub may not relay federated calls`), so a
+  Peer cannot have this hub tell or ask a third hub as itself, spend this
+  hub's tell budget there, or choose the depth.
 - **Lookout triage.** `lookout.triage` (tool `triage_lineage`) lets the
   Lookout pin, unpin, set aside (Later), mark Done or restore a lineage for
   the user. The caller must be the current Lookout, named by the stamped
@@ -1039,6 +1047,10 @@ Lookout (hub side):
   asserts nothing, since the Lookout's id is public in `lookout.status`.
   The digest is prefixed only to messages with neither `fromSessionId` nor
   `callerSessionId`, so it reaches the user's own messages only.
+- `fromSessionId` on `sessions.sendMessage` is not stripped from any caller:
+  it is the sender a worker declares for itself (one on a Peer hub names
+  its session there), so it is a label, not proof. A Peer can still name a local session in it when messaging an
+  ordinary session; it cannot reach the Lookout that way (refused above).
 - `lookout.changed` is not published for a change in `counts.working`
   alone more than once per 10 s, and not at all while no Lookout is
   recorded; `lookout.status` is always current.

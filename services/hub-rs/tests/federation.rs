@@ -13,6 +13,7 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     let dir = tempfile::tempdir().unwrap();
     let tokens = dir.path().join("tokens.json");
     let view = auth::mint(&tokens, Scope::View, "viewer").unwrap();
+    let linked = auth::mint(&tokens, Scope::Operator, "linked peer").unwrap();
     let mut remote_options = Options::default()
         .handler("config.get", |caller, _| async move {
             Ok(json!({"host":caller.authenticated_host}))
@@ -96,6 +97,44 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             .unwrap_err()
             .to_string()
             .contains("requires a configured execution service")
+    );
+    // Federation is one hop: a Peer hub (a federated identity, even an
+    // operator) may not have this hub call another on its behalf, so it can
+    // neither spend this hub's tell budget there nor pass on an ask.
+    let peer = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated(linked.token.clone(), true)
+            .await
+            .unwrap(),
+    );
+    for (method, params) in [
+        ("hub:worker/lookout.tell", json!({"text":"hi","depth":0})),
+        ("hub:worker/lookout.ask", json!({"question":"hi"})),
+        ("hub:worker/config.get", json!({})),
+    ] {
+        let error = peer.call(method, params).await.unwrap_err().to_string();
+        assert!(
+            error.contains("may not relay federated calls"),
+            "{method}: {error}"
+        );
+    }
+    // Its own (unqualified) calls are untouched.
+    assert!(peer.call("federation.peers", json!({})).await.is_ok());
+    // The same operator credential, connected locally, still forwards.
+    let operator = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated(linked.token, false)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        operator
+            .call("hub:worker/config.get", json!({}))
+            .await
+            .unwrap()["host"],
+        false
     );
     assert!(
         owner

@@ -2328,6 +2328,8 @@ fn every_session_ever_the_lookout_is_remembered_across_restarts() {
             .unwrap();
     }
     assert!(lookout.was_lookout("lookout-0") && lookout.was_lookout("lookout-1"));
+    // Each is a conversation a Peer may not message, the current one too.
+    assert!(lookout.is_conversation("lookout-0") && lookout.is_conversation("lookout-1"));
     // Closed, then the hub restarts: still remembered.
     lookout.clear().unwrap();
     drop(lookout);
@@ -2336,6 +2338,7 @@ fn every_session_ever_the_lookout_is_remembered_across_restarts() {
     assert!(reopened.was_lookout("lookout-0"), "lost an earlier Lookout");
     assert!(reopened.was_lookout("lookout-1"));
     assert!(!reopened.was_lookout("doc"));
+    assert!(reopened.is_conversation("lookout-0") && !reopened.is_conversation("doc"));
 }
 
 #[tokio::test]

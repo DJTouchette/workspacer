@@ -727,6 +727,17 @@ impl Core {
             );
             return;
         }
+        // Federation is one hop. A Peer hub's call forwarded on this hub's own
+        // link would reach the next hub as this hub: it would spend our
+        // `lookout.tell` budget there, choose its own depth, pass on an ask
+        // that must never travel, and borrow our operator authority.
+        if qualified.is_some() && self.peers[&caller].identity.federated {
+            self.send(
+                caller,
+                Frame::error(frame.id, "a peer hub may not relay federated calls"),
+            );
+            return;
+        }
         if !self.peers[&caller].identity.may_call(bare)
             && !(qualified.is_none()
                 && self.peers[&caller]

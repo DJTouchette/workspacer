@@ -82,6 +82,13 @@ pub(crate) trait LookoutObserver: Send + Sync {
     }
     /// Sessions hidden (archived) or forgotten.
     fn forget(&self, ids: &[String]);
+    /// Whether `id` is one of the Lookout's conversations: the current one
+    /// or any a reset replaced (resumed or not). A Peer reaches them only
+    /// through `lookout.tell`.
+    fn is_conversation(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
     /// The user (not an agent, not the hub) sends `text` to `target`. When
     /// `target` is the Lookout, returns the text to deliver (with what
     /// happened since it last looked prefixed) and the event seq it shows.

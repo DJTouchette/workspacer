@@ -3107,6 +3107,11 @@ impl LookoutObserver for Lookout {
         let _ = self.retained.set(rows);
     }
 
+    fn is_conversation(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.is_recorded(id) || state.lookouts.contains(id)
+    }
+
     fn learn(&self, row: &Value) {
         let Some(id) = row_id(row) else { return };
         let mut state = self.state.lock().unwrap();
