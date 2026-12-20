@@ -205,13 +205,15 @@ impl ControllerLoop {
         let epoch = self.epoch;
         let selection = self.selection;
         self.older_read = Some((epoch, selection));
+        let clip = self.clip_results;
+        self.older_clipped = clip;
         self.push_in_flight(Box::pin(async move {
             Completion::Older(
                 epoch,
                 selection,
                 before,
                 backend
-                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE)
+                    .conversation_before(id.as_str(), before, CONVERSATION_PAGE, clip)
                     .await,
             )
         }));
@@ -257,14 +259,16 @@ impl ControllerLoop {
         // Reconciliation and gap repairs re-read the same window, never the
         // whole retained log.
         let limit = self.conversation_limit;
+        let clip = self.clip_results;
+        self.conversation_clipped = clip;
         self.push_in_flight(Box::pin(async move {
             let result = match since {
                 Some(since) => {
                     backend
-                        .conversation_since(id.as_str(), since, CONVERSATION_PAGE)
+                        .conversation_since(id.as_str(), since, CONVERSATION_PAGE, clip)
                         .await
                 }
-                None => backend.conversation(id.as_str(), Some(limit)).await,
+                None => backend.conversation(id.as_str(), Some(limit), clip).await,
             };
             Completion::Conversation(epoch, selection, result)
         }));
@@ -343,6 +347,31 @@ impl ControllerLoop {
         }
     }
 
+    /// Whether a read that asked for clipped results has to be made again,
+    /// whole. A reply that does not list what was cut is from a hub or
+    /// engine that does not know `clip`: reads on this connection ask for
+    /// results whole from here on. Such a one may still have honoured
+    /// `resultChars` its own way, keeping each long result's start and not
+    /// saying so; a reply holding a result that long is not used. One whose
+    /// results are all shorter had nothing to cut, and is.
+    fn unclipped(&mut self, asked: bool, reply: &Value) -> bool {
+        if !asked || reply.get("clipped").is_some() {
+            return false;
+        }
+        self.clip_results = false;
+        let long = |item: &Value| {
+            ["content", "output"].iter().any(|key| {
+                item.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.len() >= crate::wire::backend::RESULT_CHARS)
+            })
+        };
+        reply
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(long))
+    }
+
     pub(crate) fn streaming(&self) -> bool {
         self.view
             .sessions
@@ -415,6 +444,12 @@ impl ControllerLoop {
         let Ok(value) = result else {
             return false;
         };
+        if self.unclipped(self.older_clipped, &value) {
+            // Read it again, whole.
+            self.view.conversation.loading_older = true;
+            self.fetch_older(before);
+            return false;
+        }
         let header = PageHeader::parse(&value);
         if header.before != Some(before) {
             // No echo: this hub ignored the cursor and sent its
@@ -426,7 +461,7 @@ impl ControllerLoop {
             return false;
         }
         let window_first_seq = header.window_first_seq;
-        if let Ok(page) = serde_json::from_value::<ConversationSnapshot>(value) {
+        if let Ok((page, _)) = ConversationSnapshot::from_reply(value) {
             let streaming = self.streaming();
             if self.view.conversation.transcript.prepend_page(
                 page,
@@ -445,15 +480,25 @@ impl ControllerLoop {
         self.conversation_pending = false;
         let since = self.conversation_since.take();
         self.log_first_reply("conversation", self.last_conversation);
+        if let Ok(value) = &result
+            && self.unclipped(self.conversation_clipped, value)
+        {
+            // Read it again, whole: nothing of this reply is shown.
+            self.remote_resync = since.is_none();
+            self.fetch_conversation();
+            return false;
+        }
         let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
         self.view.conversation.loading_older = false;
         let window_first_seq = result
             .as_ref()
             .ok()
             .and_then(|v| PageHeader::parse(v).window_first_seq);
-        match result
-            .and_then(|v| serde_json::from_value::<ConversationSnapshot>(v).map_err(Into::into))
-        {
+        match result.and_then(|v| {
+            ConversationSnapshot::from_reply(v)
+                .map(|(snapshot, _)| snapshot)
+                .map_err(Into::into)
+        }) {
             Ok(snapshot) => {
                 // Sequence counters restart on reset. A buffered reset
                 // and an in-flight snapshot cannot be ordered by seq:

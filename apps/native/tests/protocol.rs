@@ -2387,6 +2387,87 @@ async fn a_refused_session_id_is_proposed_again_or_left_to_the_hub() {
     assert!(created.sessions.pending_messages[0].accepted);
 }
 
+/// Transcript reads ask the engine for the end of each long result and for
+/// the list of what it cut: a cut result's row is labelled as clipped even
+/// though what arrived fits the row. Inputs are asked for whole.
+#[tokio::test]
+async fn transcript_reads_ask_for_result_tails_and_label_what_the_engine_cut() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a")]))
+        .await;
+    let read = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(
+        read.value["params"],
+        json!({"sessionId":"a","limit":200,"resultChars":65536,"clip":"end"})
+    );
+    read.result(json!({"seq":4,"first_seq":1,"items":[
+        {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+        {"kind":"tool_result","tool_use_id":"t1","content":"...ok"},
+        {"kind":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}},
+        {"kind":"tool_result","tool_use_id":"t2","content":"a b"}
+    ],"clipped":[{"index":1,"result_chars":900000}]}))
+        .await;
+    let shown = view(&controller, |v| v.conversation.transcript.rows.len() == 2).await;
+    let rows = &shown.conversation.transcript.rows;
+    assert_eq!(rows[0].tool.as_ref().unwrap().output, "...ok");
+    assert!(rows[0].truncated, "the engine cut it: labelled");
+    assert!(!rows[1].truncated, "whole");
+}
+
+/// A hub or engine that does not know `clip` answers without the list of
+/// what was cut, and may have kept the START of a long result unmarked:
+/// such a reply is not shown. It is read again whole, and so is everything
+/// else on that connection. A reply with nothing long enough to have been
+/// cut is used as it is.
+#[tokio::test]
+async fn a_hub_that_ignores_clip_is_read_whole() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b")]))
+        .await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(first.value["params"]["clip"], "end");
+    let start_only = "s".repeat(65536);
+    first
+        .result(json!({"seq":2,"first_seq":1,"items":[
+            {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+            {"kind":"tool_result","tool_use_id":"t1","content":start_only}
+        ]}))
+        .await;
+    let again = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(
+        again.value["params"],
+        json!({"sessionId":"a","limit":200}),
+        "asked whole"
+    );
+    let whole = format!("{}THE END", "s".repeat(70000));
+    again
+        .result(json!({"seq":2,"first_seq":1,"items":[
+            {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+            {"kind":"tool_result","tool_use_id":"t1","content":whole}
+        ]}))
+        .await;
+    let shown = view(&controller, |v| !v.conversation.transcript.rows.is_empty()).await;
+    let row = &shown.conversation.transcript.rows[0];
+    assert!(row.tool.as_ref().unwrap().output.ends_with("THE END"));
+    assert!(row.truncated, "cut here, to its newest output");
+
+    // The rest of the connection asks for results whole.
+    controller.command(Command::Select("b".into())).unwrap();
+    let other = loop {
+        let frame = hub.frame("call", Some("sessions.conversation")).await;
+        if frame.value["params"]["sessionId"] == "b" {
+            break frame;
+        }
+    };
+    assert_eq!(other.value["params"], json!({"sessionId":"b","limit":200}));
+}
+
 #[tokio::test]
 async fn end_model_and_question_controls_use_structured_contracts() {
     let mut hub = Hub::new().await;

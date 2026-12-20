@@ -39,6 +39,12 @@ pub struct Item {
     /// user input); see [`crate::sessions::questions`].
     #[serde(default)]
     pub questions: Vec<Value>,
+    /// The engine cut this result or output to its last characters at this
+    /// client's asking (`sessions.conversation {clip, resultChars}`, the
+    /// reply's `clipped`): its row is labelled as clipped even when what
+    /// arrived fits the row budget. Never on the wire.
+    #[serde(skip)]
+    pub cut: bool,
     #[serde(default, rename = "async")]
     pub is_async: bool,
     /// A driver notice on an `assistant_text` item: the daemon speaking, not
@@ -219,6 +225,29 @@ pub struct ConversationSnapshot {
     #[serde(default)]
     pub first_seq: u64,
     pub items: Vec<Item>,
+}
+
+impl ConversationSnapshot {
+    /// A `sessions.conversation` reply read with `clip`: the items, with the
+    /// ones its `clipped` list says the engine cut marked as such. `None`
+    /// for `clipped` when the reply does not carry the list (an engine that
+    /// ignored `clip`, so cut nothing it can vouch for).
+    pub fn from_reply(value: Value) -> Result<(Self, Option<usize>), serde_json::Error> {
+        let cut: Option<Vec<usize>> = value.get("clipped").and_then(Value::as_array).map(|list| {
+            list.iter()
+                .filter(|entry| entry.get("result_chars").is_some())
+                .filter_map(|entry| entry.get("index")?.as_u64())
+                .map(|index| index as usize)
+                .collect()
+        });
+        let mut snapshot: Self = serde_json::from_value(value)?;
+        for index in cut.iter().flatten() {
+            if let Some(item) = snapshot.items.get_mut(*index) {
+                item.cut = true;
+            }
+        }
+        Ok((snapshot, cut.map(|cut| cut.len())))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -627,6 +656,7 @@ impl Transcript {
     }
 
     fn push(&mut self, item: Item, streaming: bool) {
+        let cut = item.cut;
         let timestamp_ms = item
             .timestamp
             .as_deref()
@@ -652,6 +682,7 @@ impl Transcript {
             let row = Arc::make_mut(row);
             let tool = row.tool.as_mut().unwrap();
             tool.output = item.content;
+            row.truncated |= cut;
             if !self.history {
                 row.truncated |= truncate(&mut tool.output, MAX_ROW_BYTES / 2);
             }
@@ -805,7 +836,7 @@ impl Transcript {
                 } else {
                     text
                 },
-                truncated: truncated || tool.as_ref().is_some_and(|t| t.clipped),
+                truncated: truncated || cut || tool.as_ref().is_some_and(|t| t.clipped),
                 timestamp,
                 timestamp_ms,
                 tool,
@@ -1136,6 +1167,41 @@ mod tests {
         assert!(transcript.fold_since(since(5, vec![assistant("done")]), 3, 200, false));
         assert_eq!(texts(&transcript), ["done"]);
         assert_eq!(transcript.rows[0].key, key);
+    }
+
+    /// A reply read with `clip` lists what the engine cut: those results'
+    /// rows are labelled though what arrived is within the row budget.
+    /// Cut inputs (not asked for) and unknown indexes mark nothing; a reply
+    /// without the list is from an engine that ignored `clip`.
+    #[test]
+    fn items_the_engine_cut_are_labelled_as_clipped() {
+        let reply = json!({"seq":4,"first_seq":1,"items":[
+            {"kind":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}},
+            {"kind":"tool_result","tool_use_id":"t1","content":"...ok"},
+            {"kind":"command_output","output":"tail of a long run"},
+            {"kind":"command_output","output":"short"}
+        ],"clipped":[
+            {"index":0,"input_strings":1},
+            {"index":1,"result_chars":900000},
+            {"index":2,"result_chars":700000},
+            {"index":9,"result_chars":1}
+        ]});
+        let (snapshot, cut) = ConversationSnapshot::from_reply(reply.clone()).unwrap();
+        assert_eq!(cut, Some(3));
+        let mut transcript = Transcript::default();
+        transcript.snapshot(snapshot);
+        let labelled = transcript
+            .rows
+            .iter()
+            .map(|row| row.truncated)
+            .collect::<Vec<_>>();
+        assert_eq!(labelled, [true, true, false]);
+
+        let mut unlisted = reply;
+        unlisted.as_object_mut().unwrap().remove("clipped");
+        let (snapshot, cut) = ConversationSnapshot::from_reply(unlisted).unwrap();
+        assert_eq!(cut, None);
+        assert!(snapshot.items.iter().all(|item| !item.cut));
     }
 
     /// A newest row clipped to the row budget comes back whole and longer:

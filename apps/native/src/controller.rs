@@ -262,6 +262,14 @@ pub(crate) struct ControllerLoop {
     pub(crate) buffered: Vec<Delta>,
     pub(crate) buffered_bytes: usize,
     pub(crate) resync_after_read: bool,
+    /// Transcript reads ask the engine for the end of each long result
+    /// (`clip`), until one on this connection answers without saying what
+    /// it cut: that hub or engine predates `clip`, and is read whole.
+    pub(crate) clip_results: bool,
+    /// Whether the conversation read, and the older-page read, in flight
+    /// asked for clipped results.
+    pub(crate) conversation_clipped: bool,
+    pub(crate) older_clipped: bool,
     /// A reset arrived during the read: its snapshot may be the old
     /// generation, so live deltas wait for the re-read.
     pub(crate) reset_pending: bool,
@@ -357,6 +365,9 @@ impl ControllerLoop {
             buffered: Vec::new(),
             buffered_bytes: 0,
             resync_after_read: false,
+            clip_results: true,
+            conversation_clipped: false,
+            older_clipped: false,
             reset_pending: false,
             push_ready: false,
             dirty: false,
@@ -950,6 +961,8 @@ impl ControllerLoop {
                 crate::launch::model_catalog::forget_alias_guesses();
                 self.connected_at = Instant::now();
                 self.first_replies.clear();
+                // Whatever is connected now speaks for itself.
+                self.clip_results = true;
                 self.view.sessions.resync_sets();
                 self.view.shell.connected = true;
                 self.view.shell.methods = self.backend.methods().map(Arc::new);

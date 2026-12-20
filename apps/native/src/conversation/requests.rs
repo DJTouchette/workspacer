@@ -44,7 +44,7 @@ impl Request {
     pub async fn run(&self, backend: &Backend) -> Result<Value> {
         match self {
             Self::History { session } => {
-                history_document(backend.conversation(session, None).await?)
+                history_document(backend.conversation(session, None, false).await?)
             }
             Self::Earlier { session, parts } => {
                 let mut read = Vec::new();
@@ -52,7 +52,7 @@ impl Request {
                     let snapshot: crate::conversation::transcript::ConversationSnapshot =
                         serde_json::from_value(
                             backend
-                                .conversation(part.as_str(), Some(EARLIER_PART_ITEMS))
+                                .conversation(part.as_str(), Some(EARLIER_PART_ITEMS), false)
                                 .await?,
                         )?;
                     let mut transcript = crate::conversation::transcript::Transcript::default();

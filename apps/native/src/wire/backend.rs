@@ -470,30 +470,30 @@ impl Backend {
     }
 
     /// The newest `limit` items, or everything retained when `None`.
-    ///
-    /// Results and inputs are asked for whole, though the transcript keeps
-    /// at most 32 KiB of each: `resultChars` keeps a result's start, where
-    /// the transcript keeps its end (the newest output) and labels the cut,
-    /// and `inputChars` cuts each string inside an input without saying so,
-    /// which would show a shortened Write or Edit as the whole change. Until
-    /// the engine can clip to the end and mark what it cut, clipping here
-    /// would change what a long result shows and hide that it was cut.
-    pub async fn conversation(&self, id: &str, limit: Option<usize>) -> Result<Value> {
+    pub async fn conversation(&self, id: &str, limit: Option<usize>, clip: bool) -> Result<Value> {
         let mut params = json!({"sessionId":id});
         if let Some(limit) = limit {
             params["limit"] = json!(limit);
         }
-        self.hub.call(methods::SESSIONS_CONVERSATION, params).await
+        self.hub
+            .call(methods::SESSIONS_CONVERSATION, clipped(params, clip))
+            .await
     }
 
     /// The items updated after sequence `since` (the newest `limit` of
     /// them): a poll where no push feed exists. Coalesced fragments advance
     /// their item's sequence, so the newest item held comes back grown.
-    pub async fn conversation_since(&self, id: &str, since: u64, limit: usize) -> Result<Value> {
+    pub async fn conversation_since(
+        &self,
+        id: &str,
+        since: u64,
+        limit: usize,
+        clip: bool,
+    ) -> Result<Value> {
         self.hub
             .call(
                 methods::SESSIONS_CONVERSATION,
-                json!({"sessionId":id,"sinceSeq":since,"limit":limit}),
+                clipped(json!({"sessionId":id,"sinceSeq":since,"limit":limit}), clip),
             )
             .await
     }
@@ -501,11 +501,20 @@ impl Backend {
     /// The `limit` items just older than sequence `before` (the first item of
     /// the window held). A hub or daemon that knows the cursor echoes it as
     /// `before`; one that does not answers with its newest page.
-    pub async fn conversation_before(&self, id: &str, before: u64, limit: usize) -> Result<Value> {
+    pub async fn conversation_before(
+        &self,
+        id: &str,
+        before: u64,
+        limit: usize,
+        clip: bool,
+    ) -> Result<Value> {
         self.hub
             .call(
                 methods::SESSIONS_CONVERSATION,
-                json!({"sessionId":id,"beforeSeq":before,"limit":limit}),
+                clipped(
+                    json!({"sessionId":id,"beforeSeq":before,"limit":limit}),
+                    clip,
+                ),
             )
             .await
     }
@@ -668,6 +677,25 @@ async fn forward_embedded_close(
         }
     }
 }
+
+/// How much of a tool result or command output the transcript reads: its
+/// last [`RESULT_CHARS`] characters (`clip: "end"`), which is all a row
+/// ever keeps of one (the newest output, within the row budget in bytes),
+/// with the cut ones listed in the reply so their rows are labelled. A
+/// multi-megabyte result is then never sent whole only to be cut here.
+///
+/// Tool inputs are still asked for whole: an input's strings are cut at
+/// their start, and diff cards and turn-change estimates read whole inputs.
+fn clipped(mut params: Value, clip: bool) -> Value {
+    if clip {
+        params["resultChars"] = json!(RESULT_CHARS);
+        params["clip"] = json!("end");
+    }
+    params
+}
+
+/// Characters, where the row budget is bytes: never fewer than a row keeps.
+pub const RESULT_CHARS: usize = crate::conversation::transcript::MAX_ROW_BYTES;
 
 #[cfg(test)]
 mod tests {
