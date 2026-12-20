@@ -212,13 +212,46 @@ impl App {
             return;
         };
         // Given back by a failed launch: until Enter acknowledges it, keys
-        // that were meant for the launch's chat neither edit nor relaunch.
+        // that were meant for the launch's chat neither edit, relaunch nor
+        // close it (Esc, which leaves insert mode, is likely among them).
         if form.failed.is_some() {
+            if key.code == KeyCode::Enter {
+                form.failed = None;
+            }
+            return;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(recovered) = form.recovered.clone() {
             match key.code {
-                KeyCode::Esc => self.spawn_form = None,
-                KeyCode::Enter => form.failed = None,
+                // Put away, never discarded: it holds what the user meant
+                // for a launch that did not happen.
+                KeyCode::Esc => {
+                    let form = self.spawn_form.take().expect("checked above");
+                    self.park_recovered(form);
+                    self.set_toast("Kept for the next new agent — Ctrl-D in the form drops it");
+                    return;
+                }
+                KeyCode::Char('d') if ctrl => {
+                    self.spawn_form = None;
+                    self.set_toast("Dropped the recovered launch");
+                    return;
+                }
+                // A launch that timed out may be running: only an explicit
+                // Ctrl-R starts another.
+                KeyCode::Enter if recovered.timed_out => {
+                    self.set_toast(
+                        "That launch may have started after all — Ctrl-R launches again anyway",
+                    );
+                    return;
+                }
+                KeyCode::Char('r') if ctrl => {
+                    self.submit_spawn();
+                    return;
+                }
                 _ => {}
             }
+        }
+        if ctrl {
             return;
         }
         match key.code {
@@ -271,16 +304,19 @@ impl App {
         // Opening the modal is the re-check: a CLI installed since the TUI
         // started shows up here, not after a restart.
         self.probe_providers();
-        // A refused launch the user was not looking at: its form, prompt
-        // and all, unless a prompt of its own is being launched now.
-        if let Some(form) = self.retry_launch.take() {
-            if initial_prompt.is_none() {
+        // A launch that failed while the user was elsewhere: its form,
+        // prompt and all, marked as the recovery it is. A prompt of its own
+        // being launched now (from the library) leaves it waiting.
+        if initial_prompt.is_none() {
+            if let Some(form) = self.retry_launch.pop_front() {
                 self.spawn_form = Some(SpawnForm {
                     failed: None,
                     ..form
                 });
                 return;
             }
+        } else if !self.retry_launch.is_empty() {
+            self.set_toast("A recovered launch is still waiting: it opens with the next new agent");
         }
         let cwd = std::env::current_dir()
             .map(|p| p.display().to_string())
@@ -292,6 +328,7 @@ impl App {
             completions: Vec::new(),
             initial_prompt,
             failed: None,
+            recovered: None,
         });
     }
 
@@ -387,6 +424,7 @@ impl App {
                     let _ = tx.send(AppMsg::SpawnFailed {
                         proposed,
                         error: e.to_string(),
+                        timed_out: e.is::<LaunchTimedOut>(),
                     });
                 }
             }
@@ -457,6 +495,7 @@ impl App {
                         Some(proposed) => AppMsg::SpawnFailed {
                             proposed,
                             error: e.to_string(),
+                            timed_out: e.is::<LaunchTimedOut>(),
                         },
                         None => AppMsg::Toast(format!("Spawn failed: {e}")),
                     });
@@ -518,10 +557,18 @@ async fn within_launch_deadline<T>(
 ) -> anyhow::Result<T> {
     tokio::time::timeout(deadline, launch)
         .await
-        .unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "the launch was not answered within {} s",
-                deadline.as_secs()
-            ))
-        })
+        .unwrap_or_else(|_| Err(LaunchTimedOut(deadline.as_secs()).into()))
 }
+
+/// A launch not answered within its deadline: not a refusal, since the
+/// daemon may have started the agent all the same.
+#[derive(Debug)]
+pub(in crate::app) struct LaunchTimedOut(u64);
+
+impl std::fmt::Display for LaunchTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the launch was not answered within {} s", self.0)
+    }
+}
+
+impl std::error::Error for LaunchTimedOut {}

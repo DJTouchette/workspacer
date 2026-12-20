@@ -75,6 +75,9 @@ pub enum AppMsg {
     SpawnFailed {
         proposed: String,
         error: String,
+        /// Not answered within the deadline, rather than refused: the daemon
+        /// may have launched it all the same.
+        timed_out: bool,
     },
     /// A launch's first message is not known to have been delivered (the hub
     /// said so, or the send after the launch failed). It is not sent again on
@@ -215,6 +218,24 @@ pub struct SpawnForm {
     /// but Esc, so keystrokes that were on their way to the launch's chat
     /// neither edit the form nor launch again.
     pub failed: Option<String>,
+    /// Set on a form given back by a launch that failed or timed out: what it
+    /// is a recovery of. Drawn on the form with its project, so a form that
+    /// comes back later is never taken for a fresh one; Esc puts such a form
+    /// away for the next new agent rather than discarding what it holds.
+    pub recovered: Option<Recovered>,
+}
+
+/// What a recovered spawn form is a recovery of (see [`SpawnForm::recovered`]).
+#[derive(Debug, Clone)]
+pub struct Recovered {
+    /// The id the launch was shown under.
+    pub proposed: String,
+    /// Why it came back.
+    pub reason: String,
+    /// The launch was not answered in time rather than refused: the daemon
+    /// may have started it all the same, so relaunching takes an explicit
+    /// Ctrl-R, never a plain Enter.
+    pub timed_out: bool,
 }
 
 /// State of the rename overlay: a single text field editing the custom display

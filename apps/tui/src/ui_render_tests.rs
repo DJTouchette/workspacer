@@ -224,6 +224,7 @@ fn every_overlay_changes_what_is_drawn() {
         completions: Vec::new(),
         initial_prompt: None,
         failed: None,
+        recovered: None,
     });
     assert_ne!(base, joined(&mut spawn), "spawn modal did not render");
 
@@ -491,6 +492,7 @@ fn overlays() -> Vec<Overlay> {
                 completions: Vec::new(),
                 initial_prompt: None,
                 failed: None,
+                recovered: None,
             })
         }),
         ("rename", |a: &mut App| {
@@ -917,4 +919,39 @@ fn a_chat_shown_again_reuses_its_wrapped_lines() {
     app.view = crate::app::View::Agent { id: "s1".into() };
     let fresh = joined(&mut app);
     assert!(fresh.contains("changed") && !fresh.contains("kept render"));
+}
+
+/// The spawn form takes keys ahead of every other overlay, so it must be
+/// drawn over them too: a form a failed launch gives back while one of them
+/// is open is the one the user sees, and the one their keys reach.
+#[test]
+fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
+    for (name, open) in overlays() {
+        if matches!(
+            name,
+            "none" | "help" | "spawn" | "side" | "whichkey" | "runs"
+        ) {
+            continue;
+        }
+        let mut app = app_with_agents();
+        open(&mut app);
+        app.spawn_form = Some(crate::app::SpawnForm {
+            cwd: "/tmp/alpha".into(),
+            profile_idx: 0,
+            provider_idx: 0,
+            completions: Vec::new(),
+            initial_prompt: Some("the prompt".into()),
+            failed: Some("refused".into()),
+            recovered: Some(crate::app::Recovered {
+                proposed: "p".into(),
+                reason: "refused".into(),
+                timed_out: false,
+            }),
+        });
+        let drawn = joined(&mut app);
+        assert!(
+            drawn.contains("enter to acknowledge"),
+            "the failed form is hidden under {name}:\n{drawn}"
+        );
+    }
 }

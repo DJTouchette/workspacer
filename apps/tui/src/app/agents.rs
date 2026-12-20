@@ -87,6 +87,10 @@ impl App {
         self.status_lines.retain(|sid, _| live.contains(sid));
         self.managed_providers.retain(|sid, _| live.contains(sid));
         self.perm_modes.retain(|sid, _| live.contains(sid));
+        // A chat's draft goes with its session.
+        self.drafts.retain(|id, _| live.contains(id.as_str()));
+        // A launch that timed out may have turned up after all.
+        self.settle_recovered_launches(&live);
         // Drop workspaces whose agent is gone (shell tabs may persist as their
         // own sessions, but the agent grouping is no longer meaningful).
         self.workspaces

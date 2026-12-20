@@ -97,10 +97,20 @@ that chat and restores the next chat's, so text never follows into another
 agent. A first message the hub could not confirm is handed back into its
 chat's composer or draft (`hand_back`). A launch that fails or times out gives
 its spawn form back (`launch_forms`) with its prompt and anything typed or
-held; a form given back this way (`SpawnForm::failed`) takes only Enter (to
-acknowledge) or Esc, so keystrokes still on their way do not edit, relaunch,
-or run as list commands. Nobody looking: it waits in `retry_launch` for the
-next new-agent form.
+held, marked `SpawnForm::recovered` (drawn with its project). Until Enter
+acknowledges it (`SpawnForm::failed`) the form takes no other key, Esc
+included, so keystrokes still on their way do not edit, relaunch, close it or
+run as list commands. Afterwards Esc parks it in the `retry_launch` queue
+(Ctrl-D drops it); a refused launch nobody was watching, or one that fails
+while another form is open, queues too, and each plain new-agent form offers
+the oldest. A timeout is not a refusal: if the daemon already lists the
+proposed id nothing comes back but the text; otherwise the form relaunches
+only on Ctrl-R, and is put away (its text into that chat's draft) if the
+agent turns up later (`settle_recovered_launches`). The spawn form takes keys
+ahead of every overlay and is drawn above them for the same reason. Drafts
+are pruned with their session. A scroll-up read is recorded in `wide_reads`;
+a wider read landing without one (asked before a close or a log rebuild) is
+dropped rather than raising the reset limits.
 
 `ui/` separates chrome, sidebar, dashboard, detail/chat, panes, overlays, review
 and runs. Use `modal_rect` to clamp overlay rectangles and test very small

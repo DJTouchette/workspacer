@@ -254,6 +254,7 @@ mod tests {
             completions: Vec::new(),
             initial_prompt: None,
             failed: None,
+            recovered: None,
         }
     }
 

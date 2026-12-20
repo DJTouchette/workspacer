@@ -40,6 +40,9 @@ pub(crate) const CONVERSATION_PAGE: usize = 400;
 /// here and no further.
 pub(crate) const CONVERSATION_LIMIT_MAX: usize = CONVERSATION_PAGE * 64;
 
+/// How many recovered launch forms wait to be offered (see `App::retry_launch`).
+pub(crate) const RETRY_LAUNCHES_KEPT: usize = 8;
+
 /// How many other chats' wrapped transcripts are kept beside the open one.
 pub(crate) const TRANSCRIPT_RENDERS_KEPT: usize = 4;
 
@@ -287,9 +290,11 @@ pub struct App {
     /// back, with its prompt and what was typed into the launch, if the
     /// launch is refused or times out.
     pub launch_forms: HashMap<String, SpawnForm>,
-    /// The form of a refused launch the user was not looking at, offered by
-    /// the next "new agent" so its prompt is not lost.
-    pub retry_launch: Option<SpawnForm>,
+    /// Forms of failed launches waiting to be offered, oldest first: one the
+    /// user was not looking at (or that came back while another form was
+    /// open), or one put away with Esc. Each new-agent form offers the
+    /// oldest; at most [`RETRY_LAUNCHES_KEPT`] wait.
+    pub retry_launch: std::collections::VecDeque<SpawnForm>,
     /// Per-session item limit for transcript reads, once the user has asked
     /// for more than the first page (see [`App::load_older`]).
     pub conv_limits: std::collections::HashMap<SessionId, usize>,
@@ -300,6 +305,11 @@ pub struct App {
     /// (`usize::MAX` for a whole read). A snapshot read with less is one asked
     /// before a wider read landed, and is not adopted over it.
     pub read_limits: HashMap<SessionId, usize>,
+    /// Per session, the limit of the scroll-up read out for it (the only
+    /// reads that ask for more than its `conv_limits`). Cleared when its
+    /// limits are reset, so a wide read asked before a close or a log
+    /// rebuild that lands after it is known for stale and dropped.
+    pub wide_reads: HashMap<SessionId, usize>,
     /// Lines the transcript had at the last draw (committed plus live tail).
     pub chat_total: usize,
     /// Set when a wider snapshot landed for the open chat: the distance from
@@ -415,10 +425,11 @@ impl App {
             drafts: HashMap::new(),
             composer_for: None,
             launch_forms: HashMap::new(),
-            retry_launch: None,
+            retry_launch: std::collections::VecDeque::new(),
             conv_limits: std::collections::HashMap::new(),
             older_loading: None,
             read_limits: HashMap::new(),
+            wide_reads: HashMap::new(),
             chat_total: 0,
             chat_restore: None,
             chat_scroll: 0,
@@ -546,6 +557,22 @@ impl App {
                 // The read is over either way: its slot is free, so the next
                 // delta gap reads again rather than waiting out the timeout.
                 self.resyncing.remove(&session_id);
+                // Wider than this session reads now, and no scroll-up read
+                // asked for it since its limits were last reset: asked
+                // before a close or a log rebuild. Adopting it would raise
+                // the limits the reset just put back.
+                let wide = limit != usize::MAX && limit > self.conv_limit(session_id.as_str());
+                if wide
+                    && self
+                        .wide_reads
+                        .get(session_id.as_str())
+                        .is_none_or(|asked| limit < *asked)
+                {
+                    return;
+                }
+                if wide {
+                    self.wide_reads.remove(session_id.as_str());
+                }
                 if self
                     .read_limits
                     .get(session_id.as_str())
@@ -601,6 +628,9 @@ impl App {
                 error,
             } => {
                 self.resyncing.remove(&session_id);
+                if self.wide_reads.get(session_id.as_str()) == Some(&limit) {
+                    self.wide_reads.remove(session_id.as_str());
+                }
                 let widened = self
                     .older_loading
                     .take_if(|(sid, asked)| sid.as_str() == session_id.as_str() && *asked == limit)
@@ -683,7 +713,11 @@ impl App {
                 proposed,
                 session_id,
             } => self.launch_confirmed(&proposed, session_id),
-            AppMsg::SpawnFailed { proposed, error } => self.launch_refused(&proposed, &error),
+            AppMsg::SpawnFailed {
+                proposed,
+                error,
+                timed_out,
+            } => self.launch_refused(&proposed, &error, timed_out),
             AppMsg::FirstMessageUnsent {
                 session_id,
                 text,
