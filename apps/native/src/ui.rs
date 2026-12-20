@@ -265,6 +265,10 @@ type RowsSignature = (
 /// its way: one launch at a time, and the draft stays to send once it is.
 const LAUNCH_BUSY: &str =
     "Another session is starting; send this once it is up. Your message is still here.";
+/// The same, when the launch on its way resumes this very session (asked
+/// from another window): it is coming up already.
+const RESUME_BUSY: &str =
+    "This session is already resuming; send this once it is up. Your message is still here.";
 
 const AWAY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -2155,7 +2159,12 @@ impl Workspace {
             // session starting) is on its way, this one is not sent, and
             // the user is told why; the draft stays where it is.
             if kind != Submit::Queue && (self.resuming.is_some() || self.view.launch.creating) {
-                self.extras.notice = LAUNCH_BUSY.into();
+                self.extras.notice = if self.view.launch.resuming.as_ref() == Some(&id) {
+                    RESUME_BUSY
+                } else {
+                    LAUNCH_BUSY
+                }
+                .into();
                 cx.notify();
             } else if kind != Submit::Queue {
                 // A resume carries text alone: images go as path markers.

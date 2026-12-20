@@ -1584,6 +1584,19 @@ fn a_resume_while_another_launch_is_out_says_why_and_keeps_the_draft(cx: &mut Te
     let sent = std::iter::from_fn(|| commands.try_recv().ok())
         .any(|c| matches!(c, Command::Create(_) | Command::Act { .. }));
     assert!(!sent, "nothing went out");
+
+    // The launch on its way resumes this very session (another window's).
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = (*this.view).clone();
+            next.launch.shown = None;
+            next.launch.resuming = Some("paused".into());
+            this.update_view(Arc::new(next), window, cx);
+            this.send(&SendMessage, window, cx);
+            assert_eq!(this.extras.notice, RESUME_BUSY);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "wake up");
+        })
+    });
 }
 
 /// Going back to the New Agent form while a launch is on its way stays on

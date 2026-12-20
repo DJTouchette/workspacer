@@ -299,6 +299,8 @@ impl ControllerLoop {
             }
             Ok(mut params) => {
                 self.view.launch.creating = true;
+                self.view.launch.resuming =
+                    request.resume_session_id.as_deref().map(SessionId::from);
                 self.show_resume(number, &request);
                 if let Some(id) = self.show_launch(number, &request).await {
                     params["sessionId"] = json!(id.as_str());
@@ -874,6 +876,7 @@ impl ControllerLoop {
         result: Result<Value>,
     ) -> bool {
         self.view.launch.creating = false;
+        self.view.launch.resuming = None;
         // The window that launched is waiting on this receipt.
         self.urgent = true;
         let resume_shown = self.resume_shown.take().filter(|r| r.number == number);

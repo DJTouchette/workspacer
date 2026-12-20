@@ -848,6 +848,7 @@ mod republish_tests {
             assert!(!ctl.fleet_pending);
             ctl.handle_command(Command::Create(launch(Some("a")))).await;
             assert_eq!(bubbles(&ctl), 1, "shown before the hub answers");
+            assert_eq!(ctl.view.launch.resuming, Some("a".into()));
             let number = ctl.action_number;
             ctl.complete(Completion::Spawn(
                 number,
@@ -857,6 +858,7 @@ mod republish_tests {
             ))
             .await;
             assert!(ctl.fleet_pending, "read after the receipt");
+            assert!(ctl.view.launch.resuming.is_none());
             ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
                 .await;
             ctl.reconcile_messages();
