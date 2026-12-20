@@ -1666,17 +1666,38 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
 /// the driver takes input only once that history is in the log: the message
 /// that resumes the session lands after it, never ahead of it or in its
 /// place (the seed only fills an empty log).
+///
+/// The seed is held here until the CLI is seen running, which is the order
+/// a long transcript gives: the driver must wait for it all the same.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
     use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
+    use std::os::unix::fs::PermissionsExt;
     let (_transcript, path) = transcript_fixture(&two_turn_rows());
     let dir =
         ScratchDir(std::env::temp_dir().join(format!("claudemon-seed-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir_all(&dir.0).expect("scratch dir");
     let log = dir.0.join("stdin.jsonl");
-    let bin = write_logging_stub(&dir.0, &log);
+    let logging = write_logging_stub(&dir.0, &log);
+    // The logging stub behind a wrapper that says when the SESSION's CLI
+    // (not the driver's `--version` probe) has started.
+    let started = dir.0.join("started");
+    let bin = dir.0.join("stub-claude-started");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.0 (Claude Code)'; exit 0 ;; esac\n: > '{}'\nexec '{}' \"$@\"\n",
+            started.display(),
+            logging.display()
+        ),
+    )
+    .expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&bin, perms).unwrap();
     let sid = "resumed-live";
+    let seed = super::driver::seed_hold::hold(sid);
     let store = SessionStore::new();
     let conv = ConversationStore::new();
     store.hydrate(vec![crate::store::RestoredSession {
@@ -1715,8 +1736,29 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
             facade: Facade::default(),
         },
     );
-    assert!(settles(|| store.is_managed(sid)).await);
-    // The driver is taking input, so the history is already there.
+    // The CLI is up and its history is still unread: the driver has told it
+    // nothing yet (no handshake, no message) and takes no input.
+    assert!(
+        settles(|| started.exists()).await,
+        "the CLI starts beside the seed"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        logged(&log).is_empty(),
+        "nothing reaches the CLI ahead of the history: {:?}",
+        logged(&log)
+    );
+    assert!(!conv.has_conversation(sid));
+    assert!(
+        !matches!(
+            store.submit_message(sid, "too early".into()),
+            crate::session::MessageOutcome::Sent
+        ),
+        "no input is taken before the history is in the log"
+    );
+    seed.add_permits(1);
+    // The handshake follows the seed; by then the history is there.
+    assert!(settles(|| !logged(&log).is_empty()).await);
     let (seeded, items) = conv.snapshot(sid).expect("history seeded before input");
     let history = serde_json::to_string(&items).unwrap();
     assert!(history.contains("pick this up later"));

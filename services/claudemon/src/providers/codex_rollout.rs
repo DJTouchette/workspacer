@@ -1081,6 +1081,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Where the tail starts is a byte count, not a row or a character. A
+    /// cut inside a multi-byte character costs only the row it lands in, and
+    /// a tool output whose call lies before the cut is still shown (each row
+    /// translates on its own), with every later row whole.
+    #[test]
+    fn replay_recent_survives_a_cut_inside_a_character_and_before_a_tool_output() {
+        use crate::session::conversation::ConversationItem;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-replay-cut-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-07-12-th3.jsonl");
+        let said = |role: &str, kind: &str, text: &str| {
+            item(json!({ "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] }))
+            .to_string()
+        };
+        let call = item(
+            json!({ "type": "function_call", "name": "shell", "call_id": "c1",
+            "arguments": "{\"command\":[\"ls\"]}" }),
+        )
+        .to_string();
+        let output =
+            item(json!({ "type": "function_call_output", "call_id": "c1", "output": "listed" }))
+                .to_string();
+        let after = [
+            output,
+            said("assistant", "output_text", "résumé: 日本語 ✓"),
+            said("user", "input_text", "dernière — ça va ?"),
+        ]
+        .join("\n");
+        // A row of three-byte characters, long enough that the tail's first
+        // byte falls inside it whatever the exact lengths around it. Try
+        // each alignment: one of any three consecutive offsets splits one.
+        for pad in 0..3 {
+            let wide = "語".repeat((RECENT_TAIL_BYTES as usize) / 3);
+            let lines = [
+                said("user", "input_text", "first"),
+                call.clone(),
+                said(
+                    "assistant",
+                    "output_text",
+                    &format!("{}{wide}", "x".repeat(pad)),
+                ),
+                after.clone(),
+            ];
+            std::fs::write(&path, lines.join("\n")).unwrap();
+            let len = std::fs::metadata(&path).unwrap().len();
+            assert!(
+                len > RECENT_TAIL_BYTES,
+                "the rollout is longer than the tail"
+            );
+            let cut = (len - RECENT_TAIL_BYTES) as usize;
+            let recent = replay_recent(&path);
+            assert!(!recent.whole);
+            if pad == 0 {
+                // The fixture does what it says: the cut is inside the wide
+                // row, after the call it orphans.
+                let wide_row_starts = lines[0].len() + 1 + lines[1].len() + 1;
+                assert!(cut > wide_row_starts && cut < len as usize - after.len());
+            }
+            // The row the cut landed in is gone; everything after it is whole.
+            let items = recent.items;
+            assert_eq!(items.len(), 3, "pad {pad}: {items:?}");
+            assert!(
+                matches!(&items[0], ConversationItem::ToolResult { content, .. } if content == "listed"),
+                "pad {pad}: the output outlives its call: {:?}",
+                items[0]
+            );
+            assert!(
+                matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "résumé: 日本語 ✓")
+            );
+            assert!(
+                matches!(&items[2], ConversationItem::UserMessage { text, .. } if text == "dernière — ça va ?")
+            );
+        }
+        // And some alignment did split a character (else this proves less).
+        let split = (0..3).any(|pad| {
+            let wide = "語".repeat((RECENT_TAIL_BYTES as usize) / 3);
+            let lines = [
+                said("user", "input_text", "first"),
+                call.clone(),
+                said(
+                    "assistant",
+                    "output_text",
+                    &format!("{}{wide}", "x".repeat(pad)),
+                ),
+                after.clone(),
+            ];
+            let bytes = lines.join("\n").into_bytes();
+            let cut = bytes.len() - RECENT_TAIL_BYTES as usize;
+            std::str::from_utf8(&bytes[cut..]).is_err()
+        });
+        assert!(split, "one of three alignments cuts inside a character");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn codex_thread_sidecar_roundtrip_and_rollout_lookup() {
         // The whole restart-durability/resume contract hangs on two wire

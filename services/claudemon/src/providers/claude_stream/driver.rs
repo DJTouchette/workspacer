@@ -72,6 +72,33 @@ impl SwitchAck {
     }
 }
 
+/// Tests only: hold one session's resume seed until released, so a test can
+/// look at a CLI that is up while its history is still being read.
+#[cfg(test)]
+pub(super) mod seed_hold {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+    use tokio::sync::Semaphore;
+
+    static HELD: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> = LazyLock::new(Default::default);
+
+    /// Hold `session`'s seed; add a permit to the returned gate to let it run.
+    pub fn hold(session: &str) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        HELD.lock()
+            .unwrap()
+            .insert(session.to_owned(), gate.clone());
+        gate
+    }
+
+    pub(super) async fn wait(session: &str) {
+        let gate = HELD.lock().unwrap().remove(session);
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
+        }
+    }
+}
+
 // ── Live driver ──────────────────────────────────────────────────────────────
 
 /// Spawn and drive a stream-transport Claude session in the background.
@@ -92,6 +119,8 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
             let (store, conv, session_id) = (store.clone(), conv.clone(), session_id.clone());
             tokio::spawn(async move {
                 let started = std::time::Instant::now();
+                #[cfg(test)]
+                seed_hold::wait(&session_id).await;
                 let tasks = seed_resumed_history(&store, &conv, &session_id).await;
                 tracing::info!(session = %session_id, provider = "claude", stage = "history_seeded",
                     elapsed_ms = started.elapsed().as_millis() as u64, "spawn-timing");

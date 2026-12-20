@@ -40,6 +40,17 @@ pub struct Delivery {
 /// "same `seq`" mean "same log": a rebuilt log (a revert, a new transcript)
 /// restarts its sequence and can pass through the same number again.
 type Position = (u64, Option<u64>);
+/// Where a log stood just before `delta`: what the ready that a fragment
+/// brings with it names. A reset starts the log over, so it stood at 0 —
+/// in the fragment's own epoch, which is the rebuilt log's.
+fn stood_before(delta: &ConversationDelta) -> Position {
+    let before = if delta.reset {
+        0
+    } else {
+        delta.seq.saturating_sub(delta.items.len() as u64)
+    };
+    (before, Some(delta.epoch))
+}
 trait Source: Send + Sync + 'static {
     fn conversations(&self) -> Result<broadcast::Receiver<ConversationDelta>>;
     fn status_lines(&self) -> Result<broadcast::Receiver<StatusLineUpdate>>;
@@ -396,8 +407,7 @@ impl LiveStreams {
                if let Some(generation)=generation {
                 // This fragment goes out right behind its ready: the log stood
                 // just short of it (a reset starts the log over).
-                let before=if delta.reset{0}else{delta.seq.saturating_sub(delta.items.len() as u64)};
-                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some((before,Some(delta.epoch)))){self.send(&hub,ready).await?;}
+                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(stood_before(&delta))){self.send(&hub,ready).await?;}
                 let delivery=Delivery{session:delta.session_id.clone(),generation,kind:Kind::Delta,data:serde_json::to_value(delta)?};self.send(&hub,delivery).await?;
                }
               },
@@ -430,6 +440,8 @@ mod tests {
         starts: AtomicUsize,
         /// What the engine would answer for a session's live log sequence.
         seqs: Mutex<BTreeMap<String, u64>>,
+        /// A session's log epoch when it is not [`EPOCH`].
+        epochs: Mutex<BTreeMap<String, u64>>,
     }
     impl FixtureSource {
         fn new(capacity: usize, initial: Vec<ConversationDelta>) -> Arc<Self> {
@@ -441,6 +453,7 @@ mod tests {
                 initial: Mutex::new(initial),
                 starts: AtomicUsize::new(0),
                 seqs: Mutex::default(),
+                epochs: Mutex::default(),
             })
         }
     }
@@ -461,7 +474,8 @@ mod tests {
         }
         fn position(&self, session: &str) -> Option<Position> {
             let seq = self.seqs.lock().unwrap().get(session).copied()?;
-            Some((seq, Some(EPOCH)))
+            let epoch = self.epochs.lock().unwrap().get(session).copied();
+            Some((seq, Some(epoch.unwrap_or(EPOCH))))
         }
     }
     /// The one log life these fixtures speak for.
@@ -671,6 +685,7 @@ mod tests {
         // next fragment (stamped just short of it) or from the loop's own
         // pass (stamped with the engine's answer): the same sequence.
         source.seqs.lock().unwrap().insert("s2".into(), 10);
+        source.epochs.lock().unwrap().insert("s2".into(), EPOCH + 1);
         {
             let mut state = service.state.lock().unwrap();
             let demand = state.wanted.get_mut("s2").unwrap();
@@ -680,8 +695,8 @@ mod tests {
         let _ = source.delta.send(ConversationDelta {
             session_id: "s2".into(),
             seq: 12,
-            // The log was rebuilt since the engine was last asked: the ready
-            // this fragment brings names the fragment's own epoch.
+            // Another log than s1's: the ready names this one's epoch,
+            // whichever way it comes.
             epoch: EPOCH + 1,
             reset: false,
             items: vec![
@@ -899,6 +914,132 @@ mod tests {
             assert!(ready, "delta preceded resync boundary");
             assert_eq!(data["seq"], 100);
             assert_eq!(data["reset"], false);
+            break;
+        }
+        drop(client);
+        tokio::task::spawn_blocking(move || hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    /// A fragment that rebuilds the log (`reset`) and brings its own ready:
+    /// the log starts over, so the ready stands at 0 in the NEW epoch, and
+    /// a reader holding the old log at any sequence cannot mistake it.
+    #[tokio::test]
+    async fn a_reset_fragment_brings_a_ready_at_the_start_of_its_new_epoch() {
+        let source = FixtureSource::new(8, vec![]);
+        source.seqs.lock().unwrap().insert("s1".into(), 3);
+        let (hub, service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s1","ready":true,"seq":3,"epoch":EPOCH})
+        );
+        // A hidden interval ended that ready; the log is then rebuilt, and
+        // the engine answers for the rebuilt log from here on.
+        source.epochs.lock().unwrap().insert("s1".into(), EPOCH + 7);
+        {
+            let mut state = service.state.lock().unwrap();
+            let demand = state.wanted.get_mut("s1").unwrap();
+            demand.active = false;
+            demand.ready_queued = false;
+        }
+        let rebuilt = |text: &str| ConversationItem::AssistantText {
+            text: text.into(),
+            timestamp: None,
+        };
+        let _ = source.delta.send(ConversationDelta {
+            session_id: "s1".into(),
+            // The same count the old log stood at.
+            seq: 3,
+            epoch: EPOCH + 7,
+            reset: true,
+            items: vec![rebuilt("a"), rebuilt("b"), rebuilt("c")],
+        });
+        // The ready comes with the fragment (the log stood at 0) or from
+        // the loop's own pass (the engine's answer, the rebuilt log whole):
+        // in the new epoch either way, never the old log's.
+        let ready = next(&mut events).await.data.unwrap();
+        assert_eq!(ready["ready"], true);
+        assert_eq!(ready["epoch"], EPOCH + 7);
+        assert!(ready["seq"] == 0 || ready["seq"] == 3, "{ready}");
+        let fragment = next(&mut events).await.data.unwrap();
+        assert_eq!(fragment["reset"], true);
+        assert_eq!(fragment["seq"], 3);
+        assert_eq!(fragment["epoch"], EPOCH + 7);
+        client.close();
+        until(|| source.delta.receiver_count() == 0).await;
+        tokio::task::spawn_blocking(move || hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    /// What the ready a fragment brings names, by itself: just short of the
+    /// fragment, or the start of a log the fragment rebuilds.
+    #[test]
+    fn a_fragments_ready_stands_just_before_it_or_at_the_start_of_a_rebuilt_log() {
+        let mut fragment = delta("s1", 12, "one item");
+        fragment.epoch = 40;
+        fragment.reset = false;
+        assert_eq!(stood_before(&fragment), (11, Some(40)));
+        fragment.reset = true;
+        assert_eq!(stood_before(&fragment), (0, Some(40)));
+        // Never below zero, whatever a fragment claims.
+        fragment.reset = false;
+        fragment.seq = 0;
+        assert_eq!(stood_before(&fragment), (0, Some(40)));
+    }
+    /// A lagged stream is invalidated and subscribed again: the ready that
+    /// follows says where the engine's log stands NOW, in its epoch, so a
+    /// reader whose own read ended short of it reads again for what the lag
+    /// dropped.
+    #[tokio::test]
+    async fn the_ready_after_a_lag_names_where_the_log_stands_now() {
+        let source = FixtureSource::new(
+            1,
+            vec![
+                delta("s1", 1, "old-one"),
+                delta("s1", 2, "old-two"),
+                delta("s1", 3, "old-three"),
+            ],
+        );
+        source.seqs.lock().unwrap().insert("s1".into(), 3);
+        let (hub, _, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        until(|| source.starts.load(Ordering::SeqCst) >= 2).await;
+        let mut readies = 0;
+        // Every ready, before the lag was noticed or after it, stands at
+        // the engine's answer: none is stamped from a dropped fragment.
+        loop {
+            let event = tokio::time::timeout(Duration::from_millis(400), events.recv()).await;
+            let Ok(Ok(event)) = event else { break };
+            let data = event.data.unwrap();
+            if data["ready"] == true {
+                assert_eq!(
+                    data,
+                    json!({"session_id":"s1","ready":true,"seq":3,"epoch":EPOCH})
+                );
+                readies += 1;
+            }
+        }
+        assert!(readies >= 1, "the resubscribed stream announced itself");
+        source.delta.send(delta("s1", 4, "after the lag")).unwrap();
+        loop {
+            let data = next(&mut events).await.data.unwrap();
+            if data["ready"] == true {
+                assert_eq!(data["epoch"], EPOCH);
+                continue;
+            }
+            assert_eq!(
+                (data["seq"].clone(), data["reset"].clone()),
+                (json!(4), json!(false))
+            );
             break;
         }
         drop(client);
