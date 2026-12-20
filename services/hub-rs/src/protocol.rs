@@ -166,20 +166,39 @@ pub fn matches(pattern: &str, topic: &str) -> bool {
         || (pattern.ends_with(".*") && topic.starts_with(&pattern[..pattern.len() - 1]))
 }
 
+/// The budget a bus call gets unless [`provider_timeout`] names a longer
+/// one for its method (the broker's default `call_timeout`).
+pub const CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What a caller is told when a call's budget ran out: it may have taken
+/// effect.
+pub const CALL_TIMED_OUT: &str = "call timed out; outcome is unknown, do not automatically retry";
+
 /// Server-owned budgets; a client cannot extend a method's execution window.
+/// A hub-qualified method (`hub:<peer>/<method>`) is a call forwarded to a
+/// Peer hub: see [`forwarded_timeout`].
 pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::Duration {
+    match method.strip_prefix("hub:") {
+        Some(qualified) => budget(
+            qualified.split_once('/').map_or(method, |(_, bare)| bare),
+            true,
+            base,
+        ),
+        None => budget(method, false, base),
+    }
+}
+
+/// The budget of `method` when this hub forwards it to a Peer hub (the
+/// Peer's own handler runs under the Peer's budget for it).
+pub fn forwarded_timeout(method: &str, base: std::time::Duration) -> std::time::Duration {
+    budget(method, true, base)
+}
+
+fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time::Duration {
     use std::time::Duration;
-    if base < Duration::from_secs(30) {
+    if base < CALL_BUDGET {
         return base;
     }
-    let method = if method.starts_with("hub:") {
-        method
-            .split_once('/')
-            .map(|(_, bare)| bare)
-            .unwrap_or(method)
-    } else {
-        method
-    };
     let seconds = match method {
         "launch.spawn" => 360,
         "launch.handoffAgentBrief" => 180,
@@ -197,8 +216,11 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         // The user's message to the Lookout may first start its fresh
         // conversation (a launch, as lookout.open) or wait for an open in
         // progress; cut short, the reset still finishes but the message is
-        // lost.
-        "sessions.sendMessage" => 420,
+        // lost. Only that route may take this long: the handler holds the
+        // rest of every send (the delivery) to `CALL_BUDGET`. A Peer's send
+        // never reaches the Lookout (it is refused), so a forwarded one
+        // keeps the base budget.
+        "sessions.sendMessage" if !federated => 420,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

@@ -105,13 +105,14 @@ pub(crate) trait LookoutObserver: Send + Sync {
     /// Lookout, when its conversation must start afresh (idle past
     /// `agents.lookout.freshAfterIdleHours`, or its folder changed), goes
     /// to the fresh conversation this starts. Keep the route until the send
-    /// is done: a reset waits for it.
+    /// is done: a reset waits for it. An error: where the message would go
+    /// is not known, so it is not sent at all.
     fn route_user_message(
         &self,
         target: &str,
-    ) -> futures_util::future::BoxFuture<'static, LookoutRoute> {
+    ) -> futures_util::future::BoxFuture<'static, anyhow::Result<LookoutRoute>> {
         let _ = target;
-        Box::pin(async { LookoutRoute::default() })
+        Box::pin(async { Ok(LookoutRoute::default()) })
     }
 }
 

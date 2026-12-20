@@ -3416,6 +3416,8 @@ struct FakeLauncher {
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// A new launch fails.
     fail: std::sync::atomic::AtomicBool,
+    /// A new launch panics (the task running it fails).
+    panic: std::sync::atomic::AtomicBool,
 }
 
 impl fresh::Launcher for FakeLauncher {
@@ -3435,6 +3437,9 @@ impl fresh::Launcher for FakeLauncher {
             }
             if self.fail.load(Ordering::SeqCst) {
                 anyhow::bail!("no provider can run the assistant");
+            }
+            if self.panic.load(Ordering::SeqCst) {
+                panic!("the launch panicked");
             }
             let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(json!({"sessionId": format!("juno-{n}")}))
@@ -3506,7 +3511,7 @@ impl Juno {
 
     /// Where a user's message to `target` goes (the hold dropped at once).
     async fn redirect(&self, target: &str) -> Option<String> {
-        self.lookout.route(target).await.target
+        self.lookout.route(target).await.unwrap().target
     }
 
     /// A manual reset, its background wrap-up awaited.
@@ -4049,7 +4054,7 @@ async fn a_reset_waits_for_a_message_going_in_and_a_message_during_it_goes_to_th
     j.open(false).await;
     let first = j.current();
     // A message is on its way into the current conversation.
-    let route = j.lookout.route(&first).await;
+    let route = j.lookout.route(&first).await.unwrap();
     assert_eq!(route.target, None);
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *j.launcher.gate.lock().unwrap() = Some(gate.clone());
@@ -4207,23 +4212,35 @@ async fn a_reset_capture_and_a_fresh_conversations_opening_never_wait_on_each_ot
             lookout.capture_at_reset(&first, "claude", exchanges).await;
         })
     };
-    // The capture runs on a worker meanwhile; this thread only waits.
-    std::thread::sleep(Duration::from_millis(200));
-    // The capture waits for the notes holding nothing: the memory is free
-    // for the opening to take next.
-    let mut free = false;
-    for _ in 0..100 {
-        if j.lookout.memory.try_lock().is_ok() {
-            free = true;
-            break;
+    // The capture runs on a worker meanwhile; this thread only waits. It
+    // has passed its budget and taken the one summary permit: past that,
+    // the first lock it takes is the notes (held here).
+    let parked = (0..500).any(|_| {
+        if j.lookout.summarizing.available_permits() == 0 {
+            return true;
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-    drop(notes);
+        false
+    });
+    assert!(parked, "the capture never started");
+    // Time for it to reach the lock (and, were the order still memory then
+    // notes, to take the memory on its way).
+    std::thread::sleep(Duration::from_millis(200));
     assert!(
-        free,
-        "the capture held the memory while it waited for the notes"
+        !capture.is_finished(),
+        "the capture did not wait for the notes"
     );
+    // It waits for the notes holding nothing: the memory stays free for
+    // the opening to take next, every time it is looked at.
+    for _ in 0..20 {
+        assert!(
+            j.lookout.memory.try_lock().is_ok(),
+            "the capture held the memory while it waited for the notes"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!capture.is_finished());
+    drop(notes);
     tokio::time::timeout(Duration::from_secs(5), capture)
         .await
         .expect("the capture finished")
@@ -4284,6 +4301,10 @@ async fn a_send_given_up_on_while_it_starts_a_fresh_conversation_still_finishes_
     assert_eq!(second, "juno-2");
     eventually(|| j.lookout.retiring.lock().unwrap().is_none()).await;
     assert_eq!(*j.lookout.retiring.lock().unwrap(), None);
+    // The abandoned route let go of the conversation it took for the send
+    // nobody waits for: a later reset is not stuck behind it.
+    eventually(|| j.lookout.conversation.try_write().is_ok()).await;
+    assert!(j.lookout.conversation.try_write().is_ok());
     j.lookout.wrapped_up().await;
     assert_eq!(
         *j.launcher.ended.lock().unwrap(),
@@ -4291,7 +4312,7 @@ async fn a_send_given_up_on_while_it_starts_a_fresh_conversation_still_finishes_
     );
     // The user writes again: no second reset, and the message dates their
     // activity in the new conversation.
-    let route = j.lookout.route(&first).await;
+    let route = j.lookout.route(&first).await.unwrap();
     assert_eq!(route.target.as_deref(), Some(second.as_str()));
     let delivery = j.lookout.user_message(&second, "again").unwrap();
     j.lookout.delivered(&second, delivery.seq, "again");
@@ -4300,6 +4321,29 @@ async fn a_send_given_up_on_while_it_starts_a_fresh_conversation_still_finishes_
     assert!(record.last_user_at.is_some_and(|at| now_ms() - at < HOUR));
     assert_eq!(j.redirect(&second).await, None);
     assert_eq!(j.launcher.spawns.lock().unwrap().len(), 2);
+    assert_eq!(j.current(), second);
+}
+
+#[tokio::test]
+async fn a_route_that_fails_sends_nothing_rather_than_guess_where() {
+    let j = juno(json!({"agents": {"lookout": {"freshAfterIdleHours": 4}}}));
+    j.open(false).await;
+    let first = j.current();
+    j.say("hello");
+    j.set_last_user_at(now_ms() - 5 * HOUR);
+    // The route's task fails while it starts the fresh conversation: the
+    // conversation named may be the one being ended, so the send is
+    // refused, not delivered there.
+    j.launcher.panic.store(true, Ordering::SeqCst);
+    let refused = j.lookout.route(&first).await.err().expect("refused");
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    // Nothing is left held or half done: the next message starts the
+    // fresh conversation and goes there.
+    j.launcher.panic.store(false, Ordering::SeqCst);
+    assert_eq!(*j.lookout.retiring.lock().unwrap(), None);
+    assert!(j.lookout.conversation.try_write().is_ok());
+    let second = j.redirect(&first).await.expect("redirected");
+    assert_ne!(second, first);
     assert_eq!(j.current(), second);
 }
 

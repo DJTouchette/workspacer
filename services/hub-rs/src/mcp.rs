@@ -704,15 +704,17 @@ impl ServerHandler for Adapter {
                 }
                 spawn::call(&client, &method, params.clone()).await?
             } else {
+                // An agent's message (stamped with its session) never
+                // starts the Lookout's fresh conversation, only the user's
+                // own does: it keeps the base budget the hub holds every
+                // delivery to.
+                let budget = if delegated_send && method == "sessions.sendMessage" {
+                    crate::protocol::CALL_BUDGET
+                } else {
+                    crate::protocol::provider_timeout(&method, crate::protocol::CALL_BUDGET)
+                };
                 client
-                    .call_with_timeout(
-                        &method,
-                        params.clone(),
-                        crate::protocol::provider_timeout(
-                            &method,
-                            std::time::Duration::from_secs(30),
-                        ),
-                    )
+                    .call_with_timeout(&method, params.clone(), budget)
                     .await?
             };
             let value = if fleet {

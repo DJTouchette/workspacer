@@ -413,10 +413,7 @@ impl Core {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            self.cancel_pending(
-                id,
-                Some("call timed out; outcome is unknown, do not automatically retry"),
-            );
+            self.cancel_pending(id, Some(crate::protocol::CALL_TIMED_OUT));
         }
     }
     // Cancellation revokes pending admission/proofs, not an already accepted

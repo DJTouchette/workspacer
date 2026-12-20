@@ -253,8 +253,11 @@ impl Lookout {
     /// while it starts a fresh conversation never leaves the reset
     /// halfway (a launched session nobody recorded, the old conversation
     /// still marked as retiring). What the task holds is let go once it
-    /// is done.
-    pub(crate) async fn route(&self, target: &str) -> LookoutRoute {
+    /// is done. When the task itself fails (it panicked, or the runtime is
+    /// going away), where the message should go is not known: it might be
+    /// the conversation being ended. The send is refused rather than
+    /// delivered to the session it named.
+    pub(crate) async fn route(&self, target: &str) -> Result<LookoutRoute> {
         let ours = {
             let state = self.state.lock().unwrap();
             state
@@ -264,17 +267,19 @@ impl Lookout {
                 || state.lookouts.contains(target)
         };
         if !ours {
-            return LookoutRoute::default();
+            return Ok(LookoutRoute::default());
         }
         let Some(me) = self.me.upgrade() else {
-            return self.route_ours(target).await;
+            return Ok(self.route_ours(target).await);
         };
         let target = target.to_owned();
         tokio::spawn(async move { me.route_ours(&target).await })
             .await
-            .unwrap_or_else(|error| {
+            .map_err(|error| {
                 eprintln!("lookout: routing the user's message failed: {error}");
-                LookoutRoute::default()
+                anyhow!(
+                    "sessions.sendMessage: could not tell which of the assistant's conversations takes this message ({error}); it was not sent, send it again"
+                )
             })
     }
 

@@ -211,7 +211,7 @@ impl Default for Options {
             nodes_keep_failed_wakes_running: false,
             plugin_examples_dir: None,
             engine: None,
-            call_timeout: Duration::from_secs(30),
+            call_timeout: crate::protocol::CALL_BUDGET,
             event_buffer: 64,
             session_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),
             remote_proxy_snapshots: Arc::new(std::sync::RwLock::new(BTreeMap::new())),

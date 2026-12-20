@@ -225,7 +225,8 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("app.diagnose", 120),
         ("lookout.open", 420),
         ("sessions.sendMessage", 420),
-        ("hub:peer/sessions.sendMessage", 420),
+        // A Peer's send never reaches the Lookout.
+        ("hub:peer/sessions.sendMessage", 30),
         ("sessions.snapshots", 30),
     ] {
         assert_eq!(

@@ -453,6 +453,22 @@ fn query<const N: usize>(parts: [Option<String>; N]) -> String {
     }
 }
 
+/// What a `sessions.sendMessage` may spend besides a Lookout route that
+/// starts (or waits for) a fresh conversation: the base budget every send
+/// had before a send could start one.
+const DELIVERY_BUDGET: std::time::Duration = crate::protocol::CALL_BUDGET;
+
+/// `work`, cut at `deadline` with the broker's own timeout error: what was
+/// under way may have taken effect.
+async fn within<T>(
+    deadline: tokio::time::Instant,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout_at(deadline, work)
+        .await
+        .unwrap_or_else(|_| Err(anyhow!(crate::protocol::CALL_TIMED_OUT)))
+}
+
 /// Whether a `sessions.sendMessage` is the user's own: no agent sender and
 /// no caller session. `callerSessionId` survives admission only from the
 /// hub's own connections and the facade's delegated one, which stamp it on
@@ -749,7 +765,16 @@ impl Sessions {
     }
 
     /// `sessions.sendMessage`. `peer`: a Peer hub sent it (federated).
+    ///
+    /// The broker allows the method as long as a launch
+    /// ([`crate::protocol::provider_timeout`]) only so that the user's
+    /// message to the Lookout can first start its fresh conversation (or
+    /// wait for one being started). Everything else a send does, the
+    /// delivery above all, is held to [`DELIVERY_BUDGET`]: a stalled
+    /// delivery is cut there, letting go of the Lookout's conversation it
+    /// holds, as every send was before.
     async fn send(self: Arc<Self>, params: SendMessage, peer: bool) -> Result<Value> {
+        let mut deadline = tokio::time::Instant::now() + DELIVERY_BUDGET;
         let id = session(&params.session_id)?;
         // Before anything is confined, routed or delivered: a Peer reaches
         // the Lookout only through `lookout.tell` (see `peer_lookout`; the
@@ -770,13 +795,12 @@ impl Sessions {
             .and_then(claudemon::session::Delivery::from_wire)
             .unwrap_or_default();
         // Uploads only: anything else is refused before a send.
-        let images = send::confined_images_off_thread(&params.images).await?;
+        let images = within(deadline, send::confined_images_off_thread(&params.images)).await?;
         // The user's own message to the Lookout carries what happened since
         // it last looked (see `LookoutObserver::user_message`); what it was
         // shown is marked read only once the send succeeded.
         let user = users_own(&params, peer);
         let mut text = params.text;
-        let mut delivered = None;
         // The user's message to a Lookout conversation that a reset ended,
         // or to one that must start afresh now (it was idle too long, or
         // its folder changed), goes to the fresh conversation: never lost.
@@ -803,7 +827,12 @@ impl Sessions {
             && text.as_deref().is_some_and(|t| !t.is_empty())
             && let Some(lookout) = self.fleet.lookout()
         {
-            let route = lookout.route_user_message(&id).await;
+            // The one part of a send that may outlast the delivery budget: a
+            // route that starts the fresh conversation, or waits for one
+            // being started. The rest still gets what was left of it.
+            let routing = tokio::time::Instant::now();
+            let route = lookout.route_user_message(&id).await?;
+            deadline += routing.elapsed();
             if let Some(fresh) = route.target {
                 id = fresh;
                 redirected = true;
@@ -811,31 +840,37 @@ impl Sessions {
             _route = route.hold;
         }
         let id = id.as_str();
-        if user
-            && let Some(lookout) = self.fleet.lookout()
-            && let Some(written) = text.clone().filter(|t| !t.is_empty())
-        {
-            let target = id.to_owned();
-            let observer = lookout.clone();
-            let own = written.clone();
-            if let Some(delivery) =
-                tokio::task::spawn_blocking(move || observer.user_message(&target, &own)).await?
+        let (result, delivered) = within(deadline, async {
+            let mut delivered = None;
+            if user
+                && let Some(lookout) = self.fleet.lookout()
+                && let Some(written) = text.clone().filter(|t| !t.is_empty())
             {
-                text = Some(delivery.text);
-                delivered = Some((lookout, delivery.seq, written));
+                let target = id.to_owned();
+                let observer = lookout.clone();
+                let own = written.clone();
+                if let Some(delivery) =
+                    tokio::task::spawn_blocking(move || observer.user_message(&target, &own))
+                        .await?
+                {
+                    text = Some(delivery.text);
+                    delivered = Some((lookout, delivery.seq, written));
+                }
             }
-        }
-        let result = self
-            .send_message(
-                id,
-                text.as_deref(),
-                delivery,
-                params.from_session_id.as_ref().map(SessionId::as_str),
-                None,
-                &images,
-            )
-            .await
-            .into_result();
+            let result = self
+                .send_message(
+                    id,
+                    text.as_deref(),
+                    delivery,
+                    params.from_session_id.as_ref().map(SessionId::as_str),
+                    None,
+                    &images,
+                )
+                .await
+                .into_result();
+            Ok((result, delivered))
+        })
+        .await?;
         if result.is_ok()
             && let Some((lookout, seq, written)) = delivered
         {
@@ -1164,6 +1199,31 @@ mod tests {
         let plain = send(json!({"sessionId": "lookout-1", "text": "hi"}));
         assert!(users_own(&plain, false));
         assert!(!users_own(&plain, true));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_delivery_is_cut_at_the_base_budget() {
+        let started = tokio::time::Instant::now();
+        let deadline = started + DELIVERY_BUDGET;
+        let error = within(deadline, std::future::pending::<Result<()>>())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), crate::protocol::CALL_TIMED_OUT);
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(30));
+        // What finishes in time is answered as it is.
+        assert_eq!(
+            within(tokio::time::Instant::now() + DELIVERY_BUDGET, async {
+                Ok(7)
+            })
+            .await
+            .unwrap(),
+            7
+        );
+        // The broker allows the method longer only for the Lookout's route.
+        assert!(
+            crate::protocol::provider_timeout("sessions.sendMessage", crate::protocol::CALL_BUDGET)
+                > DELIVERY_BUDGET
+        );
     }
 
     #[test]

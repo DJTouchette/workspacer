@@ -263,7 +263,16 @@ limit start one fresh conversation. A message delivered to a
 conversation while it is being replaced does not date the user's
 activity. The digest and the memory blocks go before the message as on
 any first message. Entries the old conversation had already queued are
-not moved. The send waits only for the launch, never for a model.
+not moved. The send waits only for the launch, never for a model, but
+that can take as long as a launch: the hub allows `sessions.sendMessage`
+420 s (as `lookout.open`) so such a send is delivered rather than cut,
+and native waits that long for its answer. Only the route may take that
+long: the rest of every send, the delivery above all, is still cut at
+30 s (`call timed out; outcome is unknown, …`), letting go of the
+conversation it held. A Peer's forwarded send never reaches the Lookout
+and keeps the 30 s budget, as does an agent's send through the MCP
+facade. If routing itself fails, the message is refused, not delivered
+to the conversation it named.
 
 ### Memory
 

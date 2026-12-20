@@ -3306,13 +3306,13 @@ impl LookoutObserver for Lookout {
         self.exchanged(target);
     }
 
-    fn route_user_message(&self, target: &str) -> BoxFuture<'static, LookoutRoute> {
+    fn route_user_message(&self, target: &str) -> BoxFuture<'static, Result<LookoutRoute>> {
         let me = self.me.upgrade();
         let target = target.to_owned();
         Box::pin(async move {
             match me {
                 Some(me) => me.route(&target).await,
-                None => LookoutRoute::default(),
+                None => Ok(LookoutRoute::default()),
             }
         })
     }
