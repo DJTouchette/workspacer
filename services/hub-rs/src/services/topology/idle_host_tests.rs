@@ -411,11 +411,17 @@ async fn a_session_the_pause_cannot_stop_keeps_the_host_awake_and_unreaped() {
     tokio::time::advance(Duration::from_secs(121)).await;
     assert_eq!(host.tick().await, Action::Quiesce);
     assert_ne!(host.phase(), Phase::Quiesced);
-    assert_eq!(*effects.log.lock().unwrap(), ["pause:true", "held"], "nothing reaped");
-    assert!(host.status()["lastPostponed"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("tui"));
+    assert_eq!(
+        *effects.log.lock().unwrap(),
+        ["pause:true", "held"],
+        "nothing reaped"
+    );
+    assert!(
+        host.status()["lastPostponed"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("tui")
+    );
     // It waits out another grace period before it tries again.
     tokio::time::advance(Duration::from_secs(60)).await;
     assert_eq!(host.tick().await, Action::None);
@@ -434,5 +440,9 @@ async fn a_request_during_the_quiesce_cancels_it() {
     tokio::time::advance(Duration::from_secs(121)).await;
     assert_eq!(host.tick().await, Action::Quiesce);
     assert_ne!(host.phase(), Phase::Quiesced);
-    assert_eq!(*effects.log.lock().unwrap(), ["pause:true"], "nothing reaped");
+    assert_eq!(
+        *effects.log.lock().unwrap(),
+        ["pause:true"],
+        "nothing reaped"
+    );
 }

@@ -3389,9 +3389,15 @@ async fn quiesce_pauses_quiet_sessions_and_optionally_waiting_ones() {
     assert_eq!(store.quiesce_sessions(false), vec!["quiet".to_string()]);
     assert!(store.is_managed("waiting"), "kept: keepAwakeWhileWaiting");
     assert!(store.is_managed("busy"));
-    assert_eq!(store.get("quiet").unwrap().stop_reason.as_deref(), Some("idle"));
+    assert_eq!(
+        store.get("quiet").unwrap().stop_reason.as_deref(),
+        Some("idle")
+    );
 
     assert_eq!(store.quiesce_sessions(true), vec!["waiting".to_string()]);
-    assert!(store.is_managed("busy"), "a turn in flight keeps its process");
+    assert!(
+        store.is_managed("busy"),
+        "a turn in flight keeps its process"
+    );
     assert_eq!(store.held_sessions(), vec!["busy".to_string()]);
 }
