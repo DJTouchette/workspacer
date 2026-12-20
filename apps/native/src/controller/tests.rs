@@ -421,6 +421,47 @@ mod republish_tests {
         assert!(ctl.take_urgent(), "a launch's receipt, failed or not");
     }
 
+    /// The loop itself publishes an urgent change without its frame tick:
+    /// with the tick an hour away, the switch still reaches the window.
+    #[tokio::test]
+    async fn the_loop_publishes_a_switch_while_the_frame_tick_is_far_off() {
+        let mut ctl = controller_loop();
+        ctl.frame_interval = Duration::from_secs(3600);
+        ctl.event(Event::Connected).await;
+        for id in ["a", "b"] {
+            ctl.event(data(
+                "sessions.snapshot",
+                json!({"sessionId":id,"mode":"input","transport":"stream"}),
+            ))
+            .await;
+        }
+        let (_events_in, events) = async_channel::unbounded();
+        let (commands, incoming) = tokio::sync::mpsc::channel(8);
+        let (updates, mut views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        tokio::spawn(ctl.run(events, incoming, updates));
+        let shown = |views: &mut tokio::sync::watch::Receiver<Arc<View>>, id: &'static str| {
+            let mut views = views.clone();
+            async move {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    views.wait_for(|v| v.selected_id() == Some(id)),
+                )
+                .await
+                .map(|view| view.is_ok())
+                .unwrap_or(false)
+            }
+        };
+        // An interval's first tick is immediate: it publishes what the loop
+        // started with, and the next is an hour off.
+        commands.send(Command::Select("a".into())).await.unwrap();
+        assert!(shown(&mut views, "a").await);
+        commands.send(Command::Select("b".into())).await.unwrap();
+        assert!(
+            shown(&mut views, "b").await,
+            "published by the loop, not the tick"
+        );
+    }
+
     /// The hub's `ready` can overtake a conversation's first read, whose
     /// snapshot is then set aside for one read after the barrier. Nothing
     /// was shown yet, so the loader stays (no empty settled conversation in

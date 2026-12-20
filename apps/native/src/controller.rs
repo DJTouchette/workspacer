@@ -272,6 +272,8 @@ pub(crate) struct ControllerLoop {
     /// picked, its first rows, a launch's receipt): publish it now instead
     /// of at the next frame tick.
     pub(crate) urgent: bool,
+    /// How often coalesced changes are published ([`FRAME_INTERVAL`]).
+    pub(crate) frame_interval: Duration,
     pub(crate) action_number: u64,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
@@ -358,6 +360,7 @@ impl ControllerLoop {
             dirty: false,
             fleet_dirty: false,
             urgent: false,
+            frame_interval: FRAME_INTERVAL,
             action_number: 0,
             groups_watch: false,
             hosts_watch: false,
@@ -414,7 +417,7 @@ impl ControllerLoop {
         // or the window only drains a terminal when something else
         // republishes the view.
         self.view.sessions.terminal_feed = updates.borrow().sessions.terminal_feed.clone();
-        let mut frame = tokio::time::interval(FRAME_INTERVAL);
+        let mut frame = tokio::time::interval(self.frame_interval);
         frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut maintenance = tokio::time::interval(Duration::from_secs(1));
         loop {

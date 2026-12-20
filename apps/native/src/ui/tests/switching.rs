@@ -90,9 +90,11 @@ fn switching_paints_the_new_transcript_in_its_first_frame(cx: &mut TestAppContex
     );
 }
 
-/// A session held by the controller arrives with its rows in the same view
-/// as the switch: the window paints them in that frame, at the tail, with no
+/// What the window does with a switch that arrives with its rows (a session
+/// the controller held): it paints them in that frame, at the tail, with no
 /// loader, and never the previous session's text under the same row keys.
+/// That the controller holds and publishes them is the protocol suite's
+/// `returning_to_a_session_shows_its_held_rows_at_once_and_still_reconciles`.
 #[gpui::test]
 fn switching_to_a_held_session_paints_its_rows_in_the_first_frame(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
@@ -258,7 +260,9 @@ fn a_viewed_child_never_shows_its_parents_turn_durations(cx: &mut TestAppContext
 
 /// A conversation's saved turn history is read, and a finished turn saved,
 /// off the UI thread: opening one never waits on the disk, the labels
-/// arrive when the history does, and saves reach the file in order.
+/// arrive when the history does, and a turn still queued when the app quits
+/// is written on the way out. (The order saves are written in is
+/// `timing::tests::queued_saves_are_written_in_order_and_a_flush_leaves_none_behind`.)
 #[gpui::test]
 fn turn_history_is_read_and_saved_off_the_ui_thread(cx: &mut TestAppContext) {
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
