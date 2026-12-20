@@ -909,8 +909,19 @@ impl ControllerLoop {
                     // What the receipt knows that the row shown did not: the
                     // worktree the agent runs in. Nothing else of the row is
                     // touched: a snapshot may already have moved it on, and
-                    // the receipt's own mode is only "not known yet".
-                    if self.sessions.contains_key(&id) {
+                    // the receipt's own mode is only "not known yet". Nor is
+                    // its folder without a worktree: the form's is no news,
+                    // and the hub's (from a snapshot) may already be there.
+                    let worktree = spawned
+                        .worktree
+                        .as_ref()
+                        .and_then(|w| w.execution_cwd())
+                        .is_some();
+                    if self
+                        .sessions
+                        .get(&id)
+                        .is_some_and(|row| worktree || row.cwd.is_empty())
+                    {
                         self.upsert_patch(&SessionPatch {
                             session_id: Some(id.clone()),
                             cwd: Some(cwd.as_str().into()),

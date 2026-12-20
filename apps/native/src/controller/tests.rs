@@ -1007,6 +1007,34 @@ mod republish_tests {
         assert!(ctl.sessions.contains_key(&proposed));
     }
 
+    /// A receipt without a worktree leaves the folder a snapshot already
+    /// gave the row: the form's folder is no news.
+    #[tokio::test]
+    async fn a_receipt_without_a_worktree_keeps_the_folder_the_hub_gave() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":proposed.as_str(),"mode":"working","transport":"stream",
+                "cwd":"/private/work/project"}),
+        ))
+        .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
+        ))
+        .await;
+        assert_eq!(
+            ctl.sessions[&proposed].cwd.as_str(),
+            "/private/work/project"
+        );
+    }
+
     /// Picking a launch not yet confirmed again (after another session, or
     /// on a reconnect mid-launch) shows its bubble, never a loader that
     /// only its receipt would end.
