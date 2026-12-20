@@ -265,15 +265,25 @@ fn retire(mut entry: Entry, why: &'static str) {
     retire_process(process);
 }
 
-fn retire_process(mut process: AgentProcess) {
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        // Dropped: the process group is killed.
-        return;
-    };
-    runtime.spawn(async move {
-        drop(process.take_io());
-        process.shutdown(RETIRE_GRACE).await;
-    });
+/// A pre-warm is killed outright. The CLI writes its cost record to the
+/// session's transcript when it exits on its own (stdin closed, or SIGTERM),
+/// even with no turn taken; SIGKILL leaves the transcript as it was.
+fn retire_process(process: AgentProcess) {
+    match process {
+        // Dropping the group SIGKILLs it before its pipes close; the
+        // command's `kill_on_drop` reaps it.
+        AgentProcess::Group(group) => drop(group),
+        // Never a pre-warm (spawned unshimmed); stopped as a session would be.
+        mut shimmed @ AgentProcess::Shim(_) => {
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            runtime.spawn(async move {
+                drop(shimmed.take_io());
+                shimmed.shutdown(RETIRE_GRACE).await;
+            });
+        }
+    }
 }
 
 /// Start `cfg`'s CLI as the engine's pre-warm, replacing any other, and
@@ -474,6 +484,8 @@ mod tests {
                 r#"#!/bin/sh
 case "$1" in --version) echo "2.1.300 (Claude Code)"; exit 0;; esac
 echo $$ >> "{d}/starts"
+# What the real CLI does on a clean exit: append to the transcript.
+trap 'echo $$ >> "{d}/graceful"; exit 0' TERM
 n=0
 while IFS= read -r line; do
   case "$line" in
@@ -485,6 +497,7 @@ while IFS= read -r line; do
       ;;
   esac
 done
+echo $$ >> "{d}/graceful"
 "#
             ),
         )
@@ -615,6 +628,10 @@ done
         let warm = dir.starts()[0];
         assert!(!launch(&store, &conv, cfg, None, "hello"));
         assert!(settles(|| !alive(warm)).await);
+        assert!(
+            !dir.lines("graceful").contains(&warm.to_string()),
+            "killed outright: nothing is written on its way out"
+        );
         assert!(settles(|| dir.starts().len() == 2).await);
         let cold = dir.starts()[1];
         assert!(settles(|| dir.lines("received") == vec![format!("{cold} 1")]).await);
