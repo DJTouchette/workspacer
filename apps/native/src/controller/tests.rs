@@ -528,6 +528,8 @@ mod republish_tests {
             uuid: None,
             before: None,
             launch,
+            up: false,
+            after_roster: None,
         };
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
@@ -598,6 +600,185 @@ mod republish_tests {
         .await;
         ctl.reconcile_messages();
         assert!(texts(&ctl).is_empty(), "the session stopped");
+    }
+
+    fn stopped_row(id: &str) -> Value {
+        json!({"sessionId":id,"mode":"stopped","transport":"stream","cwd":"/work/project","provider":"codex"})
+    }
+
+    fn launch(resume: Option<&str>) -> NewSession {
+        NewSession {
+            provider: "codex".into(),
+            cwd: "/work/project".into(),
+            message: "carry on".into(),
+            resume_session_id: resume.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    /// A resume's bubble outlasts every reading of its session from before
+    /// the resume: a roster read already on its way when the hub took it,
+    /// which still says stopped. That read is followed by another, and only
+    /// what the hub says from then on (or a stop after the session was seen
+    /// running) retires the bubble.
+    #[tokio::test]
+    async fn a_resumes_bubble_outlasts_a_roster_read_from_before_it() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.conversation_pending = true;
+        let empty = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":0,"first_seq":0,"items":[]})),
+        );
+        ctl.complete(empty).await;
+        assert!(ctl.fleet_pending, "a roster read is on its way");
+
+        ctl.handle_command(Command::Create(launch(Some("a")))).await;
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(Some("a")),
+            None,
+            Ok(json!({"sessionId":"a","messageQueued":true})),
+        ))
+        .await;
+        ctl.reconcile_messages();
+        let bubbles = |ctl: &ControllerLoop| ctl.view.sessions.pending_messages.len();
+        assert_eq!(bubbles(&ctl), 1);
+        assert!(ctl.view.sessions.pending_messages[0].accepted);
+        assert!(ctl.fleet_again, "the roster is read again after that one");
+
+        // The read asked before the resume: the session as it was.
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
+            .await;
+        ctl.reconcile_messages();
+        assert_eq!(bubbles(&ctl), 1, "an old reading retires nothing");
+        assert!(ctl.fleet_pending && !ctl.fleet_again, "read again");
+
+        // The read begun after it: the session is up.
+        ctl.complete(Completion::Fleet(
+            epoch,
+            Ok(json!([{"sessionId":"a","mode":"working","transport":"stream"}])),
+        ))
+        .await;
+        ctl.reconcile_messages();
+        assert_eq!(bubbles(&ctl), 1);
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.reconcile_messages();
+        assert_eq!(bubbles(&ctl), 0, "it ran, then stopped: no echo is coming");
+    }
+
+    /// A refused resume asks for the roster as it is after the refusal even
+    /// when a read is already on its way: that one may still say Starting.
+    #[tokio::test]
+    async fn a_refused_resume_reads_the_roster_again_after_a_read_in_flight() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.conversation_pending = true;
+        let empty = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":0,"first_seq":0,"items":[]})),
+        );
+        ctl.complete(empty).await;
+        ctl.handle_command(Command::Create(launch(Some("a")))).await;
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(Some("a")),
+            None,
+            Err(anyhow!("codex is not installed")),
+        ))
+        .await;
+        assert!(ctl.sessions[&SessionId::from("a")].stopped(), "paused again");
+        // The read asked while the hub still listed it Starting.
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(
+            epoch,
+            Ok(json!([{"sessionId":"a","mode":"unknown","starting":true,"transport":"stream"}])),
+        ))
+        .await;
+        assert!(ctl.fleet_pending, "and the roster is read again at once");
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
+            .await;
+        assert!(ctl.sessions[&SessionId::from("a")].stopped());
+        assert!(!ctl.fleet_pending);
+    }
+
+    /// A launch's bubble whose session has left the roster (forgotten or
+    /// archived, never read as stopped) is let go, once a roster read begun
+    /// after the launch says so.
+    #[tokio::test]
+    async fn a_launch_bubble_goes_when_its_session_leaves_the_roster() {
+        use crate::sessions::state::PendingMessage;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
+        ctl.view.sessions.pending_messages = vec![PendingMessage {
+            number: 1,
+            session: "gone".into(),
+            text: "hello".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: Some(ctl.fleet_reads),
+        }];
+        ctl.reconcile_messages();
+        assert_eq!(ctl.view.sessions.pending_messages.len(), 1, "not yet read");
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
+        ctl.reconcile_messages();
+        assert!(ctl.view.sessions.pending_messages.is_empty());
+    }
+
+    /// The user picks another session while a new one is starting: its
+    /// placeholder row stays through a roster read that cannot list it yet,
+    /// even when a fork has since taken the slot that kept it, and the
+    /// receipt opens it.
+    #[tokio::test]
+    async fn a_launch_shown_early_survives_a_switch_and_a_roster_read() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        let listed = json!([{"sessionId":"a","mode":"input","transport":"stream"}]);
+        ctl.complete(Completion::Fleet(epoch, Ok(listed.clone()))).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert_eq!(ctl.view.selected_id(), Some("a"));
+        assert_eq!(ctl.view.launch.shown.as_ref(), Some(&proposed), "still out");
+        // A fork made meanwhile speaks for the one kept row.
+        ctl.created_row = None;
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(listed))).await;
+        assert!(ctl.sessions.contains_key(&proposed), "its row is kept");
+        assert_eq!(ctl.view.selected_id(), Some("a"));
+
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
+        ))
+        .await;
+        assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+        assert!(ctl.view.launch.shown.is_none());
+        assert_eq!(ctl.view.sessions.pending_messages.len(), 1);
     }
 }
 

@@ -129,6 +129,8 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
         uuid: None,
         before: None,
         launch: false,
+        up: false,
+        after_roster: None,
     };
     use super::super::conversation::transcript::pending_status;
     assert_eq!(

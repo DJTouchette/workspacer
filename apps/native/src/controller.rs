@@ -239,6 +239,13 @@ pub(crate) struct ControllerLoop {
     pub(crate) epoch: u64,
     pub(crate) selection: u64,
     pub(crate) fleet_pending: bool,
+    /// Roster reads begun on this connection or any before it, and the
+    /// number of the one whose reply was last applied.
+    pub(crate) fleet_reads: u64,
+    pub(crate) fleet_landed: u64,
+    /// Read the roster again once the read in flight lands: something
+    /// changed after that read was asked for.
+    pub(crate) fleet_again: bool,
     /// Snapshot events that arrived while a fleet read was in flight, laid
     /// over its reply so it cannot roll them back.
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
@@ -361,6 +368,9 @@ impl ControllerLoop {
             epoch: 0,
             selection: 0,
             fleet_pending: false,
+            fleet_reads: 0,
+            fleet_landed: 0,
+            fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeSet::new(),
             conversation_pending: false,
@@ -984,6 +994,7 @@ impl ControllerLoop {
                 self.view.shell.power_paused = false;
                 self.view.shell.notice.clear();
                 self.fleet_pending = false;
+                self.fleet_again = false;
                 self.conversation_pending = false;
                 self.usage_pending = false;
                 self.installed_pending = false;

@@ -20,12 +20,26 @@ impl ControllerLoop {
         // started. Once that session has stopped no echo is coming (the
         // agent died first, or the row was closed): the bubble goes rather
         // than read "Starting…" for good, or wait there for the echo of the
-        // next resume's message.
+        // next resume's message. So does one whose session has left the
+        // roster. Either reading counts only when it is of the session this
+        // launch started: after it was seen running, or from a roster read
+        // begun after the hub took the launch. A snapshot or a read already
+        // on its way then still describes the session as it was before.
         let sessions = &self.sessions;
-        self.view.sessions.pending_messages.retain(|pending| {
-            !(pending.launch
-                && pending.accepted
-                && sessions.get(&pending.session).is_some_and(Session::stopped))
+        let landed = self.fleet_landed;
+        self.view.sessions.pending_messages.retain_mut(|pending| {
+            if !(pending.launch && pending.accepted) {
+                return true;
+            }
+            let current = pending.after_roster.is_none_or(|begun| landed > begun);
+            match sessions.get(&pending.session) {
+                None => !current,
+                Some(row) if row.stopped() => !(pending.up || current),
+                Some(row) => {
+                    pending.up |= !row.starting();
+                    true
+                }
+            }
         });
         if self.view.conversation.loading {
             return;
@@ -87,6 +101,7 @@ impl ControllerLoop {
             return;
         }
         self.fleet_pending = true;
+        self.fleet_reads += 1;
         self.view.sessions.loading = true;
         self.dirty = true;
         self.fleet_overlay.clear();
@@ -100,6 +115,16 @@ impl ControllerLoop {
         }));
         // Linked machines' rosters on the same slow reconciliation.
         self.fetch_peers();
+    }
+
+    /// Read the roster as it is from now: at once, or (a read is already on
+    /// its way, asked before whatever just changed) once that one lands.
+    pub(crate) fn fetch_fleet_fresh(&mut self) {
+        if self.fleet_pending {
+            self.fleet_again = true;
+        } else {
+            self.fetch_fleet();
+        }
     }
 
     pub(crate) fn upsert(&mut self, data: &Value) {
@@ -297,6 +322,8 @@ impl ControllerLoop {
                     uuid: None,
                     before,
                     launch: false,
+                    up: false,
+                    after_roster: None,
                 });
             }
             self.view.shell.busy = true;
@@ -330,6 +357,7 @@ impl ControllerLoop {
 
     pub(crate) async fn fleet_read(&mut self, result: Result<Value>) -> bool {
         self.fleet_pending = false;
+        let again = std::mem::take(&mut self.fleet_again);
         self.log_first_reply("fleet", self.last_fleet);
         self.view.sessions.loading = false;
         match result.map(|reply| crate::wire::dto::session::roster_rows(reply, MAX_SESSIONS)) {
@@ -348,10 +376,19 @@ impl ControllerLoop {
                     .as_ref()
                     .and_then(|id| self.sessions.get(id))
                     .cloned();
+                // So does a launch shown ahead of its receipt, open or not:
+                // the hub cannot list it yet, and the one `created_row`
+                // may by now speak for a fork made meanwhile.
+                let launching = self
+                    .launch_shown
+                    .as_ref()
+                    .and_then(|shown| self.sessions.get(&shown.session))
+                    .cloned();
+                self.fleet_landed = self.fleet_reads;
                 // Linked machines' rows come from their own reads.
                 self.sessions
                     .retain(|id, _| crate::topology::federation::host_of(id.as_str()).is_some());
-                if let Some(s) = retained {
+                for s in retained.into_iter().chain(launching) {
                     self.sessions.insert(s.id.clone(), s);
                 }
                 for row in rows {
@@ -393,6 +430,9 @@ impl ControllerLoop {
                     "Sessions unavailable: hub returned an invalid session list".into()
             }
             Err(e) => self.view.shell.notice = format!("Sessions unavailable: {e}"),
+        }
+        if again {
+            self.fetch_fleet();
         }
         true
     }

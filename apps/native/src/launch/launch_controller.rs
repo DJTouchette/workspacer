@@ -379,6 +379,8 @@ impl ControllerLoop {
                 uuid: None,
                 before: None,
                 launch: true,
+                up: false,
+                after_roster: None,
             });
         }
     }
@@ -509,6 +511,8 @@ impl ControllerLoop {
                     uuid: None,
                     before,
                     launch: true,
+                    up: false,
+                    after_roster: None,
                 });
         }
         self.resume_shown = Some(ResumeShown {
@@ -524,6 +528,7 @@ impl ControllerLoop {
     /// undelivered or refused, the bubble goes and the text returns as a
     /// draft or stays in the form.
     fn settle_launch_message(&mut self, number: u64, delivered: Option<(&SessionId, &str)>) {
+        let roster_reads = self.fleet_reads;
         let pending = &mut self.view.sessions.pending_messages;
         match delivered {
             None => pending.retain(|p| !(p.launch && p.number == number)),
@@ -533,6 +538,7 @@ impl ControllerLoop {
                 pending.retain(|p| !(p.launch && p.session == *id && p.number != number));
                 if let Some(shown) = pending.iter_mut().find(|p| p.launch && p.number == number) {
                     shown.accepted = true;
+                    shown.after_roster = Some(roster_reads);
                 } else if pending.len() < 32 {
                     pending.push(crate::sessions::state::PendingMessage {
                         number,
@@ -545,6 +551,8 @@ impl ControllerLoop {
                         uuid: None,
                         before: None,
                         launch: true,
+                        up: false,
+                        after_roster: Some(roster_reads),
                     });
                 }
             }
@@ -927,7 +935,7 @@ impl ControllerLoop {
                         );
                     }
                 }
-                self.fetch_fleet();
+                self.fetch_fleet_fresh();
             }
             // A failed handoff launch is the handoff's to report; the
             // New Agent form never shows another flow's error.
@@ -951,7 +959,9 @@ impl ControllerLoop {
                         self.sessions.insert(resume.session, resume.before);
                         self.fleet_dirty = true;
                     }
-                    self.fetch_fleet();
+                    // A read asked before the refusal may still say
+                    // Starting: it is read again once that one lands.
+                    self.fetch_fleet_fresh();
                 }
                 self.launch_failed(number, request, handoff, error);
             }

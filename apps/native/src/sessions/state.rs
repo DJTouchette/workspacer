@@ -470,6 +470,14 @@ pub struct PendingMessage {
     /// send: `number` is that launch's. The next user row is its echo
     /// whatever the hub made of its text, so it can never outstay it.
     pub launch: bool,
+    /// A launch's message: its session has been seen running since the hub
+    /// took it, so a row that then reads stopped really did stop.
+    pub up: bool,
+    /// A launch's message: how many roster reads had begun when the hub
+    /// took it. A reading of "stopped" (or of no row at all) counts only
+    /// from a read begun after that; one already on its way then, or an
+    /// older snapshot, describes the session before this launch.
+    pub after_roster: Option<u64>,
 }
 
 /// A settled triage change.

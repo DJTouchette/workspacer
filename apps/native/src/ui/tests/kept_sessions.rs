@@ -175,6 +175,8 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
                 uuid: None,
                 before: None,
                 launch: true,
+                up: false,
+                after_roster: None,
             });
         view
     };
