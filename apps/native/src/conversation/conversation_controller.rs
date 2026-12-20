@@ -441,10 +441,7 @@ impl ControllerLoop {
         self.conversation_pending = false;
         let since = self.conversation_since.take();
         self.log_first_reply("conversation", self.last_conversation);
-        // The read a loading conversation was waiting on: its rows (or its
-        // error) go out now, not at the next frame tick.
-        self.urgent |= self.view.conversation.loading;
-        self.view.conversation.loading = false;
+        let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
         self.view.conversation.loading_older = false;
         let window_first_seq = result
             .as_ref()
@@ -461,12 +458,21 @@ impl ControllerLoop {
                 // state with the reset's earlier retained window.
                 if self.resync_after_read {
                     // Only a reset hides the live transcript; an
-                    // overflowed buffer re-reads behind the stream.
-                    self.view.conversation.loading |= self.reset_pending;
+                    // overflowed buffer re-reads behind the stream. A
+                    // conversation that has shown nothing yet (`ready`
+                    // overtook its first read) is still loading: the read
+                    // it now waits on is the one whose rows go out at once,
+                    // and no empty settled view is shown in between.
+                    let unseeded = was_loading && self.view.conversation.transcript.seq.is_none();
+                    self.view.conversation.loading = self.reset_pending || unseeded;
+                    self.urgent |= was_loading && !self.view.conversation.loading;
                     self.fetch_conversation();
                     self.dirty = true;
                     return false;
                 }
+                // The read a loading conversation was waiting on: its rows
+                // go out now, not at the next frame tick.
+                self.urgent |= was_loading;
                 let streaming = self.streaming();
                 let transcript = &mut self.view.conversation.transcript;
                 match since {
@@ -502,6 +508,8 @@ impl ControllerLoop {
                 }
             }
             Err(e) => {
+                // So does the error a loader was waiting on.
+                self.urgent |= was_loading;
                 self.push_ready = false;
                 self.view.shell.notice = format!("Conversation unavailable: {e}");
             }

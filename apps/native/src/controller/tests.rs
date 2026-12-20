@@ -420,6 +420,54 @@ mod republish_tests {
         .await;
         assert!(ctl.take_urgent(), "a launch's receipt, failed or not");
     }
+
+    /// The hub's `ready` can overtake a conversation's first read, whose
+    /// snapshot is then set aside for one read after the barrier. Nothing
+    /// was shown yet, so the loader stays (no empty settled conversation in
+    /// between) and the rows of that second read still go out at once.
+    #[tokio::test]
+    async fn ready_overtaking_the_first_read_keeps_the_loader_until_rows_arrive() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert!(ctl.view.conversation.loading && ctl.conversation_pending);
+        assert!(ctl.take_urgent());
+
+        ctl.event(data(
+            "sessions.conversation.a",
+            json!({"session_id":"a","ready":true}),
+        ))
+        .await;
+        let read = |ctl: &ControllerLoop, seq: u64| {
+            Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(
+                    json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":"Hello"}]}),
+                ),
+            )
+        };
+        let first = read(&ctl, 1);
+        ctl.complete(first).await;
+        assert!(
+            ctl.view.conversation.loading,
+            "still waiting on the read after the barrier"
+        );
+        assert!(ctl.view.conversation.transcript.rows.is_empty());
+        assert!(ctl.conversation_pending, "which is under way");
+        assert!(!ctl.take_urgent(), "nothing new to show");
+
+        let second = read(&ctl, 1);
+        ctl.complete(second).await;
+        assert!(!ctl.view.conversation.loading);
+        assert_eq!(ctl.view.conversation.transcript.rows.len(), 1);
+        assert!(ctl.take_urgent(), "the rows the loader was waiting on");
+    }
 }
 
 mod access_tests {
