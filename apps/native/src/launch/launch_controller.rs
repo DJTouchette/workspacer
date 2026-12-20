@@ -301,6 +301,8 @@ impl ControllerLoop {
                 self.view.launch.creating = true;
                 self.view.launch.resuming =
                     request.resume_session_id.as_deref().map(SessionId::from);
+                // A resume of the session held warm adopts it at the hub.
+                self.prewarm_launched(request.resume_session_id.as_deref());
                 self.show_resume(number, &request);
                 if let Some(id) = self.show_launch(number, &request).await {
                     params["sessionId"] = json!(id.as_str());

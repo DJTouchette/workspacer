@@ -133,6 +133,9 @@ pub enum Command {
     /// or return to its parent with `None`.
     ViewChild(Option<ChildTarget>),
     Create(NewSession),
+    /// Keep this paused session's CLI started ahead of its next message, or
+    /// none; see [`crate::launch::prewarm`].
+    Prewarm(Option<NewSession>),
     /// Continue a session with the other provider; see [`crate::launch::handoff`].
     Handoff(crate::launch::handoff::Request),
     LoadModels {
@@ -229,6 +232,8 @@ pub(crate) enum Completion {
     Prefetched(u64, CatalogKey, Result<Vec<crate::launch::ModelChoice>>),
     Spawn(u64, NewSession, Option<HandoffSpawn>, Result<Value>),
     HandoffBrief(u64, crate::launch::handoff::Request, Result<Value>),
+    /// (call number, session, whether it was a discard, the reply).
+    Prewarm(u64, SessionId, bool, Result<Value>),
     Fleet(u64, Result<Value>),
     /// The connected hub's links (`federation.peers`).
     Peers(u64, Result<Value>),
@@ -374,6 +379,7 @@ pub(crate) struct ControllerLoop {
     /// been logged, so the native log shows how long the window waited.
     pub(crate) connected_at: Instant,
     pub(crate) first_replies: BTreeSet<&'static str>,
+    pub(crate) prewarm: crate::launch::prewarm::Prewarm,
 }
 
 impl ControllerLoop {
@@ -451,6 +457,7 @@ impl ControllerLoop {
             shell_generation: 0,
             connected_at: Instant::now(),
             first_replies: BTreeSet::new(),
+            prewarm: Default::default(),
         }
     }
 
@@ -562,6 +569,7 @@ impl ControllerLoop {
             }
             Command::Act { session, action } => self.act(session, action),
             Command::Create(request) => self.create(request).await,
+            Command::Prewarm(request) => self.want_prewarm(request),
             Command::Handoff(request) => self.handoff(request),
             Command::LoadModels { key, refresh } => self.load_models(key, refresh),
             Command::PrefetchModels(keys) => self.prefetch_models(keys),
@@ -1068,6 +1076,8 @@ impl ControllerLoop {
                 self.view.topology.peers = Default::default();
                 self.fetch_fleet();
                 self.fetch_usage(false);
+                // Settle what this client left warm, or still wants.
+                self.drive_prewarm();
                 self.fetch_installed();
                 self.fetch_model_seed();
                 // Re-read the shared archive on every connect: changes made by
@@ -1304,9 +1314,16 @@ impl ControllerLoop {
                 }
             }
             Completion::Spawn(number, request, handoff, result) => {
-                if !self.spawned(number, request, handoff, result).await {
+                let spawned = self.spawned(number, request, handoff, result).await;
+                // A pre-warm waits for no launch to be on its way.
+                self.drive_prewarm();
+                if !spawned {
                     return;
                 }
+            }
+            Completion::Prewarm(number, session, cancel, result) => {
+                self.prewarmed(number, session, cancel, result);
+                return;
             }
             Completion::Child(epoch, selection, result)
                 if epoch == self.epoch && selection == self.selection =>

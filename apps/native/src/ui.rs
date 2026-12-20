@@ -920,8 +920,19 @@ impl Workspace {
         focus_watch.push(cx.subscribe(
             &composer,
             |this, _, event: &gpui_component::input::InputEvent, cx| {
-                if matches!(event, gpui_component::input::InputEvent::Change) {
-                    this.follow_ref_token(cx);
+                match event {
+                    gpui_component::input::InputEvent::Change => this.follow_ref_token(cx),
+                    // Focusing a paused session's composer pre-warms it.
+                    gpui_component::input::InputEvent::Focus => {
+                        this.extras.prewarm_asked = this
+                            .view
+                            .sessions
+                            .selected
+                            .as_ref()
+                            .map(|id| id.to_string());
+                        this.sync_prewarm();
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -1871,6 +1882,7 @@ impl Workspace {
         }
         self.apply_ui_requests(window, cx);
         self.hold_viewer_focus(window, cx);
+        self.sync_prewarm();
         cx.notify();
     }
 

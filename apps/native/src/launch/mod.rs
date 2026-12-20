@@ -4,6 +4,7 @@ pub mod handoff;
 pub mod launch_controller;
 pub mod model_catalog;
 pub mod new_session;
+pub mod prewarm;
 pub mod provider_cli;
 pub mod requests;
 pub mod state;

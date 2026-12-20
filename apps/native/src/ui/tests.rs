@@ -41,6 +41,7 @@ mod palette;
 mod phone_notifications;
 mod portrait;
 mod preferences;
+mod prewarm;
 mod project_groups;
 mod project_registry;
 mod pull_requests;

@@ -294,6 +294,11 @@ pub(in crate::ui) struct Extras {
     /// An ended session opened from History's Resume: its transcript shows
     /// and the composer's next message resumes it, as for a paused one.
     pub resume_open: Option<String>,
+    /// The paused session opened to resume, or whose composer took focus:
+    /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
+    pub prewarm_asked: Option<String>,
+    /// The session last told to the controller as the one to keep warm.
+    pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
     pub archive_inflight: std::collections::BTreeMap<String, bool>,
     pub archive_receipt: u64,
@@ -509,6 +514,8 @@ impl Extras {
             title_sent_after: 0,
             archive_pending: Default::default(),
             resume_open: None,
+            prewarm_asked: None,
+            prewarm_sent: None,
             archive_inflight: Default::default(),
             archive_receipt: 0,
             archive_migrating: Default::default(),

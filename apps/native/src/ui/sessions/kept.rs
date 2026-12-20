@@ -6,6 +6,7 @@
 //! not, and reads Paused. This device keeps no list of its own and reads
 //! nothing back by id. See docs/session-roster.md.
 use super::*;
+use wks_native::kernel::{Transport, methods};
 use wks_native::sessions::child_agents::Delegated;
 
 /// Prefix of the notice a failed resume leaves on the conversation.
@@ -61,6 +62,8 @@ impl Workspace {
         self.command(Command::Select(session.id.clone()), cx);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
+        self.extras.prewarm_asked = Some(session.id.to_string());
+        self.sync_prewarm();
         cx.notify();
     }
 
@@ -156,33 +159,7 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let provider = wks_native::launch::handoff::resume_provider(session);
-        let claude_modes = provider.claude_permissions();
-        let permission = match session.access_mode() {
-            "bypassPermissions" | "yolo" | "full" => wks_native::launch::Permission::FullAccess,
-            "acceptEdits" | "accept-edits" if claude_modes => {
-                wks_native::launch::Permission::AcceptEdits
-            }
-            "auto" if claude_modes => wks_native::launch::Permission::Auto,
-            "plan" if claude_modes => wks_native::launch::Permission::Plan,
-            _ => wks_native::launch::Permission::Ask,
-        };
-        let request = NewSession {
-            provider,
-            cwd: session.cwd.to_string(),
-            label: session.label.clone(),
-            model: session.model.clone(),
-            message: text,
-            context_window: None,
-            permission,
-            effort: session.effort.clone(),
-            resume_session_id: Some(session.id.to_string()),
-            acp_agent: session.acp_agent.clone(),
-            worktree: false,
-            profile_id: None,
-            // The hub keeps a resumed session's link from its own record.
-            continues_from: None,
-        };
+        let request = resume_request(session, text);
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
@@ -190,9 +167,96 @@ impl Workspace {
             Ok(()) => {
                 self.resuming = Some(session.id.to_string());
                 self.spawn_wait.begin();
+                // That launch adopts the session's pre-warm, if any.
+                self.extras.prewarm_asked = None;
+                self.extras.prewarm_sent = None;
             }
             Err(error) => self.extras.notice = format!("{RESUME_FAILED}{error}"),
         }
         cx.notify();
+    }
+
+    /// The paused session this window wants pre-warmed: the one asked for
+    /// (opened to resume, or its composer focused) while it is still the
+    /// conversation shown and still a paused Claude stream session on this
+    /// hub, and the hub's setting is not known to be off.
+    pub(in crate::ui) fn prewarm_wanted(&self) -> Option<Session> {
+        let asked = self.extras.prewarm_asked.as_deref()?;
+        if self.screen != Screen::Conversation
+            || self.view.sessions.child.is_some()
+            || self.resuming.is_some()
+            || self.view.launch.creating
+            || !self.view.shell.connected
+            || !self.view.may_call(methods::LAUNCH_PREWARM)
+            || self.hub_value().is_some_and(|s| !s.prewarm_resume)
+        {
+            return None;
+        }
+        self.selected_session()
+            .filter(|s| s.id.as_str() == asked)
+            .filter(|s| {
+                s.provider == Provider::Claude
+                    && s.transport == Transport::Stream
+                    && !s.lookout
+                    && wks_native::topology::federation::host_of(s.id.as_str()).is_none()
+                    && self.resumable(s)
+            })
+            .cloned()
+    }
+
+    /// Tell the controller which session to keep warm when that changed: a
+    /// switch elsewhere, another screen, or the session no longer paused
+    /// discards the pre-warm (the hub's idle deadline is the backstop).
+    pub(in crate::ui) fn sync_prewarm(&mut self) {
+        let wanted = self.prewarm_wanted();
+        if wanted.is_none()
+            && self.extras.prewarm_asked.is_some()
+            && self.selected_session().map(|s| s.id.as_str())
+                != self.extras.prewarm_asked.as_deref()
+        {
+            // Asked for a session no longer open: coming back asks again.
+            self.extras.prewarm_asked = None;
+        }
+        let id = wanted.as_ref().map(|s| s.id.to_string());
+        if id == self.extras.prewarm_sent {
+            return;
+        }
+        let request = wanted.map(|session| resume_request(&session, String::new()));
+        if self.controller.command(Command::Prewarm(request)).is_ok() {
+            self.extras.prewarm_sent = id;
+        }
+    }
+}
+
+/// The launch that resumes `session` with `text`: on its provider, model and
+/// access. A pre-warm asks for the same launch with no text, so the resume
+/// that follows adopts it.
+pub(in crate::ui) fn resume_request(session: &Session, text: String) -> NewSession {
+    let provider = wks_native::launch::handoff::resume_provider(session);
+    let claude_modes = provider.claude_permissions();
+    let permission = match session.access_mode() {
+        "bypassPermissions" | "yolo" | "full" => wks_native::launch::Permission::FullAccess,
+        "acceptEdits" | "accept-edits" if claude_modes => {
+            wks_native::launch::Permission::AcceptEdits
+        }
+        "auto" if claude_modes => wks_native::launch::Permission::Auto,
+        "plan" if claude_modes => wks_native::launch::Permission::Plan,
+        _ => wks_native::launch::Permission::Ask,
+    };
+    NewSession {
+        provider,
+        cwd: session.cwd.to_string(),
+        label: session.label.clone(),
+        model: session.model.clone(),
+        message: text,
+        context_window: None,
+        permission,
+        effort: session.effort.clone(),
+        resume_session_id: Some(session.id.to_string()),
+        acp_agent: session.acp_agent.clone(),
+        worktree: false,
+        profile_id: None,
+        // The hub keeps a resumed session's link from its own record.
+        continues_from: None,
     }
 }

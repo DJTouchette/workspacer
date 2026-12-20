@@ -87,6 +87,7 @@ impl Reply for HubSettings {
                 .unwrap_or(Provider::Claude),
             poll_usage_on_boot: reply["pollUsageOnBoot"] == true,
             check_provider_on_startup: reply["checkProviderOnStartup"] == true,
+            prewarm_resume: reply["prewarmResume"] == true,
             lookout_summaries: reply["lookoutSummaries"] == true,
             lookout_cwd: text(&reply["lookoutCwd"]),
             lookout_fresh_after_idle_hours: reply["lookoutFreshAfterIdleHours"]
