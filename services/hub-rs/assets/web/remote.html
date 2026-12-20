@@ -251,11 +251,15 @@
   let view = { name: 'list' };       // | { name: 'chat', sessionId }
   let chatPoll = null;               // interval while the open agent is busy
   let lastTranscriptKey = '';        // cheap change detection to avoid re-rendering
-  // How many transcript blocks (bubbles, tool groups) the chat draws: the
-  // newest page, plus a page for each "Show earlier".
+  // The chat draws transcript blocks (bubbles, tool groups) from `firstShown`
+  // on: the newest page when it opens, a page further back for each "Show
+  // earlier". The start stays put as blocks arrive, so a new block is drawn
+  // as one more element instead of sliding every element under the reader.
   const MSG_PAGE = 200;
-  let shownBlocks = MSG_PAGE;
-  let shownMore = false;             // the reader asked for earlier blocks
+  let firstShown = -1;               // -1: not drawn yet
+  let firstLoadPending = true;       // the next draw is the chat's first
+
+
 
   // Live terminal mirror (xterm.js fed PTY bytes over the bus).
   let termMode = false;              // chat view showing the terminal vs the transcript
@@ -540,7 +544,7 @@
   function openChat(sessionId) {
     view = { name: 'chat', sessionId };
     lastTranscriptKey = '';
-    shownBlocks = MSG_PAGE; shownMore = false;
+    firstShown = -1; firstLoadPending = true;
     document.body.classList.add('chat-open');
     main.innerHTML = `
       <div class="viewtabs">
@@ -881,17 +885,20 @@
     const sessionId = view.sessionId;
     let tx;
     try { tx = await call('sessions.transcript', { sessionId }); }
-    catch { return; }
-    if (view.name !== 'chat' || view.sessionId !== sessionId) return; // navigated away
+    catch { return false; }
+    if (view.name !== 'chat' || view.sessionId !== sessionId) return false; // navigated away
     const turns = toTurns((tx && tx.messages) || (tx && tx.entries) || []);
     // Skip the re-render when nothing changed (polling path).
     const key = turns.length + ':' + (turns.length ? hashTail(turns[turns.length - 1]) : '');
-    if (key === lastTranscriptKey) return;
-    const firstLoad = lastTranscriptKey === '' && !shownMore;
+    if (key === lastTranscriptKey) return true;
+    // Only the chat's first draw jumps to the bottom: a draw forced by "Show
+    // earlier" (or after one that failed) keeps the view where it is.
+    const firstLoad = firstLoadPending;
     lastTranscriptKey = key;
 
     const msgs = $('msgs');
-    if (!msgs) return;
+    if (!msgs) return false;
+    firstLoadPending = false;
     // One block per bubble or tool group, each as the class and the escaped
     // HTML it is drawn from. Only the newest are drawn until asked for more:
     // a long transcript is thousands of bubbles the reader is not looking at.
@@ -906,7 +913,14 @@
         ).join('') });
       }
     }
-    const hidden = Math.max(0, all.length - shownBlocks);
+    // A transcript that shrank (rewritten) starts over on its newest page.
+    if (firstShown < 0 || firstShown > all.length) firstShown = Math.max(0, all.length - MSG_PAGE);
+    // A reader following the newest messages gets the window back to a page
+    // once it has grown two past its start: one rewrite per page of new
+    // blocks, never one per block, and never under a reader who scrolled up.
+    const following = window.innerHeight + window.scrollY >= document.body.scrollHeight - 160;
+    if (following && !firstLoad && all.length - firstShown > 2 * MSG_PAGE) firstShown = all.length - MSG_PAGE;
+    const hidden = firstShown;
     const blocks = all.slice(hidden);
     if (hidden) {
       blocks.unshift({ cls: 'earlier', html: `<button data-earlier>Show ${Math.min(hidden, MSG_PAGE)} earlier (${hidden} hidden)</button>` });
@@ -931,15 +945,23 @@
     if (earlier) earlier.onclick = () => {
       // Keep the view on what it shows while older bubbles are added above.
       const fromBottom = document.body.scrollHeight - window.scrollY;
-      shownBlocks += MSG_PAGE;
-      lastTranscriptKey = ''; shownMore = true;
-      loadTranscript().then(() => {
-        shownMore = false;
-        window.scrollTo({ top: document.body.scrollHeight - fromBottom });
+      const held = { firstShown, key: lastTranscriptKey };
+      firstShown = Math.max(0, firstShown - MSG_PAGE);
+      lastTranscriptKey = '';
+      loadTranscript().then((drawn) => {
+        if (drawn) { window.scrollTo({ top: document.body.scrollHeight - fromBottom }); return; }
+        // The read failed: nothing was drawn, so put the window and the
+        // change key back rather than let the next poll draw a page above
+        // the reader (or take itself for a first load).
+        if (view.name === 'chat' && lastTranscriptKey === '') {
+          firstShown = held.firstShown; lastTranscriptKey = held.key;
+        }
+        toast('Could not load earlier messages');
       });
     };
     renderChat(); // re-stamp typing indicator + ask card
     maybeScroll(firstLoad);
+    return true;
   }
 
   // Convert raw transcript messages (string or content-block array) into

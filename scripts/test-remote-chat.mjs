@@ -29,7 +29,10 @@ function fakeBus() {
   window.__messages[497] = { role: 'user', content: '<img src=x onerror="window.__xss=1"> message 498' };
   window.__bus = async (method) => {
     if (method === 'sessions.snapshots') return [{ sessionId: 's1', cwd: '/w', state: 'thinking', model: 'm' }];
-    if (method === 'sessions.transcript') return { messages: window.__messages };
+    if (method === 'sessions.transcript') {
+      if (window.__failTranscript) { window.__failTranscript = false; throw new Error('read refused'); }
+      return { messages: window.__messages.slice() };
+    }
     return {};
   };
   class FakeSocket {
@@ -75,16 +78,40 @@ try {
   check(await page.evaluate(() => window.__xss) === undefined, 'markup in a message does not run');
   check(await page.getByText('<img src=x onerror="window.__xss=1"> message 498').count() === 1, 'the markup is shown as text');
 
-  // A poll that adds a message leaves the bubbles already drawn alone. The
-  // window slides by one, so every bubble moves up a slot; elements are
-  // reused by position, and only their content is compared.
+  // A poll that adds messages while the reader is scrolled up appends them:
+  // the window keeps its start, so no bubble already drawn is re-parsed or
+  // moved under the reader.
+  await page.evaluate(() => window.scrollTo({ top: 400 }));
+  const reading = page.getByText('message 320', { exact: true });
+  const readingAt = (await reading.boundingBox()).y;
   await page.evaluate(() => {
-    for (const el of document.querySelectorAll('#msgs > [data-block]')) el.dataset.kept = '1';
+    for (const el of document.querySelectorAll('#msgs > [data-block]')) el.firstChild.__kept = true;
     window.__messages.push({ role: 'assistant', content: 'message 501' });
     window.__messages.push({ role: 'user', content: 'message 502' });
   });
   await page.getByText('message 502', { exact: true }).waitFor();
-  check(await drawn() === 200, `still one page after a poll: ${await drawn()}`);
+  check(await drawn() === 202, `new messages are appended to the page: ${await drawn()}`);
+  const slid = await page.evaluate(() => {
+    const all = [...document.querySelectorAll('#msgs > [data-block]')];
+    return { total: all.length, kept: all.filter((el) => el.firstChild.__kept).length };
+  });
+  check(slid.kept === slid.total - 2, `every bubble already drawn keeps its element: ${JSON.stringify(slid)}`);
+  check(Math.abs((await reading.boundingBox()).y - readingAt) < 4, 'and the message being read does not move');
+  check(await page.getByText('message 301', { exact: true }).count() === 1, 'the window still starts where it did');
+
+  // A "Show earlier" whose read fails changes nothing: the next poll neither
+  // draws a page above the reader nor jumps to the bottom.
+  await page.evaluate(() => window.scrollTo({ top: 400 }));
+  const stillAt = (await reading.boundingBox()).y;
+  const offer = await page.locator('[data-earlier]').textContent();
+  // Pressed in place: a Playwright click would first scroll it into view.
+  await page.evaluate(() => { window.__failTranscript = true; document.querySelector('[data-earlier]').click(); });
+  await page.locator('#toast').getByText('Could not load earlier messages').waitFor({ timeout: 3000 }).catch(() => {});
+  await page.evaluate(() => window.__messages.push({ role: 'assistant', content: 'message 502b' }));
+  await page.getByText('message 502b', { exact: true }).waitFor();
+  check(await page.getByText('message 300', { exact: true }).count() === 0, 'the failed read added no page');
+  check(await page.locator('[data-earlier]').textContent() === offer, `the same earlier blocks are offered: ${offer}`);
+  const nowAt = (await reading.boundingBox()).y; check(Math.abs(nowAt - stillAt) < 4, `and the view stayed on the message being read: ${stillAt} -> ${nowAt} scrollY=${await page.evaluate(() => window.scrollY)}`);
 
   // Earlier bubbles load above the view without moving it.
   await page.evaluate(() => window.scrollTo({ top: 0 }));
@@ -92,13 +119,13 @@ try {
   const before = (await anchor.boundingBox()).y;
   await page.locator('[data-earlier]').click();
   await page.getByText('message 150', { exact: true }).waitFor({ state: 'attached' });
-  check(await drawn() === 400, `a second page is drawn: ${await drawn()}`);
+  check(await drawn() === 403, `a second page is drawn: ${await drawn()}`);
   const after = (await anchor.boundingBox()).y;
   check(Math.abs(after - before) < 4, `the view stays on the message it showed: ${before} -> ${after}`);
   await page.locator('[data-earlier]').click();
   await page.getByText('message 1', { exact: true }).waitFor({ state: 'attached' });
   check(await page.locator('[data-earlier]').count() === 0, 'nothing more is offered at the first message');
-  check(await drawn() === 502, `the whole transcript is drawn once asked for: ${await drawn()}`);
+  check(await drawn() === 503, `the whole transcript is drawn once asked for: ${await drawn()}`);
 
   // With everything drawn nothing shifts: a new message appends one element
   // and every other bubble keeps its own.
@@ -112,7 +139,18 @@ try {
     const all = [...document.querySelectorAll('#msgs > [data-block]')];
     return { total: all.length, kept: all.filter((el) => el.firstChild.__kept).length };
   });
-  check(kept.total === 503 && kept.kept === 502, `an appended message adds one element: ${JSON.stringify(kept)}`);
+  check(kept.total === 504 && kept.kept === 503, `an appended message adds one element: ${JSON.stringify(kept)}`);
+
+  // A reader following the newest messages gets the window back to one page
+  // once it has grown two pages past its start, in one step.
+  await page.evaluate(() => {
+    window.scrollTo({ top: document.body.scrollHeight });
+    window.__messages.push({ role: 'user', content: 'message 504' });
+  });
+  await page.getByText('message 504', { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('#msgs > [data-block].msg').length <= 200, null, { timeout: 3000 }).catch(() => {});
+  check(await drawn() === 200, `a following reader's window is trimmed to a page: ${await drawn()}`);
+  check(await page.locator('[data-earlier]').count() === 1, 'with the rest offered again');
 } catch (err) {
   failures.push(`test crashed: ${err.stack || err}`);
 } finally {
