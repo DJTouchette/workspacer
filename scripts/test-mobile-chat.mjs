@@ -40,6 +40,7 @@ function fakeBus() {
       return { sessionId: 'new-1', messageQueued: true };
     }
     if (method === 'sessions.conversation') {
+      if (window.__convHook) await window.__convHook(params);
       const log = window.__log, seq = log.length;
       let from = params.sinceSeq || 0;
       if (params.limit && seq - from > params.limit) from = seq - params.limit;
@@ -140,6 +141,69 @@ try {
   await page.getByText('message 1', { exact: true }).waitFor({ state: 'attached' });
   check(await page.getByText('Load earlier messages').count() === 0, 'nothing more is offered at the first message');
   await page.context().close();
+
+  // ── state kept per turn stays on its turn when earlier messages arrive ────
+  const keyed = await open('http://hub.test/m?agent=s1', () => {
+    window.__fleet = [{ ...window.__row('s1'), pendingQuestions: [{ question: 'Go on?', options: [{ label: 'Yes' }] }] }];
+    for (let i = 1; i <= 500; i++) window.__log.push({ kind: i % 2 ? 'user_message' : 'assistant_text', text: `message ${i}` });
+    // A tool call with no id: its card can only be keyed by where it is.
+    window.__log[449] = { kind: 'tool_use', name: 'Bash', input: { command: 'ls /keyed' } };
+  });
+  await keyed.getByText('message 500', { exact: true }).waitFor();
+  await keyed.locator('#main [data-work]').first().click();
+  // Declining records a trace after the turn that is last now.
+  await keyed.locator('[data-decline]').first().click();
+  await keyed.locator('#main .trace').first().waitFor();
+  const placed = () => keyed.evaluate(() => {
+    const blocks = [...document.querySelectorAll('#main .body > div')];
+    const at = blocks.findIndex((b) => b.querySelector('.trace'));
+    const open = [...document.querySelectorAll('#main [data-work] .chev.open')].map((c) => {
+      const wrap = c.closest('.body > div');
+      return wrap.previousElementSibling ? wrap.previousElementSibling.textContent.trim() : '';
+    });
+    return { before: at > 0 ? blocks[at - 1].textContent.trim() : null, open };
+  });
+  const held = await placed();
+  check(held.before === 'message 500', `the trace follows the last turn: ${JSON.stringify(held)}`);
+  check(held.open.length === 1 && held.open[0] === 'message 449', `the opened card follows message 449: ${JSON.stringify(held)}`);
+  await keyed.evaluate(() => { document.querySelector('#main').scrollTop = 0; });
+  await keyed.getByText('Load earlier messages').click();
+  await keyed.getByText('message 150', { exact: true }).waitFor({ state: 'attached' });
+  const moved = await placed();
+  check(moved.before === 'message 500', `the trace stays after its turn once earlier messages are in: ${JSON.stringify(moved)}`);
+  check(moved.open.length === 1 && moved.open[0] === 'message 449', `the opened card stays open on its turn: ${JSON.stringify(moved)}`);
+  await keyed.context().close();
+
+  // ── a failed wider read gives the control back; a tap during a poll waits ─
+  const flaky = await open('http://hub.test/m?agent=s1', () => {
+    window.__fleet = [window.__row('s1')];
+    for (let i = 1; i <= 500; i++) window.__log.push({ kind: i % 2 ? 'user_message' : 'assistant_text', text: `message ${i}` });
+  });
+  await flaky.getByText('message 500', { exact: true }).waitFor();
+  await flaky.evaluate(() => { window.__convHook = async (p) => { if (p.limit === 400) { window.__convHook = null; throw new Error('read refused'); } }; });
+  await flaky.locator('[data-older]', { hasText: 'Load earlier messages' }).click();
+  await flaky.locator('[data-older]', { hasText: 'Load earlier messages' }).waitFor({ timeout: 3000 }).catch(() => {});
+  check(await flaky.locator('[data-older]', { hasText: 'Load earlier messages' }).count() === 1, 'a failed wider read draws the control again');
+  check((await flaky.locator('#toast').textContent()).includes('read refused'), 'and says why');
+  check(await flaky.locator('[data-older]', { hasText: 'Loading…' }).count() === 0, 'and it does not stay on Loading…');
+  // Hold the next poll, tap while it is out, then let it finish.
+  await flaky.evaluate(() => {
+    window.__polls = 0;
+    window.__convHook = (p) => {
+      if (p.sinceSeq === undefined) return undefined;
+      window.__polls++;
+      return new Promise((release) => { window.__releasePoll = release; });
+    };
+  });
+  await flaky.waitForFunction(() => window.__polls > 0);
+  await flaky.locator('[data-older]', { hasText: 'Load earlier messages' }).click();
+  check(await flaky.locator('[data-older]', { hasText: 'Loading…' }).count() === 1, 'a tap during a poll shows it is waiting');
+  await flaky.evaluate(() => { window.__convHook = null; window.__releasePoll(); });
+  await flaky.getByText('message 150', { exact: true }).waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});
+  const wide = (await conversationCalls(flaky)).filter((p) => p.limit === 400);
+  check(wide.length === 2, `the tap is served once the poll is back: ${JSON.stringify(wide)}`);
+  check(await flaky.getByText('message 150', { exact: true }).count() === 1, 'and the earlier messages are drawn');
+  await flaky.context().close();
 
   // ── a dispatch opens its chat before the fleet is read again ──────────────
   const spawn = await open('http://hub.test/m', () => { window.__fleet = [window.__row('s1')]; });
