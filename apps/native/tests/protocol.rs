@@ -1153,6 +1153,160 @@ async fn readiness_during_an_inflight_read_queues_a_new_read() {
     view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
 }
 
+/// A read that names its log epoch, as a current engine's does.
+fn snapshot_in(epoch: u64, seq: u64, text: &str) -> Value {
+    let mut reply = snapshot(seq, text);
+    reply["epoch"] = json!(epoch);
+    reply
+}
+
+async fn no_conversation_read(hub: &mut Hub) {
+    assert!(
+        timeout(
+            Duration::from_millis(300),
+            hub.frame("call", Some("sessions.conversation"))
+        )
+        .await
+        .is_err(),
+        "no read follows a ready that names the position already read"
+    );
+}
+
+/// `ready` says where the hub's live log stood. A read that ended at that
+/// sequence in that log epoch missed nothing, so it is not made again:
+/// whether the ready came after the read or overtook it.
+#[tokio::test]
+async fn a_ready_at_the_position_already_read_needs_no_second_read() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a"), session("b")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(snapshot_in(9, 1, "read before ready")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":1,"epoch":9}),
+        )
+        .await;
+    no_conversation_read(&mut hub).await;
+    // The stream is live from there: the next fragment folds on.
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"seq":2,"epoch":9,"items":[{"kind":"assistant_text","text":"streamed"}]}),
+        )
+        .await;
+    let v = view(&controller, |v| v.conversation.transcript.seq == Some(2)).await;
+    let shown: String = v
+        .conversation
+        .transcript
+        .rows
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect();
+    assert!(
+        shown.contains("read before ready") && shown.contains("streamed"),
+        "{shown}"
+    );
+
+    // The ready overtakes the read of another session.
+    controller.command(Command::Select("b".into())).unwrap();
+    let second = hub.frame("call", Some("sessions.conversation")).await;
+    second
+        .event(
+            "sessions.conversation.b",
+            json!({"ready":true,"seq":4,"epoch":11}),
+        )
+        .await;
+    second
+        .result(snapshot_in(11, 4, "b as ready found it"))
+        .await;
+    let v = view(&controller, |v| {
+        !v.conversation.loading && v.conversation.transcript.seq == Some(4)
+    })
+    .await;
+    assert_eq!(
+        v.conversation.transcript.rows[0].text,
+        "b as ready found it"
+    );
+    no_conversation_read(&mut hub).await;
+}
+
+/// Anything short of the same epoch and the same sequence reads again, as
+/// before: a rebuilt log that came round to the same count, a different
+/// sequence, and a ready or a read that names no epoch.
+#[tokio::test]
+async fn a_ready_elsewhere_or_without_an_epoch_still_reads_again() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(snapshot_in(9, 5, "before the revert")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(5)).await;
+    // A revert cut the log and it refilled to the very same count while
+    // this client was not listening: the same sequence, another epoch.
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":5,"epoch":10}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    reread.result(snapshot_in(10, 5, "after the revert")).await;
+    let v = view(&controller, |v| {
+        v.conversation.transcript.rows[0].text == "after the revert"
+    })
+    .await;
+    assert_eq!(v.conversation.transcript.seq, Some(5));
+    // The same epoch, further on.
+    reread
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":6,"epoch":10}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    reread.result(snapshot_in(10, 6, "one more")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(6)).await;
+    // A ready that names a sequence but no epoch, and one that names nothing.
+    for ready in [json!({"ready":true,"seq":6}), json!({"ready":true})] {
+        reread.event("sessions.conversation.a", ready).await;
+        let again = hub.frame("call", Some("sessions.conversation")).await;
+        again.result(snapshot_in(10, 6, "one more")).await;
+    }
+    // A read that named no epoch (an older engine, a replay) matches nothing.
+    reread
+        .event("sessions.conversation.a", json!({"ready":true}))
+        .await;
+    let old = hub.frame("call", Some("sessions.conversation")).await;
+    old.result(snapshot(6, "one more")).await;
+    old.event(
+        "sessions.conversation.a",
+        json!({"ready":true,"seq":6,"epoch":10}),
+    )
+    .await;
+    let again = hub.frame("call", Some("sessions.conversation")).await;
+    again.result(snapshot_in(10, 6, "one more")).await;
+    // A ready that overtakes a read ending somewhere else.
+    again
+        .event("sessions.conversation.a", json!({"ready":true}))
+        .await;
+    let pending = hub.frame("call", Some("sessions.conversation")).await;
+    pending
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":7,"epoch":10}),
+        )
+        .await;
+    pending.result(snapshot_in(10, 6, "one more")).await;
+    let caught_up = hub.frame("call", Some("sessions.conversation")).await;
+    caught_up.result(snapshot_in(10, 7, "caught up")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(7)).await;
+}
+
 #[tokio::test]
 async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     let mut hub = Hub::new().await;

@@ -219,6 +219,19 @@ impl ControllerLoop {
         }));
     }
 
+    /// Whether the transcript shown already stands where a `ready` says the
+    /// hub's live log stood: settled, the same log epoch and the same
+    /// sequence. Only then is the read after `ready` skipped.
+    fn stands_at(&self, stood: Option<(u64, u64)>) -> bool {
+        let conversation = &self.view.conversation;
+        stood.is_some_and(|(seq, epoch)| {
+            !conversation.loading
+                && self.view.sessions.child.is_none()
+                && self.log_epoch == Some(epoch)
+                && conversation.transcript.seq == Some(seq)
+        })
+    }
+
     pub(crate) fn fetch_conversation(&mut self) {
         if !self.view.shell.connected
             || self.conversation_pending
@@ -237,6 +250,7 @@ impl ControllerLoop {
         self.buffered.clear();
         self.buffered_bytes = 0;
         self.resync_after_read = false;
+        self.ready_position = None;
         self.reset_pending = false;
         self.last_conversation = Instant::now();
         let backend = self.backend.clone();
@@ -283,16 +297,31 @@ impl ControllerLoop {
         } else {
             0
         };
+        // Where a `ready` says the live log stood. Both or nothing: a
+        // sequence means something only inside its log epoch.
+        let stood = data
+            .get("seq")
+            .and_then(Value::as_u64)
+            .zip(data.get("epoch").and_then(Value::as_u64));
         if let Ok(delta) = serde_json::from_value::<Delta>(data) {
             if delta.ready {
                 self.push_ready = true;
                 // A subscribe ack alone does not establish the
                 // provider's demand/SSE path. Reseed after ready so
                 // updates between the first read and readiness are
-                // observed even when there is no subsequent delta.
+                // observed even when there is no subsequent delta. One
+                // exception: the log stood exactly where the read ends (or
+                // ended), in the same epoch, so there is no such update.
                 if self.conversation_pending {
-                    self.resync_after_read = true;
-                } else {
+                    match stood {
+                        // Judged when the read lands.
+                        Some(stood) if !self.resync_after_read => self.ready_position = Some(stood),
+                        _ => {
+                            self.ready_position = None;
+                            self.resync_after_read = true;
+                        }
+                    }
+                } else if !self.stands_at(stood) {
                     self.fetch_conversation();
                 }
             } else if self.conversation_pending {
@@ -417,6 +446,8 @@ impl ControllerLoop {
                     .transcript
                     .snapshot_for_transport(snapshot, false);
                 self.transcript_epoch = self.epoch;
+                // A sub-agent's transcript is no reading of the session's log.
+                self.log_epoch = None;
                 if self
                     .view
                     .shell
@@ -490,6 +521,21 @@ impl ControllerLoop {
         }
         let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
         self.view.conversation.loading_older = false;
+        // Where this read says the log stands, when it names an epoch.
+        let read_at = result.as_ref().ok().and_then(|v| {
+            v.get("seq")
+                .and_then(Value::as_u64)
+                .zip(v.get("epoch").and_then(Value::as_u64))
+        });
+        // A `ready` overtook this read. Unless the read ended exactly where
+        // that `ready` said the log stood, something may sit between them.
+        if self
+            .ready_position
+            .take()
+            .is_some_and(|stood| Some(stood) != read_at)
+        {
+            self.resync_after_read = true;
+        }
         let window_first_seq = result
             .as_ref()
             .ok()
@@ -537,6 +583,7 @@ impl ControllerLoop {
                     None => transcript.snapshot_page(snapshot, window_first_seq, streaming),
                 }
                 self.transcript_epoch = self.epoch;
+                self.log_epoch = read_at.map(|(_, epoch)| epoch);
                 if self
                     .view
                     .shell

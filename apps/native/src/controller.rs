@@ -262,6 +262,14 @@ pub(crate) struct ControllerLoop {
     pub(crate) buffered: Vec<Delta>,
     pub(crate) buffered_bytes: usize,
     pub(crate) resync_after_read: bool,
+    /// Where a `ready` that overtook the read in flight said the hub's live
+    /// log stood: (seq, log epoch). That read is enough when it ended at
+    /// exactly that position; anything else reads again.
+    pub(crate) ready_position: Option<(u64, u64)>,
+    /// The log epoch of the read the transcript shown came from (see the
+    /// engine's `LogEpoch`): with the transcript's `seq`, where it stands.
+    /// `None` when that read named none (a replay, an older engine).
+    pub(crate) log_epoch: Option<u64>,
     /// Transcript reads ask the engine for the end of each long result
     /// (`clip`), until one on this connection answers without saying what
     /// it cut: that hub or engine predates `clip`, and is read whole.
@@ -365,6 +373,8 @@ impl ControllerLoop {
             buffered: Vec::new(),
             buffered_bytes: 0,
             resync_after_read: false,
+            ready_position: None,
+            log_epoch: None,
             clip_results: true,
             conversation_clipped: false,
             older_clipped: false,
@@ -808,6 +818,11 @@ impl ControllerLoop {
             self.hold_transcript();
         }
         self.selection += 1;
+        if !keep {
+            // Another transcript: the read below says which log it is.
+            self.log_epoch = None;
+        }
+        self.ready_position = None;
         self.view.sessions.selected = id;
         self.view.sessions.child = None;
         self.child_pending = false;
