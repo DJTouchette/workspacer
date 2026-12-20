@@ -1710,6 +1710,20 @@ async fn create_session_uses_real_capability_and_survives_stale_fleet() {
     .await;
     assert_eq!(ready.selected_id(), Some("new"));
     assert!(ready.sessions.roster.iter().any(|s| s.id == "new"));
+    // The roster is read again after the receipt; it lists neither id yet.
+    // The real one is kept as just made; the proposed one is not.
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([]))
+        .await;
+    let settled = view(&controller, |v| {
+        !v.sessions.loading && v.sessions.roster.iter().any(|s| s.id == "new")
+    })
+    .await;
+    assert!(
+        !settled.sessions.roster.iter().any(|s| s.id == proposed),
+        "no phantom row under the proposed id"
+    );
     while let Ok(frame) = hub.frames.try_recv() {
         assert_ne!(frame.value["method"], "launch.spawn", "duplicate launch");
     }

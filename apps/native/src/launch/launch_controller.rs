@@ -912,6 +912,10 @@ impl ControllerLoop {
                         // named the session itself: what was shown under the
                         // proposed id is this session's, and moves to it.
                         self.sessions.remove(&shown.session);
+                        // Nor is that id kept as a row just made: no read
+                        // will ever list it.
+                        self.created_rows
+                            .retain(|row| row.id() != Some(&shown.session));
                         self.fleet_dirty = true;
                         for pending in &mut self.view.sessions.pending_messages {
                             if pending.session == shown.session {
