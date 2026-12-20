@@ -435,6 +435,8 @@ impl ControllerLoop {
                     .chain(self.fleet_overlay.keys().cloned())
                     .collect();
                 let landed = self.fleet_landed;
+                // A reply cut at the most rows held lists only some.
+                let whole = rows.len() < MAX_SESSIONS;
                 self.view.sessions.pending_messages.retain_mut(|pending| {
                     if !(pending.launch && pending.accepted) {
                         return true;
@@ -444,7 +446,7 @@ impl ControllerLoop {
                         return true;
                     }
                     let current = pending.after_roster.is_none_or(|begun| landed > begun);
-                    !(current && pending.listed)
+                    !(whole && current && pending.listed)
                 });
                 // Linked machines' rows come from their own reads.
                 self.sessions
