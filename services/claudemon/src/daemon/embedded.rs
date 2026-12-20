@@ -239,6 +239,17 @@ impl EmbeddedClient {
             .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
         Ok(store.quiesce_sessions(include_waiting))
     }
+    /// Sessions a quiesce could not pause; see `SessionStore::held_sessions`.
+    pub fn held_sessions(&self) -> Result<Vec<String>> {
+        let store = self
+            .store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| anyhow!("embedded daemon stopped"))?;
+        Ok(store.held_sessions())
+    }
     /// [`Self::set_idle_shutdown`] read live: `source` is asked for the
     /// threshold on every idle sweep, so a host can hand over its config
     /// lookup once instead of pushing each change.

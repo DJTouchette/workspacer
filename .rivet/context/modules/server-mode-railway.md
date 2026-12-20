@@ -42,9 +42,15 @@ invalid values fall back with a warning (never a crash). The same settings cap
 make per-session pausing sooner, and turns it on even when config says 0.
 
 Quiesce: `EmbeddedClient::quiesce_sessions(include_waiting)` (claudemon's idle
-fence with zero age; Paused, `stop_reason: idle`), then a /proc reaper
-(TERM then KILL anything named `claude` or running the Claude Code npm package),
-then `disconnect_for_machine_stop`, then `idle-host.json` on the data dir.
+fence with zero age; Paused, `stop_reason: idle`). If `held_sessions()`
+(live inputs or PTY wrappers) is non-empty, or a fresh sample isn't sleepable,
+or an inbound request bumped the `wakes` epoch, it postpones (another grace
+period; `lastPostponed` on the status page) WITHOUT reaping. Otherwise a /proc
+reaper (TERM then KILL anything named `claude` or running the Claude Code npm
+package), then `idle-host.json` on the data dir. It never disconnects clients:
+a connected client already blocks quiesce, so the only clients it could hit are
+ones arriving mid-quiesce, and `disconnect_for_machine_stop` would tell those
+the machine was stopped (4001, machinePaused).
 An inbound HTTP request (except `/health` and `/debug/quiesce-status`) wakes a
 quiesced host; work starting without one (a job) wakes it too.
 
@@ -67,4 +73,9 @@ backoff cap.
 - Federation peers and nodes files hold sockets; don't configure them on a
   sleeping host. The watchdog (`watchdogSeconds`) logs socket owners.
 - Only `stops_when_idle` adapters (Claude stream, Codex) are paused by the
-  session sweep; PTY sessions are reaped at quiesce and reopen from transcript.
+  session sweep; an open PTY session keeps the host awake (held).
+- Railway's builder rejects `--mount=type=cache` ids not prefixed with the
+  service id, so the Dockerfile has none.
+- The entrypoint does root work only on `/data` itself (and a first-boot
+  `chown -R -P`); everything below is created as uid 10001 via
+  `--prepare-volume`, so an agent's symlink can't steer a root write.

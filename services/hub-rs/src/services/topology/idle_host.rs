@@ -21,9 +21,16 @@
 //! idle agent processes are what an idle host pays for, and a paused session
 //! resumes on its next message.
 //!
-//! Quiesce does not trust the agent CLI to stay quiet: it removes it. Paused
-//! sessions live in the engine's database, so after a cold stop they come
-//! back as Paused. A watchdog reports which process still holds an outbound
+//! Quiesce does not trust the agent CLI to stay quiet: once every session is
+//! paused it removes any agent process left over. A session it cannot pause
+//! (mid-turn, engine-bound, a terminal attached) keeps the host awake
+//! instead, and an inbound request during the quiesce cancels it. Connected
+//! clients already keep the host ACTIVE, so quiesce never disconnects one.
+//! Paused sessions live in the engine's database, so after a cold stop they
+//! come back as Paused.
+//!
+//! Not quiesced: a connected federation peer, and the opt-in usage
+//! keep-warm turn. Either keeps the host up; the watchdog names the socket. A watchdog reports which process still holds an outbound
 //! socket when the host has been quiesced for a long time and is still up.
 //!
 //! Turned on only by a standalone launcher (`serve --server-mode` or
@@ -352,6 +359,10 @@ impl Machine {
         self.watchdog_after = settings.watchdog_after;
     }
 
+    pub fn keeps_awake_while_waiting(&self) -> bool {
+        self.keep_awake_while_waiting
+    }
+
     fn sleepable(&self, observed: Phase) -> bool {
         observed == Phase::Idle
             || (observed == Phase::WaitingOnUser && !self.keep_awake_while_waiting)
@@ -414,6 +425,14 @@ impl Machine {
         self.idle_since = None;
     }
 
+    /// A quiesce that could not finish: stay in the current phase and wait
+    /// out another grace period before trying again.
+    pub fn postpone(&mut self, now: Instant) {
+        if self.phase != Phase::Quiesced {
+            self.idle_since = Some(now);
+        }
+    }
+
     /// An inbound request. Returns whether it woke a quiesced host.
     pub fn wake(&mut self) -> bool {
         self.idle_since = None;
@@ -431,7 +450,10 @@ impl Machine {
 pub trait Effects: Send + Sync + 'static {
     fn pause_sessions(&self, include_waiting: bool) -> Result<Vec<String>>;
     fn reap_agents(&self, grace: Duration) -> BoxFuture<'_, Reaped>;
-    fn close_outbound(&self) -> BoxFuture<'_, Result<()>>;
+    /// Sessions the pause left running (mid-turn, engine-bound, or with a
+    /// terminal attached). While any remain the host stays awake: reaping
+    /// would end them instead of pausing them.
+    fn held_sessions(&self) -> Result<Vec<String>>;
     fn heartbeat(&self, url: String) -> BoxFuture<'_, Result<()>>;
     fn sockets(&self) -> Value;
 }
@@ -459,6 +481,11 @@ struct Shared {
     last_wake_at: Option<String>,
     watchdog: Option<Value>,
     restored: Option<Value>,
+    /// Bumped by every inbound request. A quiesce that sees it move gives
+    /// up: someone arrived while it was winding the host down.
+    wakes: u64,
+    /// Why the last quiesce attempt stayed awake, for the status page.
+    last_postponed: Option<Value>,
 }
 
 pub struct IdleHost {
@@ -503,6 +530,8 @@ impl IdleHost {
                 last_wake_at: None,
                 watchdog: None,
                 restored,
+                wakes: 0,
+                last_postponed: None,
             }),
             config,
             settings,
@@ -520,6 +549,7 @@ impl IdleHost {
     /// module's own status page.
     pub fn inbound(&self) {
         let mut shared = self.shared.lock().unwrap();
+        shared.wakes = shared.wakes.wrapping_add(1);
         if shared.machine.wake() {
             let at = now_text();
             eprintln!("server-mode: woke at {at} on an inbound request");
@@ -547,6 +577,7 @@ impl IdleHost {
             "lastWakeAt": shared.last_wake_at,
             "blockers": shared.blockers,
             "lastQuiesce": shared.last_quiesce,
+            "lastPostponed": shared.last_postponed,
             "restoredFrom": shared.restored,
             "watchdog": shared.watchdog,
             "sockets": sockets,
@@ -572,11 +603,11 @@ impl IdleHost {
     pub async fn tick(&self) -> Action {
         let settings = (self.settings)();
         let (observed, blockers) = self.sample().await;
-        let action = {
+        let (action, epoch) = {
             let mut shared = self.shared.lock().unwrap();
             shared.blockers = blockers;
             shared.machine.apply(&settings);
-            shared.machine.step(observed, Instant::now())
+            (shared.machine.step(observed, Instant::now()), shared.wakes)
         };
         match action {
             Action::None => {}
@@ -585,7 +616,7 @@ impl IdleHost {
                     eprintln!("server-mode: keep-awake heartbeat failed: {error:#}");
                 }
             }
-            Action::Quiesce => self.quiesce(&settings).await,
+            Action::Quiesce => self.quiesce(&settings, epoch).await,
             Action::Wake => {
                 let at = now_text();
                 eprintln!("server-mode: woke at {at}: work started while quiesced");
@@ -617,7 +648,21 @@ impl IdleHost {
         action
     }
 
-    async fn quiesce(&self, settings: &Settings) {
+    /// Stay awake: an inbound request arrived, or something cannot be
+    /// paused. Sessions already paused stay paused (each resumes on its next
+    /// message); nothing has been killed yet.
+    fn postpone(&self, why: String) {
+        eprintln!("server-mode: staying awake: {why}");
+        let mut shared = self.shared.lock().unwrap();
+        shared.machine.postpone(Instant::now());
+        shared.last_postponed = Some(json!({"at": now_text(), "reason": why}));
+    }
+
+    fn woken_since(&self, epoch: u64) -> bool {
+        self.shared.lock().unwrap().wakes != epoch
+    }
+
+    async fn quiesce(&self, settings: &Settings, epoch: u64) {
         let mut errors = Vec::new();
         // 1. Pause sessions: the engine persists each one as Paused (its row
         //    and transcript are on the volume) and stops its provider.
@@ -631,12 +676,35 @@ impl IdleHost {
                 vec![]
             }
         };
-        // 2. Anything left that looks like an agent CLI: TERM, then KILL.
-        let reaped = self.effects.reap_agents(self.config.kill_grace).await;
-        // 3. Our own outbound links.
-        if let Err(error) = self.effects.close_outbound().await {
-            errors.push(format!("close outbound: {error:#}"));
+        if self.woken_since(epoch) {
+            return self.postpone("a request arrived while quiescing".into());
         }
+        // 2. Anything the pause could not stop keeps the host up. Reaping
+        //    now would end those sessions instead of pausing them.
+        match self.effects.held_sessions() {
+            Ok(held) if held.is_empty() => {}
+            Ok(held) => {
+                return self.postpone(format!(
+                    "{} session(s) could not be paused (mid-turn, engine-bound or with a terminal attached): {}",
+                    held.len(),
+                    held.join(", ")
+                ));
+            }
+            Err(error) => return self.postpone(format!("session state unreadable: {error:#}")),
+        }
+        // 3. Look again: work may have started since the sample that chose
+        //    to quiesce.
+        let (observed, _) = self.sample().await;
+        let sleepable = {
+            let shared = self.shared.lock().unwrap();
+            observed == Phase::Idle
+                || (observed == Phase::WaitingOnUser && !shared.machine.keeps_awake_while_waiting())
+        };
+        if !sleepable || self.woken_since(epoch) {
+            return self.postpone(format!("work resumed while quiescing ({observed:?})"));
+        }
+        // 4. Leftover agent CLIs with no session behind them: TERM, then KILL.
+        let reaped = self.effects.reap_agents(self.config.kill_grace).await;
         let at = now_text();
         let record = QuiesceRecord {
             at: at.clone(),
@@ -649,6 +717,11 @@ impl IdleHost {
         {
             let _ = std::fs::write(path, bytes);
         }
+        let mut shared = self.shared.lock().unwrap();
+        if shared.wakes != epoch {
+            drop(shared);
+            return self.postpone("a request arrived while quiescing".into());
+        }
         eprintln!(
             "server-mode: quiesced at {at}: paused {} session(s), terminated {} and killed {} agent process(es){}",
             record.paused_sessions.len(),
@@ -660,10 +733,10 @@ impl IdleHost {
                 format!("; errors: {}", record.errors.join("; "))
             }
         );
-        let mut shared = self.shared.lock().unwrap();
         shared.machine.quiesced(Instant::now());
         shared.quiesced_at = Some(at);
         shared.last_quiesce = Some(record);
+        shared.last_postponed = None;
         shared.watchdog = None;
     }
 
@@ -700,7 +773,6 @@ impl IdleHost {
 
 pub struct HostEffects {
     pub engine: Option<claudemon::daemon::embedded::EmbeddedClient>,
-    pub hub: crate::Handle,
 }
 
 impl Effects for HostEffects {
@@ -713,8 +785,11 @@ impl Effects for HostEffects {
     fn reap_agents(&self, grace: Duration) -> BoxFuture<'_, Reaped> {
         Box::pin(reap(grace))
     }
-    fn close_outbound(&self) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move { self.hub.disconnect_for_machine_stop().await })
+    fn held_sessions(&self) -> Result<Vec<String>> {
+        match &self.engine {
+            Some(engine) => engine.held_sessions(),
+            None => Ok(vec![]),
+        }
     }
     fn heartbeat(&self, url: String) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {

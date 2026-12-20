@@ -1694,12 +1694,24 @@ impl Workspace {
         if self.away_timer.is_some() {
             return;
         }
+        // Away means no window of the app is active: working in a popped-out
+        // terminal or file preview deactivates this window but still needs
+        // the bus.
         self.away_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(AWAY_AFTER).await;
-            let _ = this.update(cx, |this, cx| {
-                this.away_timer = None;
-                this.command(Command::Away(true), cx);
-            });
+            loop {
+                cx.background_executor().timer(AWAY_AFTER).await;
+                let away = this.update(cx, |this, cx| {
+                    if cx.active_window().is_some() {
+                        return false;
+                    }
+                    this.away_timer = None;
+                    this.command(Command::Away(true), cx);
+                    true
+                });
+                if away.unwrap_or(true) {
+                    return;
+                }
+            }
         }));
     }
 

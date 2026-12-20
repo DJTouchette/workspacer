@@ -100,3 +100,30 @@ async fn a_502_while_the_host_cold_starts_reads_as_waking() {
     assert!(reason.starts_with(WAKING), "{reason}");
     server.abort();
 }
+
+#[tokio::test]
+async fn a_detach_that_lands_mid_dial_drops_the_new_link_and_reattach_still_works() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                // A slow handshake, so the detach arrives while dialling.
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let Ok(mut socket) = accept_async(stream).await else {
+                    return;
+                };
+                let hello = json!({"op":"hello","hubProtocol":HUB_PROTOCOL,"sleepsWhenIdle":true});
+                let _ = socket.send(Message::Text(hello.to_string())).await;
+                while let Some(Ok(_)) = socket.next().await {}
+            });
+        }
+    });
+    let (client, events) = Client::start(Config::new(format!("ws://{address}/bus"), None).unwrap());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    client.set_detached(true);
+    assert_eq!(next_disconnect(&events).await, DETACHED);
+    client.set_detached(false);
+    connected(&events).await;
+    server.abort();
+}

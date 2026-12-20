@@ -24,9 +24,11 @@ it (a cold start). So the host controls sleep by controlling its own traffic:
 | `QUIESCED` | after quiesce | sends nothing until an inbound request |
 
 **Quiesce** pauses every quiet session (its `claude` process stops and the
-session reads *Paused*), SIGTERMs and then SIGKILLs any stray `claude` process,
-closes the hub's own client links, writes `idle-host.json` to the volume and
-logs `quiesced at <ts>`. A paused session resumes the same conversation from its
+session reads *Paused*). If any session could not be paused (mid-turn,
+engine-bound, or with a terminal attached) the host stays awake and tries again
+after another grace period. Otherwise it SIGTERMs and then SIGKILLs any stray
+`claude` process left over, writes `idle-host.json` to the volume and logs
+`quiesced at <ts>`. A request that arrives during a quiesce cancels it. A paused session resumes the same conversation from its
 transcript on its next message. That stays true across the cold stop, because
 the session database and `~/.claude` are on the volume.
 
@@ -36,9 +38,11 @@ what an awake-but-idle host costs.
 
 Resuming a session loses: a pending approval (it's asked again), background
 shells or dev servers the agent started, and the warm prompt cache (the first
-resumed turn re-reads context). PTY/terminal sessions are never paused by the
-per-session sweep. Quiesce reaps their processes, and they reopen from the
-transcript.
+resumed turn re-reads context). PTY/terminal sessions are never paused, so an open
+terminal session keeps the box awake; close it to let the box sleep.
+
+Two things also keep it awake, and the watchdog names their sockets: a
+connected federation peer, and the opt-in usage keep-warm turn.
 
 ## Settings
 
@@ -70,9 +74,14 @@ shows up in `settings.warnings` on the status page.
    must survive a sleep is on it: `HOME=/data/home` (with `~/.claude` and
    credentials), `/data/repos`, hub state and the session database.
 3. **Set `WKS_HUB_TOKEN`** to a long random string (`openssl rand -base64 36`).
-   It seeds the host token on the volume on first boot, and every route except
-   the bare `/health` requires it. To rotate it, delete
+   It seeds the host token on the volume on first boot. Every route that reads
+   or acts on the host requires it or a token paired from it; only the bare
+   `/health`, the static `/m` and `/remote` page shells and the rate-limited
+   pairing endpoint answer without one. To rotate it, delete
    `/data/home/.config/workspacer/remote-token` and redeploy with a new value.
+   Agents run as the same user as the backend, so an agent can read that
+   file: treat anything the agents can do as something the token holder can
+   do, and the reverse.
 4. **Generate a public domain** (*Settings → Networking*). The entrypoint trusts
    `RAILWAY_PUBLIC_DOMAIN` for browser origins. Set `HUB_TRUSTED_HOSTS` for a
    custom domain.

@@ -13,9 +13,9 @@ COPY crates/workspacer-kernel/ crates/workspacer-kernel/
 COPY crates/workspacer-shim/ crates/workspacer-shim/
 COPY contracts/ contracts/
 COPY vendor/portable-pty/ vendor/portable-pty/
-RUN --mount=type=cache,id=wks-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=wks-cargo-target,target=/build/target \
-    CARGO_TARGET_DIR=/build/target cargo build --locked --release \
+# No cache mounts: Railway's builder only accepts ids prefixed with the
+# service id (s/<service-id>-...), which can't be committed here.
+RUN CARGO_TARGET_DIR=/build/target cargo build --locked --release \
       --manifest-path services/hub-rs/Cargo.toml --bin workspacer-rust && \
     CARGO_TARGET_DIR=/build/target cargo build --locked --release \
       --manifest-path services/claudemon/Cargo.toml --bin claudemon && \
@@ -46,10 +46,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libicu76 libssl3t64 zlib1g && \
     rm -rf /var/lib/apt/lists/*
 
-# Go
+# Go, checked against the sha256 go.dev publishes for the file.
 RUN arch="${TARGETARCH:-amd64}" && \
-    v="${GO_VERSION:-$(curl -fsSL 'https://go.dev/dl/?mode=json' | jq -r '.[0].version' | sed 's/^go//')}" && \
-    curl -fsSL "https://go.dev/dl/go${v}.linux-${arch}.tar.gz" | tar -C /usr/local -xz && \
+    curl -fsSL 'https://go.dev/dl/?mode=json&include=all' -o /tmp/go.json && \
+    v="go${GO_VERSION:-$(jq -r '[.[] | select(.stable)][0].version' /tmp/go.json | sed 's/^go//')}" && \
+    f="${v}.linux-${arch}.tar.gz" && \
+    sum="$(jq -r --arg f "$f" '.[].files[] | select(.filename == $f) | .sha256' /tmp/go.json)" && \
+    test -n "$sum" && \
+    curl -fsSL "https://go.dev/dl/${f}" -o /tmp/go.tgz && \
+    echo "${sum}  /tmp/go.tgz" | sha256sum -c - && \
+    tar -C /usr/local -xzf /tmp/go.tgz && rm /tmp/go.tgz /tmp/go.json && \
     /usr/local/go/bin/go version
 
 # .NET SDK (C# builds)

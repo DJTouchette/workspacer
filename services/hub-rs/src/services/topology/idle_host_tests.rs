@@ -286,6 +286,18 @@ fn proc_net_tables_parse_and_classify_direction() {
 
 struct FakeEffects {
     log: Mutex<Vec<String>>,
+    held: Mutex<Vec<String>>,
+    /// A request that lands while the pause runs.
+    arrive_during_pause: Mutex<Option<std::sync::Weak<IdleHost>>>,
+}
+impl FakeEffects {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            log: Mutex::new(vec![]),
+            held: Mutex::new(vec![]),
+            arrive_during_pause: Mutex::new(None),
+        })
+    }
 }
 impl Effects for FakeEffects {
     fn pause_sessions(&self, include_waiting: bool) -> Result<Vec<String>> {
@@ -293,6 +305,15 @@ impl Effects for FakeEffects {
             .lock()
             .unwrap()
             .push(format!("pause:{include_waiting}"));
+        if let Some(host) = self
+            .arrive_during_pause
+            .lock()
+            .unwrap()
+            .take()
+            .and_then(|weak| weak.upgrade())
+        {
+            host.inbound();
+        }
         Ok(vec!["s1".into()])
     }
     fn reap_agents(&self, _grace: Duration) -> BoxFuture<'_, Reaped> {
@@ -304,9 +325,9 @@ impl Effects for FakeEffects {
             }
         })
     }
-    fn close_outbound(&self) -> BoxFuture<'_, Result<()>> {
-        self.log.lock().unwrap().push("close".into());
-        Box::pin(async { Ok(()) })
+    fn held_sessions(&self) -> Result<Vec<String>> {
+        self.log.lock().unwrap().push("held".into());
+        Ok(self.held.lock().unwrap().clone())
     }
     fn heartbeat(&self, _url: String) -> BoxFuture<'_, Result<()>> {
         self.log.lock().unwrap().push("heartbeat".into());
@@ -325,12 +346,10 @@ impl EvidenceSource for FixedSource {
 }
 
 #[tokio::test(start_paused = true)]
-async fn quiesce_pauses_reaps_closes_records_and_restores() {
+async fn quiesce_pauses_reaps_records_and_restores() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("idle-host.json");
-    let effects = Arc::new(FakeEffects {
-        log: Mutex::new(vec![]),
-    });
+    let effects = FakeEffects::new();
     let host = IdleHost::new(
         Config {
             state_file: Some(state.clone()),
@@ -346,7 +365,7 @@ async fn quiesce_pauses_reaps_closes_records_and_restores() {
     assert_eq!(host.phase(), Phase::Quiesced);
     assert_eq!(
         *effects.log.lock().unwrap(),
-        ["pause:true", "reap", "close"],
+        ["pause:true", "held", "reap"],
         "waiting sessions go too when not kept awake"
     );
     let status = host.status();
@@ -372,4 +391,48 @@ async fn quiesce_pauses_reaps_closes_records_and_restores() {
         again.status()["restoredFrom"]["pausedSessions"],
         json!(["s1"])
     );
+}
+
+fn idle_host_with(effects: Arc<FakeEffects>) -> Arc<IdleHost> {
+    IdleHost::new(
+        Config::default(),
+        fixed(settings()),
+        Arc::new(FixedSource(json!([{"sessionId":"s1","mode":"input"}]))),
+        effects,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_the_pause_cannot_stop_keeps_the_host_awake_and_unreaped() {
+    let effects = FakeEffects::new();
+    *effects.held.lock().unwrap() = vec!["tui".into()];
+    let host = idle_host_with(effects.clone());
+    host.tick().await;
+    tokio::time::advance(Duration::from_secs(121)).await;
+    assert_eq!(host.tick().await, Action::Quiesce);
+    assert_ne!(host.phase(), Phase::Quiesced);
+    assert_eq!(*effects.log.lock().unwrap(), ["pause:true", "held"], "nothing reaped");
+    assert!(host.status()["lastPostponed"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("tui"));
+    // It waits out another grace period before it tries again.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert_eq!(host.tick().await, Action::None);
+    effects.held.lock().unwrap().clear();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    assert_eq!(host.tick().await, Action::Quiesce);
+    assert_eq!(host.phase(), Phase::Quiesced);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_during_the_quiesce_cancels_it() {
+    let effects = FakeEffects::new();
+    let host = idle_host_with(effects.clone());
+    *effects.arrive_during_pause.lock().unwrap() = Some(Arc::downgrade(&host));
+    host.tick().await;
+    tokio::time::advance(Duration::from_secs(121)).await;
+    assert_eq!(host.tick().await, Action::Quiesce);
+    assert_ne!(host.phase(), Phase::Quiesced);
+    assert_eq!(*effects.log.lock().unwrap(), ["pause:true"], "nothing reaped");
 }

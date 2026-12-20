@@ -807,6 +807,17 @@ impl SessionStore {
         self.stop_quiet_sessions(std::time::Duration::ZERO, include_waiting)
     }
 
+    /// Sessions that still have a live provider or terminal after a
+    /// [`Self::quiesce_sessions`]: the ones it could not pause (mid-turn,
+    /// engine-bound, or with a terminal attached). A host must not reap
+    /// agent processes while any remain, or it ends them instead of pausing.
+    pub fn held_sessions(&self) -> Vec<String> {
+        let mut held: std::collections::BTreeSet<String> =
+            self.channels.inputs.iter().map(|e| e.key().clone()).collect();
+        held.extend(self.pty.wrappers.iter().map(|e| e.key().clone()));
+        held.into_iter().collect()
+    }
+
     fn stop_quiet_sessions(
         &self,
         max_idle: std::time::Duration,

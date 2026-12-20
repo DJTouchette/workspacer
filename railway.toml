@@ -3,7 +3,7 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "deploy/railway/Dockerfile"
-watchPatterns = ["services/hub-rs/**", "services/claudemon/**", "crates/**", "vendor/portable-pty/**", "contracts/**", "deploy/railway/**", "plugins/examples/**"]
+watchPatterns = ["services/hub-rs/**", "services/claudemon/**", "crates/**", "vendor/portable-pty/**", "contracts/**", "deploy/railway/**", "plugins/examples/**", "VERSION", "scripts/write-build-stamp.sh", ".dockerignore", "railway.toml"]
 
 [deploy]
 # Serverless: sleep after ~10 min with no outbound packets, wake on the

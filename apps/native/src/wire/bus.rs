@@ -324,6 +324,10 @@ async fn run(
                 }
             }
         }
+        // A detach that landed while paused or backing off.
+        if detached {
+            continue;
+        }
         let mut request = match config.url.as_str().into_client_request() {
             Ok(r) => r,
             Err(_) => return,
@@ -383,6 +387,16 @@ async fn run(
             Err(_) if sleeps.load(Ordering::Acquire) => (None, format!("{WAKING}…")),
             Err(_) => (None, "Connection attempt timed out".to_owned()),
         };
+        // A detach that landed mid-dial: drop the fresh link rather than hold
+        // a sleeping host awake with it.
+        let connection = match connection {
+            Some((mut socket, _)) if detached => {
+                let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
+                reason = DETACHED.to_owned();
+                None
+            }
+            other => other,
+        };
         if let Some((mut socket, _)) = connection {
             let mut pending = Pending::new();
             let mut sent_topics = BTreeSet::new();
@@ -416,7 +430,7 @@ async fn run(
                     cmd = commands.recv() => match cmd {
                         None => return,
                         Some(Command::ResumePowerPause) => (),
-                        Some(Command::Detach(false)) => (),
+                        Some(Command::Detach(false)) => detached = false,
                         Some(Command::Detach(true)) => {
                             detached = true;
                             reason = DETACHED.to_owned();
