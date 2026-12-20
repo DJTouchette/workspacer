@@ -339,10 +339,14 @@ impl SpawnCoordinator {
         }
         let active = Active(self.clone());
         tokio::spawn(async move {
+            // The whole of what a `launch.spawn` caller waits for; the
+            // lifecycle's own phases log beside it under the same message.
+            let started = std::time::Instant::now();
             let result = active
                 .0
                 .spawn_owned(params, caller, remote, fork, role)
                 .await;
+            launch_timing("spawn total", started, result.is_ok());
             drop(active);
             result
         })
@@ -472,6 +476,18 @@ impl SpawnCoordinator {
         false
     }
     fn resolve(&self, params: &Value, config: &Value, id: &str, fork: bool) -> Result<Plan> {
+        let started = std::time::Instant::now();
+        let plan = self.resolve_untimed(params, config, id, fork);
+        launch_timing("resolve", started, plan.is_ok());
+        plan
+    }
+    fn resolve_untimed(
+        &self,
+        params: &Value,
+        config: &Value,
+        id: &str,
+        fork: bool,
+    ) -> Result<Plan> {
         let profile = self.profiles.get(text(params, "profileId"));
         let parent = text(params, "parentSessionId");
         // A fork is never more permissive than its source: the lineage-based
@@ -775,7 +791,9 @@ impl SpawnCoordinator {
             if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::result_contracts::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             if params["worktree"]==true{
+                let started=std::time::Instant::now();
                 let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
+                launch_timing("worktree",started,created.is_ok());
                 if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
                 let result=match created{Ok(created)=>{reservation=created.reservation;created.result},Err(error)=>json!({"ok":false,"error":error.to_string()})};
                 if result["ok"]==true{execution=text(&result,"path").into();}
@@ -915,6 +933,15 @@ impl SpawnCoordinator {
         }
         result
     }
+}
+/// One `agent launch` timing line, shaped like `Lifecycle::phase`'s.
+fn launch_timing(phase: &str, started: std::time::Instant, ok: bool) {
+    tracing::info!(
+        phase,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        ok,
+        "agent launch"
+    );
 }
 fn truncate(value: &str, max: usize) -> (String, bool) {
     // The retiring Go receipt limits []rune (Unicode scalar values), not UTF-16

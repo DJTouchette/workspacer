@@ -82,7 +82,11 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
     tokio::spawn(async move {
         let session_id = cfg.session_id.clone();
         let tasks = if cfg.resume.is_some() {
-            seed_resumed_history(&store, &conv, &session_id).await
+            let started = std::time::Instant::now();
+            let tasks = seed_resumed_history(&store, &conv, &session_id).await;
+            tracing::info!(session = %session_id, provider = "claude", stage = "history_seeded",
+                elapsed_ms = started.elapsed().as_millis() as u64, "spawn-timing");
+            tasks
         } else {
             TaskFold::default()
         };

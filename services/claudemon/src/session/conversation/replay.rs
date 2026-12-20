@@ -31,6 +31,7 @@ pub async fn replay_transcript(path: &str) -> std::io::Result<Vec<ConversationIt
             format!("transcript path is outside every known transcript root: {path}"),
         ));
     }
+    let started = std::time::Instant::now();
     let mut file = tokio::fs::File::open(path).await?;
     let metadata = file.metadata().await?;
     let len = metadata.len();
@@ -39,6 +40,12 @@ pub async fn replay_transcript(path: &str) -> std::io::Result<Vec<ConversationIt
         .ok()
         .map(|mtime| (path.to_owned(), len, mtime));
     if let Some(items) = key.as_ref().and_then(cached_replay) {
+        tracing::debug!(
+            cache = "hit",
+            items = items.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "transcript replay"
+        );
         return Ok(items);
     }
     let start = len.saturating_sub(REPLAY_TAIL_BYTES);
@@ -60,6 +67,14 @@ pub async fn replay_transcript(path: &str) -> std::io::Result<Vec<ConversationIt
     if items.len() > REPLAY_MAX_ITEMS {
         items.drain(..items.len() - REPLAY_MAX_ITEMS);
     }
+    // A miss re-reads and re-parses the tail: the cost worth seeing.
+    tracing::info!(
+        cache = "miss",
+        bytes = len - start,
+        items = items.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "transcript replay"
+    );
     if let Some(key) = key {
         remember_replay(key, &items);
     }

@@ -191,10 +191,19 @@ impl Lifecycle {
         &self,
         change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
     ) -> Result<()> {
+        let started = std::time::Instant::now();
         let mut rows = self.rows.lock().unwrap();
         let mut next = rows.clone();
         change(&mut next)?;
-        atomic_json(&self.path, &serde_json::to_value(&next)?, true)?;
+        let written = atomic_json(&self.path, &serde_json::to_value(&next)?, true);
+        tracing::info!(
+            phase = "journal write",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            records = next.len(),
+            ok = written.is_ok(),
+            "agent launch"
+        );
+        written?;
         *rows = next;
         Ok(())
     }

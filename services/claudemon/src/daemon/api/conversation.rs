@@ -360,6 +360,24 @@ pub(super) async fn retained_conversation(
     if conv.has_conversation(id) {
         return conv.clone();
     }
+    // Only the path that leaves the live log: a replay or a history lookup.
+    let started = std::time::Instant::now();
+    let retained = replayed_conversation(store, conv, db, id).await;
+    tracing::debug!(
+        session = %id,
+        replayed = retained.has_conversation(id),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "retained conversation"
+    );
+    retained
+}
+
+async fn replayed_conversation(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> ConversationStore {
     // Every replay below is a provider transcript, whose user messages may
     // carry the launch preamble a driver prepended: take it back off with
     // what the engine recorded for this session (`session::launch_preamble`).
