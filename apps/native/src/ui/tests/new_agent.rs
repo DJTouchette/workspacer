@@ -40,6 +40,79 @@ fn with_known(view: &mut View, slot: &str, models: &[(&str, &str)]) {
     );
 }
 
+/// Starting a session shows its first message as the user's bubble at
+/// once, where the conversation will show it, instead of in a locked
+/// composer. A refused launch is back on the form with the message intact.
+#[gpui::test]
+fn a_launch_shows_its_first_message_at_once_and_a_refusal_restores_the_form(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let mut initial = state("a");
+            Arc::make_mut(&mut initial.sessions.roster)[0].cwd = "/work/project".into();
+            this.update_view(Arc::new(initial), window, cx);
+            this.show_new_session(window, cx);
+            this.prompt.update(cx, |input, cx| {
+                input.set_value("Fix the flaky test", window, cx)
+            });
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("launch-prompt").is_some());
+    assert!(visual.debug_bounds("pending-message").is_none());
+    visual.update(|window, cx| workspace.update(cx, |this, cx| this.create(window, cx)));
+    visual.run_until_parked();
+    let request = std::iter::from_fn(|| commands.try_effect().ok())
+        .find_map(|c| match c {
+            Command::Create(request) => Some(request),
+            _ => None,
+        })
+        .expect("the launch is sent");
+    assert_eq!(request.message, "Fix the flaky test");
+    workspace.read_with(&visual, |this, cx| {
+        assert!(this.spawn_pending && this.new_session);
+        assert_eq!(
+            this.launching_message(cx).as_deref(),
+            Some("Fix the flaky test")
+        );
+    });
+    let bubble = visual
+        .debug_bounds("pending-message")
+        .expect("the first message shows as the user's bubble");
+    assert!(
+        visual.debug_bounds("launch-prompt").is_none(),
+        "and not in the composer as well"
+    );
+    let composer = visual.debug_bounds("launch-task").unwrap();
+    assert!(bubble.bottom() <= composer.top(), "above the composer");
+
+    // Refused: the form is back, the message still in its field.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut failed = state("a");
+            failed.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number: 1,
+                session: None,
+                error: Some("provider executable not found".into()),
+                unsent_message: None,
+            });
+            this.update_view(Arc::new(failed), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, cx| {
+        assert!(this.new_session && !this.spawn_pending);
+        assert!(this.launching_message(cx).is_none());
+        assert_eq!(this.prompt.read(cx).value(), "Fix the flaky test");
+        assert!(this.spawn_error.contains("not found"));
+    });
+    assert!(visual.debug_bounds("pending-message").is_none());
+    assert!(visual.debug_bounds("launch-prompt").is_some());
+}
+
 #[gpui::test]
 fn new_session_click_leaves_a_pinned_view_and_creates_the_selected_session(
     cx: &mut TestAppContext,

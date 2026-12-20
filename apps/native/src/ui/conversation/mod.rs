@@ -147,9 +147,12 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
             && !self.view.shell.busy
-            && selected
-                .as_ref()
-                .is_some_and(|s| !s.stopped() || self.resumable(s) && self.resuming.is_none());
+            // A resume on its way already reads Starting (not stopped): it
+            // takes nothing more until its receipt.
+            && selected.as_ref().is_some_and(|s| {
+                !s.stopped() && self.resuming.as_deref() != Some(s.id.as_str())
+                    || self.resumable(s) && self.resuming.is_none()
+            });
         let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
             narrow,

@@ -115,6 +115,38 @@ impl Workspace {
             && (session.working() || self.delegated(session) == Some(Delegated::Agents))
     }
 
+    /// A refused resume gives the composer its draft back, ahead of
+    /// anything typed while the launch was out. A conversation the user has
+    /// left since gets it back as its saved draft.
+    pub(in crate::ui) fn restore_resume_draft(
+        &mut self,
+        session: &str,
+        draft: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if draft.is_empty() {
+            return;
+        }
+        let shown = self.view.is_selected(session);
+        let typed = if shown {
+            self.composer.read(cx).value().to_string()
+        } else {
+            self.drafts.get(session).cloned().unwrap_or_default()
+        };
+        let restored = if typed.trim().is_empty() {
+            draft
+        } else {
+            format!("{draft}\n{typed}")
+        };
+        if shown {
+            self.composer
+                .update(cx, |input, cx| input.set_value(restored, window, cx));
+        } else {
+            self.drafts.insert(session.to_owned(), restored);
+        }
+    }
+
     /// Resume a paused session with `text` as its next message: the same
     /// session continues (same id, same conversation) on its provider, model
     /// and access. Errors come back on the spawn receipt.

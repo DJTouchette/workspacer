@@ -147,12 +147,62 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
         request.permission,
         wks_native::launch::Permission::AcceptEdits
     );
-    // The draft stays until the resume is confirmed, then clears.
+    // The message leaves the composer at once: it is on its way, and the
+    // controller shows it as the user's bubble under the transcript.
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.resuming.as_deref(), Some("a"));
-        assert_eq!(this.composer.read(cx).value(), "carry on");
+        assert_eq!(this.composer.read(cx).value(), "");
+        assert_eq!(this.resume_draft.as_deref(), Some("carry on"));
         assert!(this.spawn_wait.pending(), "timed until its receipt");
     });
+    // What the controller publishes before the hub answers: the row reads
+    // Starting and the message waits as a bubble.
+    let starting = || {
+        let mut row = session("a", "unknown");
+        row.starting_flag = true;
+        let mut view = fleet(vec![row], "a");
+        view.launch.creating = true;
+        view.sessions
+            .pending_messages
+            .push(wks_native::controller::PendingMessage {
+                number: 1,
+                session: "a".into(),
+                text: "carry on".into(),
+                steered: false,
+                now: false,
+                queued: false,
+                accepted: false,
+                uuid: None,
+                before: None,
+                launch: true,
+            });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(starting()), window, cx);
+            assert_eq!(
+                this.status_of(&this.view.sessions.roster[0], this.palette())
+                    .0,
+                "Starting"
+            );
+            // The next message waits for the agent: it is neither a second
+            // resume nor a send to a session that is not up yet.
+            this.composer
+                .update(cx, |input, cx| input.set_value("and then", window, cx));
+            this.send(&SendMessage, window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("pending-message").is_some(),
+        "the resumed message shows as the user's bubble"
+    );
+    assert!(
+        std::iter::from_fn(|| commands.try_effect().ok())
+            .all(|c| !matches!(c, Command::Create(_) | Command::Act { .. })),
+        "nothing is sent while the resume is out"
+    );
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let mut view = fleet(vec![session("a", "responding")], "a");
@@ -167,10 +217,64 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
     });
     visual.run_until_parked();
     workspace.read_with(&visual, |this, cx| {
-        assert!(this.resuming.is_none());
+        assert!(this.resuming.is_none() && this.resume_draft.is_none());
         assert!(!this.spawn_wait.pending());
-        assert_eq!(this.composer.read(cx).value(), "");
+        assert_eq!(
+            this.composer.read(cx).value(),
+            "and then",
+            "what was typed since stays"
+        );
         assert!(!this.paused(&this.view.sessions.roster[0]));
+    });
+}
+
+/// A refused resume gives the draft back ahead of anything typed since,
+/// and to the right conversation when the user has moved on.
+#[gpui::test]
+fn a_refused_resume_restores_the_draft_where_it_was_written(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let refused = |selected: &str| {
+        let mut view = fleet(
+            vec![session("a", "stopped"), session("b", "input")],
+            selected,
+        );
+        view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            number: 1,
+            session: None,
+            error: Some("provider unavailable".into()),
+            unsent_message: None,
+        });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let paused = fleet(vec![session("a", "stopped"), session("b", "input")], "a");
+            this.update_view(Arc::new(paused), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("carry on", window, cx));
+            this.send(&SendMessage, window, cx);
+            assert_eq!(this.composer.read(cx).value(), "");
+            this.composer.update(cx, |input, cx| {
+                input.set_value("one more thing", window, cx)
+            });
+            this.update_view(Arc::new(refused("a")), window, cx);
+            assert_eq!(this.composer.read(cx).value(), "carry on\none more thing");
+            assert!(this.extras.notice.contains("provider unavailable"));
+        })
+    });
+    // Again, but the user opens another conversation before the refusal.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.last_spawn_receipt = 0;
+            this.composer
+                .update(cx, |input, cx| input.set_value("carry on", window, cx));
+            this.send(&SendMessage, window, cx);
+            let other = fleet(vec![session("a", "stopped"), session("b", "input")], "b");
+            this.update_view(Arc::new(other), window, cx);
+            this.update_view(Arc::new(refused("b")), window, cx);
+            assert_eq!(this.composer.read(cx).value(), "", "not the open one's");
+            assert_eq!(this.drafts.get("a").map(String::as_str), Some("carry on"));
+        })
     });
 }
 

@@ -37,7 +37,7 @@ impl ControllerLoop {
                 .iter()
                 .enumerate()
                 .skip(start)
-                .find(|(_, r)| r.role == "You" && r.text == pending.text)
+                .find(|(_, r)| r.role == "You" && (pending.launch || r.text == pending.text))
             {
                 consumed_through = Some(ix);
                 false
@@ -266,6 +266,7 @@ impl ControllerLoop {
                     accepted: false,
                     uuid: None,
                     before,
+                    launch: false,
                 });
             }
             self.view.shell.busy = true;

@@ -821,6 +821,9 @@ pub struct Workspace {
     local_notice: String,
     /// A paused session resumed from its composer, awaiting its receipt.
     resuming: Option<String>,
+    /// The composer draft that resume took: the message shows as a bubble at
+    /// once, and a refusal puts the draft back.
+    resume_draft: Option<String>,
     /// The conversation the user last picked, until its content arrives
     /// (`perf::OPEN`).
     open_wait: (
@@ -1186,6 +1189,7 @@ impl Workspace {
             last_receipt: 0,
             local_notice: String::new(),
             resuming: None,
+            resume_draft: None,
             open_wait: Default::default(),
             spawn_wait: Default::default(),
             follow: true,
@@ -1299,18 +1303,19 @@ impl Workspace {
             // A composer resume reports here, on the conversation it resumes,
             // not in the New Agent form; the draft is only cleared once it took.
             if let Some(resumed) = self.resuming.take() {
+                // The composer was cleared when the message went out as a
+                // bubble; whatever it holds now was typed since.
+                let draft = self.resume_draft.take().unwrap_or_default();
                 match &receipt.error {
-                    Some(error) => self.extras.notice = format!("{}{error}", kept::RESUME_FAILED),
+                    Some(error) => {
+                        self.extras.notice = format!("{}{error}", kept::RESUME_FAILED);
+                        self.restore_resume_draft(&resumed, draft, window, cx);
+                    }
                     None => {
                         if self.extras.notice.starts_with(kept::RESUME_FAILED) {
                             self.extras.notice.clear();
                         }
-                        self.drafts.remove(&resumed);
                         self.extras.quotes.remove(&resumed);
-                        if self.view.is_selected(&resumed) {
-                            self.composer
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                        }
                     }
                 }
             }
@@ -1323,6 +1328,11 @@ impl Workspace {
             // Only the window that asked was waiting.
             self.spawn_wait.finish(&wks_native::shell::perf::SPAWN);
             self.spawn_error = receipt.error.clone().unwrap_or_default();
+            // A refused launch is back on its form, where the first message
+            // was hidden while it showed as a bubble: typing goes on there.
+            if own_launch && receipt.error.is_some() && self.new_session {
+                self.prompt.update(cx, |input, cx| input.focus(window, cx));
+            }
             // A new failure is read from its first line, not where the last
             // one was left scrolled.
             self.launch_error_scroll.set_offset(gpui::Point::default());
@@ -1862,6 +1872,11 @@ impl Workspace {
         {
             return;
         }
+        // Its resume is still on the way to the hub (the row already reads
+        // Starting): the next message waits for the agent to be up.
+        if self.resuming.as_deref() == Some(id.as_str()) {
+            return;
+        }
         // A session the app's closing paused picks back up from here: the
         // message resumes it rather than being refused as sent to an ended one.
         if let Some(session) = self
@@ -1872,8 +1887,17 @@ impl Workspace {
             if kind != Submit::Queue && self.resuming.is_none() && !self.view.launch.creating {
                 // A resume carries text alone: images go as path markers.
                 let text = self.attachment_text_with(id.as_str(), &draft, &[]);
-                self.drafts.insert(id.to_string(), draft);
                 self.resume_with(&session, text, cx);
+                if self.resuming.as_deref() == Some(id.as_str()) {
+                    // The message shows as the user's bubble from here on;
+                    // a refusal puts the draft back.
+                    self.drafts.remove(id.as_str());
+                    self.resume_draft = Some(draft);
+                    self.composer
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                } else {
+                    self.drafts.insert(id.to_string(), draft);
+                }
                 self.user_sent_to(id.as_str(), cx);
             }
             return;

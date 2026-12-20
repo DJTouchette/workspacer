@@ -1527,7 +1527,6 @@ impl Workspace {
             .iter()
             .filter(|p| Some(&p.session) == self.view.sessions.selected.as_ref())
             .map(|pending| {
-                let status = pending_status(pending);
                 let content = match wks_native::sessions::questions::parse_reply(&pending.text) {
                     Some(replies) => async_questions::render_reply(&replies, p),
                     None => div().child(literal(
@@ -1537,34 +1536,22 @@ impl Workspace {
                         cx,
                     )),
                 };
-                div()
-                    .debug_selector(|| "pending-message".into())
-                    .w_full()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap_1()
-                    .child(
-                        div()
-                            .max_w(gpui::relative(0.85))
-                            .bg(rgb(p.user))
-                            .rounded(px(p.composer_radius))
-                            .px_4()
-                            .py_3()
-                            .child(content),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "pending-message-status".into())
-                            .px_1()
-                            .text_size(px(scale::CAPTION))
-                            .text_color(rgb(p.disabled))
-                            .child(status),
-                    )
-                    .into_any_element()
+                unechoed_bubble(content, pending_status(pending), p)
             })
             .collect()
+    }
+
+    /// The first message of a launch this window just sent, as the user's
+    /// own bubble until its receipt opens the conversation (where the
+    /// controller's pending message takes over).
+    pub(in crate::ui) fn render_launching_message(
+        &self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let content = div().child(literal("launching-message".into(), text, window, cx));
+        unechoed_bubble(content, "Starting…", self.palette())
     }
 
     pub(in crate::ui) fn render_pending(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -1627,11 +1614,45 @@ pub(in crate::ui) fn transcript_stamp(
     hasher.finish()
 }
 
+/// A message of the user's that the transcript has not echoed yet: their
+/// bubble, with how it stands underneath.
+fn unechoed_bubble(content: Div, status: &'static str, p: Palette) -> gpui::AnyElement {
+    div()
+        .debug_selector(|| "pending-message".into())
+        .w_full()
+        .py_1()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap_1()
+        .child(
+            div()
+                .max_w(gpui::relative(0.85))
+                .bg(rgb(p.user))
+                .rounded(px(p.composer_radius))
+                .px_4()
+                .py_3()
+                .child(content),
+        )
+        .child(
+            div()
+                .debug_selector(|| "pending-message-status".into())
+                .px_1()
+                .text_size(px(scale::CAPTION))
+                .text_color(rgb(p.disabled))
+                .child(status),
+        )
+        .into_any_element()
+}
+
 /// How an unechoed send went out, under its bubble.
 pub(in crate::ui) fn pending_status(
     pending: &wks_native::controller::PendingMessage,
 ) -> &'static str {
-    if !pending.accepted {
+    if pending.launch {
+        // It went with the launch: the agent reads it as it comes up.
+        "Starting…"
+    } else if !pending.accepted {
         "Sending…"
     } else if pending.queued {
         "Waiting for this turn to end"

@@ -466,6 +466,10 @@ pub struct PendingMessage {
     /// The uuid the hub stamped on it (`messageUuid`, Claude stream).
     pub uuid: Option<String>,
     pub before: Option<crate::conversation::reading::Anchor>,
+    /// Sent with a launch or a resume (`launch.spawn {message}`), not by a
+    /// send: `number` is that launch's. The next user row is its echo
+    /// whatever the hub made of its text, so it can never outstay it.
+    pub launch: bool,
 }
 
 /// A settled triage change.

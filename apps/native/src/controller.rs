@@ -293,6 +293,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) request_aborts: BTreeMap<&'static str, AbortHandle>,
     /// The session a launch or fork just made, until a fleet read lists it.
     pub(crate) created_row: Option<SessionPatch>,
+    /// What a composer resume showed ahead of the hub's answer, to take
+    /// back if the launch is refused.
+    pub(crate) resume_shown: Option<crate::launch::launch_controller::ResumeShown>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -365,6 +368,7 @@ impl ControllerLoop {
             alias_generation: crate::launch::model_catalog::alias_versions_generation(),
             request_aborts: BTreeMap::new(),
             created_row: None,
+            resume_shown: None,
             last_fleet: Instant::now(),
             last_conversation: Instant::now(),
             usage_pending: false,
