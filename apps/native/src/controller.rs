@@ -1157,7 +1157,7 @@ impl ControllerLoop {
                     if data.get("mode").is_some()
                         && let Some(id) = crate::wire::dto::session_id(&data)
                     {
-                        self.launch_session_described(&id.to_owned());
+                        self.launch_session_described(id);
                     }
                     return;
                 }

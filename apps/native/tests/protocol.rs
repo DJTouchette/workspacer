@@ -58,7 +58,7 @@ thread_local! {
     /// The turn the test on this thread holds. Each test runs on its own
     /// current-thread runtime, so its hubs (and tasks) share this thread.
     static TURN: std::cell::RefCell<std::sync::Weak<AliasTurn>> =
-        std::cell::RefCell::new(std::sync::Weak::new());
+        const { std::cell::RefCell::new(std::sync::Weak::new()) };
 }
 
 /// This test's turn at the alias table: the one it already holds, or a
