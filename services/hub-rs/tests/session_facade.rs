@@ -815,3 +815,45 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
         assert_eq!(strict(&plan), expected, "{config} {provider}");
     }
 }
+/// Preparation's file steps run side by side; a failed one still fails the
+/// launch before anything is handed to the provider. Multi-thread, as in the
+/// hub: the steps then run with the worker's other tasks moved off it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_preparation_step_fails_the_launch_and_adds_no_arguments() {
+    use workspacer_hub::services::{
+        launch::session_facade::Readiness, workspace::library::Library,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    // The session MCP directory cannot be made: a file has its name.
+    let directory = root.path().join("session-mcp");
+    std::fs::write(&directory, b"").unwrap();
+    let facade = SessionFacade {
+        endpoint: None,
+        expected_hub: String::new(),
+        readiness: Readiness::Disabled,
+        tokens: root.path().join("tokens.json"),
+        directory: directory.clone(),
+        home: root.path().join("home"),
+        instructions: String::new(),
+    };
+    Library::new(root.path().into())
+        .save(&json!({"scope":"global","id":"custom","kind":"mcp","mcp":{"type":"stdio","command":"fixture-mcp"}}))
+        .unwrap();
+    let resolve = || {
+        spawn_plan::resolve(&json!({"cwd":project,"provider":"claude","transport":"stream","mcpItemIds":["custom"]}),&json!({}),None,root.path(),"agent",false).unwrap()
+    };
+    let mut plan = resolve();
+    let before = plan.request.clone();
+    assert!(facade.prepare(&mut plan, "generation").await.is_err());
+    assert_eq!(plan.request, before);
+    // The same launch with a writable directory carries its MCP file.
+    std::fs::remove_file(&directory).unwrap();
+    let mut plan = resolve();
+    facade.prepare(&mut plan, "generation").await.unwrap();
+    let args = plan.request["extra_args"].as_array().unwrap();
+    let path = facade.directory.join("agent.json");
+    assert!(args.contains(&json!("--mcp-config")) && args.contains(&json!(path)));
+    assert!(path.is_file());
+}
