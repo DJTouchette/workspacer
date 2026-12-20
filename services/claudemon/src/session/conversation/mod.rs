@@ -27,7 +27,8 @@ use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
 pub use replay::{
-    items_before_user, replay_transcript, replay_transcript_plan, transcript_parent_of,
+    items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
+    transcript_parent_of, ReplayedLog,
 };
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, sidechain_usage_from_row, ApiErrorMarking};

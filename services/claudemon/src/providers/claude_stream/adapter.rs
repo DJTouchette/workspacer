@@ -114,6 +114,13 @@ impl ProviderAdapter for ClaudeStreamAdapter {
         Box::pin(claude_pty::replay_transcript(path))
     }
 
+    fn replay_transcript_shared<'a>(
+        &self,
+        path: &'a Path,
+    ) -> BoxFuture<'a, std::sync::Arc<Vec<ConversationItem>>> {
+        Box::pin(claude_pty::replay_transcript_shared(path))
+    }
+
     fn subagent_conversation<'a>(
         &self,
         state: &'a SessionState,

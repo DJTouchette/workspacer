@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::providers::adapter::session_adapter;
+use crate::session::conversation::{ConversationItem, ReplayedLog};
 use crate::session::{transcript, Provider, SessionMode, Transport};
 
 #[derive(Debug, Deserialize)]
@@ -345,27 +346,64 @@ pub(super) fn clip_chars(text: &mut String, chars: usize) {
     }
 }
 
-/// The store holding `id`'s conversation, replaying it when the live log is
+/// A session's conversation for a read: the live log, or a finished
+/// transcript's replay.
+pub(super) enum Retained {
+    Live(ConversationStore),
+    Replayed(ReplayedLog),
+}
+
+impl Retained {
+    pub(super) fn snapshot(&self, id: &str) -> Option<(u64, Vec<ConversationItem>)> {
+        match self {
+            Self::Live(conv) => conv.snapshot(id),
+            Self::Replayed(log) => Some(log.snapshot(id)),
+        }
+    }
+
+    pub(super) fn snapshot_window(
+        &self,
+        id: &str,
+        since: Option<u64>,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> Option<crate::session::conversation::ConversationWindow> {
+        match self {
+            Self::Live(conv) => conv.snapshot_window(id, since, before, limit),
+            Self::Replayed(log) => Some(log.snapshot_window(id, since, before, limit)),
+        }
+    }
+
+    pub(super) fn summary_source(&self, id: &str) -> crate::session::summary_source::SummarySource {
+        match self {
+            Self::Live(conv) => conv.summary_source(id),
+            Self::Replayed(log) => log.summary_source(id),
+        }
+    }
+}
+
+/// `id`'s conversation, replaying it when the live log is
 /// gone. A Codex rollout is pushed into `conv` (its tailer never refills it).
 /// A stopped Claude session's live log is released once its transcript has
 /// drained (and a restarted daemon never had one), so its last content is
 /// served from the transcript instead, read-only: storing it would only be
-/// dropped again by the tailer, and a resume seeds its own copy.
+/// dropped again by the tailer, and a resume seeds its own copy. That replay
+/// is shared with its cache ([`ReplayedLog`]), never copied into a store.
 pub(super) async fn retained_conversation(
     store: &SessionStore,
     conv: &ConversationStore,
     db: &Db,
     id: &str,
-) -> ConversationStore {
+) -> Retained {
     if conv.has_conversation(id) {
-        return conv.clone();
+        return Retained::Live(conv.clone());
     }
     // Only the path that leaves the live log: a replay or a history lookup.
     let started = std::time::Instant::now();
     let retained = replayed_conversation(store, conv, db, id).await;
     tracing::debug!(
         session = %id,
-        replayed = retained.has_conversation(id),
+        replayed = matches!(retained, Retained::Replayed(_)),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "retained conversation"
     );
@@ -377,18 +415,23 @@ async fn replayed_conversation(
     conv: &ConversationStore,
     db: &Db,
     id: &str,
-) -> ConversationStore {
+) -> Retained {
     // Every replay below is a provider transcript, whose user messages may
     // carry the launch preamble a driver prepended: take it back off with
     // what the engine recorded for this session (`session::launch_preamble`).
     let preambles = launch_preambles(conv, db, id).await;
-    if !conv.has_conversation(id) {
-        // Sidecar, rollout lookup and whole-rollout read are all blocking fs.
+    // A row with a Claude transcript recorded is no Codex thread: skip the
+    // sidecar probe for it. Anything less certain is still looked up.
+    let claude = store.get(id).is_some_and(|state| {
+        state.transcript_path.is_some() && session_adapter(&state).writes_claude_transcript()
+    });
+    if !claude && !conv.has_conversation(id) {
+        // Sidecar, rollout lookup and rollout read are all blocking fs.
         let owned = id.to_owned();
         if let Some(replayed) = tokio::task::spawn_blocking(move || {
             crate::providers::codex_rollout::thread_for(&owned)
                 .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))
-                .map(|path| crate::providers::codex_rollout::replay_conversation(&path))
+                .map(|path| crate::providers::codex_rollout::replay_recent(&path))
         })
         .await
         .ok()
@@ -411,12 +454,9 @@ async fn replayed_conversation(
         }) {
             let adapter = session_adapter(&state);
             if let Some(path) = adapter.source_transcript(&state).await {
-                let items = adapter.replay_transcript(&path).await;
+                let items = adapter.replay_transcript_shared(&path).await;
                 if !items.is_empty() {
-                    let replay = ConversationStore::new();
-                    replay.set_launch_preambles(id, preambles.clone());
-                    replay.push(id, items);
-                    return replay;
+                    return Retained::Replayed(ReplayedLog::new(items, preambles));
                 }
             }
         }
@@ -454,18 +494,15 @@ async fn replayed_conversation(
                 }
             };
             let Some(path) = path else {
-                return conv.clone();
+                return Retained::Live(conv.clone());
             };
-            let items = adapter.replay_transcript(&path).await;
+            let items = adapter.replay_transcript_shared(&path).await;
             if !items.is_empty() {
-                let replay = ConversationStore::new();
-                replay.set_launch_preambles(id, preambles);
-                replay.push(id, items);
-                return replay;
+                return Retained::Replayed(ReplayedLog::new(items, preambles));
             }
         }
     }
-    conv.clone()
+    Retained::Live(conv.clone())
 }
 
 /// The launch preambles known for `id`: the live registry's, else the

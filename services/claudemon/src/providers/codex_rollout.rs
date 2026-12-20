@@ -528,12 +528,47 @@ pub fn replay_conversation(path: &Path) -> Vec<ConversationItem> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
+    replay_rows(text.lines())
+}
+
+fn replay_rows<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<ConversationItem> {
+    rows.filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .flat_map(|v| translate(&v))
         .filter_map(|u| super::conversation_item(&u))
         .collect()
+}
+
+/// How much of a rollout [`replay_recent`] reads: as much as a stopped Claude
+/// session's view does of its transcript.
+const RECENT_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The recent end of a rollout, for VIEWING a stopped session: its last
+/// [`RECENT_TAIL_BYTES`], so opening a long thread does not read and parse
+/// hundreds of megabytes. Every row translates on its own, so starting
+/// mid-file only costs the row the cut lands in. A resume, a search and a
+/// reattach still take the whole rollout ([`replay_conversation`]).
+pub fn replay_recent(path: &Path) -> Vec<ConversationItem> {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<(Vec<u8>, bool)> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        let start = len.saturating_sub(RECENT_TAIL_BYTES);
+        file.seek(SeekFrom::Start(start))?;
+        let mut buf = Vec::new();
+        file.take(len - start).read_to_end(&mut buf)?;
+        Ok((buf, start > 0))
+    };
+    let Ok((buf, partial)) = read() else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&buf);
+    let mut rows = text.lines();
+    if partial {
+        // Starting mid-file lands inside a row; drop that fragment.
+        rows.next();
+    }
+    replay_rows(rows)
 }
 
 /// Collect every `rollout-*.jsonl` under `sessions_root` (recurses the
@@ -962,6 +997,65 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[0], ConversationItem::UserMessage { text, .. } if text == "hi"));
         assert!(matches!(&items[1], ConversationItem::AssistantText { text, .. } if text == "OK"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stopped session's view reads the recent end of a long rollout; a
+    /// short one is read whole, exactly as the full replay reads it.
+    #[test]
+    fn replay_recent_reads_only_the_end_of_a_long_rollout() {
+        use crate::session::conversation::ConversationItem;
+        let dir = std::env::temp_dir().join(format!(
+            "wks-replay-recent-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-2026-07-10-th2.jsonl");
+        let said = |role: &str, kind: &str, text: &str| {
+            item(json!({ "type": "message", "role": role,
+                "content": [{ "type": kind, "text": text }] }))
+            .to_string()
+        };
+        let short = [
+            said("user", "input_text", "first"),
+            said("assistant", "output_text", "OK"),
+        ];
+        std::fs::write(&path, short.join("\n")).unwrap();
+        // Without the replay's own timestamps (these rows carry none).
+        let said_in = |items: &[ConversationItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| match item {
+                    ConversationItem::UserMessage { text, .. } => format!("user: {text}"),
+                    ConversationItem::AssistantText { text, .. } => format!("assistant: {text}"),
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            said_in(&replay_recent(&path)),
+            ["user: first", "assistant: OK"]
+        );
+        assert_eq!(
+            said_in(&replay_recent(&path)),
+            said_in(&replay_conversation(&path))
+        );
+
+        // Past the tail: the oldest rows are left unread, the newest kept.
+        let filler = "x".repeat(1024 * 1024);
+        let mut long = vec![said("user", "input_text", "first")];
+        long.extend((0..10).map(|_| said("assistant", "output_text", &filler)));
+        long.push(said("user", "input_text", "last"));
+        std::fs::write(&path, long.join("\n")).unwrap();
+        let whole = replay_conversation(&path);
+        let recent = replay_recent(&path);
+        assert!(matches!(&whole[0], ConversationItem::UserMessage { text, .. } if text == "first"));
+        assert!(recent.len() < whole.len() && recent.len() >= 7);
+        assert!(!matches!(&recent[0], ConversationItem::UserMessage { .. }));
+        assert!(
+            matches!(recent.last(), Some(ConversationItem::UserMessage { text, .. }) if text == "last")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
