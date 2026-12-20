@@ -248,6 +248,12 @@ impl Lookout {
     /// route holds the conversation until the send is done, so a reset
     /// started meanwhile waits for it and never ends the conversation a
     /// message is going into. Any other session: nothing to do.
+    ///
+    /// The route runs as a task of its own: a send whose caller gives up
+    /// while it starts a fresh conversation never leaves the reset
+    /// halfway (a launched session nobody recorded, the old conversation
+    /// still marked as retiring). What the task holds is let go once it
+    /// is done.
     pub(crate) async fn route(&self, target: &str) -> LookoutRoute {
         let ours = {
             let state = self.state.lock().unwrap();
@@ -260,6 +266,20 @@ impl Lookout {
         if !ours {
             return LookoutRoute::default();
         }
+        let Some(me) = self.me.upgrade() else {
+            return self.route_ours(target).await;
+        };
+        let target = target.to_owned();
+        tokio::spawn(async move { me.route_ours(&target).await })
+            .await
+            .unwrap_or_else(|error| {
+                eprintln!("lookout: routing the user's message failed: {error}");
+                LookoutRoute::default()
+            })
+    }
+
+    /// [`Lookout::route`] for one of the Lookout's conversations.
+    async fn route_ours(&self, target: &str) -> LookoutRoute {
         let opening = self.opening.lock().await;
         let Some(current) = self.recorded() else {
             return LookoutRoute::default();

@@ -707,6 +707,7 @@ impl Lookout {
     /// Lookout before `current` and the other notes instead of a recap.
     pub(crate) fn opening_text(&self, current: &str) -> Option<String> {
         let summaries = self.summaries_on();
+        // Notes, then memory: the one order (see the `Lookout` fields).
         let notes = self.notes.lock().unwrap();
         let memory = self.memory.lock().unwrap();
         let opening = opening_of(&notes, &memory, summaries, current);
@@ -717,6 +718,7 @@ impl Lookout {
     pub(crate) fn memory_briefing(&self) -> Value {
         let summaries = self.summaries_on();
         let current = self.session_id().unwrap_or_default();
+        // Notes, then memory: the one order (see the `Lookout` fields).
         let notes = self.notes.lock().unwrap();
         let memory = self.memory.lock().unwrap();
         let opening = opening_of(&notes, &memory, summaries, &current);
@@ -933,19 +935,18 @@ impl Lookout {
             release();
             return;
         }
-        let (previous, keys) = {
-            let memory = self.memory.lock().unwrap();
-            let notes = self.notes.lock().unwrap();
-            (
-                memory.recap().map(|r| r.text.clone()),
-                notes
-                    .keys_of(&CAPTURE_KINDS)
-                    .into_iter()
-                    .take(CAPTURE_KEYS)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            )
-        };
+        // Each read under its own lock, never both at once (the lock order
+        // is notes, then memory: see the `Lookout` fields).
+        let keys = self
+            .notes
+            .lock()
+            .unwrap()
+            .keys_of(&CAPTURE_KINDS)
+            .into_iter()
+            .take(CAPTURE_KEYS)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let previous = self.memory.lock().unwrap().recap().map(|r| r.text.clone());
         let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
         let prompt = wrap_up_prompt(
             previous.as_deref(),

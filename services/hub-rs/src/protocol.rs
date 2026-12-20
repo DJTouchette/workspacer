@@ -194,6 +194,11 @@ pub fn provider_timeout(method: &str, base: std::time::Duration) -> std::time::D
         // A launch, like launch.spawn. A fresh conversation's wrap-up (the
         // old one's recap and capture) runs in the background after it.
         "lookout.open" => 420,
+        // The user's message to the Lookout may first start its fresh
+        // conversation (a launch, as lookout.open) or wait for an open in
+        // progress; cut short, the reset still finishes but the message is
+        // lost.
+        "sessions.sendMessage" => 420,
         _ => 0,
     };
     base.max(Duration::from_secs(seconds))

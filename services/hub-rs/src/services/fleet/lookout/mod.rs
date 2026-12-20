@@ -988,6 +988,28 @@ pub(crate) fn labelled_tell(sender: &Sender, depth: i64, text: &str) -> String {
     )
 }
 
+/// The conversation a reset is replacing, set in `Lookout::retiring` for
+/// as long as this lives: cleared however the reset ends, so what is
+/// delivered to that conversation afterwards dates the user's activity
+/// again.
+struct Retiring<'a>(&'a Mutex<Option<String>>);
+
+impl<'a> Retiring<'a> {
+    fn set(slot: &'a Mutex<Option<String>>, previous: Option<&Record>) -> Self {
+        *slot.lock().unwrap() = previous.map(|r| r.session_id.clone());
+        Self(slot)
+    }
+}
+
+impl Drop for Retiring<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
 pub struct Lookout {
     me: Weak<Lookout>,
     dir: Option<PathBuf>,
@@ -1024,7 +1046,10 @@ pub struct Lookout {
     /// Where the Lookout is launched and ended (tests); else the
     /// coordinator.
     launcher_override: OnceLock<Arc<dyn fresh::Launcher>>,
-    /// What the hub keeps of the user across conversations.
+    /// What the hub keeps of the user across conversations. Held with
+    /// `notes` only after it: the lock order is `notes`, then `memory`,
+    /// and neither is taken while `state` is held (nor `state` under
+    /// either), so no two paths wait on each other.
     memory: Mutex<memory::Memory>,
     /// A running recap is being written.
     recapping: AtomicBool,
@@ -1041,6 +1066,7 @@ pub struct Lookout {
     /// The Lookout's own triage changes this hour.
     triage_budget: Mutex<Window>,
     state: Mutex<State>,
+    /// Taken before `memory` when both are held (see `memory`).
     notes: Mutex<Notes>,
     tells: Mutex<Tells>,
     summary_budget: Mutex<Window>,
@@ -2544,16 +2570,32 @@ impl Lookout {
     /// captured notes, see [`memory`]) in the background, so a failed launch
     /// leaves it as it was. Answers `{sessionId, started, fresh?}`, `fresh`
     /// saying why it was reset.
+    ///
+    /// The open runs as a task of its own, so a caller that gives up (the
+    /// call's budget ran out, its connection went) never cuts a launch
+    /// short: the new conversation is recorded, or ended when it cannot
+    /// be, either way.
     pub async fn open_session(
         &self,
         coordinator: Option<Arc<SpawnCoordinator>>,
         params: Open,
     ) -> Result<Value> {
-        let _opening = self.opening.lock().await;
-        self.open_locked(coordinator, params).await
+        let Some(me) = self.me.upgrade() else {
+            let _opening = self.opening.lock().await;
+            return self.open_locked(coordinator, params).await;
+        };
+        tokio::spawn(async move {
+            let _opening = me.opening.lock().await;
+            me.open_locked(coordinator, params).await
+        })
+        .await
+        .map_err(|error| anyhow!("lookout.open: {error}"))?
     }
 
-    /// [`Lookout::open_session`] under its lock (held by the caller).
+    /// [`Lookout::open_session`] under its lock (held by the caller). Run
+    /// it where the caller cannot be dropped halfway (a task of its own):
+    /// a launch cut short between its start and its record would leave a
+    /// second Lookout nobody ends.
     pub(crate) async fn open_locked(
         &self,
         coordinator: Option<Arc<SpawnCoordinator>>,
@@ -2648,7 +2690,7 @@ impl Lookout {
         // Messages already going into the old conversation finish first;
         // new ones wait for the new conversation.
         let replacing = self.conversation.write().await;
-        *self.retiring.lock().unwrap() = previous.as_ref().map(|r| r.session_id.clone());
+        let retiring = Retiring::set(&self.retiring, previous.as_ref());
         let launched = launcher
             .spawn(spawn)
             .await
@@ -2664,7 +2706,7 @@ impl Lookout {
             Ok(session) => session,
             Err(error) => {
                 // Nothing changed: the old conversation goes on.
-                *self.retiring.lock().unwrap() = None;
+                drop(retiring);
                 return Err(error);
             }
         };
@@ -2687,7 +2729,7 @@ impl Lookout {
             opening: true,
             ..Record::default()
         });
-        *self.retiring.lock().unwrap() = None;
+        drop(retiring);
         if let Err(error) = recorded {
             // The new one is not the Lookout: end it, keep the old one.
             launcher.end(&session).await;
