@@ -506,7 +506,23 @@ pub struct PendingMessage {
     /// still retires it), says so, and no longer counts toward the cap on
     /// messages waiting.
     pub unconfirmed: bool,
+    /// A launch's message: when the hub took the launch. Doubt turns into
+    /// "not confirmed" only once [`UNCONFIRMED_AFTER`] has passed since.
+    pub taken_at: Option<std::time::Instant>,
 }
+
+/// How long after the hub took a launch its session may still read
+/// stopped, or not be listed, in the hub's roster. The hub re-reads a row
+/// from its engine behind its answer, on one loop that also runs a
+/// credential reconcile and a history write every 5 s and a lagged-stream
+/// reseed, with engine phases bounded at 30 s: a minute is past any of
+/// those. Reads sooner than that (a refresh, a reconnect, the read after a
+/// send) never make a message "not confirmed".
+pub const UNCONFIRMED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// At most this many "not confirmed" launch messages are kept; the oldest
+/// beyond it goes.
+pub const MAX_UNCONFIRMED: usize = 8;
 
 /// A settled triage change.
 #[derive(Clone, Debug)]

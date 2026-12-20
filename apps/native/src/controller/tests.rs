@@ -565,6 +565,7 @@ mod republish_tests {
             resumed: false,
             doubt: None,
             unconfirmed: false,
+            taken_at: None,
         };
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
@@ -799,7 +800,7 @@ mod republish_tests {
         ctl.reconcile_messages();
         assert_eq!(bubbles(&ctl), 1, "a cut reply says nothing left");
         assert!(!ctl.view.sessions.pending_messages[0].unconfirmed);
-        // Left out of a later cut reply too: not confirmed, but kept.
+        // Left out of a later cut reply too: still nothing said.
         let cut: Vec<Value> = (0..=MAX_SESSIONS)
             .map(|n| json!({"sessionId":format!("p{n}"),"hub":"peer","mode":"input"}))
             .collect();
@@ -808,7 +809,16 @@ mod republish_tests {
             .await;
         ctl.reconcile_messages();
         assert_eq!(bubbles(&ctl), 1);
-        assert!(ctl.view.sessions.pending_messages[0].unconfirmed);
+        // However long ago: a cut reply is no evidence it stopped or left.
+        ctl.view.sessions.pending_messages[0].taken_at =
+            Some(std::time::Instant::now() - crate::sessions::state::UNCONFIRMED_AFTER);
+        let cut: Vec<Value> = (0..=MAX_SESSIONS)
+            .map(|n| json!({"sessionId":format!("p{n}"),"hub":"peer","mode":"input"}))
+            .collect();
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(Value::Array(cut))))
+            .await;
+        assert!(!ctl.view.sessions.pending_messages[0].unconfirmed);
 
         ctl.fetch_fleet();
         ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
@@ -881,14 +891,39 @@ mod republish_tests {
                 ctl.reconcile_messages();
                 assert_eq!(bubbles(&ctl), 0, "it ran, then stopped");
             } else {
-                // Never seen running; a later read still says stopped.
-                ctl.fetch_fleet();
-                ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
-                    .await;
+                // Never seen running; a later read soon after (a refresh,
+                // a reconnect) still says stopped: the hub may not have
+                // re-read the row yet, so nothing is doubted aloud.
+                let stopped_read = |ctl: &mut ControllerLoop| {
+                    ctl.fetch_fleet();
+                    Completion::Fleet(epoch, Ok(json!([stopped_row("a")])))
+                };
+                let read = stopped_read(&mut ctl);
+                ctl.complete(read).await;
+                ctl.reconcile_messages();
+                assert_eq!(bubbles(&ctl), 1);
+                assert!(!ctl.view.sessions.pending_messages[0].unconfirmed);
+                // A minute on, it still reads stopped.
+                ctl.view.sessions.pending_messages[0].taken_at =
+                    Some(std::time::Instant::now() - crate::sessions::state::UNCONFIRMED_AFTER);
+                let read = stopped_read(&mut ctl);
+                ctl.complete(read).await;
                 ctl.reconcile_messages();
                 assert_eq!(bubbles(&ctl), 1, "kept for its echo");
                 assert!(ctl.view.sessions.pending_messages[0].unconfirmed);
                 assert_eq!(ctl.view.sessions.waiting_messages(), 0);
+                // A snapshot that it is starting after all takes it back.
+                ctl.event(data(
+                    "sessions.snapshot",
+                    json!({"sessionId":"a","mode":"unknown","starting":true,"transport":"stream"}),
+                ))
+                .await;
+                assert!(!ctl.view.sessions.pending_messages[0].unconfirmed);
+                let read = stopped_read(&mut ctl);
+                ctl.complete(read).await;
+                let read = stopped_read(&mut ctl);
+                ctl.complete(read).await;
+                assert!(ctl.view.sessions.pending_messages[0].unconfirmed);
                 // Its echo still retires it.
                 ctl.conversation_pending = true;
                 let echoed = Completion::Conversation(
@@ -1316,6 +1351,66 @@ mod republish_tests {
                 assert!(ctl.view.sessions.pending_messages[0].accepted);
             }
         }
+    }
+
+    /// Only the newest few "not confirmed" launch messages are kept.
+    #[tokio::test]
+    async fn unconfirmed_launch_messages_are_capped() {
+        use crate::sessions::state::{MAX_UNCONFIRMED, PendingMessage};
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        let bubble = |number: u64| PendingMessage {
+            number,
+            session: format!("gone{number}").as_str().into(),
+            text: "hello".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: Some(0),
+            listed: false,
+            resumed: true,
+            doubt: Some(0),
+            unconfirmed: true,
+            taken_at: None,
+        };
+        ctl.view.sessions.pending_messages = (1..=MAX_UNCONFIRMED as u64 + 3).map(bubble).collect();
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
+        let kept: Vec<u64> = ctl
+            .view
+            .sessions
+            .pending_messages
+            .iter()
+            .map(|p| p.number)
+            .collect();
+        assert_eq!(kept, (4..=MAX_UNCONFIRMED as u64 + 3).collect::<Vec<_>>());
+
+        // A send to an idle session beside one is a plain send, not steered.
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"gone4","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("gone4".into())).await;
+        ctl.view.conversation.loading = false;
+        // (A snapshot of it running takes the doubt back; held as it was.)
+        for pending in &mut ctl.view.sessions.pending_messages {
+            pending.unconfirmed = true;
+        }
+        ctl.act("gone4".into(), Action::Send("next".into()));
+        let sent = ctl
+            .view
+            .sessions
+            .pending_messages
+            .iter()
+            .find(|p| !p.launch)
+            .expect("sent");
+        assert!(!sent.steered);
     }
 
     /// Picking a launch not yet confirmed again (after another session, or

@@ -388,6 +388,7 @@ impl ControllerLoop {
                 resumed: false,
                 doubt: None,
                 unconfirmed: false,
+                taken_at: None,
             });
         }
     }
@@ -605,6 +606,7 @@ impl ControllerLoop {
                     resumed: true,
                     doubt: None,
                     unconfirmed: false,
+                    taken_at: None,
                 });
         }
         self.resume_shown = Some(ResumeShown {
@@ -637,6 +639,7 @@ impl ControllerLoop {
                 if let Some(shown) = pending.iter_mut().find(|p| p.launch && p.number == number) {
                     shown.accepted = true;
                     shown.after_roster = Some(roster_reads);
+                    shown.taken_at = Some(std::time::Instant::now());
                     shown.resumed = resumed;
                 } else if pending.iter().filter(|p| !p.unconfirmed).count() < 32 {
                     pending.push(crate::sessions::state::PendingMessage {
@@ -656,6 +659,7 @@ impl ControllerLoop {
                         resumed,
                         doubt: None,
                         unconfirmed: false,
+                        taken_at: Some(std::time::Instant::now()),
                     });
                 }
             }

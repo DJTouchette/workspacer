@@ -2091,7 +2091,8 @@ impl Workspace {
                         .sessions
                         .pending_messages
                         .iter()
-                        .any(|p| p.session == s.id)
+                        // One not confirmed waits on nothing running.
+                        .any(|p| p.session == s.id && !p.unconfirmed)
             })
     }
 

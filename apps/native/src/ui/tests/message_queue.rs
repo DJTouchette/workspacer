@@ -135,6 +135,7 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
         resumed: false,
         doubt: None,
         unconfirmed: false,
+        taken_at: None,
     };
     use super::super::conversation::transcript::pending_status;
     assert_eq!(
@@ -739,4 +740,43 @@ fn the_status_tab_fits_its_label_and_lines_up_with_the_title(cx: &mut TestAppCon
             }
         }
     }
+}
+
+/// A launch message that was never confirmed waits on nothing running: an
+/// idle session with one is not busy, so Tab and the send buttons act as
+/// for any idle session.
+#[gpui::test]
+fn an_unconfirmed_launch_message_does_not_make_the_composer_busy(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let with = |unconfirmed: bool| {
+        let mut next = state("a");
+        next.sessions.pending_messages = vec![PendingMessage {
+            number: 1,
+            session: "a".into(),
+            text: "hello".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: true,
+            doubt: None,
+            unconfirmed,
+            taken_at: None,
+        }];
+        next
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(with(false)), window, cx);
+            assert!(this.composer_busy(), "a launch message on its way");
+            this.update_view(Arc::new(with(true)), window, cx);
+            assert!(!this.composer_busy());
+        })
+    });
 }
