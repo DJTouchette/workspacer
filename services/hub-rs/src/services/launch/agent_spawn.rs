@@ -428,7 +428,10 @@ impl SpawnCoordinator {
         row.is_some_and(|row| row["hub"].as_str().is_none_or(str::is_empty))
     }
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
-        let records = self.lifecycle.records();
+        // Most launches name no parent: nothing to walk, nothing to copy.
+        if parent.is_empty() {
+            return false;
+        }
         let replacements = self.replacements.lock().unwrap().clone();
         // This coordinator's own lifecycle and replacement state, in the
         // order `Services` registers them.
@@ -450,8 +453,9 @@ impl SpawnCoordinator {
                 .workflow
                 .owner_snapshot(&next)
                 .or_else(|| {
-                    records.get(&next).map(|record| {
-                        let mut row = record.metadata.clone();
+                    // One record per step, never the whole journal.
+                    self.lifecycle.record(&next).map(|record| {
+                        let mut row = record.metadata;
                         row["sessionId"] = json!(next);
                         row
                     })
@@ -726,6 +730,7 @@ impl SpawnCoordinator {
             .validate_admission(&self.tracking_input(&params, &project))?;
         // Validate provider/profile/model before any checkout or reservation.
         let preliminary = self.resolve(&params, &config, &id, fork.is_some())?;
+        let resolved = params.clone();
         if let Some(remote) = &remote
             && preliminary.provider != remote.provider()
         {
@@ -805,7 +810,9 @@ impl SpawnCoordinator {
             if let Some(template)=&template{params["message"]=json!(dispatch_templates::render(text(template,"body"),&params["templateParams"],&execution,&project)?);}
             // Resolve again after slow setup: a template or workflow claim may
             // have changed the params.
-            let mut plan=self.resolve(&params,&config,&id,fork.is_some())?;plan.request["cwd"]=json!(execution);
+            // Nothing ran between the two when no worktree was made and no
+            // integration was awaited, so unchanged params resolve the same.
+            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some())?};plan.request["cwd"]=json!(execution);
             if lookout {
                 let name = crate::services::shell::config::lookout_name(&config);
                 spawn_plan::lookout_role(&mut plan, &name)?;
@@ -873,6 +880,7 @@ impl SpawnCoordinator {
                 }
             if let Some(worktree)=worktree{receipt["worktree"]=worktree;}
             if template.is_some(){let message=text(&params,"message");let (echo,truncated)=truncate(message,16_000);receipt["renderedMessage"]=json!(echo);if truncated{receipt["renderedMessageTruncated"]=json!(true);}}
+            let mut bound:Option<Value>=None;
             if params["trackTask"]==false{receipt["taskTracking"]=json!(false);}
             else if text(&params,"resumeSessionId").is_empty(){
                 let mut input=tracking;
@@ -884,10 +892,7 @@ impl SpawnCoordinator {
                 match accepted{
                     Ok(Some(ids))=>{
                         for(key,value)in ids.as_object().unwrap(){receipt[key]=value.clone();}
-                        if let Err(error)=self.lifecycle.bind_dispatch(&id,&operation,&ids).await {
-                            receipt["dispatchMetadataUnavailable"]=json!(true);
-                            receipt["dispatchHistoryError"]=json!(error.to_string());
-                        }
+                        bound=Some(ids);
                     },
                     Ok(None)=>(),
                     Err(error)=>{
@@ -900,8 +905,10 @@ impl SpawnCoordinator {
                 }
             }
             if let Some(admission)=&admission&& let Err(error)=self.workflow.release_workflow_dispatch(&admission.task_id,&admission.token){receipt["workflowAdmissionPending"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
-            if receipt["workflowAdmissionPending"]!=true && receipt["dispatchMetadataUnavailable"]!=true
-                && let Err(error)=self.lifecycle.finish_dispatch(&id,&operation).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
+            // One journal write binds the task receipt and drops the admission
+            // evidence, after the reservation is released: a restart in between
+            // still finds the evidence and replays this bookkeeping.
+            if let Err(error)=self.lifecycle.settle_dispatch(&id,&operation,bound.as_ref(),receipt["workflowAdmissionPending"]!=true).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
             Ok(receipt)
         }.await;
         if result.is_err()

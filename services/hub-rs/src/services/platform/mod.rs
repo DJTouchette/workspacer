@@ -18,6 +18,20 @@ pub(crate) fn atomic_json(
     value: &serde_json::Value,
     private: bool,
 ) -> anyhow::Result<()> {
+    // Serialized in memory and written once: serde writes token by token, and
+    // straight to an unbuffered file that is a syscall each, which took about
+    // a second per save of a 2 MB launch journal on Windows.
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    atomic_bytes(path, &bytes, private)
+}
+
+/// [`atomic_json`] for a document the caller already serialized.
+pub(crate) fn atomic_bytes(
+    path: &std::path::Path,
+    bytes: &[u8],
+    private: bool,
+) -> anyhow::Result<()> {
     use std::io::Write;
     let parent = path.parent().unwrap_or(std::path::Path::new("."));
     std::fs::create_dir_all(parent)?;
@@ -34,13 +48,23 @@ pub(crate) fn atomic_json(
     }
     #[cfg(not(unix))]
     let _ = private;
-    // Serialized in memory and written once: serde writes token by token, and
-    // straight to an unbuffered file that is a syscall each, which took about
-    // a second per save of a 2 MB launch journal on Windows.
-    let mut bytes = serde_json::to_vec(value)?;
-    bytes.push(b'\n');
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     file.as_file().sync_all()?;
     atomic_persist::persist(file, path)?;
     Ok(())
+}
+
+/// Run blocking file work without stalling the async worker it is called
+/// from: on a multi-thread runtime the worker's other tasks move to another
+/// thread for the duration. Unlike `spawn_blocking` the work is not a
+/// separate task, so a dropped caller can never leave it half applied, and it
+/// may borrow. Anywhere else (a current-thread runtime, no runtime, a blocking
+/// thread) it simply runs.
+pub(crate) fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
 }

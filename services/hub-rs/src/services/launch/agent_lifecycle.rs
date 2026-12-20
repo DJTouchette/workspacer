@@ -3,7 +3,7 @@
 //! Admission (remote dispatch, workflows, worktrees and plugin ownership) must
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
-use crate::services::{launch::spawn_plan::Plan, platform::atomic_json};
+use crate::services::{launch::spawn_plan::Plan, platform::atomic_bytes};
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use serde::{Deserialize, Serialize};
@@ -191,20 +191,48 @@ impl Lifecycle {
         &self,
         change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
     ) -> Result<()> {
-        let started = std::time::Instant::now();
-        let mut rows = self.rows.lock().unwrap();
-        let mut next = rows.clone();
-        change(&mut next)?;
-        let written = atomic_json(&self.path, &serde_json::to_value(&next)?, true);
-        tracing::info!(
-            phase = "journal write",
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            records = next.len(),
-            ok = written.is_ok(),
-            "agent launch"
+        self.commit(change, true)
+    }
+    /// Apply `change` to the records, all or nothing. `durable` also rewrites
+    /// the journal file (fsync, rename) before the change is visible; without
+    /// it the change is in memory only and rides the next durable write.
+    ///
+    /// Every caller holds `operations`, so no other change can interleave:
+    /// the records lock is released across the file write, and readers keep
+    /// seeing the previous state until the write has landed.
+    fn commit(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
+        durable: bool,
+    ) -> Result<()> {
+        debug_assert!(
+            self.operations.try_lock().is_err(),
+            "launch records change only under the operations lock"
         );
-        written?;
-        *rows = next;
+        let started = std::time::Instant::now();
+        let mut next = self.rows.lock().unwrap().clone();
+        change(&mut next)?;
+        if durable {
+            // Off the async worker: the journal is megabytes and each write
+            // is an fsync, during which this hub's other requests would wait.
+            let mut bytes = 0;
+            let written = crate::services::platform::blocking(|| {
+                let mut document = serde_json::to_vec(&next)?;
+                document.push(b'\n');
+                bytes = document.len();
+                atomic_bytes(&self.path, &document, true)
+            });
+            tracing::info!(
+                phase = "journal write",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                records = next.len(),
+                bytes,
+                ok = written.is_ok(),
+                "agent launch"
+            );
+            written?;
+        }
+        *self.rows.lock().unwrap() = next;
         Ok(())
     }
     /// Persist only daemon-confirmed live controls for the exact launch generation.
@@ -425,20 +453,66 @@ impl Lifecycle {
         })
     }
     pub async fn finish_dispatch(&self, session: &str, operation: &str) -> Result<()> {
+        self.settle_dispatch(session, operation, None, true).await
+    }
+    /// The bookkeeping that follows an accepted launch, in one journal write:
+    /// attach the committed task receipt (`binding`, as [`Self::bind_dispatch`])
+    /// and, with `finish`, drop the admission evidence recovery replays from.
+    /// Nothing is written when neither changes the record: a resume carries
+    /// no admission evidence at all.
+    pub async fn settle_dispatch(
+        &self,
+        session: &str,
+        operation: &str,
+        binding: Option<&Value>,
+        finish: bool,
+    ) -> Result<()> {
+        const EVIDENCE: [&str; 2] = ["dispatchAdmission", "workflowReservationToken"];
         let _operation = self.operations.lock().await;
-        self.update(|rows| {
+        {
+            let rows = self.rows.lock().unwrap();
             let row = rows
-                .get_mut(session)
+                .get(session)
                 .ok_or_else(|| anyhow!("launch metadata unavailable"))?;
             if row.metadata["launchOperationId"] != operation {
                 bail!("launch generation changed before admission completion");
             }
-            let metadata = row
-                .metadata
-                .as_object_mut()
-                .ok_or_else(|| anyhow!("invalid launch metadata"))?;
-            metadata.remove("dispatchAdmission");
-            metadata.remove("workflowReservationToken");
+            let binds = binding.is_some_and(|binding| {
+                ["taskId", "dispatchId"]
+                    .iter()
+                    .any(|key| binding.get(*key).is_some())
+            });
+            let finishes = finish && EVIDENCE.iter().any(|key| row.metadata.get(*key).is_some());
+            if !binds && !finishes {
+                if finish && !row.metadata.is_object() {
+                    bail!("invalid launch metadata");
+                }
+                return Ok(());
+            }
+        }
+        self.update(|rows| {
+            let row = rows
+                .get_mut(session)
+                .ok_or_else(|| anyhow!("launch metadata unavailable"))?;
+            if let Some(binding) = binding {
+                for key in ["taskId", "dispatchId"] {
+                    if let Some(value) = binding.get(key) {
+                        row.metadata[key] = value.clone();
+                        if let Some(receipt) = row.receipt.as_mut() {
+                            receipt[key] = value.clone();
+                        }
+                    }
+                }
+            }
+            if finish {
+                let metadata = row
+                    .metadata
+                    .as_object_mut()
+                    .ok_or_else(|| anyhow!("invalid launch metadata"))?;
+                for key in EVIDENCE {
+                    metadata.remove(key);
+                }
+            }
             Ok(())
         })
     }
@@ -525,28 +599,41 @@ impl Lifecycle {
         let provider = plan.provider.clone();
         let cwd = plan.request["cwd"].clone();
         let generation = uuid::Uuid::new_v4().to_string();
-        self.update(|rows| {
-            if rows.get(&session).is_some_and(|r| {
-                matches!(r.phase, Phase::Preparing | Phase::Running) || r.revocation_pending
-            }) {
-                bail!("session launch already active or awaiting credential revocation");
-            }
-            rows.insert(
-                session.clone(),
-                LaunchRecord {
-                    generation: generation.clone(),
-                    provider: plan.provider.clone(),
-                    cwd: plan.request["cwd"].as_str().unwrap().into(),
-                    metadata: plan.metadata.clone(),
-                    phase: Phase::Preparing,
-                    revocation_pending: true,
-                    receipt: None,
-                    engine_attempted: false,
-                    definitive_rejection: false,
-                },
-            );
-            Ok(())
-        })?;
+        // What a restart replays from a launch that never reached the engine
+        // is its admission evidence (`recover_tracking` releases the workflow
+        // reservation and settles the task). A launch carrying none, a resume,
+        // leaves nothing to recover: its credential is swept against the live
+        // set and the session's earlier record still stands on disk. So only
+        // a launch with evidence pays a journal write here; every launch is
+        // written before the engine is asked (below).
+        let evidence = ["dispatchAdmission", "workflowReservationToken"]
+            .iter()
+            .any(|key| plan.metadata.get(*key).is_some());
+        self.commit(
+            |rows| {
+                if rows.get(&session).is_some_and(|r| {
+                    matches!(r.phase, Phase::Preparing | Phase::Running) || r.revocation_pending
+                }) {
+                    bail!("session launch already active or awaiting credential revocation");
+                }
+                rows.insert(
+                    session.clone(),
+                    LaunchRecord {
+                        generation: generation.clone(),
+                        provider: plan.provider.clone(),
+                        cwd: plan.request["cwd"].as_str().unwrap().into(),
+                        metadata: plan.metadata.clone(),
+                        phase: Phase::Preparing,
+                        revocation_pending: true,
+                        receipt: None,
+                        engine_attempted: false,
+                        definitive_rejection: false,
+                    },
+                );
+                Ok(())
+            },
+            evidence,
+        )?;
         let mut engine_started = false;
         let mut engine_attempted = false;
         let result = async {

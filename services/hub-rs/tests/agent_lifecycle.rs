@@ -650,3 +650,111 @@ async fn the_lookout_role_is_a_top_level_row_flag_and_survives_a_restart() {
         true
     );
 }
+/// What the journal file holds for `session`, read as a restart would.
+fn on_disk(journal: &std::path::Path, session: &str) -> Option<Value> {
+    let bytes = std::fs::read(journal).ok()?;
+    let rows: Value = serde_json::from_slice(&bytes).unwrap();
+    rows.get(session).cloned()
+}
+async fn until_event(fake: &Fake, event: &str) {
+    for _ in 0..1000 {
+        if fake.events.lock().unwrap().iter().any(|e| e == event) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{event} never happened");
+}
+#[tokio::test]
+async fn only_a_launch_with_admission_evidence_is_journaled_before_preparation() {
+    for evidence in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Arc::new(Fake::default());
+        fake.hang_prepare.store(true, Ordering::SeqCst);
+        let journal = dir.path().join("launch.json");
+        let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
+        let mut plan = plan(dir.path());
+        if evidence {
+            plan.metadata["dispatchAdmission"] = json!({"sessionId":"child"});
+        }
+        let launch = {
+            let service = service.clone();
+            tokio::spawn(async move { service.launch(plan).await })
+        };
+        until_event(&fake, "prepare").await;
+        // Either way the launch is visible to this hub while it prepares.
+        assert_eq!(service.record("child").unwrap().phase, Phase::Preparing);
+        // Only the one a restart has bookkeeping to replay for is on disk.
+        assert_eq!(on_disk(&journal, "child").is_some(), evidence);
+        service.close().await;
+        assert!(launch.await.unwrap().is_err());
+        // The failure is journaled for both.
+        assert_eq!(on_disk(&journal, "child").unwrap()["phase"], "failed");
+    }
+}
+#[tokio::test]
+async fn every_launch_is_journaled_before_the_engine_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    fake.paused.store(true, Ordering::SeqCst);
+    let journal = dir.path().join("launch.json");
+    let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
+    let launch = {
+        let (service, plan) = (service.clone(), plan(dir.path()));
+        tokio::spawn(async move { service.launch(plan).await })
+    };
+    until_event(&fake, "spawn").await;
+    let row = on_disk(&journal, "child").unwrap();
+    assert_eq!(row["phase"], "preparing");
+    assert_eq!(row["engineAttempted"], true);
+    assert_eq!(row["revocationPending"], true);
+    fake.pause.notify_one();
+    launch.await.unwrap().unwrap();
+    assert_eq!(on_disk(&journal, "child").unwrap()["phase"], "running");
+}
+#[tokio::test]
+async fn settling_a_dispatch_is_one_write_and_none_when_nothing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let journal = dir.path().join("launch.json");
+    let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
+    let mut plan = plan(dir.path());
+    plan.metadata["launchOperationId"] = json!("op");
+    plan.metadata["dispatchAdmission"] = json!({"sessionId":"child"});
+    plan.metadata["workflowReservationToken"] = json!("token");
+    service.launch(plan).await.unwrap();
+    // A write is the file coming back.
+    let written = |journal: &std::path::Path| journal.exists();
+    std::fs::remove_file(&journal).unwrap();
+    assert!(
+        service
+            .settle_dispatch("child", "other", None, true)
+            .await
+            .is_err()
+    );
+    assert!(!written(&journal));
+    // The receipt is bound and the evidence dropped together.
+    service
+        .settle_dispatch(
+            "child",
+            "op",
+            Some(&json!({"taskId":"task","dispatchId":"dispatch"})),
+            true,
+        )
+        .await
+        .unwrap();
+    let row = on_disk(&journal, "child").unwrap();
+    assert_eq!(row["metadata"]["taskId"], "task");
+    assert_eq!(row["receipt"]["dispatchId"], "dispatch");
+    assert!(row["metadata"].get("dispatchAdmission").is_none());
+    assert!(row["metadata"].get("workflowReservationToken").is_none());
+    // Nothing left to drop: a resume's settle, and a repeated one, cost nothing.
+    std::fs::remove_file(&journal).unwrap();
+    service.finish_dispatch("child", "op").await.unwrap();
+    service
+        .settle_dispatch("child", "op", None, true)
+        .await
+        .unwrap();
+    assert!(!written(&journal));
+    assert_eq!(service.record("child").unwrap().metadata["taskId"], "task");
+}
