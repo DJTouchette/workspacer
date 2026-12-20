@@ -1261,6 +1261,63 @@ mod republish_tests {
         assert!(ctl.view.status("rewind-files").unwrap().loading);
     }
 
+    /// The embedded hub's event stream: a lagged receiver reads as a drop
+    /// and an immediate reconnect while the call itself carries on, and a
+    /// local hub that stops says so before its calls fail ("hub connection
+    /// lost"). Through the first, a launch on its way lands as usual; on the
+    /// second, what it showed is taken back. Neither leaves it starting.
+    #[tokio::test]
+    async fn a_launch_through_an_embedded_hub_drop_settles_either_way() {
+        for stopped in [false, true] {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            let epoch = ctl.epoch;
+            ctl.complete(Completion::Fleet(
+                epoch,
+                Ok(json!([{"sessionId":"a","mode":"input","transport":"stream"}])),
+            ))
+            .await;
+            ctl.handle_command(Command::Select("a".into())).await;
+            ctl.handle_command(Command::Create(launch(None))).await;
+            let number = ctl.action_number;
+            let proposed = ctl.view.launch.shown.clone().expect("shown early");
+            let reason = if stopped {
+                "Local Rust backend stopped"
+            } else {
+                "Local event stream requires reconciliation"
+            };
+            ctl.event(Event::Disconnected(reason.into())).await;
+            if !stopped {
+                ctl.event(Event::Connected).await;
+                assert!(!ctl.view.conversation.loading);
+            }
+            let reply = if stopped {
+                Err(anyhow!("hub connection lost; outcome is unknown"))
+            } else {
+                Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true}))
+            };
+            ctl.complete(Completion::Spawn(number, launch(None), None, reply))
+                .await;
+            assert!(!ctl.view.launch.creating && ctl.view.launch.shown.is_none());
+            if stopped {
+                assert!(!ctl.sessions.contains_key(&proposed), "taken back");
+                assert_eq!(ctl.view.selected_id(), Some("a"));
+                assert!(ctl.view.sessions.pending_messages.is_empty());
+                let receipt = ctl.view.launch.spawn_receipt.as_ref().unwrap();
+                assert!(
+                    receipt
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("unknown"))
+                );
+            } else {
+                assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+                assert_eq!(ctl.view.sessions.pending_messages.len(), 1);
+                assert!(ctl.view.sessions.pending_messages[0].accepted);
+            }
+        }
+    }
+
     /// Picking a launch not yet confirmed again (after another session, or
     /// on a reconnect mid-launch) shows its bubble, never a loader that
     /// only its receipt would end.
