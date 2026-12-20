@@ -847,6 +847,9 @@ pub struct Workspace {
     _terminal_wake: Task<()>,
     #[cfg(feature = "ui-tests")]
     rendered_rows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<usize>>>,
+    /// How many opens this window recorded into `perf::OPEN`.
+    #[cfg(feature = "ui-tests")]
+    opens_timed: u64,
 }
 
 impl Workspace {
@@ -1227,6 +1230,8 @@ impl Workspace {
             _terminal_wake: terminal_wake,
             #[cfg(feature = "ui-tests")]
             rendered_rows: Default::default(),
+            #[cfg(feature = "ui-tests")]
+            opens_timed: 0,
         }
     }
 
@@ -1655,11 +1660,28 @@ impl Workspace {
         self.sync_review(window, cx);
         self.hand_off_update(window, cx);
         self.land_on_latest();
-        if self.open_wait.1.pending()
-            && !self.view.conversation.loading
-            && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref()
-        {
-            self.open_wait.1.finish(&wks_native::shell::perf::OPEN);
+        if self.open_wait.1.pending() {
+            let settled = !self.view.conversation.loading
+                && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref();
+            // Only content ends the wait. A connection that dropped, or a
+            // read that failed, settles the view with nothing to show: that
+            // is not an open, and is not timed as one.
+            if !self.view.shell.connected
+                || (settled
+                    && self
+                        .view
+                        .shell
+                        .notice
+                        .starts_with("Conversation unavailable:"))
+            {
+                self.open_wait.1.cancel();
+            } else if settled {
+                self.open_wait.1.finish(&wks_native::shell::perf::OPEN);
+                #[cfg(feature = "ui-tests")]
+                {
+                    self.opens_timed += 1;
+                }
+            }
         }
         if self.new_session || matches!(self.screen, Screen::Model | Screen::Handoff) {
             self.sync_models(window, cx);
@@ -1836,13 +1858,21 @@ impl Workspace {
             Command::OpenRecent(session) => Some(session.id.clone()),
             _ => None,
         };
+        let picked = selection.is_some();
         match self.controller.command(command) {
             Ok(()) => {
                 if let Some(id) = selection {
                     self.navigation_selected = Some(id.clone());
                 }
-                // Picking the conversation already open waits on nothing.
-                if let Some(id) = opened.filter(|id| !self.view.is_selected(id.as_str())) {
+                // Picking the conversation already open waits on nothing,
+                // and neither does a pick the controller will not act on
+                // (it ignores a session it has no row for).
+                let listed = |id: &wks_native::kernel::SessionId| {
+                    !picked || self.view.sessions.roster.iter().any(|s| &s.id == id)
+                };
+                if let Some(id) =
+                    opened.filter(|id| !self.view.is_selected(id.as_str()) && listed(id))
+                {
                     self.open_wait.1.begin();
                     self.open_wait.0 = Some(id);
                 }

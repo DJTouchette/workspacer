@@ -200,6 +200,45 @@ fn opening_a_conversation_is_timed_until_its_content_arrives(cx: &mut TestAppCon
     });
 }
 
+/// Only content ends the wait as an open: a failed read, a dropped
+/// connection and a pick the controller ignores are not timed as one.
+#[gpui::test]
+fn an_open_that_brings_no_content_is_not_timed(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            // Content is timed, once.
+            this.command(Command::Select("b".into()), cx);
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert_eq!(this.opens_timed, 1);
+            this.update_view(Arc::new(state("a")), window, cx);
+
+            // The read failed: the view settles with a notice and no rows.
+            this.command(Command::Select("b".into()), cx);
+            let mut failed = state("b");
+            failed.shell.notice = "Conversation unavailable: hub busy".into();
+            this.update_view(Arc::new(failed), window, cx);
+            assert!(!this.open_wait.1.pending());
+            assert_eq!(this.opens_timed, 1, "not recorded as an open");
+
+            // The connection dropped while it was loading.
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.command(Command::Select("b".into()), cx);
+            let mut lost = state("b");
+            lost.shell.connected = false;
+            this.update_view(Arc::new(lost), window, cx);
+            assert!(!this.open_wait.1.pending());
+            assert_eq!(this.opens_timed, 1);
+
+            // A session the controller has no row for is never selected.
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.command(Command::Select("gone".into()), cx);
+            assert!(!this.open_wait.1.pending(), "nothing to wait on");
+        })
+    });
+}
+
 #[gpui::test]
 fn keyboard_session_selection_uses_one_explicit_command(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
