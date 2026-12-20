@@ -28,6 +28,26 @@ struct Fake {
     messages: Mutex<Vec<(String, String)>>,
     definitive_rejection: AtomicBool,
     end_owner: Mutex<Option<Arc<RwLock<Value>>>>,
+    /// How many times the engine's session inventory has been read.
+    inventory_reads: std::sync::atomic::AtomicUsize,
+    /// One inventory read to hold: which one (1-based), a signal that it was
+    /// reached, and the permit that lets it answer.
+    held_inventory: Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+impl Fake {
+    /// Hold the `nth` inventory read until the second notify is signalled;
+    /// the first fires when that read is reached.
+    fn hold_inventory_read(
+        &self,
+        nth: usize,
+    ) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let (reached, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *self.held_inventory.lock().unwrap() = Some((nth, reached.clone(), release.clone()));
+        (reached, release)
+    }
 }
 impl LaunchPreparation for Fake {
     fn prepare<'a>(&'a self, _: &'a mut Plan, _: &'a str) -> Operation<'a, ()> {
@@ -45,6 +65,17 @@ impl LaunchPreparation for Fake {
 impl LaunchEngine for Fake {
     fn sessions(&self) -> Operation<'_, Value> {
         Box::pin(async move {
+            let read = self.inventory_reads.fetch_add(1, Ordering::SeqCst) + 1;
+            let held = self
+                .held_inventory
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|(nth, _, _)| *nth == read);
+            if let Some((_, reached, release)) = held {
+                reached.notify_one();
+                release.notified().await;
+            }
             Ok(json!(
                 self.plans
                     .lock()
@@ -1336,4 +1367,61 @@ async fn a_rejoin_keeps_the_access_it_was_launched_with() {
             .await
             .is_err()
     );
+}
+
+/// A launch proposing a session id holds that id from admission until it
+/// settles, and the lifecycle only records the session later, after the
+/// worktree and lineage work. In between, nothing the hub or engine knows
+/// names the id, so the claim alone is what refuses a second proposal of it.
+///
+/// The first launch is held at its inventory read inside the lifecycle: past
+/// admission, with no record yet. That is the window the claim exists for,
+/// reached deterministically rather than by racing two calls.
+#[tokio::test]
+async fn a_proposed_id_in_flight_is_refused_before_the_lifecycle_records_it() {
+    let fixture = Fixture::new();
+    let id = "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
+    let params = json!({"cwd":fixture.project,"provider":"codex","model":"gpt-5.4","sessionId":id});
+    // Read 1 is admission asking whether the engine knows the id; read 2 is
+    // the lifecycle's inventory, taken before it records anything.
+    let (reached, release) = fixture.fake.hold_inventory_read(2);
+    let first = tokio::spawn({
+        let (coordinator, params) = (fixture.coordinator.clone(), params.clone());
+        async move { coordinator.spawn_sanitized(params).await }
+    });
+    reached.notified().await;
+    assert!(
+        !fixture.coordinator.lifecycle.contains(id),
+        "the first launch is admitted but not yet recorded"
+    );
+    assert!(fixture.fake.plans.lock().unwrap().is_empty());
+
+    let refused = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already in use"), "{refused}");
+    assert_eq!(
+        fixture.fake.inventory_reads.load(Ordering::SeqCst),
+        2,
+        "the second proposal was refused before it asked the engine anything"
+    );
+    assert!(!first.is_finished(), "the first launch is still in flight");
+
+    release.notify_one();
+    let receipt = first.await.unwrap().unwrap();
+    assert_eq!(receipt["sessionId"], id);
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1, "one session");
+    // Settled: the claim is released, and what refuses the id now is the
+    // session itself.
+    let refused = fixture
+        .coordinator
+        .spawn_sanitized(params)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already in use"), "{refused}");
+    assert_eq!(fixture.fake.plans.lock().unwrap().len(), 1);
 }

@@ -2476,6 +2476,108 @@ mod replay {
         assert_eq!(r.next_ctl, 2, "numbering continues past what was sent");
     }
 
+    /// What a reattaching driver writes to a CLI, given the journal the
+    /// previous engine left: the driver loop itself is run against a child
+    /// that records its stdin and says nothing.
+    #[cfg(unix)]
+    async fn written_on_reattach(records: Vec<Record>) -> Vec<Value> {
+        let dir = crate::testtmp::dir().join(format!("reattach-init-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = dir.join("stdin.jsonl");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat > \"$1\"")
+            .arg("sh")
+            .arg(&sink)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let agent = crate::agent_shim::AgentProcess::spawn(&mut cmd, None)
+            .await
+            .unwrap();
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        let cfg = SpawnConfig {
+            session_id: "sid-reattach".into(),
+            cwd: dir.to_string_lossy().to_string(),
+            bin: "claude".into(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        };
+        let (replayed, done) = tokio::sync::oneshot::channel();
+        let driver = tokio::spawn(async move {
+            drive(
+                &store,
+                &conv,
+                &cfg,
+                agent,
+                crate::session::conversation::TaskFold::default(),
+                Some(Reattach {
+                    records,
+                    replayed: Some(replayed),
+                }),
+                std::time::Instant::now(),
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), done)
+            .await
+            .expect("the replay finishes")
+            .expect("the driver reports it");
+        // Whatever the driver sends on reattach is queued before it reports
+        // the replay done; give the writer and the child time to land it.
+        let read = || -> Vec<Value> {
+            std::fs::read_to_string(&sink)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut lines = read();
+        while lines.is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            lines = read();
+        }
+        // And longer still, so a second copy would be seen.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let lines = read();
+        driver.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        lines
+    }
+
+    /// The reattaching driver itself, not just the journal's verdict: a CLI
+    /// the previous engine never spoke to is sent the handshake once, and a
+    /// CLI that had it is not sent another.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reattaching_driver_initializes_only_a_cli_that_never_was_and_only_once() {
+        let handshakes = |lines: &[Value]| {
+            lines
+                .iter()
+                .filter(|line| {
+                    line["type"] == "control_request" && line["request"]["subtype"] == "initialize"
+                })
+                .count()
+        };
+        let untold = written_on_reattach(vec![]).await;
+        assert_eq!(handshakes(&untold), 1, "sent once: {untold:?}");
+
+        let handshake = json!({ "type": "control_request", "request_id": "wks-1",
+            "request": { "subtype": "initialize", "hooks": null } });
+        let told = written_on_reattach(vec![sent(handshake)]).await;
+        assert_eq!(handshakes(&told), 0, "not sent again: {told:?}");
+    }
+
     #[test]
     fn an_answered_request_stays_answered_and_the_open_one_is_the_card() {
         let r = replay(
