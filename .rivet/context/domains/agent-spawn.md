@@ -123,6 +123,74 @@ tools still serve stored ones.)
   model ceilings) was removed on 2026-12-06, and its bus methods answer as
   retired (`contracts/backend-capabilities.json` `droppedMethods`).
 
+## Resume pre-warm (`launch.prewarm`)
+
+Off unless `sessions.prewarmResume` is exactly `true` (native: Settings >
+Background > "Pre-warm paused sessions"). Opening a paused Claude stream
+session to resume, or focusing its composer, asks the hub to start the
+`--resume` CLI with no message, so the boot is off the first message's path.
+
+- **Native** (`apps/native/src/ui/sessions/kept.rs` `prewarm_wanted`,
+  `sync_prewarm`; controller `apps/native/src/launch/prewarm.rs`): one call
+  out at a time, settling to the session wanted last. Another selection,
+  another screen, or the session no longer paused discards it. Never for
+  PTY, linked-machine (`hub:` keys), Lookout or non-Claude sessions, nor while
+  a launch is out. The resume sends the same `resume_request` with its text,
+  so its parameters match.
+- **Hub** (`services/hub-rs/src/services/launch/agent_lifecycle/prewarm.rs`):
+  at most one per hub; a new one retires the old. Refused (`launch-in-flight`)
+  while a launch holds the operations lock, and refused for a live or
+  Preparing/Running record. It prepares the plan (credential, MCP config)
+  under a fresh generation but writes no journal record. The launch whose
+  request (without the message) equals the prepared one adopts it: same
+  generation, no second preparation. Any other launch for that session
+  retires it. The idle backstop is `PREWARM_TTL` (5 min). `reconcile` keeps
+  the warm's credential out of the sweep. `close()` discards it. Refused as
+  `unsupported` for lookout, remote, fork, worktree, template, workflow step,
+  launch integration, and a record carrying `remoteOrigin`.
+- **Engine** (`services/claudemon/src/providers/claude_stream/warm.rs`): one
+  `WarmSlot` per engine. `/sessions/prewarm` starts the CLI (unshimmed, so a
+  later engine cannot reattach it). The spawn carrying the hub's `warm` token
+  claims it, and `spawn_session` adopts it if the `SpawnConfig` fingerprint
+  matches and the process is still alive; otherwise it boots cold. A message
+  arriving while the CLI is still starting waits for it. Engine backstop:
+  `WARM_TTL` (10 min).
+- **SessionStart hooks:** a session with one configured (`--settings`, user,
+  project, managed or plugin settings; `session_start_hook`) is not
+  pre-warmed (`reason: "session-start-hook"`). It is never started with its
+  hooks suppressed.
+- **Side effects a pre-warm that is discarded still has:**
+  - a CLI process starts and exits;
+  - a credential is minted and then revoked;
+  - the session's MCP config file is rewritten, naming that later-revoked
+    token;
+  - skill bundles are materialized;
+  - the cli_version probe runs.
+
+  Whether `claude --resume` writes to the transcript before any input was
+  not verified against a real CLI.
+- **Timing (`spawn-timing`):**
+  - engine: `prewarm_spawned`, `prewarm_adopted` (`warm_age_ms`),
+    `provider_initialized` (`prewarmed=`), and `first_reply` (message sent to
+    the first `stream_event`/`assistant` frame, `prewarmed=`);
+  - hub: `prewarm_ready`.
+
+**New-thread pre-warm is not built.** A speculative start cannot be taken
+back cleanly or matched to the launch that follows:
+
+- `build_argv` (`services/claudemon/src/providers/claude_stream/driver.rs:316`)
+  fixes the session id (`--session-id`, :359), model (:362), permission mode
+  (:368) and MCP config (:376) in argv, and the cwd at spawn (:517). These
+  are chosen in the New Agent form up to the moment of sending.
+- The facade's `prepare` (`services/hub-rs/src/services/launch/session_facade.rs:154`)
+  adds `--plugin-dir`, `--append-system-prompt` and profile settings per
+  launch.
+- A worktree launch creates its worktree before the CLI exists
+  (`services/hub-rs/src/services/launch/agent_spawn.rs:969`).
+- A new session's admission evidence (`dispatchAdmission`, :1027) and its
+  proposed id (`admit_proposed_id`, :525) are journaled at launch; a discard
+  would leave them behind.
+
 ## Verification
 
 Run focused desktop and headless spawn/facade tests, generated-skill parity,
