@@ -2031,7 +2031,7 @@ impl Workspace {
         }
         // A launch shown ahead of its receipt has no agent yet: the draft
         // stays in the composer until there is one to send it to.
-        if self.view.launch.shown.is_some() {
+        if self.view.launching_selected() {
             return;
         }
         if self.screen != Screen::Conversation

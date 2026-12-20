@@ -1188,6 +1188,65 @@ fn text_typed_while_a_launch_starts_moves_to_the_id_the_hub_chose(cx: &mut TestA
     });
 }
 
+/// A launch on its way holds back only its own conversation: a session
+/// picked meanwhile takes messages as it always did.
+#[gpui::test]
+fn a_launch_on_its_way_holds_back_only_its_own_conversation(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(state("a")), window, cx);
+        })
+    });
+    visual.simulate_keystrokes("ctrl-n");
+    visual.simulate_input("/work/project");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.provider = wks_native::kernel::Provider::Codex;
+            this.prompt
+                .update(cx, |input, cx| input.set_value("Hello", window, cx));
+        })
+    });
+    visual.simulate_keystrokes("ctrl-enter");
+    assert!(matches!(
+        next_effect(&mut commands),
+        Some(Command::Create(_))
+    ));
+    let launching = |selected: &str| {
+        let mut view = state(selected);
+        Arc::make_mut(&mut view.sessions.roster).push(Session {
+            id: "proposed".into(),
+            label: "New".into(),
+            mode: Some("unknown".into()),
+            starting_flag: true,
+            ..Default::default()
+        });
+        view.launch.creating = true;
+        view.launch.shown = Some("proposed".into());
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(launching("proposed")), window, cx);
+            assert_eq!(this.screen, Screen::Conversation);
+            // The user picks another session while the launch is out.
+            this.update_view(Arc::new(launching("b")), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("to beta", window, cx));
+            this.send(&SendMessage, window, cx);
+        })
+    });
+    let sent = std::iter::from_fn(|| commands.try_recv().ok()).any(|command| {
+        matches!(
+            command,
+            Command::Act { session, action: Action::Send(text) }
+                if session == "b" && text == "to beta"
+        )
+    });
+    assert!(sent, "the other session takes its message");
+}
+
 /// The first message is typed in a composer: it grows with the draft, and
 /// Settings → Keyboard → Send messages with Enter starts the agent with
 /// Enter (Shift+Enter adds a line, Ctrl/Cmd+Enter still starts).
