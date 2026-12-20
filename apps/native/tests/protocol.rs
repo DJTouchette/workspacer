@@ -2622,6 +2622,39 @@ async fn a_hub_that_ignores_clip_is_read_whole() {
     assert_eq!(other.value["params"], json!({"sessionId":"b","limit":200}));
 }
 
+/// A reply with no items and no list of what was cut says nothing about
+/// whether the engine knows `clip` (one that does once answered a session
+/// with no log that way): the connection keeps asking for result tails.
+#[tokio::test]
+async fn an_empty_reply_without_the_cut_list_keeps_clipping_on() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a"), session("b")]))
+        .await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(first.value["params"]["clip"], "end");
+    first
+        .result(json!({"seq":0,"first_seq":0,"items":[]}))
+        .await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
+    controller.command(Command::Select("b".into())).unwrap();
+    let other = loop {
+        let frame = hub.frame("call", Some("sessions.conversation")).await;
+        if frame.value["params"]["sessionId"] == "b" {
+            break frame;
+        }
+    };
+    assert_eq!(
+        other.value["params"],
+        json!({"sessionId":"b","limit":200,"resultChars":65536,"clip":"end"})
+    );
+}
+
 #[tokio::test]
 async fn end_model_and_question_controls_use_structured_contracts() {
     let mut hub = Hub::new().await;

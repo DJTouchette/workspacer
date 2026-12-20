@@ -377,16 +377,25 @@ impl ControllerLoop {
     }
 
     /// Whether a read that asked for clipped results has to be made again,
-    /// whole. A reply that does not list what was cut is from a hub or
-    /// engine that does not know `clip`: reads on this connection ask for
-    /// results whole from here on. Such a one may still have honoured
-    /// `resultChars` its own way, keeping each long result's start and not
-    /// saying so; a reply holding a result that long is not used. One whose
-    /// results are all shorter had nothing to cut, and is.
+    /// whole. A reply that holds items and does not list what was cut is
+    /// from a hub or engine that does not know `clip`: reads on this
+    /// connection ask for results whole from here on. Such a one may still
+    /// have honoured `resultChars` its own way, keeping each long result's
+    /// start and not saying so; a reply holding a result that long is not
+    /// used. One whose results are all shorter had nothing to cut, and is.
+    /// A reply with no items says nothing either way (an engine that knows
+    /// `clip` once answered a session with no log without the list).
     fn unclipped(&mut self, asked: bool, reply: &Value) -> bool {
         if !asked || reply.get("clipped").is_some() {
             return false;
         }
+        let Some(items) = reply
+            .get("items")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty())
+        else {
+            return false;
+        };
         self.clip_results = false;
         let long = |item: &Value| {
             ["content", "output"].iter().any(|key| {
@@ -395,10 +404,7 @@ impl ControllerLoop {
                     .is_some_and(|text| text.len() >= crate::wire::backend::RESULT_CHARS)
             })
         };
-        reply
-            .get("items")
-            .and_then(Value::as_array)
-            .is_some_and(|items| items.iter().any(long))
+        items.iter().any(long)
     }
 
     pub(crate) fn streaming(&self) -> bool {
