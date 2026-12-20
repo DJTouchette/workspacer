@@ -284,7 +284,9 @@ async fn a_second_hub_in_a_test_shares_its_turn_at_the_alias_table() {
 #[should_panic(expected = "Hub::alone must be the first hub of its test")]
 async fn a_hub_alone_after_a_shared_one_fails_fast() {
     let _shared = Hub::new().await;
-    let _alone = Hub::alone().await;
+    // Bounded: without the check this would wait on its own test, and a
+    // wait that ends without the panic fails the test instead of hanging.
+    let _alone = timeout(DEADLINE, Hub::alone()).await;
 }
 
 #[tokio::test]
