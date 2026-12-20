@@ -255,3 +255,74 @@ fn a_viewed_child_never_shows_its_parents_turn_durations(cx: &mut TestAppContext
     assert!(labels(viewing("t1", timed("Child finished."))).is_empty());
     assert_eq!(labels(parent).len(), 1);
 }
+
+/// A conversation's saved turn history is read, and a finished turn saved,
+/// off the UI thread: opening one never waits on the disk, the labels
+/// arrive when the history does, and saves reach the file in order.
+#[gpui::test]
+fn turn_history_is_read_and_saved_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let dir = std::env::temp_dir().join(format!("native-turn-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    let history = timing::history_path(&settings, "test", "a");
+    let start = 1_790_852_400_000i64;
+    let mut saved = TurnClock::default();
+    saved.completed.push_back(timing::CompletedTurn {
+        started_ms: start,
+        ended_ms: start + 10_000,
+        stopped: false,
+    });
+    saved.save(&history).unwrap();
+    let showing = |mode: &str| {
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster)[0].mode = Some(mode.into());
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items: vec![Item {
+                kind: "assistant_text".into(),
+                text: "Finished.".into(),
+                timestamp: chrono::DateTime::from_timestamp_millis(start + 5_000)
+                    .map(|t| t.to_rfc3339()),
+                ..Default::default()
+            }],
+        });
+        view
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.settings_path = Some(settings.clone());
+            this.update_view(Arc::new(showing("input")), window, cx);
+            assert!(
+                this.turn_clocks["a"].completed.is_empty(),
+                "the history is not read while the view is applied"
+            );
+            assert!(this.duration_labels.is_empty());
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.turn_clocks["a"].completed.len(), 1);
+        assert_eq!(this.duration_labels.len(), 1, "labelled once it is read");
+    });
+
+    // A turn runs and ends: saved by the writer, merged with the file.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(showing("responding")), window, cx);
+            this.update_view(Arc::new(showing("input")), window, cx);
+            assert_eq!(this.turn_clocks["a"].completed.len(), 2);
+        })
+    });
+    assert_eq!(
+        TurnClock::load(&history).unwrap().completed.len(),
+        1,
+        "not written while the view is applied"
+    );
+    visual.run_until_parked();
+    assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 2);
+    workspace.read_with(&visual, |this, _| assert!(this.local_notice.is_empty()));
+    let _ = std::fs::remove_dir_all(&dir);
+}

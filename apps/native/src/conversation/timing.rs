@@ -112,6 +112,32 @@ impl TurnClock {
         })
     }
 
+    /// Take in the saved history, read after this clock was already in
+    /// use: its turns go in around the ones seen since, which win for a
+    /// turn both hold. Says whether anything was added.
+    pub fn adopt_history(&mut self, saved: VecDeque<CompletedTurn>) -> bool {
+        let before = self.completed.len();
+        for turn in saved {
+            if !self
+                .completed
+                .iter()
+                .any(|held| held.started_ms == turn.started_ms)
+            {
+                self.completed.push_back(turn);
+            }
+        }
+        if self.completed.len() == before {
+            return false;
+        }
+        self.completed
+            .make_contiguous()
+            .sort_by_key(|turn| turn.started_ms);
+        while self.completed.len() > 64 {
+            self.completed.pop_front();
+        }
+        true
+    }
+
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let mut completed = Self::load(path)?.completed;
         for turn in &self.completed {
@@ -292,6 +318,33 @@ mod tests {
             ],
         });
         t
+    }
+
+    #[test]
+    fn a_history_read_late_goes_in_around_the_turns_seen_since() {
+        let turn = |started_ms, ended_ms| CompletedTurn {
+            started_ms,
+            ended_ms,
+            stopped: false,
+        };
+        let mut clock = TurnClock::default();
+        clock.completed.push_back(turn(300, 450));
+        assert!(clock.adopt_history([turn(100, 150), turn(300, 999), turn(200, 250)].into()));
+        let held = clock
+            .completed
+            .iter()
+            .map(|t| (t.started_ms, t.ended_ms))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            held,
+            [(100, 150), (200, 250), (300, 450)],
+            "in order, and the turn seen since keeps its own end"
+        );
+        assert!(!clock.adopt_history([turn(100, 150)].into()), "nothing new");
+        assert!(!clock.adopt_history(VecDeque::new()));
+        assert!(clock.adopt_history((1000..1100).map(|n| turn(n, n + 1)).collect()));
+        assert_eq!(clock.completed.len(), 64);
+        assert_eq!(clock.completed.back().unwrap().started_ms, 1099);
     }
 
     #[test]

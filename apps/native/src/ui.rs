@@ -837,6 +837,11 @@ pub struct Workspace {
     requested_session: Option<String>,
     selection_requested: bool,
     _updates: Task<()>,
+    /// Completed-turn histories to write, each a clock's own copy: one
+    /// background writer takes them in order, so the window never waits on
+    /// the disk and two saves of a file never cross.
+    timing_saves: async_channel::Sender<(std::path::PathBuf, TurnClock)>,
+    _timing_writer: Task<()>,
     /// Hands terminal output to its views as it arrives, at most once a
     /// frame, without a view republish.
     _terminal_wake: Task<()>,
@@ -984,6 +989,26 @@ impl Workspace {
                 if this
                     .update_in(cx, |this, window, cx| this.update_view(view, window, cx))
                     .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let (timing_saves, timing_queue) =
+            async_channel::unbounded::<(std::path::PathBuf, TurnClock)>();
+        let timing_writer = cx.spawn(async move |this, cx| {
+            while let Ok((path, clock)) = timing_queue.recv().await {
+                let saved = cx
+                    .background_executor()
+                    .spawn(async move { clock.save(&path) })
+                    .await;
+                if let Err(error) = saved
+                    && this
+                        .update(cx, |this, cx| {
+                            this.local_notice = format!("Could not save completed timing: {error}");
+                            cx.notify();
+                        })
+                        .is_err()
                 {
                     break;
                 }
@@ -1197,6 +1222,8 @@ impl Workspace {
             requested_session: None,
             selection_requested: false,
             _updates: updates,
+            timing_saves,
+            _timing_writer: timing_writer,
             _terminal_wake: terminal_wake,
             #[cfg(feature = "ui-tests")]
             rendered_rows: Default::default(),
@@ -1572,23 +1599,11 @@ impl Workspace {
             {
                 self.turn_clocks.remove(&old);
             }
-            let clock = self
-                .settings_path
-                .as_ref()
-                .map(|path| {
-                    TurnClock::load(&timing::history_path(
-                        path,
-                        &self.project_scope,
-                        id.as_str(),
-                    ))
-                })
-                .transpose()
-                .unwrap_or_else(|error| {
-                    eprintln!("Could not load native timing history: {error}");
-                    None
-                })
-                .unwrap_or_default();
-            self.turn_clocks.insert(id.to_string(), clock);
+            // The clock starts empty and its saved history joins it when
+            // read: opening a conversation never waits on the disk.
+            self.turn_clocks
+                .insert(id.to_string(), TurnClock::default());
+            self.load_turn_history(id.as_str(), cx);
         }
         for session in view.sessions.roster.iter() {
             if let Some(clock) = self.turn_clocks.get_mut(session.id.as_str()) {
@@ -1601,39 +1616,17 @@ impl Workspace {
                 clock.update(session, transcript, view.shell.connected, now);
                 if previous_end != clock.completed.back().map(|turn| turn.ended_ms)
                     && let Some(path) = &self.settings_path
-                    && let Err(error) = clock.save(&timing::history_path(
-                        path,
-                        &self.project_scope,
-                        session.id.as_str(),
-                    ))
                 {
-                    self.local_notice = format!("Could not save completed timing: {error}");
+                    // Written by the background writer; a failure comes
+                    // back as a notice.
+                    let _ = self.timing_saves.try_send((
+                        timing::history_path(path, &self.project_scope, session.id.as_str()),
+                        clock.clone(),
+                    ));
                 }
             }
         }
-        let turns = view
-            .sessions
-            .selected
-            .as_ref()
-            .and_then(|id| self.turn_clocks.get(id.as_str()))
-            .map(|clock| {
-                (
-                    clock.completed.len(),
-                    clock.completed.back().map(|t| t.ended_ms),
-                )
-            });
-        let labels_key = (rows_signature(&view), turns);
-        if self.duration_labels_key.as_ref() != Some(&labels_key) {
-            self.duration_labels_key = Some(labels_key);
-            self.duration_labels = view
-                .sessions
-                .selected
-                .as_ref()
-                .filter(|_| view.sessions.child.is_none())
-                .and_then(|id| self.turn_clocks.get(id.as_str()))
-                .map(|clock| clock.message_labels(&view.conversation.transcript))
-                .unwrap_or_default();
-        }
+        self.sync_duration_labels(&view);
         self.sync_projects(&view);
         self.view = view;
         self.sync_triage(cx);
@@ -1682,6 +1675,68 @@ impl Workspace {
         self.apply_ui_requests(window, cx);
         self.hold_viewer_focus(window, cx);
         cx.notify();
+    }
+
+    /// The "Took 1m 12s" labels under the selected conversation's replies,
+    /// rebuilt only when its rows or its completed turns changed.
+    fn sync_duration_labels(&mut self, view: &View) {
+        let turns = view
+            .sessions
+            .selected
+            .as_ref()
+            .and_then(|id| self.turn_clocks.get(id.as_str()))
+            .map(|clock| {
+                (
+                    clock.completed.len(),
+                    clock.completed.back().map(|t| t.ended_ms),
+                )
+            });
+        let labels_key = (rows_signature(view), turns);
+        if self.duration_labels_key.as_ref() != Some(&labels_key) {
+            self.duration_labels_key = Some(labels_key);
+            self.duration_labels = view
+                .sessions
+                .selected
+                .as_ref()
+                .filter(|_| view.sessions.child.is_none())
+                .and_then(|id| self.turn_clocks.get(id.as_str()))
+                .map(|clock| clock.message_labels(&view.conversation.transcript))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Read `session`'s saved turn history off the UI thread and fold it
+    /// into its clock when it arrives (unless the clock was dropped since).
+    fn load_turn_history(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some(settings) = &self.settings_path else {
+            return;
+        };
+        let path = timing::history_path(settings, &self.project_scope, session);
+        let session = session.to_owned();
+        let read = cx
+            .background_executor()
+            .spawn(async move { TurnClock::load(&path) });
+        cx.spawn(async move |this, cx| {
+            let saved = match read.await {
+                Ok(saved) => saved.completed,
+                Err(error) => {
+                    eprintln!("Could not load native timing history: {error}");
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .turn_clocks
+                    .get_mut(&session)
+                    .is_some_and(|clock| clock.adopt_history(saved))
+                {
+                    let view = this.view.clone();
+                    this.sync_duration_labels(&view);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The open conversation on a focused window is being looked at: clear
