@@ -368,7 +368,7 @@ impl ControllerLoop {
         let text = request.message.trim();
         let pending = &mut self.view.sessions.pending_messages;
         pending.retain(|p| !(p.launch && p.number == number));
-        if !text.is_empty() && pending.len() < 32 {
+        if !text.is_empty() && pending.iter().filter(|p| !p.unconfirmed).count() < 32 {
             pending.push(crate::sessions::state::PendingMessage {
                 number,
                 session: id.clone(),
@@ -384,6 +384,8 @@ impl ControllerLoop {
                 after_roster: None,
                 listed: false,
                 resumed: false,
+                doubt: None,
+                unconfirmed: false,
             });
         }
     }
@@ -575,7 +577,7 @@ impl ControllerLoop {
             .pending_messages
             .retain(|p| !(p.launch && p.session == id));
         let text = request.message.trim();
-        if !text.is_empty() && self.view.sessions.pending_messages.len() < 32 {
+        if !text.is_empty() && self.view.sessions.waiting_messages() < 32 {
             let rows = &self.view.conversation.transcript.rows;
             let before = rows
                 .iter()
@@ -599,6 +601,8 @@ impl ControllerLoop {
                     after_roster: None,
                     listed: false,
                     resumed: true,
+                    doubt: None,
+                    unconfirmed: false,
                 });
         }
         self.resume_shown = Some(ResumeShown {
@@ -632,7 +636,7 @@ impl ControllerLoop {
                     shown.accepted = true;
                     shown.after_roster = Some(roster_reads);
                     shown.resumed = resumed;
-                } else if pending.len() < 32 {
+                } else if pending.iter().filter(|p| !p.unconfirmed).count() < 32 {
                     pending.push(crate::sessions::state::PendingMessage {
                         number,
                         session: id.clone(),
@@ -648,6 +652,8 @@ impl ControllerLoop {
                         after_roster: Some(roster_reads),
                         listed: false,
                         resumed,
+                        doubt: None,
+                        unconfirmed: false,
                     });
                 }
             }

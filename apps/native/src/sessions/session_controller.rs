@@ -319,7 +319,7 @@ impl ControllerLoop {
             });
         } else {
             if let Some(text) = action.sent_text() {
-                if self.view.sessions.pending_messages.len() >= 32 {
+                if self.view.sessions.waiting_messages() >= 32 {
                     self.view.sessions.receipt = Some(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
                     self.dirty = true;
                     return;
@@ -354,6 +354,8 @@ impl ControllerLoop {
                     after_roster: None,
                     listed: false,
                     resumed: false,
+                    doubt: None,
+                    unconfirmed: false,
                 });
             }
             self.view.shell.busy = true;
@@ -386,14 +388,24 @@ impl ControllerLoop {
     }
 
     /// The hub said something of `id` in a snapshot: a launch's bubble for
-    /// it knows the hub lists the session, and a stop announced from now on
-    /// is that launch's session stopping.
+    /// it knows the hub lists the session. (Not that a stop it reports is
+    /// this launch's: events and replies reach the loop on separate queues,
+    /// so a snapshot the hub sent before it took a resume can be read after
+    /// the receipt.)
+    /// One that says it runs is this launch's session up (before the
+    /// launch, a resumed session was stopped): no longer in doubt.
     pub(crate) fn launch_session_described(&mut self, id: &str) {
-        let stopped = self.sessions.get(id).is_some_and(Session::stopped);
+        let running = self
+            .sessions
+            .get(id)
+            .is_some_and(|row| !row.stopped() && !row.starting());
         for pending in &mut self.view.sessions.pending_messages {
             if pending.launch && pending.accepted && pending.session.as_str() == id {
                 pending.listed = true;
-                pending.up |= stopped;
+                if running {
+                    pending.doubt = None;
+                    pending.unconfirmed = false;
+                }
             }
         }
     }
@@ -465,6 +477,30 @@ impl ControllerLoop {
                 }
                 for (_, patch) in std::mem::take(&mut self.fleet_overlay) {
                     self.upsert_patch(&patch);
+                }
+                // A launch's bubble that this read and a later one both
+                // leave out or call stopped, and that nothing retired (a
+                // resume whose agent was never seen up, a session past the
+                // cut): it says it is not confirmed, and stays for its echo.
+                let sessions = &self.sessions;
+                for pending in &mut self.view.sessions.pending_messages {
+                    if !(pending.launch && pending.accepted)
+                        || pending.after_roster.is_some_and(|begun| landed <= begun)
+                    {
+                        continue;
+                    }
+                    let there = listed.contains(&pending.session)
+                        && sessions
+                            .get(&pending.session)
+                            .is_some_and(|row| !row.stopped());
+                    match pending.doubt {
+                        _ if there => {
+                            pending.doubt = None;
+                            pending.unconfirmed = false;
+                        }
+                        None => pending.doubt = Some(landed),
+                        Some(first) => pending.unconfirmed |= landed > first,
+                    }
                 }
                 for patch in std::mem::take(&mut self.created_rows) {
                     if patch.id().is_some_and(|id| !self.sessions.contains_key(id)) {

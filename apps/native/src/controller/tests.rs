@@ -563,6 +563,8 @@ mod republish_tests {
             after_roster: None,
             listed: false,
             resumed: false,
+            doubt: None,
+            unconfirmed: false,
         };
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
@@ -796,6 +798,17 @@ mod republish_tests {
             .await;
         ctl.reconcile_messages();
         assert_eq!(bubbles(&ctl), 1, "a cut reply says nothing left");
+        assert!(!ctl.view.sessions.pending_messages[0].unconfirmed);
+        // Left out of a later cut reply too: not confirmed, but kept.
+        let cut: Vec<Value> = (0..=MAX_SESSIONS)
+            .map(|n| json!({"sessionId":format!("p{n}"),"hub":"peer","mode":"input"}))
+            .collect();
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(Value::Array(cut))))
+            .await;
+        ctl.reconcile_messages();
+        assert_eq!(bubbles(&ctl), 1);
+        assert!(ctl.view.sessions.pending_messages[0].unconfirmed);
 
         ctl.fetch_fleet();
         ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
@@ -808,9 +821,13 @@ mod republish_tests {
     }
 
     /// The hub answers a resume before its roster leaves "stopped": a
-    /// roster read begun after the receipt can still say so. The bubble
-    /// waits for the hub to describe the resumed session: a snapshot that
-    /// it runs (a stop read after that counts), or one announcing a stop.
+    /// roster read begun after the receipt can still say so, and a snapshot
+    /// sent before the receipt can still be read after it (events and
+    /// replies reach the loop on separate queues). Neither retires the
+    /// bubble: a stop counts once the resumed agent was seen running. One
+    /// never seen running, that later reads stay stopped, says it is not
+    /// confirmed, keeps its text for its echo, and stops counting toward
+    /// the cap.
     #[tokio::test]
     async fn a_resumes_bubble_outlasts_a_roster_still_saying_stopped() {
         let mut ctl = controller_loop();
@@ -827,7 +844,7 @@ mod republish_tests {
         );
         ctl.complete(empty).await;
         let bubbles = |ctl: &ControllerLoop| ctl.view.sessions.pending_messages.len();
-        for announced in [false, true] {
+        for ran in [true, false] {
             assert!(!ctl.fleet_pending);
             ctl.handle_command(Command::Create(launch(Some("a")))).await;
             assert_eq!(bubbles(&ctl), 1, "shown before the hub answers");
@@ -844,10 +861,11 @@ mod republish_tests {
                 .await;
             ctl.reconcile_messages();
             assert_eq!(bubbles(&ctl), 1, "the roster had not caught up");
-            if announced {
-                // The hub announces the stop itself.
-                ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
-            } else {
+            // A snapshot the hub sent before it took the resume.
+            ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+            ctl.reconcile_messages();
+            assert_eq!(bubbles(&ctl), 1, "an old stop retires nothing");
+            if ran {
                 ctl.event(data(
                     "sessions.snapshot",
                     json!({"sessionId":"a","mode":"working","transport":"stream"}),
@@ -858,9 +876,30 @@ mod republish_tests {
                 ctl.fetch_fleet();
                 ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
                     .await;
+                ctl.reconcile_messages();
+                assert_eq!(bubbles(&ctl), 0, "it ran, then stopped");
+            } else {
+                // Never seen running; a later read still says stopped.
+                ctl.fetch_fleet();
+                ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
+                    .await;
+                ctl.reconcile_messages();
+                assert_eq!(bubbles(&ctl), 1, "kept for its echo");
+                assert!(ctl.view.sessions.pending_messages[0].unconfirmed);
+                assert_eq!(ctl.view.sessions.waiting_messages(), 0);
+                // Its echo still retires it.
+                ctl.conversation_pending = true;
+                let echoed = Completion::Conversation(
+                    ctl.epoch,
+                    ctl.selection,
+                    Ok(
+                        json!({"seq":1,"first_seq":1,"items":[{"kind":"user_message","text":"carry on"}]}),
+                    ),
+                );
+                ctl.complete(echoed).await;
+                ctl.reconcile_messages();
+                assert_eq!(bubbles(&ctl), 0, "echoed");
             }
-            ctl.reconcile_messages();
-            assert_eq!(bubbles(&ctl), 0, "it stopped (announced: {announced})");
             // The resume's re-read of the conversation lands.
             ctl.conversation_pending = true;
             let empty = Completion::Conversation(

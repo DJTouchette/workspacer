@@ -179,6 +179,8 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
                 after_roster: None,
                 listed: false,
                 resumed: false,
+                doubt: None,
+                unconfirmed: false,
             });
         view
     };

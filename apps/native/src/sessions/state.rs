@@ -210,6 +210,15 @@ crate::typed_slots!(SessionsState {
 });
 
 impl SessionsState {
+    /// Messages still waiting on their echo, toward the cap on how many may
+    /// wait: an unconfirmed launch message no longer counts.
+    pub fn waiting_messages(&self) -> usize {
+        self.pending_messages
+            .iter()
+            .filter(|pending| !pending.unconfirmed)
+            .count()
+    }
+
     /// The hub's shared archive, once read (and when the hub keeps one).
     pub fn archive(&self) -> Option<&ArchiveSet> {
         self.archive.as_deref()
@@ -487,6 +496,16 @@ pub struct PendingMessage {
     /// can still say "stopped" for a while after it took the resume, so a
     /// roster read alone never says this launch's session stopped.
     pub resumed: bool,
+    /// A launch's message: the number of the first roster read, begun
+    /// after the hub took the launch, that left its session out or said it
+    /// was stopped (with no stop that already retires it), until a read
+    /// says it is there and not stopped.
+    pub doubt: Option<u64>,
+    /// A launch's message that a later read still doubted: the session is
+    /// stopped or gone, and nothing says this reached it. It stays (an echo
+    /// still retires it), says so, and no longer counts toward the cap on
+    /// messages waiting.
+    pub unconfirmed: bool,
 }
 
 /// A settled triage change.

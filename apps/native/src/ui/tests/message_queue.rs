@@ -133,6 +133,8 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
         after_roster: None,
         listed: false,
         resumed: false,
+        doubt: None,
+        unconfirmed: false,
     };
     use super::super::conversation::transcript::pending_status;
     assert_eq!(
@@ -150,6 +152,15 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
     assert_eq!(
         pending_status(&pending(true, true, false, true)),
         "Waiting for this turn to end"
+    );
+    // A launch's message the session never confirmed says so.
+    let mut unconfirmed = pending(true, false, false, false);
+    unconfirmed.launch = true;
+    assert_eq!(pending_status(&unconfirmed), "Starting…");
+    unconfirmed.unconfirmed = true;
+    assert_eq!(
+        pending_status(&unconfirmed),
+        super::super::conversation::transcript::UNCONFIRMED
     );
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut next = working();
