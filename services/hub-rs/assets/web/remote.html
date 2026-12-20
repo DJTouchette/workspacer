@@ -38,6 +38,8 @@
   #status { color: var(--dim); font-size: 12px; margin-left: auto; white-space: nowrap; }
   main { padding: 14px 16px 40px; max-width: 760px; margin: 0 auto; }
   .empty { color: var(--dim); text-align: center; padding: 48px 16px; }
+  .earlier { text-align: center; }
+  .earlier button { background: none; border: 1px solid var(--dim); color: inherit; font: inherit; font-size: 12px; padding: 6px 14px; border-radius: 999px; }
   .card {
     background: var(--panel); border: 1px solid var(--line);
     border-radius: var(--radius); margin-bottom: 14px; overflow: hidden;
@@ -249,6 +251,11 @@
   let view = { name: 'list' };       // | { name: 'chat', sessionId }
   let chatPoll = null;               // interval while the open agent is busy
   let lastTranscriptKey = '';        // cheap change detection to avoid re-rendering
+  // How many transcript blocks (bubbles, tool groups) the chat draws: the
+  // newest page, plus a page for each "Show earlier".
+  const MSG_PAGE = 200;
+  let shownBlocks = MSG_PAGE;
+  let shownMore = false;             // the reader asked for earlier blocks
 
   // Live terminal mirror (xterm.js fed PTY bytes over the bus).
   let termMode = false;              // chat view showing the terminal vs the transcript
@@ -533,6 +540,7 @@
   function openChat(sessionId) {
     view = { name: 'chat', sessionId };
     lastTranscriptKey = '';
+    shownBlocks = MSG_PAGE; shownMore = false;
     document.body.classList.add('chat-open');
     main.innerHTML = `
       <div class="viewtabs">
@@ -879,30 +887,57 @@
     // Skip the re-render when nothing changed (polling path).
     const key = turns.length + ':' + (turns.length ? hashTail(turns[turns.length - 1]) : '');
     if (key === lastTranscriptKey) return;
-    const firstLoad = lastTranscriptKey === '';
+    const firstLoad = lastTranscriptKey === '' && !shownMore;
     lastTranscriptKey = key;
 
     const msgs = $('msgs');
     if (!msgs) return;
-    msgs.innerHTML = turns.length ? '' : `<div class="empty">No messages yet.</div>`;
+    // One block per bubble or tool group, each as the class and the escaped
+    // HTML it is drawn from. Only the newest are drawn until asked for more:
+    // a long transcript is thousands of bubbles the reader is not looking at.
+    const all = [];
     for (const t of turns) {
       const tools = t.parts.filter(p => p.kind === 'tool');
       const texts = t.parts.filter(p => p.kind === 'text');
-      for (const p of texts) {
-        const el = document.createElement('div');
-        el.className = `msg ${t.role}`;
-        el.innerHTML = mdLite(p.text);
-        msgs.appendChild(el);
-      }
+      for (const p of texts) all.push({ cls: `msg ${t.role}`, html: mdLite(p.text) });
       if (tools.length) {
-        const wrap = document.createElement('div');
-        wrap.className = 'tools';
-        wrap.innerHTML = tools.map(p =>
+        all.push({ cls: 'tools', html: tools.map(p =>
           `<div class="tool"><b>${esc(p.name)}</b>${p.summary ? ' · ' + esc(p.summary) : ''}</div>`
-        ).join('');
-        msgs.appendChild(wrap);
+        ).join('') });
       }
     }
+    const hidden = Math.max(0, all.length - shownBlocks);
+    const blocks = all.slice(hidden);
+    if (hidden) {
+      blocks.unshift({ cls: 'earlier', html: `<button data-earlier>Show ${Math.min(hidden, MSG_PAGE)} earlier (${hidden} hidden)</button>` });
+    }
+    if (!all.length) blocks.push({ cls: 'empty', html: 'No messages yet.' });
+    // Everything else in #msgs (the optimistic echo, the typing indicator) is
+    // re-stamped below, as it was when the whole list was rebuilt.
+    for (const el of [...msgs.children]) if (!el.dataset.block) el.remove();
+    // Update in place: a block whose class and HTML are what is already on
+    // screen keeps its element, so a poll re-parses only what changed.
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i], key = b.cls + '\n' + b.html;
+      let el = msgs.children[i];
+      if (el && el.dataset.block === key) continue;
+      if (!el) { el = document.createElement('div'); msgs.appendChild(el); }
+      el.className = b.cls;
+      el.innerHTML = b.html;
+      el.dataset.block = key;
+    }
+    while (msgs.children.length > blocks.length) msgs.lastElementChild.remove();
+    const earlier = msgs.querySelector('[data-earlier]');
+    if (earlier) earlier.onclick = () => {
+      // Keep the view on what it shows while older bubbles are added above.
+      const fromBottom = document.body.scrollHeight - window.scrollY;
+      shownBlocks += MSG_PAGE;
+      lastTranscriptKey = ''; shownMore = true;
+      loadTranscript().then(() => {
+        shownMore = false;
+        window.scrollTo({ top: document.body.scrollHeight - fromBottom });
+      });
+    };
     renderChat(); // re-stamp typing indicator + ask card
     maybeScroll(firstLoad);
   }
