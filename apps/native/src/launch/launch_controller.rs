@@ -382,6 +382,8 @@ impl ControllerLoop {
                 launch: true,
                 up: false,
                 after_roster: None,
+                listed: false,
+                resumed: false,
             });
         }
     }
@@ -576,6 +578,8 @@ impl ControllerLoop {
                     launch: true,
                     up: false,
                     after_roster: None,
+                    listed: false,
+                    resumed: true,
                 });
         }
         self.resume_shown = Some(ResumeShown {
@@ -590,7 +594,13 @@ impl ControllerLoop {
     /// (shown now for a new session, whose id only the receipt names);
     /// undelivered or refused, the bubble goes and the text returns as a
     /// draft or stays in the form.
-    fn settle_launch_message(&mut self, number: u64, delivered: Option<(&SessionId, &str)>) {
+    /// `resumed`: the launch resumed a stopped session.
+    fn settle_launch_message(
+        &mut self,
+        number: u64,
+        delivered: Option<(&SessionId, &str)>,
+        resumed: bool,
+    ) {
         let roster_reads = self.fleet_reads;
         let pending = &mut self.view.sessions.pending_messages;
         match delivered {
@@ -602,6 +612,7 @@ impl ControllerLoop {
                 if let Some(shown) = pending.iter_mut().find(|p| p.launch && p.number == number) {
                     shown.accepted = true;
                     shown.after_roster = Some(roster_reads);
+                    shown.resumed = resumed;
                 } else if pending.len() < 32 {
                     pending.push(crate::sessions::state::PendingMessage {
                         number,
@@ -616,6 +627,8 @@ impl ControllerLoop {
                         launch: true,
                         up: false,
                         after_roster: Some(roster_reads),
+                        listed: false,
+                        resumed,
                     });
                 }
             }
@@ -955,6 +968,7 @@ impl ControllerLoop {
                         number,
                         (unsent_message.is_none() && (fresh || resume_shown.is_some()))
                             .then_some((&id, message)),
+                        !fresh,
                     );
                 }
                 self.select(Some(id.clone())).await;
@@ -1023,7 +1037,7 @@ impl ControllerLoop {
                 if let Some(shown) = &launch_shown {
                     self.unshow_launch(shown).await;
                 }
-                self.settle_launch_message(number, None);
+                self.settle_launch_message(number, None, false);
                 if let Some(resume) = resume_shown {
                     // The row still reads Starting (as shown here, or by a
                     // snapshot the hub sent before it refused): it goes back

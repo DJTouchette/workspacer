@@ -561,6 +561,8 @@ mod republish_tests {
             launch,
             up: false,
             after_roster: None,
+            listed: false,
+            resumed: false,
         };
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
@@ -747,34 +749,115 @@ mod republish_tests {
 
     /// A launch's bubble whose session has left the roster (forgotten or
     /// archived, never read as stopped) is let go, once a roster read begun
-    /// after the launch says so.
+    /// after the launch says so, even while its thread stays open (its row
+    /// is kept on screen, so only the roster's own reply can say it left).
+    /// A read that never listed it yet may only predate it.
     #[tokio::test]
     async fn a_launch_bubble_goes_when_its_session_leaves_the_roster() {
-        use crate::sessions::state::PendingMessage;
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
         let epoch = ctl.epoch;
         ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
-        ctl.view.sessions.pending_messages = vec![PendingMessage {
-            number: 1,
-            session: "gone".into(),
-            text: "hello".into(),
-            steered: false,
-            now: false,
-            queued: false,
-            accepted: true,
-            uuid: None,
-            before: None,
-            launch: true,
-            up: false,
-            after_roster: Some(ctl.fleet_reads),
-        }];
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let proposed = ctl.view.launch.shown.clone().expect("shown early");
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
+        ))
+        .await;
+        assert_eq!(ctl.view.sessions.selected.as_ref(), Some(&proposed));
+        let bubbles = |ctl: &ControllerLoop| ctl.view.sessions.pending_messages.len();
+        assert_eq!(bubbles(&ctl), 1);
+        assert!(ctl.fleet_pending, "the roster is read after the receipt");
+
+        // Begun after the receipt, but the hub has not listed it yet.
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
         ctl.reconcile_messages();
-        assert_eq!(ctl.view.sessions.pending_messages.len(), 1, "not yet read");
+        assert_eq!(bubbles(&ctl), 1, "not listed yet is not gone");
+
+        let running =
+            json!([{"sessionId":proposed.as_str(),"mode":"working","transport":"stream"}]);
+        ctl.fetch_fleet();
+        ctl.complete(Completion::Fleet(epoch, Ok(running))).await;
+        ctl.reconcile_messages();
+        assert_eq!(bubbles(&ctl), 1, "listed and running");
+
         ctl.fetch_fleet();
         ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;
         ctl.reconcile_messages();
-        assert!(ctl.view.sessions.pending_messages.is_empty());
+        assert!(
+            ctl.sessions.contains_key(&proposed),
+            "its thread stays open"
+        );
+        assert_eq!(bubbles(&ctl), 0, "it left the roster");
+    }
+
+    /// The hub answers a resume before its roster leaves "stopped": a
+    /// roster read begun after the receipt can still say so. The bubble
+    /// waits for the hub to describe the resumed session: a snapshot that
+    /// it runs (a stop read after that counts), or one announcing a stop.
+    #[tokio::test]
+    async fn a_resumes_bubble_outlasts_a_roster_still_saying_stopped() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
+            .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.conversation_pending = true;
+        let empty = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":0,"first_seq":0,"items":[]})),
+        );
+        ctl.complete(empty).await;
+        let bubbles = |ctl: &ControllerLoop| ctl.view.sessions.pending_messages.len();
+        for announced in [false, true] {
+            assert!(!ctl.fleet_pending);
+            ctl.handle_command(Command::Create(launch(Some("a")))).await;
+            assert_eq!(bubbles(&ctl), 1, "shown before the hub answers");
+            let number = ctl.action_number;
+            ctl.complete(Completion::Spawn(
+                number,
+                launch(Some("a")),
+                None,
+                Ok(json!({"sessionId":"a","messageQueued":true})),
+            ))
+            .await;
+            assert!(ctl.fleet_pending, "read after the receipt");
+            ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
+                .await;
+            ctl.reconcile_messages();
+            assert_eq!(bubbles(&ctl), 1, "the roster had not caught up");
+            if announced {
+                // The hub announces the stop itself.
+                ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+            } else {
+                ctl.event(data(
+                    "sessions.snapshot",
+                    json!({"sessionId":"a","mode":"working","transport":"stream"}),
+                ))
+                .await;
+                ctl.reconcile_messages();
+                assert_eq!(bubbles(&ctl), 1, "running");
+                ctl.fetch_fleet();
+                ctl.complete(Completion::Fleet(epoch, Ok(json!([stopped_row("a")]))))
+                    .await;
+            }
+            ctl.reconcile_messages();
+            assert_eq!(bubbles(&ctl), 0, "it stopped (announced: {announced})");
+            // The resume's re-read of the conversation lands.
+            ctl.conversation_pending = true;
+            let empty = Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(json!({"seq":0,"first_seq":0,"items":[]})),
+            );
+            ctl.complete(empty).await;
+        }
     }
 
     /// Nothing about a launch shown ahead of its receipt reaches the hub:

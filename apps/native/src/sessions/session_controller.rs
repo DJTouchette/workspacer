@@ -20,11 +20,15 @@ impl ControllerLoop {
         // started. Once that session has stopped no echo is coming (the
         // agent died first, or the row was closed): the bubble goes rather
         // than read "Starting…" for good, or wait there for the echo of the
-        // next resume's message. So does one whose session has left the
-        // roster. Either reading counts only when it is of the session this
-        // launch started: after it was seen running, or from a roster read
-        // begun after the hub took the launch. A snapshot or a read already
-        // on its way then still describes the session as it was before.
+        // next resume's message. (One whose session has left the roster
+        // goes in `fleet_read`, which alone knows what the roster listed.)
+        // A stop counts only when it is of the session this launch started:
+        // after the hub described that session (seen running, or announced
+        // stopped by a snapshot since), or from a roster read begun after
+        // the hub took a launch of a new session. A snapshot or a read
+        // already on its way then still describes the session as it was
+        // before; and the roster can say "stopped" for a while after the
+        // hub took a resume (it refreshes the row behind its answer).
         let sessions = &self.sessions;
         let landed = self.fleet_landed;
         self.view.sessions.pending_messages.retain_mut(|pending| {
@@ -33,8 +37,8 @@ impl ControllerLoop {
             }
             let current = pending.after_roster.is_none_or(|begun| landed > begun);
             match sessions.get(&pending.session) {
-                None => !current,
-                Some(row) if row.stopped() => !(pending.up || current),
+                None => !(current && pending.listed),
+                Some(row) if row.stopped() => !(pending.up || (current && !pending.resumed)),
                 Some(row) => {
                     pending.up |= !row.starting();
                     true
@@ -347,6 +351,8 @@ impl ControllerLoop {
                     launch: false,
                     up: false,
                     after_roster: None,
+                    listed: false,
+                    resumed: false,
                 });
             }
             self.view.shell.busy = true;
@@ -378,6 +384,19 @@ impl ControllerLoop {
             || self.shells.values().any(|s| s.id.as_deref() == Some(id))
     }
 
+    /// The hub said something of `id` in a snapshot: a launch's bubble for
+    /// it knows the hub lists the session, and a stop announced from now on
+    /// is that launch's session stopping.
+    pub(crate) fn launch_session_described(&mut self, id: &str) {
+        let stopped = self.sessions.get(id).is_some_and(Session::stopped);
+        for pending in &mut self.view.sessions.pending_messages {
+            if pending.launch && pending.accepted && pending.session.as_str() == id {
+                pending.listed = true;
+                pending.up |= stopped;
+            }
+        }
+    }
+
     pub(crate) async fn fleet_read(&mut self, result: Result<Value>) -> bool {
         self.fleet_pending = false;
         let again = std::mem::take(&mut self.fleet_again);
@@ -407,6 +426,26 @@ impl ControllerLoop {
                     .and_then(|shown| self.sessions.get(&shown.session))
                     .cloned();
                 self.fleet_landed = self.fleet_reads;
+                // What the hub listed (or said of since the read was asked),
+                // for a launch bubble whose session has left the roster:
+                // read from the reply, not the rows kept here regardless.
+                let listed: std::collections::BTreeSet<SessionId> = rows
+                    .iter()
+                    .filter_map(|row| crate::wire::dto::session_id(row).map(SessionId::from))
+                    .chain(self.fleet_overlay.keys().cloned())
+                    .collect();
+                let landed = self.fleet_landed;
+                self.view.sessions.pending_messages.retain_mut(|pending| {
+                    if !(pending.launch && pending.accepted) {
+                        return true;
+                    }
+                    if listed.contains(&pending.session) {
+                        pending.listed = true;
+                        return true;
+                    }
+                    let current = pending.after_roster.is_none_or(|begun| landed > begun);
+                    !(current && pending.listed)
+                });
                 // Linked machines' rows come from their own reads.
                 self.sessions
                     .retain(|id, _| crate::topology::federation::host_of(id.as_str()).is_some());

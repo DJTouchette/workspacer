@@ -1154,6 +1154,11 @@ impl ControllerLoop {
                     // republishes (upsert marks the fleet).
                     self.upsert(&data);
                     self.overlay_snapshot(&data);
+                    if data.get("mode").is_some()
+                        && let Some(id) = crate::wire::dto::session_id(&data)
+                    {
+                        self.launch_session_described(&id.to_owned());
+                    }
                     return;
                 }
                 if topic == events::PTY_EXIT || topic == events::PTY_DESYNC {
