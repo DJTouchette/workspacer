@@ -821,6 +821,14 @@ pub struct Workspace {
     local_notice: String,
     /// A paused session resumed from its composer, awaiting its receipt.
     resuming: Option<String>,
+    /// The conversation the user last picked, until its content arrives
+    /// (`perf::OPEN`).
+    open_wait: (
+        Option<wks_native::kernel::SessionId>,
+        wks_native::shell::perf::Wait,
+    ),
+    /// This window's launch or resume, until its receipt (`perf::SPAWN`).
+    spawn_wait: wks_native::shell::perf::Wait,
     follow: bool,
     demo: bool,
     requested_session: Option<String>,
@@ -1178,6 +1186,8 @@ impl Workspace {
             last_receipt: 0,
             local_notice: String::new(),
             resuming: None,
+            open_wait: Default::default(),
+            spawn_wait: Default::default(),
             follow: true,
             demo,
             requested_session: None,
@@ -1310,6 +1320,8 @@ impl Workspace {
             // ride along on another window's success.
             let launched = std::mem::take(&mut self.launched_cwd);
             let own_launch = std::mem::replace(&mut self.spawn_pending, false);
+            // Only the window that asked was waiting.
+            self.spawn_wait.finish(&wks_native::shell::perf::SPAWN);
             self.spawn_error = receipt.error.clone().unwrap_or_default();
             // A new failure is read from its first line, not where the last
             // one was left scrolled.
@@ -1629,6 +1641,12 @@ impl Workspace {
         self.sync_review(window, cx);
         self.hand_off_update(window, cx);
         self.land_on_latest();
+        if self.open_wait.1.pending()
+            && !self.view.conversation.loading
+            && self.open_wait.0.as_ref() == self.view.sessions.selected.as_ref()
+        {
+            self.open_wait.1.finish(&wks_native::shell::perf::OPEN);
+        }
         if self.new_session || matches!(self.screen, Screen::Model | Screen::Handoff) {
             self.sync_models(window, cx);
             if reconnected {
@@ -1737,10 +1755,20 @@ impl Workspace {
             Command::Select(id) => Some(id.clone()),
             _ => None,
         };
+        let opened = match &command {
+            Command::Select(id) => Some(id.clone()),
+            Command::OpenRecent(session) => Some(session.id.clone()),
+            _ => None,
+        };
         match self.controller.command(command) {
             Ok(()) => {
                 if let Some(id) = selection {
                     self.navigation_selected = Some(id.clone());
+                }
+                // Picking the conversation already open waits on nothing.
+                if let Some(id) = opened.filter(|id| !self.view.is_selected(id.as_str())) {
+                    self.open_wait.1.begin();
+                    self.open_wait.0 = Some(id);
                 }
                 self.local_notice.clear();
             }
@@ -2071,6 +2099,7 @@ impl Workspace {
             Ok(()) => {
                 self.spawn_pending = true;
                 self.launched_cwd = cwd;
+                self.spawn_wait.begin();
             }
             Err(error) => self.spawn_error = error.to_string(),
         }

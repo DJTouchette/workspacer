@@ -155,7 +155,10 @@ impl Workspace {
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
         {
-            Ok(()) => self.resuming = Some(session.id.to_string()),
+            Ok(()) => {
+                self.resuming = Some(session.id.to_string());
+                self.spawn_wait.begin();
+            }
             Err(error) => self.extras.notice = format!("{RESUME_FAILED}{error}"),
         }
         cx.notify();

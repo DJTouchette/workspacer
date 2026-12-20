@@ -174,6 +174,32 @@ fn failed_selection_does_not_leave_navigation_pending(cx: &mut TestAppContext) {
     });
 }
 
+/// `perf::OPEN` runs from the pick to that conversation's settled content;
+/// re-picking the open one waits on nothing.
+#[gpui::test]
+fn opening_a_conversation_is_timed_until_its_content_arrives(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.command(Command::Select("a".into()), cx);
+            assert!(!this.open_wait.1.pending(), "already open");
+            this.command(Command::Select("b".into()), cx);
+            assert!(this.open_wait.1.pending());
+            // The switch is published first, still loading.
+            let mut loading = state("b");
+            loading.conversation.loading = true;
+            this.update_view(Arc::new(loading), window, cx);
+            assert!(this.open_wait.1.pending(), "no content yet");
+            // Another conversation's content is not what was waited on.
+            this.update_view(Arc::new(state("a")), window, cx);
+            assert!(this.open_wait.1.pending());
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert!(!this.open_wait.1.pending(), "recorded once it settled");
+        })
+    });
+}
+
 #[gpui::test]
 fn keyboard_session_selection_uses_one_explicit_command(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);

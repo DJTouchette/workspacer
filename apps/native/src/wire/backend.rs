@@ -90,6 +90,17 @@ impl Drop for IdentityProbe {
     }
 }
 
+/// Time an in-process hub call for `logs/perf.jsonl`, as the remote client
+/// times its own ([`Client::call_with_timeout`]): the shipping app embeds its
+/// hub, and its calls were otherwise never measured.
+#[cfg_attr(not(feature = "rust-hub"), allow(dead_code))]
+async fn timed<T>(method: &str, call: impl Future<Output = Result<T>>) -> Result<T> {
+    let started = std::time::Instant::now();
+    let result = call.await;
+    crate::shell::perf::hub_call(method, started.elapsed(), result.is_ok());
+    result
+}
+
 #[derive(Clone)]
 enum HubClient {
     Remote(Client),
@@ -107,7 +118,9 @@ impl HubClient {
         let reply = match self {
             Self::Remote(client) => client.call(&routed.method, routed.params).await,
             #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => client.call(&routed.method, routed.params).await,
+            Self::Embedded(client) => {
+                timed(&routed.method, client.call(&routed.method, routed.params)).await
+            }
         }?;
         Ok(requalified(routed.host.as_deref(), reply))
     }
@@ -126,9 +139,11 @@ impl HubClient {
             }
             #[cfg(feature = "rust-hub")]
             Self::Embedded(client) => {
-                client
-                    .call_with_timeout(&routed.method, routed.params, timeout)
-                    .await
+                timed(
+                    &routed.method,
+                    client.call_with_timeout(&routed.method, routed.params, timeout),
+                )
+                .await
             }
         }?;
         Ok(requalified(routed.host.as_deref(), reply))
@@ -643,5 +658,20 @@ async fn forward_embedded_close(
             _=sender.closed()=>return,
             changed=status.changed()=>{if changed.is_err()||!matches!(*status.borrow(),workspacer_hub::Status::Ready{..}){return;}}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_process_calls_are_timed_whether_they_succeed_or_fail() {
+        let ok = timed("perf.test.embedded", async { Ok(1) }).await;
+        assert_eq!(ok.unwrap(), 1);
+        let failed: Result<()> =
+            timed("perf.test.embedded", async { anyhow::bail!("refused") }).await;
+        assert!(failed.is_err(), "the call's own result is passed through");
+        assert_eq!(crate::shell::perf::held_calls("perf.test.embedded"), 2);
     }
 }

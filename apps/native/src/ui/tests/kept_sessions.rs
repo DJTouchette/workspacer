@@ -151,6 +151,7 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.resuming.as_deref(), Some("a"));
         assert_eq!(this.composer.read(cx).value(), "carry on");
+        assert!(this.spawn_wait.pending(), "timed until its receipt");
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -167,6 +168,7 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
     visual.run_until_parked();
     workspace.read_with(&visual, |this, cx| {
         assert!(this.resuming.is_none());
+        assert!(!this.spawn_wait.pending());
         assert_eq!(this.composer.read(cx).value(), "");
         assert!(!this.paused(&this.view.sessions.roster[0]));
     });
