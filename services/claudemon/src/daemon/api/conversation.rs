@@ -417,11 +417,51 @@ impl Retained {
         }
     }
 
+    /// The conversation's earlier part exists but was not read: this is a
+    /// view of its end (a long Codex rollout's tail).
+    pub(super) fn omits_older(&self) -> bool {
+        matches!(self, Self::Replayed(log) if log.omits_older())
+    }
+
     pub(super) fn summary_source(&self, id: &str) -> crate::session::summary_source::SummarySource {
         match self {
             Self::Live(conv) => conv.summary_source(id),
             Self::Replayed(log) => log.summary_source(id),
         }
+    }
+}
+
+/// `id`'s whole conversation, for a reader that must not work from a view's
+/// tail (a handoff brief is built from everything that happened). Where
+/// [`retained_conversation`] would serve only the end of a long Codex
+/// rollout, the rollout is read whole instead; still read-only, never stored.
+pub(super) async fn whole_conversation(
+    store: &SessionStore,
+    conv: &ConversationStore,
+    db: &Db,
+    id: &str,
+) -> Retained {
+    let retained = retained_conversation(store, conv, db, id).await;
+    if !retained.omits_older() {
+        return retained;
+    }
+    let owned = id.to_owned();
+    let whole = tokio::task::spawn_blocking(move || {
+        let path = crate::providers::codex_rollout::thread_for(&owned)
+            .and_then(|tid| crate::providers::codex_rollout::rollout_for_thread(&tid))?;
+        Some(crate::providers::codex_rollout::replay_conversation(&path))
+    })
+    .await
+    .ok()
+    .flatten()
+    .filter(|items| !items.is_empty());
+    match whole {
+        Some(items) => Retained::Replayed(ReplayedLog::new(
+            std::sync::Arc::new(items),
+            launch_preambles(conv, db, id).await,
+        )),
+        // The rollout went away between the two reads: the tail is what is left.
+        None => retained,
     }
 }
 
@@ -493,7 +533,7 @@ async fn replayed_conversation(
             // Only the end of a long one: served, never stored. A resume
             // finds no log and seeds the whole rollout; a fork replays it.
             Some(CodexView::Tail(items)) if !items.is_empty() => {
-                return Retained::Replayed(ReplayedLog::new(items, preambles));
+                return Retained::Replayed(ReplayedLog::new(items, preambles).tail_of_longer());
             }
             _ => {}
         }
@@ -699,6 +739,12 @@ pub(super) async fn get_conversation(
     }
     if let Some(before) = q.before {
         reply["before"] = json!(before);
+    }
+    if source.omits_older() {
+        // This is the end of a longer transcript. Its sequences run from 1
+        // like any replay's, so `first_seq` cannot say that earlier history
+        // exists, and no page reaches it from this read.
+        reply["older_omitted"] = json!(true);
     }
     if q.clip.is_some() {
         // Present, even when empty, so the caller can tell this engine
@@ -1710,7 +1756,7 @@ mod tests {
             .to_string()
         };
         let filler = "x".repeat(1024 * 1024);
-        let mut lines = vec![said("user", "input_text", "first")];
+        let mut lines = vec![said("user", "input_text", "first-ask-7c1")];
         lines.extend((0..10).map(|_| said("assistant", "output_text", &filler)));
         lines.push(said("user", "input_text", "last"));
         std::fs::write(&rollout, lines.join("\n")).unwrap();
@@ -1735,6 +1781,10 @@ mod tests {
             let v = serde_json::from_slice::<Value>(&body).unwrap();
             let items = v["items"].as_array().unwrap();
             assert_eq!(items.last().unwrap()["text"], "last");
+            assert_eq!(
+                v["older_omitted"], true,
+                "the view says its earlier part was not read"
+            );
             assert!(
                 (7..12).contains(&v["seq"].as_u64().unwrap()),
                 "{}",
@@ -1746,24 +1796,48 @@ mod tests {
             "a tail is served, never stored as the session's log"
         );
 
+        // A handoff brief is built from the whole rollout, not the view's
+        // tail: what the session was first asked is in it.
+        let (status, body) = request(
+            state.clone(),
+            crate::daemon::api::test_support::post_json(
+                &format!("/sessions/{sid}/handoff"),
+                json!({ "no_persist": true }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let brief = serde_json::from_slice::<Value>(&body).unwrap();
+        assert!(
+            brief["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("first-ask-7c1"),
+            "the brief starts from the tail"
+        );
+        assert!(
+            !state.conv.has_conversation(&sid),
+            "reading it whole for a brief stores nothing either"
+        );
+
         // A fork of the stopped session replays the whole rollout.
         let plan = crate::daemon::spawn::codex_fork_plan(&state.store, &state.conv, &sid, None)
             .await
             .unwrap();
         assert_eq!(plan.seed.len(), 12);
-        assert_eq!(first_text(&plan.seed), "first");
+        assert_eq!(first_text(&plan.seed), "first-ask-7c1");
 
         // A resume seeds the whole rollout, and the view is then the log.
         crate::providers::codex::seed_resumed_log(&state.conv, &sid, &thread);
         let (_, log) = state.conv.snapshot(&sid).unwrap();
         assert_eq!(log.len(), 12);
-        assert_eq!(first_text(&log), "first");
+        assert_eq!(first_text(&log), "first-ask-7c1");
         // What a fork of the resumed session (whole, or cut at a message)
         // reads is that log: the message older than the view's cut is in it.
         let plan = crate::daemon::spawn::codex_fork_plan(&state.store, &state.conv, &sid, None)
             .await
             .unwrap();
-        assert_eq!(first_text(&plan.seed), "first");
+        assert_eq!(first_text(&plan.seed), "first-ask-7c1");
         // Seeding again adds nothing.
         crate::providers::codex::seed_resumed_log(&state.conv, &sid, &thread);
         assert_eq!(state.conv.snapshot(&sid).unwrap().1.len(), 12);

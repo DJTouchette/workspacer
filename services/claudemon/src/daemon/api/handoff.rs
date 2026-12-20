@@ -29,8 +29,9 @@ pub(super) async fn post_handoff(
     if !valid_session_id(&id) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    // A paused/stopped session hands off from what its transcript retains.
-    let source = retained_conversation(&store, &conv, &db, &id).await;
+    // A paused/stopped session hands off from what its transcript retains:
+    // all of it, where a view would read only the end.
+    let source = whole_conversation(&store, &conv, &db, &id).await;
     let (_, items) = source.snapshot(&id).unwrap_or((0, Vec::new()));
     if items.is_empty() {
         return (

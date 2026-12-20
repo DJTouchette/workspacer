@@ -159,11 +159,31 @@ pub(super) fn trim_replays(cache: &mut std::collections::VecDeque<CachedReplay>)
 pub struct ReplayedLog {
     items: Arc<Vec<ConversationItem>>,
     preambles: Preambles,
+    /// These items are only the end of a longer transcript.
+    tail: bool,
 }
 
 impl ReplayedLog {
     pub fn new(items: Arc<Vec<ConversationItem>>, preambles: Preambles) -> Self {
-        Self { items, preambles }
+        Self {
+            items,
+            preambles,
+            tail: false,
+        }
+    }
+
+    /// The same log, marked as the end of a transcript whose earlier part
+    /// was not read (see [`Self::omits_older`]).
+    pub fn tail_of_longer(mut self) -> Self {
+        self.tail = true;
+        self
+    }
+
+    /// Whether history older than the first item exists and is not here. The
+    /// log's sequences still run from 1, so nothing in a window says so, and
+    /// no `before` cursor reaches it: a reader is told outright.
+    pub fn omits_older(&self) -> bool {
+        self.tail
     }
 
     pub fn is_empty(&self) -> bool {
