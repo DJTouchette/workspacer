@@ -344,7 +344,10 @@ pub(crate) struct ControllerLoop {
     /// once its receipt confirms it.
     /// (`true`: its slot says so; `false`: the slot held a write on its
     /// way, and was left to it.)
-    pub(crate) starting_reads: BTreeMap<&'static str, (ContextRequest, bool)>,
+    pub(crate) starting_reads: BTreeMap<&'static str, (ContextRequest, Option<u64>)>,
+    /// Reads about a launch now confirmed, waiting for the write on its
+    /// way in their slot (by its number) to settle.
+    pub(crate) after_write: BTreeMap<&'static str, (ContextRequest, u64)>,
     pub(crate) last_fleet: Instant,
     pub(crate) last_conversation: Instant,
     pub(crate) usage_pending: bool,
@@ -430,6 +433,7 @@ impl ControllerLoop {
             resume_shown: None,
             launch_shown: None,
             starting_reads: BTreeMap::new(),
+            after_write: BTreeMap::new(),
             last_fleet: Instant::now(),
             last_conversation: Instant::now(),
             usage_pending: false,
@@ -852,6 +856,9 @@ impl ControllerLoop {
         if let Some(slot) = self.view.slot_mut(key) {
             slot.begin(number, request.clone(), keep);
         }
+        // The slot is asked something else: a read waiting behind its write
+        // is not made over it.
+        self.after_write.remove(key);
         if let ContextRequest::Sessions(SessionsRequest::Lookout) = &request {
             self.view.sessions.lookout_read_sent();
         }
@@ -1005,6 +1012,8 @@ impl ControllerLoop {
         }
         self.view.launch.catalog.loading = false;
         self.view.launch.catalog.error = Some("Hub disconnected. Reconnect to load models.".into());
+        // The writes they waited on were lost with the connection.
+        self.after_write.clear();
         self.terminals_disconnected();
         self.view.conversation.loading = false;
         self.view.sessions.loading = false;
@@ -1260,6 +1269,15 @@ impl ControllerLoop {
                 let follow_up = request.apply(&settled, &mut self.view);
                 if let Some(slot) = self.view.slot_mut(key) {
                     slot.finish(number, request, &value, error);
+                }
+                // A read about a launch confirmed meanwhile waited for this.
+                if self
+                    .after_write
+                    .get(key)
+                    .is_some_and(|(_, write)| *write == number)
+                    && let Some((read, _)) = self.after_write.remove(key)
+                {
+                    self.request(read);
                 }
                 if let Some(follow_up) = follow_up {
                     self.follow_up(follow_up).await;

@@ -429,8 +429,14 @@ impl ControllerLoop {
                 self.view.shell.notice = STILL_STARTING.into();
             } else {
                 // Not shown in the slot, but still made once the session is
-                // real (if that write has settled by then).
-                self.starting_reads.insert(key, (request, false));
+                // real and that write has settled, unless the slot is asked
+                // something else meanwhile.
+                let behind = self
+                    .view
+                    .slot(key)
+                    .and_then(|slot| slot.status())
+                    .map(|s| s.number);
+                self.starting_reads.insert(key, (request, behind));
             }
             return;
         }
@@ -444,7 +450,7 @@ impl ControllerLoop {
         let error = if asked {
             STILL_STARTING
         } else {
-            self.starting_reads.insert(key, (request.clone(), true));
+            self.starting_reads.insert(key, (request.clone(), None));
             STILL_STARTING_READ
         };
         if let Some(slot) = self.view.slot_mut(key) {
@@ -460,17 +466,32 @@ impl ControllerLoop {
     /// A read that cannot be made now (this hub does not offer it, the
     /// connection dropped) lets go of the slot too: it never stays "still
     /// starting". One whose slot was busy with a write when it was asked
-    /// is made if that write has settled.
+    /// is made once that write settles (now, if it has), unless the slot
+    /// has been asked something else since.
     fn replay_starting_reads(&mut self, shown: &SessionId, confirmed: bool) {
-        for (key, (read, settled)) in std::mem::take(&mut self.starting_reads) {
+        for (key, (read, behind)) in std::mem::take(&mut self.starting_reads) {
+            if let Some(write) = behind {
+                let status = self.view.slot(key).and_then(|slot| slot.status());
+                let Some(status) = status.filter(|status| status.number == write) else {
+                    continue;
+                };
+                if !confirmed || !read.sessions().contains(&shown.as_str()) {
+                    continue;
+                }
+                if status.loading {
+                    self.after_write.insert(key, (read, write));
+                } else {
+                    self.request(read);
+                }
+                continue;
+            }
             let starting = |this: &Self| {
                 this.view
                     .slot(key)
                     .and_then(|slot| slot.status())
                     .is_some_and(|status| status.error == Some(STILL_STARTING_READ))
             };
-            let current = !settled
-                || starting(self)
+            let current = starting(self)
                 || self
                     .view
                     .slot(key)

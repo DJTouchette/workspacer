@@ -1252,48 +1252,84 @@ mod republish_tests {
     #[tokio::test]
     async fn a_starting_read_behind_a_write_is_made_after_it() {
         use crate::requests::SessionsRequest as R;
-        let mut ctl = controller_loop();
-        ctl.event(Event::Connected).await;
-        let rewind = R::RewindFiles {
-            session: "a".into(),
-            message: "m".into(),
-            preview: false,
-        };
-        ctl.request(rewind.clone());
-        let writing = ctl.view.status("rewind-files").expect("sent").number;
-        ctl.handle_command(Command::Create(launch(None))).await;
-        let number = ctl.action_number;
-        let proposed = ctl.view.launch.shown.clone().expect("shown early");
-        ctl.request(R::RewindFiles {
-            session: proposed.to_string(),
-            message: "m".into(),
-            preview: true,
-        });
-        assert_eq!(ctl.view.status("rewind-files").unwrap().number, writing);
-        let epoch = ctl.epoch;
-        ctl.complete(Completion::Request(
-            epoch,
-            writing,
-            rewind.into(),
-            Ok(json!({"ok":true})),
-        ))
-        .await;
-        ctl.complete(Completion::Spawn(
-            number,
-            launch(None),
-            None,
-            Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
-        ))
-        .await;
-        let preview = ctl
-            .view
-            .slot("rewind-files")
-            .and_then(|slot| slot.request());
-        assert!(
-            matches!(&preview, Some(ContextRequest::Sessions(R::RewindFiles { preview: true, session, .. })) if session == proposed.as_str()),
-            "{preview:?}"
-        );
-        assert!(ctl.view.status("rewind-files").unwrap().loading);
+        for order in ["write first", "receipt first", "asked else"] {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            let rewind = R::RewindFiles {
+                session: "a".into(),
+                message: "m".into(),
+                preview: false,
+            };
+            ctl.request(rewind.clone());
+            let writing = ctl.view.status("rewind-files").expect("sent").number;
+            ctl.handle_command(Command::Create(launch(None))).await;
+            let number = ctl.action_number;
+            let proposed = ctl.view.launch.shown.clone().expect("shown early");
+            ctl.request(R::RewindFiles {
+                session: proposed.to_string(),
+                message: "m".into(),
+                preview: true,
+            });
+            assert_eq!(ctl.view.status("rewind-files").unwrap().number, writing);
+            let epoch = ctl.epoch;
+            let settle = Completion::Request(epoch, writing, rewind.into(), Ok(json!({"ok":true})));
+            let receipt = Completion::Spawn(
+                number,
+                launch(None),
+                None,
+                Ok(json!({"sessionId":proposed.as_str(),"messageQueued":true})),
+            );
+            match order {
+                "receipt first" => {
+                    ctl.complete(receipt).await;
+                    assert!(
+                        ctl.view.status("rewind-files").unwrap().loading,
+                        "the write"
+                    );
+                    ctl.complete(settle).await;
+                }
+                "asked else" => {
+                    ctl.complete(settle).await;
+                    // The user asks the slot about another session meanwhile.
+                    let other = R::RewindFiles {
+                        session: "a".into(),
+                        message: "n".into(),
+                        preview: true,
+                    };
+                    ctl.request(other.clone());
+                    let asked = ctl.view.status("rewind-files").unwrap().number;
+                    ctl.complete(Completion::Request(
+                        epoch,
+                        asked,
+                        other.into(),
+                        Ok(json!({"ok":true})),
+                    ))
+                    .await;
+                    ctl.complete(receipt).await;
+                }
+                _ => {
+                    ctl.complete(settle).await;
+                    ctl.complete(receipt).await;
+                }
+            }
+            let asked = ctl
+                .view
+                .slot("rewind-files")
+                .and_then(|slot| slot.request());
+            if order == "asked else" {
+                assert!(
+                    matches!(&asked, Some(ContextRequest::Sessions(R::RewindFiles { session, .. })) if session == "a"),
+                    "{asked:?}"
+                );
+                continue;
+            } else {
+                assert!(
+                    matches!(&asked, Some(ContextRequest::Sessions(R::RewindFiles { preview: true, session, .. })) if session == proposed.as_str()),
+                    "{order}: {asked:?}"
+                );
+            }
+            assert!(ctl.view.status("rewind-files").unwrap().loading);
+        }
     }
 
     /// The embedded hub's event stream: a lagged receiver reads as a drop
