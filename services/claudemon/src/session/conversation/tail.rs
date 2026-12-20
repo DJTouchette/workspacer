@@ -132,7 +132,8 @@ pub(super) fn order_for_pass(
         // its main transcript.
         None => state.transport != Transport::Stream,
     };
-    targets.sort_by_key(|state| behind(state));
+    // One lookup per session: the sort compares each one many times.
+    targets.sort_by_cached_key(|state| behind(state));
     let first_behind = targets.partition_point(|state| !behind(state));
     let behind = &mut targets[first_behind..];
     if !behind.is_empty() {
