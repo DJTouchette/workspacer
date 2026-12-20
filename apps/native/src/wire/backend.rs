@@ -470,6 +470,14 @@ impl Backend {
     }
 
     /// The newest `limit` items, or everything retained when `None`.
+    ///
+    /// Results and inputs are asked for whole, though the transcript keeps
+    /// at most 32 KiB of each: `resultChars` keeps a result's start, where
+    /// the transcript keeps its end (the newest output) and labels the cut,
+    /// and `inputChars` cuts each string inside an input without saying so,
+    /// which would show a shortened Write or Edit as the whole change. Until
+    /// the engine can clip to the end and mark what it cut, clipping here
+    /// would change what a long result shows and hide that it was cut.
     pub async fn conversation(&self, id: &str, limit: Option<usize>) -> Result<Value> {
         let mut params = json!({"sessionId":id});
         if let Some(limit) = limit {
