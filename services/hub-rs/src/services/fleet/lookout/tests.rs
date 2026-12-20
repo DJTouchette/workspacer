@@ -3600,10 +3600,12 @@ async fn the_assistant_never_starts_in_the_fleet_root_or_default_folder() {
         j.lookout.recorded().unwrap().cwd.as_deref(),
         Some(j.default_folder().as_str())
     );
-    // A bad override falls back to the default too.
+    // A bad override falls back to the default too. (An absolute path on
+    // every platform: `/no/such/folder` is not absolute on Windows.)
+    let missing = project.path().join("no").join("such").join("folder");
     j.config
         .save(
-            json!({"agents": {"lookout": {"cwd": "/no/such/folder"}}}),
+            json!({"agents": {"lookout": {"cwd": missing.to_string_lossy()}}}),
             false,
         )
         .unwrap();

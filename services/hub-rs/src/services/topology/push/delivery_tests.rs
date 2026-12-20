@@ -212,7 +212,13 @@ async fn statuses_decide_retry_prune_or_give_up() {
 #[tokio::test]
 async fn retry_after_is_honoured_when_it_asks_for_longer() {
     let service = Service::default();
-    let (_root, manager) = manager(&service, quick()).await;
+    // Nothing here hangs, so a generous timeout: `quick()`'s 500ms let a slow
+    // macOS runner time out the second answer and retry a third time.
+    let policy = Policy {
+        timeout: Duration::from_secs(10),
+        ..quick()
+    };
+    let (_root, manager) = manager(&service, policy).await;
     service.answer(
         "/later",
         &[Answer::Status(503, Some("1")), Answer::Status(201, None)],

@@ -1316,7 +1316,7 @@ impl Workspace {
         }
         if let Some(resting) = session.resting_label(timing::now_ms()) {
             chips.push(
-                chip("title-resting", resting.into(), p.accent)
+                chip("title-resting", resting, p.accent)
                     .tooltip(|window, cx| {
                         Tooltip::new(
                             "Persistent mode is waiting between checks and spends no tokens; \
