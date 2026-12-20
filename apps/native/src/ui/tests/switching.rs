@@ -357,9 +357,41 @@ fn turn_history_is_read_and_saved_off_the_ui_thread(cx: &mut TestAppContext) {
             this.update_view(Arc::new(later("input")), window, cx);
             assert_eq!(this.turn_clocks["a"].completed.len(), 3);
             assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 2);
-            this.flush_turn_saves();
-            assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 3);
         })
     });
+    // The app quits (this test still holds the workspace, so nothing but
+    // the quit hook writes it).
+    visual.quit();
+    assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 3);
+    drop(workspace);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workspace that goes away without the app quitting (its window closed)
+/// writes the finished turns still queued, too.
+#[gpui::test]
+fn a_closed_window_writes_the_turns_still_queued(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let dir = std::env::temp_dir().join(format!("native-turn-release-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let history = dir.join("a.json");
+    let mut clock = TurnClock::default();
+    clock.completed.push_back(timing::CompletedTurn {
+        started_ms: 1_790_852_400_000,
+        ended_ms: 1_790_852_410_000,
+        stopped: false,
+    });
+    workspace.read_with(&visual, |this, _| {
+        this.timing_saves.push(history.clone(), clock);
+    });
+    assert!(TurnClock::load(&history).is_err() || !history.exists());
+    // The window closes and nothing else holds the workspace.
+    visual.update(|window, _| window.remove_window());
+    drop(workspace);
+    drop(visual);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert_eq!(TurnClock::load(&history).unwrap().completed.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
