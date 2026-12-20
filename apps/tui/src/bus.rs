@@ -120,7 +120,8 @@ impl BusClient {
                 reply,
             })
             .map_err(|_| anyhow!("bus client closed"))?;
-        rx.await.map_err(|_| anyhow!("bus call dropped"))?
+        rx.await
+            .map_err(|_| anyhow::Error::new(OutcomeUnknown("bus call dropped")))?
     }
 
     /// Subscribe to topics (exact, `ns.*`, or `*`). Remembered across reconnects.
@@ -130,6 +131,25 @@ impl BusClient {
             .map_err(|_| anyhow!("bus client closed"))
     }
 }
+
+/// A call whose request frame was written but whose answer never came (the
+/// connection dropped, or the call was dropped): the hub may have acted on it.
+/// Not a refusal. Any other error is one the hub gave, or came before the
+/// request went out.
+#[derive(Debug)]
+pub struct OutcomeUnknown(pub &'static str);
+
+impl std::fmt::Display for OutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: the request went out, and its answer never came",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for OutcomeUnknown {}
 
 /// The bus handshake. The token goes in an `Authorization: Bearer` header,
 /// never the URL: a query string ends up in proxy and access logs, and the
@@ -239,7 +259,7 @@ async fn run(
         // Disconnected — fail any in-flight calls so callers don't hang, then
         // loop back to reconnect.
         for (_, tx) in pending.drain() {
-            let _ = tx.send(Err(anyhow!("bus disconnected")));
+            let _ = tx.send(Err(OutcomeUnknown("bus disconnected").into()));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -1375,6 +1395,34 @@ mod tests {
             ),
             "no second launch"
         );
+        assert!(
+            !err.is::<OutcomeUnknown>(),
+            "the hub said no: a refusal, not an unknown outcome"
+        );
+    }
+
+    /// A launch whose request went out and whose connection then dropped
+    /// may have gone through: its outcome is unknown, not refused.
+    #[tokio::test]
+    async fn a_launch_cut_off_by_a_disconnect_has_an_unknown_outcome() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (_write, mut read) = ws.split();
+            // Read the launch request, then drop the connection unanswered.
+            while let Some(Ok(msg)) = read.next().await {
+                if matches!(msg, Message::Text(ref txt) if txt.contains("\"call\"")) {
+                    return;
+                }
+            }
+        });
+        let err = bus_driver(addr)
+            .spawn_managed_as("codex", "/w", None, None, false, Some("mine"), Some("hi"))
+            .await
+            .expect_err("no answer came");
+        assert!(err.is::<OutcomeUnknown>(), "{err}");
     }
 
     #[tokio::test]

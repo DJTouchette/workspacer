@@ -41,8 +41,8 @@ pub(crate) const CONVERSATION_PAGE: usize = 400;
 pub(crate) const CONVERSATION_LIMIT_MAX: usize = CONVERSATION_PAGE * 64;
 
 /// How long a launch that was not answered in time is still said to be
-/// starting: after this its row reads "never started" (it is still adopted
-/// should the agent turn up later).
+/// starting: after this its row reads "not confirmed" (it is still adopted
+/// should the agent turn up later under its proposed id).
 pub(crate) const LAUNCH_SETTLE: Duration = Duration::from_secs(120);
 
 /// A second press of the same key is needed for what this names: the first
@@ -302,9 +302,10 @@ pub struct App {
     /// late, or dismissed. A failed one keeps its row, marked, and its text
     /// in its chat's composer; nothing opens over what the user is doing.
     pub launches: HashMap<String, Launch>,
-    /// Ids that launches of this client turned out to be: a later launch
-    /// that timed out is never matched to one of them.
-    pub adopted: HashSet<SessionId>,
+    /// A first message that went with a launch whose answer never came, by
+    /// the session the launch turned out to be: it may not have arrived.
+    /// Shown in that chat; `p` puts it in the composer.
+    pub unconfirmed_first: HashMap<String, String>,
     /// What a second press of the same key would do (see [`Armed`]). Set by
     /// the first press, cleared by any key.
     pub armed: Option<Armed>,
@@ -440,7 +441,7 @@ impl App {
             drafts: HashMap::new(),
             composer_for: None,
             launches: HashMap::new(),
-            adopted: HashSet::new(),
+            unconfirmed_first: HashMap::new(),
             armed: None,
             armed_before: None,
             conv_limits: std::collections::HashMap::new(),
@@ -523,6 +524,14 @@ impl App {
     /// what is in the composer. Then the first request says what would be
     /// lost, and only a second one in a row quits. (Nothing of it is kept
     /// across a restart, so it is asked rather than persisted.)
+    /// Carry an armed quit across a key that is part of asking again
+    /// (the keys of a repeated `:q`).
+    pub(super) fn keep_quit_armed(&mut self) {
+        if self.armed_before == Some(Armed::Quit) {
+            self.armed = Some(Armed::Quit);
+        }
+    }
+
     pub(super) fn request_quit(&mut self) {
         let failed = self
             .launches
@@ -538,6 +547,7 @@ impl App {
         if self.composer_for.is_some() && !self.input.trim().is_empty() {
             drafts += 1;
         }
+        drafts += self.unconfirmed_first.len();
         if (failed == 0 && drafts == 0) || self.armed_before == Some(Armed::Quit) {
             self.should_quit = true;
             return;
@@ -790,7 +800,15 @@ impl App {
             AppMsg::Spawned {
                 proposed,
                 session_id,
-            } => self.launch_confirmed(&proposed, session_id),
+                first_message,
+            } => {
+                let held = self.launch_confirmed(&proposed, session_id.clone());
+                match (first_message, held) {
+                    (Some(first), held) => self.send_in_order(session_id, first, held),
+                    (None, Some(held)) => self.send_chat(session_id, held),
+                    (None, None) => {}
+                }
+            }
             AppMsg::SpawnFailed {
                 proposed,
                 error,

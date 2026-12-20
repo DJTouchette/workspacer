@@ -97,26 +97,36 @@ that chat and restores the next chat's, so text never follows into another
 agent. A first message the hub could not confirm is handed back into its
 chat's composer or draft (`hand_back`). Every launch shown early is in `App::launches` (proposed id →
 `Launch`) until it is confirmed, adopted late, or dismissed. A launch that is
-refused or times out opens nothing: its row stays, reading "launch failed"
-("may still start" for a timeout, "never started" once `LAUNCH_SETTLE` passes),
+refused, times out, or loses its answer (a bus disconnect after the request
+was written is `bus::OutcomeUnknown`, an unknown outcome like a timeout; only
+a hub refusal or a failure before the frame went out is a refusal) opens
+nothing: its row stays, reading "launch failed" ("may still start" when the
+outcome is unknown, "not confirmed" once `LAUNCH_SETTLE` passes, with "it may
+have started under another name: check the list before launching again"),
 its chat shows why, and its composer holds its first message, a message held
 for it, and what was typed. Insert mode is kept, so typed-ahead text lands in
 the composer, and a pending key chord is cleared. Enter there sends nothing.
 `S` (Respawn) on the row opens the spawn form prefilled with that text; only
-submitting it replaces the row. `X` (Stop) dismisses the row, asking twice
-when it holds text. "New agent" is always a blank form. The first message's
-fate decides where it goes. Claude's paste, and a managed launch made to
-claudemon directly, send it only once the launch is answered, so a launch
-that was not answered never sent it, and it goes in the composer. Over the bus
-it rides the launch request (`Launch::prompt_rides`): after a timeout it may
-have been delivered, so it is shown as such and kept out of the composer, and
-a relaunch carries it with a duplicate warning. A timed-out row is adopted
-(`resolve_late_launches`) when the roster lists its proposed id, or a new
-agent with its cwd and provider that was not listed when it was asked for
-(`Launch::known`), is not another launch's (`adopted`), and has no launch in
-flight to the same place. Quit asks twice (`Armed::Quit`) while there are
-failed launches, drafts, held messages or composer text: nothing of them is
-persisted. Drafts are pruned only when their session leaves the unfiltered
+submitting it replaces the row, after the form validates, and never for a
+launch that is no longer a failed one. `X` (Stop) dismisses the row, in the
+chat or the list (where it stops nothing), asking twice when it holds text or
+a first message that may have gone. "New agent" is always a blank form. The
+first message's fate decides where it goes. Claude's paste, and a managed
+launch made to claudemon directly, send it only once the launch is answered
+(the managed one carries it on `AppMsg::Spawned`, sent ahead of any held
+message by one task, `send_in_order`), so a launch that was not answered
+never sent it, and it goes in the composer. Over the bus it rides the launch
+request (`Launch::prompt_rides`): when the outcome is unknown it may have
+been delivered, so it is shown as such and kept out of the composer, and a
+relaunch carries it with a duplicate warning. A failed row is adopted
+(`resolve_late_launches`) only when the roster lists its proposed id: there
+is no matching by directory or provider. Adoption closes a relaunch form open
+for it, and a first message that may have gone stays visible in the chat
+(`App::unconfirmed_first`, under the composer); `p` puts it in the composer.
+A hub-minted id never overwrites text: drafts are appended (`add_draft`).
+Quit asks twice (`Armed::Quit`) while there are failed launches, drafts, held
+messages, unconfirmed first messages or composer text, and a repeated `:q`
+counts as the second press; nothing of them is persisted. Drafts are pruned only when their session leaves the unfiltered
 roster, not when "show all" hides it. A scroll-up read is recorded in
 `wide_reads`; a wide read landing with any other limit (asked before a close
 or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).

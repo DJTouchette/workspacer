@@ -990,7 +990,6 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
             cwd: "/w".into(),
             provider: crate::types::Provider::Codex,
             prompt_rides: true,
-            known: Default::default(),
             failure: Some(crate::app::LaunchFailure {
                 reason: "not answered within 360 s".into(),
                 timed_out: true,
@@ -1011,8 +1010,36 @@ fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
         "may have been delivered",
         "the first message",
         "S relaunches it",
+        "p puts it in the composer",
         "typed for it",
     ] {
         assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
     }
+}
+
+/// An agent that started after all keeps the first message that may have
+/// gone with its launch in sight, under its composer, one key from it.
+#[test]
+fn an_adopted_chat_shows_the_first_message_that_may_not_have_arrived() {
+    let mut app = test_app();
+    app.all_agents = vec![agent("p", "input")];
+    app.agents = app.all_agents.clone();
+    app.workspaces.insert(
+        "p".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "p".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.unconfirmed_first
+        .insert("p".into(), "the first message\nsecond line".into());
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "p".into() };
+    let drawn = joined(&mut app);
+    let want = "first message (may not have arrived), p to use: the first";
+    assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
 }

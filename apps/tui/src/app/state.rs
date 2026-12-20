@@ -70,6 +70,10 @@ pub enum AppMsg {
     Spawned {
         proposed: String,
         session_id: SessionId,
+        /// A first message this client sends itself once the launch is
+        /// confirmed (a managed launch to claudemon directly), ahead of any
+        /// message held for the launch, from one task so they stay in order.
+        first_message: Option<String>,
     },
     /// A launch shown early under `proposed` was refused or not answered in
     /// time: its row stays, marked, holding its text (see
@@ -77,8 +81,9 @@ pub enum AppMsg {
     SpawnFailed {
         proposed: String,
         error: String,
-        /// Not answered within the deadline, rather than refused: the daemon
-        /// may have launched it all the same.
+        /// Outcome unknown rather than refused: not answered within the
+        /// deadline, or the request went out and its answer never came (the
+        /// bus dropped). The daemon may have launched it all the same.
         timed_out: bool,
     },
     /// A launch's first message is not known to have been delivered (the hub
@@ -237,11 +242,6 @@ pub struct Launch {
     /// no further call from here. Otherwise this client sends it once the
     /// launch is answered, and a launch not answered never had it sent.
     pub prompt_rides: bool,
-    /// Local session ids listed when the launch was asked for. An agent that
-    /// turns up later in the same directory with the same provider, under
-    /// an id the hub minted, is this launch (see
-    /// [`crate::app::App::resolve_late_launches`]); one listed before is not.
-    pub known: HashSet<SessionId>,
     /// Set once the launch failed or was not answered in time.
     pub failure: Option<LaunchFailure>,
 }
@@ -250,8 +250,9 @@ pub struct Launch {
 #[derive(Debug, Clone)]
 pub struct LaunchFailure {
     pub reason: String,
-    /// Not answered in time rather than refused: the daemon may have started
-    /// it all the same, so the row waits for it to turn up.
+    /// Outcome unknown rather than refused (not answered in time, or the
+    /// answer was lost): the daemon may have started it all the same, so the
+    /// row waits for it to turn up under its id.
     pub timed_out: bool,
     pub at: Instant,
     /// A launch that timed out and did not turn up within
@@ -269,7 +270,7 @@ impl LaunchFailure {
         if !self.timed_out {
             "launch failed"
         } else if self.given_up {
-            "never started"
+            "not confirmed"
         } else {
             "may still start"
         }

@@ -323,6 +323,9 @@ impl App {
                     Some(sid) => {
                         self.dismiss_launch(&sid);
                     }
+                    // In the list X only dismisses failed launches: an
+                    // agent is stopped from its chat.
+                    None if matches!(self.view, View::List) => {}
                     None => self.signal("SIGTERM", "Stopped"),
                 }
             }
@@ -340,11 +343,17 @@ impl App {
             CleanupSidebar => self.open_cleanup(),
             UndoCleanup => self.undo_cleanup(),
             OpenFilter => self.open_filter(),
-            OpenCmdline => self.cmdline = Some(String::new()),
+            OpenCmdline => {
+                self.cmdline = Some(String::new());
+                // `:q` repeated is a second press: opening the line for it
+                // must not disarm the first.
+                self.keep_quit_armed();
+            }
             OpenSearch => self.open_search(),
             SwitchModel => self.open_model_picker(),
             CyclePermissionMode => self.cycle_permission_mode(),
             Handoff => self.open_handoff_picker(),
+            UseFirstMessage => self.use_first_message(),
         }
     }
 
@@ -356,6 +365,18 @@ impl App {
             KeyCode::Enter => self.send_input(),
             KeyCode::Backspace => {
                 self.input.pop();
+            }
+            // Ctrl/Alt chords are never text: one bound globally (Ctrl-C
+            // quits, Ctrl-K opens the palette) runs; any other is ignored.
+            KeyCode::Char(_)
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let chord = Chord::from_event(&key);
+                if let Some(action) = self.keymap.action(Context::Global, chord) {
+                    self.dispatch_action(action);
+                }
             }
             KeyCode::Char(c) => self.input.push(c),
             _ => {}
@@ -449,6 +470,42 @@ impl App {
 
     /// Send `text` to `sid` as a chat message, with an optimistic echo when
     /// that chat is the one shown.
+    /// A launch's first message, then a message held for it, from one task
+    /// so the agent gets them in that order. A first message that fails is
+    /// handed back with the held one after it, rather than sending the held
+    /// one alone ahead of it.
+    pub(in crate::app) fn send_in_order(
+        &mut self,
+        sid: SessionId,
+        first: String,
+        held: Option<String>,
+    ) {
+        let drv = self.driver_for(sid.as_str());
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = drv.message(sid.as_str(), &first).await {
+                let text = match held {
+                    Some(held) => crate::app::session::join_text(first, held),
+                    None => first,
+                };
+                let _ = tx.send(AppMsg::FirstMessageUnsent {
+                    session_id: sid,
+                    text,
+                    error: e.to_string(),
+                });
+                return;
+            }
+            if let Some(held) = held {
+                if let Err(e) = drv.message(sid.as_str(), &held).await {
+                    let _ = tx.send(AppMsg::SendFailed {
+                        text: held,
+                        error: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
     pub(in crate::app) fn send_chat(&mut self, sid: SessionId, text: String) {
         // Optimistic echo: render the message as a pending user turn now; the
         // refold that includes it (or a failure) retires it. Slash commands

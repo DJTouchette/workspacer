@@ -221,12 +221,19 @@ impl App {
     }
 
     /// The daemon accepted a launch shown under `proposed`, as `actual`.
-    pub(in crate::app) fn launch_confirmed(&mut self, proposed: &str, actual: SessionId) {
+    ///
+    /// Returns a message held for the launch, for the caller to send (after
+    /// any first message of its own, see [`AppMsg::Spawned`]).
+    #[must_use]
+    pub(in crate::app) fn launch_confirmed(
+        &mut self,
+        proposed: &str,
+        actual: SessionId,
+    ) -> Option<String> {
         if !self.launching.remove(proposed) {
-            return;
+            return None;
         }
         self.launches.remove(proposed);
-        self.adopted.insert(actual.clone());
         let shown = self.open_agent_id() == Some(proposed);
         let held = self.launch_held.remove(proposed);
         if actual.as_str() != proposed {
@@ -243,11 +250,18 @@ impl App {
                     *tile = actual.to_string();
                 }
             }
+            // Never over text the real id already holds: appended to it.
             if let Some(draft) = self.drafts.remove(proposed) {
-                self.drafts.insert(actual.to_string(), draft);
+                self.add_draft(actual.as_str(), draft);
             }
             if self.composer_for.as_deref() == Some(proposed) {
                 self.composer_for = Some(actual.to_string());
+                if let Some(there) = self.drafts.remove(actual.as_str()) {
+                    self.input = join_text(there, std::mem::take(&mut self.input));
+                }
+            }
+            if let Some(first) = self.unconfirmed_first.remove(proposed) {
+                self.unconfirmed_first.insert(actual.to_string(), first);
             }
             self.forget_launch_view(proposed);
         }
@@ -278,9 +292,7 @@ impl App {
                 self.pending_echo,
             ) = kept;
         }
-        if let Some(text) = held {
-            self.send_chat(actual, text);
-        }
+        held
     }
 
     /// A launch shown under `proposed` was refused, or not answered in time.
@@ -362,62 +374,28 @@ impl App {
         }
     }
 
-    /// Match failed launches against the local roster: one whose proposed id
-    /// is listed, or (for a timeout) an agent that was not listed when it was
-    /// asked for, in the same directory with the same provider, and not
-    /// already another launch's. Such a launch did start: its row, chat,
-    /// composer and tile become the agent's. A timeout that stays unmatched
-    /// past [`LAUNCH_SETTLE`] reads "never started".
+    /// Match failed launches against the local roster by their proposed id
+    /// only: such a launch did start, and its row, chat, composer and tile
+    /// become the agent's. Nothing else is taken for it (an agent another
+    /// client started in the same place looks just the same). A timeout that
+    /// stays unmatched past [`LAUNCH_SETTLE`] reads "not confirmed": it may
+    /// have started under an id the hub minted, and the user is told to
+    /// check the list before launching again.
     pub(in crate::app) fn resolve_late_launches(&mut self) {
-        let mut failed: Vec<(String, Instant)> = self
+        let listed: Vec<String> = self
             .launches
             .iter()
-            .filter_map(|(id, l)| l.failure.as_ref().map(|f| (id.clone(), f.at)))
+            .filter(|(id, l)| {
+                l.failure.is_some()
+                    && self
+                        .local_agents
+                        .iter()
+                        .any(|a| a.session_id == id.as_str())
+            })
+            .map(|(id, _)| id.clone())
             .collect();
-        if failed.is_empty() {
-            return;
-        }
-        failed.sort_by_key(|(_, at)| *at);
-        // Ids no failed launch may take: every launch's own, and those
-        // launches already turned out to be.
-        let mut taken: HashSet<SessionId> = self.adopted.clone();
-        taken.extend(self.launches.keys().map(|id| SessionId::from(id.as_str())));
-        let mut matched: Vec<(String, SessionId)> = Vec::new();
-        for (proposed, _) in failed {
-            let launch = &self.launches[&proposed];
-            let failure = launch.failure.as_ref().expect("failed");
-            let listed = |id: &str| self.local_agents.iter().any(|a| a.session_id == id);
-            if listed(&proposed) {
-                matched.push((proposed.clone(), SessionId::from(proposed.as_str())));
-                continue;
-            }
-            if !failure.timed_out {
-                continue;
-            }
-            // Another launch to the same place still in flight may be the
-            // one that agent is: its answer says, so wait for it.
-            let twin_in_flight = self.launches.values().any(|other| {
-                other.failure.is_none()
-                    && other.cwd == launch.cwd
-                    && other.provider == launch.provider
-            });
-            if twin_in_flight {
-                continue;
-            }
-            let found = self.local_agents.iter().find(|a| {
-                !launch.known.contains(&a.session_id)
-                    && !taken.contains(&a.session_id)
-                    && !a.is_remote()
-                    && a.cwd_str() == launch.cwd
-                    && a.provider == launch.provider
-            });
-            if let Some(agent) = found {
-                taken.insert(agent.session_id.clone());
-                matched.push((proposed.clone(), agent.session_id.clone()));
-            }
-        }
-        for (proposed, actual) in matched {
-            self.adopt_late(&proposed, actual);
+        for proposed in listed {
+            self.adopt_late(&proposed);
         }
         let mut changed = false;
         for launch in self.launches.values_mut() {
@@ -433,31 +411,77 @@ impl App {
         }
     }
 
-    /// A failed launch turned out to have started, as `actual`: it is
-    /// confirmed as if it had been answered (see [`App::launch_confirmed`]),
-    /// and the user is told where its first message stands.
-    fn adopt_late(&mut self, proposed: &str, actual: SessionId) {
+    /// A failed launch turned out to have started under its proposed id: it
+    /// is confirmed as if it had been answered (see [`App::launch_confirmed`]).
+    /// A relaunch form open for it is closed, and a first message that may
+    /// have gone with the launch stays visible in its chat, one key from the
+    /// composer (see [`App::unconfirmed_first`]).
+    fn adopt_late(&mut self, proposed: &str) {
         let Some(launch) = self.launches.get(proposed).cloned() else {
             return;
         };
         let failure = launch.failure.clone().expect("only failed launches");
+        let actual = SessionId::from(proposed);
         if !launch.provider.is_claude() {
             self.managed_providers
                 .insert(actual.clone(), launch.provider.clone());
         }
+        let relaunching = self
+            .spawn_form
+            .as_ref()
+            .is_some_and(|form| form.relaunch_of.as_deref() == Some(proposed));
+        if relaunching {
+            self.spawn_form = None;
+        }
         self.launching.insert(proposed.to_string());
-        self.launch_confirmed(proposed, actual.clone());
+        // Nothing is held for a failed launch: it went to the composer.
+        let _ = self.launch_confirmed(proposed, actual.clone());
+        if let Some(first) = failure.prompt_maybe_sent.clone() {
+            self.unconfirmed_first.insert(proposed.to_string(), first);
+        }
         let first = if failure.prompt_maybe_sent.is_some() {
-            " — its first message went with the launch: check its chat before sending it again"
+            " — its first message may have arrived: see its chat (p puts it in the composer)"
         } else if self.has_text_for(actual.as_str()) {
             " — what was meant for it is in its composer, not sent"
         } else {
             ""
         };
+        let closed = if relaunching {
+            "; the relaunch form for it was closed"
+        } else {
+            ""
+        };
         self.set_toast(format!(
-            "The launch in {} started after all{first}",
+            "The launch in {} started after all{first}{closed}",
             launch.cwd
         ));
+    }
+
+    /// `p` in a chat: put a first message that may not have arrived (see
+    /// [`App::unconfirmed_first`], or a failed launch's) in its composer,
+    /// ahead of what is typed there, for the user to send or not.
+    pub(in crate::app) fn use_first_message(&mut self) {
+        let Some(sid) = self.open_agent_id().map(str::to_string) else {
+            return;
+        };
+        let text = match self.unconfirmed_first.remove(&sid) {
+            Some(text) => Some(text),
+            None => self
+                .launches
+                .get_mut(&sid)
+                .and_then(|l| l.failure.as_mut())
+                .and_then(|f| f.prompt_maybe_sent.take()),
+        };
+        match text {
+            Some(text) => {
+                self.hand_back(&sid, text);
+                self.invalidate_transcript_cache();
+                self.set_toast(
+                    "Its first message is in the composer: check the chat before sending",
+                );
+            }
+            None => self.set_toast("no unconfirmed first message here"),
+        }
     }
 
     /// Whether `session_id`'s composer holds anything.
@@ -510,7 +534,11 @@ impl App {
             return false;
         }
         let armed = Armed::Dismiss(sid.to_string());
-        if self.has_text_for(sid) && self.armed_before.as_ref() != Some(&armed) {
+        let holds = self.has_text_for(sid)
+            || self
+                .failed_launch(sid)
+                .is_some_and(|(_, f)| f.prompt_maybe_sent.is_some());
+        if holds && self.armed_before.as_ref() != Some(&armed) {
             self.armed = Some(armed);
             self.set_toast("Its composer holds text: X again dismisses it and drops the text");
             return true;
@@ -555,11 +583,6 @@ impl App {
         let profile_idx = profile
             .and_then(|profile| self.profiles.iter().position(|p| p.name == profile.name))
             .unwrap_or(0);
-        let known = self
-            .local_agents
-            .iter()
-            .map(|a| a.session_id.clone())
-            .collect();
         self.launches.insert(
             proposed.to_string(),
             Launch {
@@ -575,7 +598,6 @@ impl App {
                 cwd: cwd.to_string(),
                 provider: provider.clone(),
                 prompt_rides,
-                known,
                 failure: None,
             },
         );
@@ -610,10 +632,8 @@ impl App {
         }
         if let Some(left) = self.composer_for.take() {
             let typed = std::mem::take(&mut self.input);
-            if typed.is_empty() {
-                self.drafts.remove(&left);
-            } else {
-                self.drafts.insert(left, typed);
+            if !typed.is_empty() {
+                self.add_draft(&left, typed);
             }
         }
         self.input = now
@@ -644,6 +664,14 @@ impl App {
                 .insert(session_id.to_string(), join(text, typed));
             false
         }
+    }
+
+    /// Add `text` to `session_id`'s draft, after any already there: one
+    /// session's text is never put over another's.
+    pub(in crate::app) fn add_draft(&mut self, session_id: &str, text: String) {
+        let held = self.drafts.remove(session_id).unwrap_or_default();
+        self.drafts
+            .insert(session_id.to_string(), join_text(held, text));
     }
 
     /// Back to one page for `session_id`'s reads: its chat was closed or its
@@ -739,5 +767,14 @@ impl App {
     /// The session the active tab shows (its content). May be a shell.
     pub fn chat_session_id(&self) -> Option<String> {
         self.active_tab().map(|t| t.session_id.clone())
+    }
+}
+
+/// Two pieces of text as one, a blank line between; either may be empty.
+pub(in crate::app) fn join_text(first: String, second: String) -> String {
+    match (first.is_empty(), second.is_empty()) {
+        (true, _) => second,
+        (_, true) => first,
+        _ => format!("{first}\n\n{second}"),
     }
 }

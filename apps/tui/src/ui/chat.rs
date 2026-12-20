@@ -164,7 +164,7 @@ pub(super) fn failed_launch_lines(
     let w = width.max(10);
     let (head, color) = match failure.label() {
         "launch failed" => ("Launch failed", t.bad),
-        "never started" => ("Not confirmed, and it never started", t.bad),
+        "not confirmed" => ("Not confirmed", t.bad),
         _ => ("Not confirmed: it may still start", t.warn),
     };
     let mut lines = vec![
@@ -191,9 +191,20 @@ pub(super) fn failed_launch_lines(
                 w,
             ))));
         }
+        lines.push(Line::from(Span::styled(
+            "p puts it in the composer",
+            Style::default().fg(t.dim),
+        )));
         lines.push(Line::raw(""));
     }
-    if failure.timed_out && !failure.given_up {
+    if failure.given_up {
+        for part in [
+            "It may have started under another name:",
+            "check the list before launching again.",
+        ] {
+            lines.push(Line::from(Span::styled(part, Style::default().fg(t.warn))));
+        }
+    } else if failure.timed_out {
         lines.push(Line::from(Span::styled(
             "Should it start, this chat becomes it.",
             Style::default().fg(t.dim),
@@ -230,8 +241,27 @@ pub(super) fn render_composer(f: &mut Frame, area: Rect, app: &App, agent: &Opti
     // The plan's in-flight step rides the composer's bottom border: it is the one
     // line always on screen in a chat, and "what is it doing right now" is the
     // question you ask while waiting for a reply.
+    // A first message that went with a launch whose answer never came:
+    // shown in place of the plan line (the text is what gets cut short).
+    let unconfirmed = agent
+        .as_ref()
+        .and_then(|a| app.unconfirmed_first.get(a.session_id.as_str()));
+    let block = match unconfirmed {
+        Some(first) => block.title_bottom(Line::from(Span::styled(
+            crate::types::truncate(
+                &format!(
+                    " first message (may not have arrived), p to use: {} ",
+                    first.lines().next().unwrap_or("")
+                ),
+                area.width.saturating_sub(2) as usize,
+            ),
+            Style::default().fg(t.warn),
+        ))),
+        None => block,
+    };
     let block = match agent
         .as_ref()
+        .filter(|_| unconfirmed.is_none())
         .and_then(|a| app.plan_for(a.session_id.as_str()))
         .and_then(|p| {
             plan_lines(t, p, area.width, true)

@@ -58,6 +58,8 @@ pub enum Action {
     ApproveAlways,
     Interrupt,
     Stop,
+    /// Put a first message that may not have arrived in the composer.
+    UseFirstMessage,
     // window splits (panes)
     SplitRight,
     SplitDown,
@@ -141,6 +143,7 @@ impl Action {
             SwitchModel => "switch_model",
             CyclePermissionMode => "cycle_permission_mode",
             Handoff => "handoff",
+            UseFirstMessage => "use_first_message",
             CleanupSidebar => "cleanup_sidebar",
             UndoCleanup => "undo_cleanup",
         }
@@ -199,6 +202,7 @@ impl Action {
             "switch_model" => SwitchModel,
             "cycle_permission_mode" => CyclePermissionMode,
             "handoff" => Handoff,
+            "use_first_message" => UseFirstMessage,
             "cleanup_sidebar" => CleanupSidebar,
             "undo_cleanup" => UndoCleanup,
             _ => return None,
@@ -611,6 +615,8 @@ impl Keymap {
                 ("N", OpenNotes),
                 ("e", RenameAgent),
                 ("S", Respawn),
+                // Dismisses a failed launch's row; stops nothing from here.
+                ("X", Stop),
                 ("y", Approve),
                 ("n", Deny),
                 ("a", ApproveAlways),
@@ -660,6 +666,7 @@ impl Keymap {
             ("a", ApproveAlways),
             ("x", Interrupt),
             ("X", Stop),
+            ("p", UseFirstMessage),
         ]));
         tables.insert(Context::AgentTranscript, transcript);
 

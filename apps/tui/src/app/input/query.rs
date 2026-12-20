@@ -131,6 +131,11 @@ impl App {
     /// Keys while the `:` command line is open. `enter` runs the command,
     /// `esc` cancels.
     pub(in crate::app) fn handle_cmdline_key(&mut self, key: KeyEvent) {
+        // Typing the `q` of a repeated `:q` keeps the first one armed;
+        // Enter runs with it still in `armed_before`, Esc lets it go.
+        if !matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+            self.keep_quit_armed();
+        }
         match key.code {
             KeyCode::Esc => self.cmdline = None,
             KeyCode::Enter => {

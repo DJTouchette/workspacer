@@ -74,6 +74,8 @@ impl App {
         // merely hidden below (a stopped one with "show all" turned off).
         let listed: HashSet<&str> = list.iter().map(|a| a.session_id.as_str()).collect();
         self.drafts.retain(|id, _| listed.contains(id.as_str()));
+        self.unconfirmed_first
+            .retain(|id, _| listed.contains(id.as_str()));
         if !self.show_all_sessions {
             let seen = &self.seen_live;
             list.retain(|a| {

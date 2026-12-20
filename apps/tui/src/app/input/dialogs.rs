@@ -302,6 +302,26 @@ impl App {
             .get(form.provider_idx)
             .cloned()
             .unwrap_or_default();
+        // Everything is checked before anything is given up: the form stays
+        // open (and a relaunch's row stays) when it cannot launch.
+        let profile = if provider.is_claude() {
+            let Some(profile) = self.profiles.get(form.profile_idx).cloned() else {
+                self.set_toast("no profile selected");
+                return;
+            };
+            Some(profile)
+        } else {
+            None
+        };
+        // A relaunch of a launch that is no longer a failed one (it turned
+        // up after all) would start a duplicate of a live agent.
+        if let Some(failed) = form.relaunch_of.as_deref() {
+            if self.failed_launch(failed).is_none() {
+                self.spawn_form = None;
+                self.set_toast("That launch started after all: the relaunch was not sent");
+                return;
+            }
+        }
         let initial_prompt = form.initial_prompt.clone();
         self.spawn_form = None;
         // A relaunch replaces the failed launch's row: its text rides this
@@ -309,14 +329,9 @@ impl App {
         if let Some(failed) = form.relaunch_of.as_deref() {
             self.drop_launch_row(failed);
         }
-        if provider.is_claude() {
-            let Some(profile) = self.profiles.get(form.profile_idx).cloned() else {
-                self.set_toast("no profile selected");
-                return;
-            };
-            self.spawn_agent_in(cwd, profile, initial_prompt, None);
-        } else {
-            self.spawn_managed_agent_in(provider, cwd, initial_prompt);
+        match profile {
+            Some(profile) => self.spawn_agent_in(cwd, profile, initial_prompt, None),
+            None => self.spawn_managed_agent_in(provider, cwd, initial_prompt),
         }
     }
 
@@ -368,22 +383,20 @@ impl App {
                     // The roster first, so the confirmation finds the
                     // daemon's own row (and its transport) already listed.
                     fetch_agents(&drv.claudemon, &tx).await;
+                    // To claudemon directly, the first message is sent by the
+                    // app once it has the confirmation, ahead of anything
+                    // held for the launch (see `App::send_in_order`).
+                    let first_message = initial_prompt
+                        .clone()
+                        .filter(|text| !rides && !text.trim().is_empty());
                     let _ = tx.send(AppMsg::Spawned {
                         proposed,
                         session_id: sid.clone(),
+                        first_message,
                     });
                     // After the confirmation, so the text lands in the chat
                     // the view has moved to.
-                    let error = match (&initial_prompt, rides) {
-                        (Some(_), true) => launch.message_error,
-                        (Some(text), false) if !text.trim().is_empty() => drv
-                            .claudemon
-                            .message(sid.as_str(), text)
-                            .await
-                            .err()
-                            .map(|e| e.to_string()),
-                        _ => None,
-                    };
+                    let error = if rides { launch.message_error } else { None };
                     if let (Some(error), Some(text)) = (error, initial_prompt) {
                         let _ = tx.send(AppMsg::FirstMessageUnsent {
                             session_id: sid,
@@ -396,7 +409,7 @@ impl App {
                     let _ = tx.send(AppMsg::SpawnFailed {
                         proposed,
                         error: e.to_string(),
-                        timed_out: e.is::<LaunchTimedOut>(),
+                        timed_out: outcome_unknown(&e),
                     });
                 }
             }
@@ -460,6 +473,7 @@ impl App {
                         let _ = tx.send(AppMsg::Spawned {
                             proposed,
                             session_id: sid.clone(),
+                            first_message: None,
                         });
                     }
                     sid
@@ -469,7 +483,7 @@ impl App {
                         Some(proposed) => AppMsg::SpawnFailed {
                             proposed,
                             error: e.to_string(),
-                            timed_out: e.is::<LaunchTimedOut>(),
+                            timed_out: outcome_unknown(&e),
                         },
                         None => AppMsg::Toast(format!("Spawn failed: {e}")),
                     });
@@ -539,6 +553,14 @@ async fn within_launch_deadline<T>(
         .unwrap_or_else(|_| Err(LaunchTimedOut(deadline.as_secs()).into()))
 }
 
+/// Whether a failed launch may have happened all the same: it was not
+/// answered in time, or its request went out and the answer never came (a bus
+/// disconnect). Only a refusal, or a failure before the request went out,
+/// says it did not.
+pub(in crate::app) fn outcome_unknown(error: &anyhow::Error) -> bool {
+    error.is::<LaunchTimedOut>() || error.is::<crate::bus::OutcomeUnknown>()
+}
+
 /// A launch not answered within its deadline: not a refusal, since the
 /// daemon may have started the agent all the same.
 #[derive(Debug)]
@@ -551,3 +573,20 @@ impl std::fmt::Display for LaunchTimedOut {
 }
 
 impl std::error::Error for LaunchTimedOut {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a refusal, or a failure before the request went out, says a
+    /// launch did not start: a timeout or a lost answer leaves it unknown.
+    #[test]
+    fn a_launch_is_refused_only_when_the_hub_said_so() {
+        assert!(outcome_unknown(&LaunchTimedOut(360).into()));
+        assert!(outcome_unknown(
+            &crate::bus::OutcomeUnknown("bus disconnected").into()
+        ));
+        assert!(!outcome_unknown(&anyhow::anyhow!("no such provider")));
+        assert!(!outcome_unknown(&anyhow::anyhow!("bus write failed")));
+    }
+}
