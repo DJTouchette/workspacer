@@ -31,10 +31,24 @@ impl Frame {
     }
 }
 
+/// The model alias table is one per process, and every connection in this
+/// binary forgets its guessed names. A test that reads those names holds
+/// this alone ([`Hub::alone`]); every other hub shares it, so none connects
+/// while such a test runs.
+static ALIAS_TABLE: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[allow(dead_code)]
+enum AliasTurn {
+    Shared(tokio::sync::OwnedRwLockReadGuard<()>),
+    Alone(tokio::sync::OwnedRwLockWriteGuard<()>),
+}
+
 struct Hub {
     config: Config,
     frames: mpsc::Receiver<Frame>,
     task: tokio::task::JoinHandle<()>,
+    _aliases: AliasTurn,
 }
 impl Drop for Hub {
     fn drop(&mut self) {
@@ -43,13 +57,21 @@ impl Drop for Hub {
 }
 impl Hub {
     async fn new() -> Self {
-        Self::serving(false).await
+        let turn = AliasTurn::Shared(ALIAS_TABLE.clone().read_owned().await);
+        Self::serving(false, turn).await
     }
     /// Serves every accepted client at once, for several controllers on one hub.
     async fn shared() -> Self {
-        Self::serving(true).await
+        let turn = AliasTurn::Shared(ALIAS_TABLE.clone().read_owned().await);
+        Self::serving(true, turn).await
     }
-    async fn serving(concurrent: bool) -> Self {
+    /// A hub for a test that reads the process-wide alias names: no other
+    /// test in this binary is connected while it lives.
+    async fn alone() -> Self {
+        let turn = AliasTurn::Alone(ALIAS_TABLE.clone().write_owned().await);
+        Self::serving(false, turn).await
+    }
+    async fn serving(concurrent: bool, aliases: AliasTurn) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config =
             Config::new(format!("ws://{}/bus", listener.local_addr().unwrap()), None).unwrap();
@@ -68,6 +90,7 @@ impl Hub {
             config,
             frames,
             task,
+            _aliases: aliases,
         }
     }
     async fn frame(&mut self, op: &str, method: Option<&str>) -> Frame {
@@ -1742,7 +1765,7 @@ fn creation_validates_hub_paths_without_checking_the_clients_filesystem() {
 #[tokio::test]
 async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection() {
     use wks_native::launch::CatalogKey;
-    let mut hub = Hub::new().await;
+    let mut hub = Hub::alone().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
         .await
@@ -1831,7 +1854,7 @@ async fn catalogs_are_scoped_and_late_provider_results_do_not_replace_selection(
 #[tokio::test]
 async fn the_connect_seed_renames_a_claude_catalog_already_on_screen() {
     use wks_native::launch::CatalogKey;
-    let mut hub = Hub::new().await;
+    let mut hub = Hub::alone().await;
     let controller = Controller::start(hub.config.clone());
     hub.frame("call", Some("sessions.snapshots"))
         .await
