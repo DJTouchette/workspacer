@@ -51,7 +51,7 @@ pub fn configure_local_integrations(options: &mut Options) -> Result<()> {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         // The same explicit escape `serve` honors: the
                         // refusal names it, and a GUI has no flag to pass.
-                        crate::cli::load_or_create_host_token_after(
+                        crate::cli::load_or_create_desktop_host_token_after(
                             directory,
                             std::env::var("WORKSPACER_ALLOW_NEW_TOKEN").is_ok_and(|v| v == "1"),
                             &before,

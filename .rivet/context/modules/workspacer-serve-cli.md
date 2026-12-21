@@ -81,11 +81,12 @@ mistaken for proof that every provider capability is present.
 The host token is stored under the shared Workspacer config directory as
 `remote-token`. A missing token amid other state is suspected identity loss:
 serve refuses unless the credential is supplied or `--allow-new-token` explicitly
-accepts a new identity. `config.yaml` (and its lock) alone is not that state:
-a configuration written before the first start is not evidence an identity
-existed, so the first start mints one. The embedded backend (`wks-native`)
-honors `WORKSPACER_ALLOW_NEW_TOKEN=1` as its explicit escape, and the native
-window shows the refusal. Deleting the token is not ordinary recovery preserving
+accepts a new identity. For serve a seeded `config.yaml` counts as that state
+(a deployment bootstrap re-seeds it every boot, so a first identity there is
+provisioned explicitly). Only the desktop's embedded backend (`wks-native`,
+`load_or_create_desktop_host_token_after`) treats `config.yaml` and its lock
+alone as a fresh folder and mints; it honors `WORKSPACER_ALLOW_NEW_TOKEN=1` as
+its explicit escape, and the native window shows the refusal. Deleting the token is not ordinary recovery preserving
 existing pairings. Scoped records live separately in tokens.json.
 
 `token create/list/revoke` operate on those scoped records. Revocation accepts a

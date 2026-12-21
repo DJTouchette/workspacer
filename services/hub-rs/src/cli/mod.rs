@@ -14,7 +14,10 @@ mod usage;
 use anyhow::Result;
 use clap::builder::TypedValueParser;
 use clap::{Args, Parser, Subcommand};
-pub use identity::{config_directory, load_or_create_host_token, load_or_create_host_token_after};
+pub use identity::{
+    config_directory, load_or_create_desktop_host_token_after, load_or_create_host_token,
+    load_or_create_host_token_after,
+};
 pub use serve::{ServePlan, plan_serve};
 use std::{io::Write, path::PathBuf};
 #[derive(Parser, Debug)]

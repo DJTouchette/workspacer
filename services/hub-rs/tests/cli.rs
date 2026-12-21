@@ -159,7 +159,7 @@ fn host_identity_first_run_empty_directories_state_loss_and_concurrent_creation(
         token,
         load_or_create_host_token(root.path(), false).unwrap()
     );
-    std::fs::write(root.path().join("tokens.json"), "[]").unwrap();
+    std::fs::write(root.path().join("config.yaml"), "{}").unwrap();
     std::fs::remove_file(root.path().join("remote-token")).unwrap();
     assert!(
         load_or_create_host_token(root.path(), false)
@@ -198,23 +198,35 @@ fn host_identity_judges_state_loss_by_the_directory_before_this_start() {
     assert!(error.to_string().contains("STATE LOSS"), "{error:#}");
 }
 
-/// A configuration written before the first start (by hand, an installer, a
-/// provisioning script or an Electron 0.170.0 sharing the folder) is no
-/// evidence that an identity ever existed: the first start mints one. Any
-/// file a start that had an identity leaves behind still refuses, and the
+/// The desktop app's data folder: a configuration written before the first
+/// start (by hand, an installer, a test harness) is no evidence that an
+/// identity ever existed, so the first start mints one. A server keeps
+/// counting it, since its bootstrap re-seeds config on every boot. Any file
+/// a start that had an identity leaves behind still refuses on both, and the
 /// refusal names what it found and the ways forward.
 #[test]
-fn a_preseeded_config_alone_is_not_a_lost_identity() {
-    use workspacer_hub::state_loss::Snapshot;
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root.path().join("config.yaml"),
-        "claude:\n  defaultModel: haiku\n",
-    )
-    .unwrap();
-    std::fs::write(root.path().join("config.yaml.lock"), "").unwrap();
+fn a_preseeded_config_alone_is_a_lost_identity_only_off_the_desktop() {
+    use workspacer_hub::{cli::load_or_create_desktop_host_token_after, state_loss::Snapshot};
+    let seeded = || {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.yaml"),
+            "claude:\n  defaultModel: haiku\n",
+        )
+        .unwrap();
+        std::fs::write(root.path().join("config.yaml.lock"), "").unwrap();
+        root
+    };
+    let root = seeded();
     let before = Snapshot::take(root.path());
-    let token = load_or_create_host_token_after(root.path(), false, &before).unwrap();
+    let error = load_or_create_host_token_after(root.path(), false, &before)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("STATE LOSS"), "{error}");
+    assert!(error.contains("config.yaml"), "names the evidence: {error}");
+    let root = seeded();
+    let before = Snapshot::take(root.path());
+    let token = load_or_create_desktop_host_token_after(root.path(), false, &before).unwrap();
     assert!(!token.is_empty());
     assert_eq!(
         std::fs::read_to_string(root.path().join("remote-token"))
@@ -224,11 +236,10 @@ fn a_preseeded_config_alone_is_not_a_lost_identity() {
     );
     // The same folder later restored without its token: refused.
     for evidence in ["tokens.json", "hub-port", "vapid.json", "peers.json"] {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("config.yaml"), "{}").unwrap();
+        let root = seeded();
         std::fs::write(root.path().join(evidence), "[]").unwrap();
         let before = Snapshot::take(root.path());
-        let error = load_or_create_host_token_after(root.path(), false, &before)
+        let error = load_or_create_desktop_host_token_after(root.path(), false, &before)
             .unwrap_err()
             .to_string();
         assert!(error.contains("STATE LOSS"), "{error}");
@@ -237,7 +248,7 @@ fn a_preseeded_config_alone_is_not_a_lost_identity() {
         assert!(error.contains("--allow-new-token"), "{error}");
         assert!(error.contains("WORKSPACER_ALLOW_NEW_TOKEN=1"), "{error}");
         assert!(!root.path().join("remote-token").exists());
-        load_or_create_host_token_after(root.path(), true, &before).unwrap();
+        load_or_create_desktop_host_token_after(root.path(), true, &before).unwrap();
     }
 }
 #[tokio::test]

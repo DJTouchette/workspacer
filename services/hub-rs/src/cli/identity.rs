@@ -31,13 +31,12 @@ pub fn config_directory() -> Result<PathBuf> {
         ".config/workspacer"
     }))
 }
-/// Files that say nothing about whether this directory ever had an identity:
-/// its own lock, and the configuration a person (or an installer, or an
-/// Electron 0.170.0 sharing the folder) may write before the first start.
-/// Every start that minted an identity also wrote files the guard does
-/// count (`hub-port`, `tokens.json`, `vapid.json`, ...), so a restored
-/// install without its token still refuses.
-const IDENTITY_NEUTRAL: &[&str] = &[".remote-token.lock", "config.yaml", "config.yaml.lock"];
+/// What a missing identity is judged against, beside its own lock.
+const IDENTITY_LOCK: &str = ".remote-token.lock";
+/// The configuration a person (or an installer, or an Electron 0.170.0
+/// sharing the folder) may write into a desktop data folder before its
+/// first start. See [`load_or_create_desktop_host_token_after`].
+const DESKTOP_SEEDED: &[&str] = &["config.yaml", "config.yaml.lock"];
 
 pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<String> {
     load_or_create_host_token_after(
@@ -49,10 +48,38 @@ pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<St
 /// As [`load_or_create_host_token`], judging a missing token against what the
 /// directory held before this process wrote into it (`before`), not against
 /// files this same start has written since.
+///
+/// A `config.yaml` counts as existing state here: a server deployment's
+/// bootstrap seeds it on every boot, so it cannot tell a fresh volume from a
+/// wiped one, and the first identity there is provisioned explicitly.
 pub fn load_or_create_host_token_after(
     directory: &Path,
     allow_new: bool,
     before: &crate::state_loss::Snapshot,
+) -> Result<String> {
+    host_token(directory, allow_new, before, &[IDENTITY_LOCK])
+}
+/// [`load_or_create_host_token_after`] for the desktop app's own data
+/// folder, where nothing re-seeds a configuration: a `config.yaml` written
+/// before the first start (by hand, an installer, a test harness) is no
+/// evidence that an identity ever existed, so that start mints one. Every
+/// start that had an identity also left files this still counts
+/// (`hub-port`, `tokens.json`, `vapid.json`, ...), so a folder restored
+/// without its token still refuses.
+pub fn load_or_create_desktop_host_token_after(
+    directory: &Path,
+    allow_new: bool,
+    before: &crate::state_loss::Snapshot,
+) -> Result<String> {
+    let mut neutral = vec![IDENTITY_LOCK];
+    neutral.extend_from_slice(DESKTOP_SEEDED);
+    host_token(directory, allow_new, before, &neutral)
+}
+fn host_token(
+    directory: &Path,
+    allow_new: bool,
+    before: &crate::state_loss::Snapshot,
+    neutral: &[&str],
 ) -> Result<String> {
     std::fs::create_dir_all(directory)?;
     let _lock = auth::StoreLock::take(&directory.join(".remote-token"))?;
@@ -70,10 +97,7 @@ pub fn load_or_create_host_token_after(
         Some(before),
         directory,
         std::ffi::OsStr::new("remote-token"),
-        &IDENTITY_NEUTRAL
-            .iter()
-            .map(std::ffi::OsStr::new)
-            .collect::<Vec<_>>(),
+        &neutral.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
     );
     if !evidence.is_empty() && !allow_new {
         bail!(
