@@ -2293,6 +2293,27 @@ async fn receipts_that_settle_out_of_order_are_all_kept() {
         unknown.shell.notice,
         "The message may have been sent; check the conversation before sending again"
     );
+
+    // A retry that goes through clears that send's own warning (a notice
+    // another action wrote is kept, as above).
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("third".into()),
+        })
+        .unwrap();
+    hub.frame("call", Some("sessions.sendMessage"))
+        .await
+        .result(json!({"ok":true}))
+        .await;
+    let retried = view(&controller, |v| {
+        !v.sessions.sending_to(&"a".into()) && v.sessions.action_receipts().count() == 4
+    })
+    .await;
+    assert_eq!(
+        retried.shell.notice, "",
+        "the retry cleared the stale warning"
+    );
 }
 
 /// Send now, the hub-owned queue's calls (Send again as a queue-then-dismiss

@@ -270,6 +270,10 @@ pub(crate) struct ControllerLoop {
     pub(crate) dirty: bool,
     pub(crate) fleet_dirty: bool,
     pub(crate) action_number: u64,
+    /// The session whose failed send wrote `shell.notice`, if one did: a
+    /// later send to it that goes through clears that warning, while a
+    /// notice another action wrote stays.
+    pub(crate) send_notice: Option<SessionId>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
     /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
@@ -347,6 +351,7 @@ impl ControllerLoop {
             dirty: false,
             fleet_dirty: false,
             action_number: 0,
+            send_notice: None,
             groups_watch: false,
             hosts_watch: false,
             catalog_number: 0,

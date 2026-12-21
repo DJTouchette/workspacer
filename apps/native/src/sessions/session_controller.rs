@@ -544,6 +544,13 @@ impl ControllerLoop {
         });
         if !quiet_send {
             self.view.shell.notice = notice;
+            // A failed send's warning is cleared by the next send to the
+            // same session that goes through; any other notice is not.
+            self.send_notice =
+                (error.is_some() && action.sent_text().is_some()).then(|| session.clone());
+        } else if self.send_notice.as_ref() == Some(&session) {
+            self.view.shell.notice.clear();
+            self.send_notice = None;
         }
         self.view.sessions.push_receipt(ActionReceipt {
             number,
