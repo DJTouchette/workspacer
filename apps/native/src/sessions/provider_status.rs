@@ -59,6 +59,11 @@ pub struct MessageReceipt {
 }
 
 impl MessageReceipt {
+    /// The agent has it and has not finished its turn.
+    fn unsettled(&self) -> bool {
+        matches!(self.state.as_str(), "queued" | "started")
+    }
+
     /// The words on the user's bubble.
     pub fn label(&self) -> Option<&'static str> {
         Some(match self.state.as_str() {
@@ -81,6 +86,9 @@ pub struct Status {
     pub fast_mode: Option<String>,
     pub fast_mode_disabled_reason: Option<String>,
     pub receipts: Vec<MessageReceipt>,
+    /// Messages whose turn is over with no receipt to say so: started and
+    /// then the session was at rest, or in hand when its agent stopped.
+    dropped: Vec<String>,
 }
 
 fn text(value: &Value, names: &[&str]) -> Option<String> {
@@ -184,6 +192,41 @@ impl Status {
             None if full => self.receipts.clear(),
             None => {}
         }
+    }
+
+    /// The session is at rest, or `stopped`: the turns started are over, and
+    /// a stopped agent takes what it still had queued with it.
+    pub fn rested(&mut self, stopped: bool) {
+        self.dropped = self
+            .receipts
+            .iter()
+            .filter(|r| {
+                r.state == "started"
+                    || (r.state == "queued" && (stopped || self.dropped.contains(&r.uuid)))
+            })
+            .map(|r| r.uuid.clone())
+            .collect();
+    }
+
+    /// What a message's bubble says of its receipt. The CLI queues every
+    /// message it reads, also one it starts at once (a resume's sits there
+    /// while the CLI loads): "Queued by the agent" is said only of one held
+    /// behind an earlier message the agent has not finished.
+    pub fn receipt_label(&self, uuid: &str) -> Option<&'static str> {
+        let receipt = self.receipt(uuid)?;
+        if receipt.state == "queued" {
+            // A receipt moves to the end when it changes, and "queued" is a
+            // message's first: what precedes it was there before it.
+            let behind = self
+                .receipts
+                .iter()
+                .take_while(|r| r.uuid != uuid)
+                .any(|r| r.unsettled() && !self.dropped.contains(&r.uuid));
+            if !behind {
+                return None;
+            }
+        }
+        receipt.label()
     }
 
     /// The latest receipt for a message, by its uuid.
@@ -315,6 +358,65 @@ mod tests {
         status.merge(&json!({"compacting":false}), true);
         assert!(status.hooks.is_empty() && status.fast_mode.is_none());
         assert!(status.mcp_servers.is_none() && status.receipts.is_empty());
+    }
+
+    /// The CLI queues a message it is about to start too, so a resume's own
+    /// message is "queued" while the CLI loads. Only one the agent holds
+    /// behind another says so, never one behind a turn that died with the
+    /// agent of an earlier life.
+    #[test]
+    fn only_a_message_held_behind_another_reads_queued_by_the_agent() {
+        let receipts = |list: &[(&str, &str)]| {
+            json!({"messageReceipts": list.iter()
+                .map(|(uuid, state)| json!({"uuid":uuid,"state":state,"at":1}))
+                .collect::<Vec<_>>()})
+        };
+        let mut status = Status::default();
+        status.merge(&receipts(&[("own", "queued")]), true);
+        assert_eq!(status.receipt_label("own"), None);
+        status.merge(&receipts(&[("old", "completed"), ("own", "queued")]), true);
+        assert_eq!(status.receipt_label("own"), None);
+        for state in ["queued", "started"] {
+            status.merge(&receipts(&[("first", state), ("own", "queued")]), true);
+            assert_eq!(status.receipt_label("own"), Some("Queued by the agent"));
+        }
+        // Sent before the other: nothing is ahead of it.
+        status.merge(&receipts(&[("own", "queued"), ("next", "queued")]), true);
+        assert_eq!(status.receipt_label("own"), None);
+        assert_eq!(status.receipt_label("next"), Some("Queued by the agent"));
+        status.merge(&receipts(&[("own", "started")]), true);
+        assert_eq!(status.receipt_label("own"), Some("Started"));
+        status.merge(&receipts(&[("own", "completed")]), true);
+        assert_eq!(status.receipt_label("own"), Some("Completed"));
+
+        // A turn interrupted, or stopped with its agent, holds nothing now;
+        // a message still queued at rest does, until its agent is gone.
+        for (state, stopped, label) in [
+            ("started", false, None),
+            ("started", true, None),
+            ("queued", false, Some("Queued by the agent")),
+            ("queued", true, None),
+        ] {
+            let mut status = Status::default();
+            status.merge(&receipts(&[("first", state)]), true);
+            status.rested(stopped);
+            status.merge(&receipts(&[("first", state), ("own", "queued")]), true);
+            assert_eq!(status.receipt_label("own"), label, "{state} {stopped}");
+        }
+
+        // As the rows say it: killed mid-turn, then resumed.
+        let mut session = crate::sessions::session::Session::default();
+        for (mode, list) in [
+            ("responding", &[("killed", "started")][..]),
+            ("stopped", &[("killed", "started")]),
+            ("responding", &[("killed", "started"), ("own", "queued")]),
+        ] {
+            let mut row = receipts(list);
+            row["mode"] = json!(mode);
+            row["compacting"] = json!(false);
+            session.merge(&row);
+        }
+        assert_eq!(session.status.receipt_label("own"), None);
     }
 
     #[test]

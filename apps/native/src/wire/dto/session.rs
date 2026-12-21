@@ -907,6 +907,10 @@ impl Session {
         if self.questions.is_none() {
             self.elicitation_server = None;
         }
+        // Last: it goes by the mode just read.
+        if self.stopped() || self.at_rest() {
+            self.status.rested(self.stopped());
+        }
     }
 
     /// Compaction state, the CLI's observed mode and the Codex extras.

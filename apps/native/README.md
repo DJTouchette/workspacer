@@ -1351,8 +1351,9 @@ be expanded, and attachment controls share the composer action row.
   (`sessions.revert`); and **Fork from here**, a new session with the
   conversation before that message (not on a stopped Codex session, which
   needs its live driver to find the fork point; **Fork session** still works). When the agent reports delivery
-  receipts, the bubble also says **Queued by the agent**, **Started** or
-  **Completed**.
+  receipts, the bubble also says **Started** or **Completed**, and **Queued by
+  the agent** while the agent holds it behind an earlier message (not while it
+  is only about to start it, as after a resume).
 - **Thinking.** The model's shown reasoning is a quiet, collapsed **Thinking**
   line above the reply, opened by a click; it grows in place while it streams
   and is never merged into the reply.
