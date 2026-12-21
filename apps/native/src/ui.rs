@@ -1457,7 +1457,8 @@ impl Workspace {
         self.requested_session = session;
     }
 
-    fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_view(&mut self, mut view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_refused(&mut view);
         self.has_connected |= view.shell.connected;
         // A launch shown ahead of its receipt was confirmed, under the id
         // it was shown with or one the hub named instead. Nothing was read

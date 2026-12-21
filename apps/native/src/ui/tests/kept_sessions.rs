@@ -691,6 +691,98 @@ fn a_form_resume_with_no_conversation_reads_ended(cx: &mut TestAppContext) {
     });
 }
 
+/// The CLI that refuses a resume exits some 400 ms after it said so, and
+/// the engine has the session at its prompt meanwhile. It goes straight to
+/// Ended, from the composer and from the form alike: no Idle, no "Took …",
+/// nothing to send to. A resume that took reads Idle as soon as it is.
+#[gpui::test]
+fn a_refused_resume_never_reads_idle_before_it_ends(cx: &mut TestAppContext) {
+    for (form, refused) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("form {form}, refused {refused}");
+        let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+        let view = fleet(vec![session("a", "stopped")], "a");
+        show(&workspace, &mut visual, view.clone());
+        if form {
+            visual.update(|window, cx| {
+                workspace.update(cx, |this, cx| {
+                    this.demo = false;
+                    let a = this.view.sessions.roster[0].clone();
+                    this.resume_session(&a, window, cx);
+                    this.prompt
+                        .update(cx, |input, cx| input.set_value("carry on", window, cx));
+                    this.create(window, cx);
+                })
+            });
+            visual.run_until_parked();
+        } else {
+            send_text(&workspace, &mut visual, "carry on");
+        }
+        assert_eq!(sent(&mut commands).1.len(), 1, "{case}: resumed");
+        let mut next = view.clone();
+        next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            number: 1,
+            session: Some("a".into()),
+            error: None,
+            unsent_message: None,
+        });
+        next.sessions.roster = Arc::new(vec![session("a", "responding")]);
+        push_rows(&mut next, &[("You", "carry on")]);
+        show(&workspace, &mut visual, next.clone());
+        let reply = if refused {
+            "⚠️ Error: No conversation found with session ID: a\n"
+        } else {
+            "On it."
+        };
+        // As the bus sends them: the row, the prompt, then the exit.
+        push_rows(&mut next, &[("Assistant", reply)]);
+        let check = |visual: &VisualTestContext, at: &str, expected: &str| {
+            workspace.read_with(visual, |this, _| {
+                let a = &this.view.sessions.roster[0];
+                assert_eq!(
+                    this.status_of(a, this.palette()).0,
+                    expected,
+                    "{case}: {at}"
+                );
+                let hint = this.composer_idle_label(Some("Took 335ms".into()), true);
+                if refused {
+                    assert_eq!(
+                        hint,
+                        crate::ui::sessions::kept::NO_CONVERSATION_FOUND,
+                        "{case}: {at}"
+                    );
+                    assert!(this.nothing_to_resume(a), "{case}: {at}");
+                } else {
+                    assert_eq!(hint, "Took 335ms", "{case}: {at}");
+                }
+            });
+        };
+        show(&workspace, &mut visual, next.clone());
+        check(&visual, "said", if refused { "Ended" } else { "Working" });
+        next.sessions.roster = Arc::new(vec![session("a", "input")]);
+        show(&workspace, &mut visual, next.clone());
+        check(
+            &visual,
+            "at its prompt",
+            if refused { "Ended" } else { "Idle" },
+        );
+        if !refused {
+            continue;
+        }
+        show(&workspace, &mut visual, next.clone());
+        check(&visual, "still exiting", "Ended");
+        next.sessions.roster = Arc::new(vec![session("a", "stopped")]);
+        show(&workspace, &mut visual, next.clone());
+        check(&visual, "exited", "Ended");
+        // Resumed after all (from another client): it is what it says.
+        next.sessions.roster = Arc::new(vec![session("a", "input")]);
+        show(&workspace, &mut visual, next.clone());
+        workspace.read_with(&visual, |this, _| {
+            let a = &this.view.sessions.roster[0];
+            assert_eq!(this.status_of(a, this.palette()).0, "Idle", "{case}");
+        });
+    }
+}
+
 /// A resume that took is settled by its first reply under the resumed
 /// message: the draft held for a refusal is let go, and nothing comes back.
 #[gpui::test]

@@ -303,6 +303,10 @@ pub(in crate::ui) struct Extras {
     /// Sessions whose resume the provider refused as having no conversation
     /// ("No conversation found"): nothing to resume, whatever a read says.
     pub no_resume: std::collections::HashSet<String>,
+    /// Of those, the ones whose refused agent has not exited yet, and
+    /// whether it was seen at rest since: shown stopped meanwhile
+    /// ([`Workspace::end_refused`]).
+    pub refused_live: std::collections::BTreeMap<String, bool>,
     /// A resume the hub took, and the draft it carried, until the session
     /// shows its turn: kept so a provider that then finds no conversation
     /// to resume gives the draft back.
@@ -532,6 +536,7 @@ impl Extras {
             resume_open: None,
             no_conversation: Default::default(),
             no_resume: Default::default(),
+            refused_live: Default::default(),
             resumed_draft: None,
             rename_sent: None,
             resume_echo: None,

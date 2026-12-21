@@ -241,11 +241,43 @@ impl Workspace {
     pub(in crate::ui) fn mark_no_conversation(&mut self, session: &str) {
         if self.extras.no_resume.len() < MAX_NO_RESUME {
             self.extras.no_resume.insert(session.to_owned());
+            // Its agent is still exiting: over from here on all the same.
+            self.extras.refused_live.insert(session.to_owned(), false);
+            let mut view = self.view.clone();
+            self.end_refused(&mut view);
+            self.view = view;
         }
         if self.extras.resume_open.as_deref() == Some(session) {
             self.extras.resume_open = None;
         }
         self.extras.notice = NO_CONVERSATION_FOUND.into();
+    }
+
+    /// The CLI that refused a resume takes a moment to exit, and the engine
+    /// has the session at its prompt until it does. That is not a session
+    /// anyone can use: `view` shows it stopped from the refusal on, so it
+    /// goes straight to Ended. Its real stop ends this, and so does a turn
+    /// that starts after it rested (another agent runs it).
+    pub(in crate::ui) fn end_refused(&mut self, view: &mut Arc<View>) {
+        if self.extras.refused_live.is_empty() {
+            return;
+        }
+        let roster = &view.sessions.roster;
+        self.extras.refused_live.retain(|id, rested| {
+            let Some(session) = roster.iter().find(|s| s.id.as_str() == id) else {
+                return false;
+            };
+            *rested |= !session.working();
+            !session.stopped() && !(*rested && session.working())
+        });
+        if self.extras.refused_live.is_empty() {
+            return;
+        }
+        for session in Arc::make_mut(&mut Arc::make_mut(view).sessions.roster) {
+            if self.extras.refused_live.contains_key(session.id.as_str()) {
+                session.mode = Some(wks_native::kernel::SessionMode::Stopped);
+            }
+        }
     }
 
     /// A resume the hub took ([`Self::resume_with`]) is settled by what its
