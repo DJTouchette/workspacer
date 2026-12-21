@@ -522,23 +522,48 @@ fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
     });
 }
 
+/// Rows appended to the conversation shown, numbered after those already
+/// there, as a read numbers them.
+fn push_rows(view: &mut View, rows: &[(&str, &str)]) {
+    let transcript = &mut view.conversation.transcript;
+    for (role, text) in rows {
+        let key = transcript.rows.back().map_or(0, |row| row.key + 1);
+        transcript
+            .rows
+            .push_back(Arc::new(wks_native::conversation::transcript::Row {
+                key,
+                role: (*role).into(),
+                text: (*text).into(),
+                ..Default::default()
+            }));
+    }
+    transcript.seq = Some(transcript.rows.len() as u64);
+}
+
 /// A session the app paused that the provider then finds no conversation
 /// for (an idle start's: its CLI never wrote one): the resume is taken,
-/// and the CLI's "No conversation found" lands under its message. It then
-/// reads Ended, the notice says why, and the draft comes back. The same
-/// when the hub's receipt itself says so.
+/// the engine marks the session Responding as it sends the message, and
+/// the CLI's "No conversation found" lands under its message. It then
+/// reads Ended, the notice says why, and the draft comes back. Neither
+/// being at work nor rows from the session's earlier life (even under the
+/// same words) say the resume took. The same when the hub's receipt itself
+/// says so.
 #[gpui::test]
 fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAppContext) {
-    for refused_on_receipt in [false, true] {
+    for (refused_on_receipt, earlier_life) in [(false, false), (false, true), (true, false)] {
+        let case = format!("receipt {refused_on_receipt}, earlier life {earlier_life}");
         let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-        let view = fleet(vec![session("a", "stopped")], "a");
+        let mut view = fleet(vec![session("a", "stopped")], "a");
+        if earlier_life {
+            push_rows(&mut view, &[("You", "carry on"), ("Assistant", "Done.")]);
+        }
         show(&workspace, &mut visual, view.clone());
         workspace.read_with(&visual, |this, _| {
-            assert!(this.paused(&this.view.sessions.roster[0]));
+            assert!(this.paused(&this.view.sessions.roster[0]), "{case}");
         });
         send_text(&workspace, &mut visual, "carry on");
         let (_, creates) = sent(&mut commands);
-        assert_eq!(creates.len(), 1, "resumed");
+        assert_eq!(creates.len(), 1, "{case}: resumed");
         let error = "No conversation found with session ID: a";
         let mut next = view.clone();
         next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
@@ -548,43 +573,89 @@ fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAp
             unsent_message: None,
         });
         if !refused_on_receipt {
-            // Taken; then the CLI's refusal under the message, and the stop.
+            // Taken; the engine marks the send Responding before the CLI
+            // has said anything.
             show(&workspace, &mut visual, next.clone());
-            workspace.read_with(&visual, |this, cx| {
-                assert_eq!(this.composer.read(cx).value(), "", "on its way");
+            workspace.read_with(&visual, |this, _| {
+                assert!(
+                    this.extras.resumed_draft.is_some(),
+                    "{case}: rows from before the resume prove nothing"
+                );
             });
-            let transcript = &mut next.conversation.transcript;
-            transcript.seq = Some(2);
-            for (role, text) in [
-                ("You", "carry on".to_owned()),
-                ("Assistant", format!("⚠️ Error: {error}\n")),
-            ] {
-                transcript
-                    .rows
-                    .push_back(Arc::new(wks_native::conversation::transcript::Row {
-                        role: role.into(),
-                        text,
-                        ..Default::default()
-                    }));
-            }
+            let mut responding = next.clone();
+            responding.sessions.roster = Arc::new(vec![session("a", "responding")]);
+            show(&workspace, &mut visual, responding.clone());
+            push_rows(&mut responding, &[("You", "carry on")]);
+            show(&workspace, &mut visual, responding.clone());
+            workspace.read_with(&visual, |this, cx| {
+                assert!(this.view.sessions.roster[0].working(), "{case}");
+                assert_eq!(this.composer.read(cx).value(), "", "{case}: on its way");
+                assert!(
+                    this.extras.resumed_draft.is_some(),
+                    "{case}: at work proves nothing yet"
+                );
+            });
+            // Then the CLI's refusal under the message, and the stop.
+            next.conversation = responding.conversation.clone();
+            let refusal = format!("⚠️ Error: {error}\n");
+            push_rows(&mut next, &[("Assistant", refusal.as_str())]);
         }
         show(&workspace, &mut visual, next);
         workspace.read_with(&visual, |this, cx| {
             let a = &this.view.sessions.roster[0];
-            assert!(this.nothing_to_resume(a), "{refused_on_receipt}");
-            assert_eq!(this.status_of(a, this.palette()).0, "Ended");
+            assert!(this.nothing_to_resume(a), "{case}");
+            assert_eq!(this.status_of(a, this.palette()).0, "Ended", "{case}");
             assert_eq!(
                 this.extras.notice,
-                crate::ui::sessions::kept::NO_CONVERSATION_FOUND
+                crate::ui::sessions::kept::NO_CONVERSATION_FOUND,
+                "{case}"
             );
             assert_eq!(
                 this.stopped_hint(a),
-                crate::ui::sessions::kept::NO_CONVERSATION_FOUND
+                crate::ui::sessions::kept::NO_CONVERSATION_FOUND,
+                "{case}"
             );
-            assert_eq!(this.composer.read(cx).value(), "carry on", "draft kept");
-            assert!(this.extras.resumed_draft.is_none());
+            assert_eq!(
+                this.composer.read(cx).value(),
+                "carry on",
+                "{case}: draft kept"
+            );
+            assert!(this.extras.resumed_draft.is_none(), "{case}");
         });
     }
+}
+
+/// A resume that took is settled by its first reply under the resumed
+/// message: the draft held for a refusal is let go, and nothing comes back.
+#[gpui::test]
+fn a_resume_that_took_lets_its_draft_go_on_its_reply(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = fleet(vec![session("a", "stopped")], "a");
+    push_rows(&mut view, &[("You", "hello"), ("Assistant", "Hi.")]);
+    show(&workspace, &mut visual, view.clone());
+    send_text(&workspace, &mut visual, "carry on");
+    let (_, creates) = sent(&mut commands);
+    assert_eq!(creates.len(), 1, "resumed");
+    let mut next = view.clone();
+    next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+        number: 1,
+        session: Some("a".into()),
+        error: None,
+        unsent_message: None,
+    });
+    next.sessions.roster = Arc::new(vec![session("a", "responding")]);
+    push_rows(&mut next, &[("You", "carry on")]);
+    show(&workspace, &mut visual, next.clone());
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.extras.resumed_draft.is_some(), "not yet");
+    });
+    push_rows(&mut next, &[("Assistant", "On it.")]);
+    show(&workspace, &mut visual, next);
+    workspace.read_with(&visual, |this, cx| {
+        assert!(this.extras.resumed_draft.is_none(), "it took");
+        assert_eq!(this.composer.read(cx).value(), "");
+        assert!(!this.nothing_to_resume(&this.view.sessions.roster[0]));
+    });
 }
 
 /// An ended manager is never resumed from its composer (the hub routes its

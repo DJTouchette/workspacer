@@ -303,7 +303,10 @@ pub(in crate::ui) struct Extras {
     /// A resume the hub took, and the draft it carried, until the session
     /// shows its turn: kept so a provider that then finds no conversation
     /// to resume gives the draft back.
-    pub resumed_draft: Option<(String, String)>,
+    pub resumed_draft: Option<crate::ui::sessions::kept::ResumedDraft>,
+    /// The resume out (its message, and the conversation's last row when it
+    /// went), until its receipt: what [`Self::resumed_draft`] anchors on.
+    pub resume_echo: Option<crate::ui::sessions::kept::ResumedDraft>,
     /// The paused session opened to resume, or whose composer took focus:
     /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
     pub prewarm_asked: Option<String>,
@@ -527,6 +530,7 @@ impl Extras {
             no_conversation: Default::default(),
             no_resume: Default::default(),
             resumed_draft: None,
+            resume_echo: None,
             prewarm_asked: None,
             prewarm_sent: None,
             archive_inflight: Default::default(),

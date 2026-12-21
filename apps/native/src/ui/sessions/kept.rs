@@ -67,6 +67,75 @@ pub(in crate::ui) const RESUME_FROM_HISTORY: &str =
 /// Bound on the sessions remembered as having nothing to resume.
 const MAX_NO_CONVERSATION: usize = 4096;
 
+/// Whether a transcript row's text is an error the CLI reported (claudemon
+/// writes it as an Assistant row), not a reply.
+fn says_error(text: &str) -> bool {
+    text.trim_start().starts_with("⚠️ Error") || says_no_conversation(text)
+}
+
+/// A resume and what it carried, from the moment it goes out until its
+/// conversation says whether it took ([`Workspace::watch_resumed`]).
+#[derive(Clone, Debug, Default)]
+pub(in crate::ui) struct ResumedDraft {
+    pub session: String,
+    /// What the composer held: given back if the resume did not take.
+    pub draft: String,
+    /// The message the resume carried, as its echo shows it.
+    pub text: String,
+    /// The conversation's last row when the resume went out (its key, role
+    /// and text): the echo is a later row. `None` when nothing was shown.
+    pub floor: Option<(u64, String, String)>,
+    /// The session has been seen out of stopped since.
+    pub live: bool,
+}
+
+impl ResumedDraft {
+    /// The resume of `text` going out on `session`, with `rows` shown.
+    pub(in crate::ui) fn sent(
+        session: &str,
+        text: String,
+        rows: Option<&std::collections::VecDeque<Arc<wks_native::conversation::transcript::Row>>>,
+    ) -> Self {
+        Self {
+            session: session.to_owned(),
+            text,
+            floor: rows
+                .and_then(|rows| rows.back())
+                .map(|row| (row.key, row.role.clone(), row.text.clone())),
+            ..Default::default()
+        }
+    }
+
+    fn echoes(&self, row: &wks_native::conversation::transcript::Row) -> bool {
+        let draft = self.draft.trim();
+        row.role == "You"
+            && (row.text.trim() == self.text.trim()
+                || (!draft.is_empty() && row.text.contains(draft)))
+    }
+
+    /// The rows after the resumed message's echo, once it shows. Rows
+    /// keep their keys while the conversation stays read (new ones get
+    /// higher keys), so the echo is the first after the floor; a re-read
+    /// from scratch numbers them anew, and then it is the last that matches.
+    fn after_echo<'a>(
+        &self,
+        rows: &'a std::collections::VecDeque<Arc<wks_native::conversation::transcript::Row>>,
+    ) -> Option<Vec<&'a Arc<wks_native::conversation::transcript::Row>>> {
+        let floor = self.floor.as_ref().filter(|(key, role, text)| {
+            rows.iter().any(|row| {
+                row.key == *key && row.role == *role && row.text.starts_with(text.as_str())
+            })
+        });
+        let echo = match floor {
+            Some((key, ..)) => rows
+                .iter()
+                .position(|row| row.key > *key && self.echoes(row))?,
+            None => rows.iter().rposition(|row| self.echoes(row))?,
+        };
+        Some(rows.iter().skip(echo + 1).collect())
+    }
+}
+
 impl Workspace {
     /// Stopped while open and not ended on purpose (the hub's open set lists
     /// it without an `ended` mark): shown as paused and resumable from its
@@ -174,39 +243,46 @@ impl Workspace {
     }
 
     /// A resume the hub took ([`Self::resume_with`]) is settled by what its
-    /// session shows: the provider's "No conversation found" under its
-    /// message (it had nothing to resume: [`Self::no_conversation_found`]),
-    /// or a turn of its own (it took; the draft is let go).
+    /// conversation shows after the resumed message's echo: the provider's
+    /// "No conversation found" (it had nothing to resume:
+    /// [`Self::no_conversation_found`]), or a reply or tool call that is not
+    /// an error (it took; the draft is let go). Being at work proves
+    /// nothing: the engine marks every send Responding before the CLI has
+    /// read a line, and its refusal comes after. Neither do rows from the
+    /// session's earlier life, before the echo. A session that stops again
+    /// with its echo shown and no refusal under it took too.
     pub(in crate::ui) fn watch_resumed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, _)) = self.extras.resumed_draft.as_ref() else {
+        let Some(resumed) = self.extras.resumed_draft.as_mut() else {
             return;
         };
-        if !self.view.is_selected(id)
+        let Some(session) = self
+            .view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id.as_str() == resumed.session)
+        else {
+            return;
+        };
+        let stopped = session.stopped();
+        resumed.live |= !stopped;
+        if !self.view.is_selected(&resumed.session)
             || self.view.sessions.child.is_some()
             || self.view.conversation.loading
         {
             return;
         }
-        let rows = &self.view.conversation.transcript.rows;
-        let since = rows
-            .iter()
-            .rposition(|r| r.role == "You")
-            .map_or(0, |ix| ix + 1);
-        let refused = rows
-            .iter()
-            .skip(since)
-            .any(|row| says_no_conversation(&row.text));
+        let Some(after) = resumed.after_echo(&self.view.conversation.transcript.rows) else {
+            return;
+        };
+        let refused = after.iter().any(|row| says_no_conversation(&row.text));
         let took = !refused
-            && (self
-                .selected_session()
-                .is_some_and(|s| s.working() || s.busy())
-                || rows
-                    .iter()
-                    .skip(since)
-                    .any(|row| row.role == "Assistant" || row.role == "Tool"));
+            && (after.iter().any(|row| {
+                (row.role == "Assistant" || row.role == "Tool") && !says_error(&row.text)
+            }) || (resumed.live && stopped));
         if refused {
-            let (id, draft) = self.extras.resumed_draft.take().unwrap_or_default();
-            self.no_conversation_found(&id, draft, window, cx);
+            let resumed = self.extras.resumed_draft.take().unwrap_or_default();
+            self.no_conversation_found(&resumed.session, resumed.draft, window, cx);
         } else if took {
             self.extras.resumed_draft = None;
         }
@@ -441,6 +517,11 @@ impl Workspace {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        let shown = (self.view.is_selected(session.id.as_str())
+            && self.view.sessions.child.is_none()
+            && !self.view.conversation.loading)
+            .then_some(&self.view.conversation.transcript.rows);
+        let echo = ResumedDraft::sent(session.id.as_str(), text.clone(), shown);
         let request = resume_request(session, text);
         match request
             .params()
@@ -448,6 +529,7 @@ impl Workspace {
         {
             Ok(()) => {
                 self.resuming = Some(session.id.to_string());
+                self.extras.resume_echo = Some(echo);
                 self.spawn_wait.begin();
                 // That launch adopts the session's pre-warm, if any.
                 self.extras.prewarm_asked = None;

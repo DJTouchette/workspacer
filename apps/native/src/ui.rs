@@ -1569,6 +1569,7 @@ impl Workspace {
                 // The composer was cleared when the message went out as a
                 // bubble; whatever it holds now was typed since.
                 let draft = self.resume_draft.take().unwrap_or_default();
+                let echo = self.extras.resume_echo.take();
                 // The hub took the resume but not its message: the draft
                 // comes back the way a refusal returns it, ahead of anything
                 // typed since, rather than replacing that.
@@ -1596,8 +1597,15 @@ impl Workspace {
                         // Held until the session shows the resume took: a
                         // provider that finds nothing to resume says so
                         // only once its CLI has started (`watch_resumed`).
-                        self.extras.resumed_draft = (!resume_restored && !draft.is_empty())
-                            .then(|| (resumed.clone(), draft));
+                        let echo = echo.filter(|echo| echo.session == resumed);
+                        self.extras.resumed_draft =
+                            (!resume_restored && !draft.is_empty()).then(|| kept::ResumedDraft {
+                                draft,
+                                ..echo.unwrap_or_else(|| kept::ResumedDraft {
+                                    session: resumed.clone(),
+                                    ..Default::default()
+                                })
+                            });
                     }
                 }
             }
