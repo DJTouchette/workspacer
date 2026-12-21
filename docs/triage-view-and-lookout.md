@@ -266,12 +266,18 @@ any first message. Entries the old conversation had already queued are
 not moved. The send waits only for the launch, never for a model, but
 that can take as long as a launch: the hub allows `sessions.sendMessage`
 420 s (as `lookout.open`) so such a send is delivered rather than cut,
-and native waits that long for its answer. Only the route may take that
-long: the rest of every send, the delivery above all, is still cut at
-30 s (`call timed out; outcome is unknown, …`), letting go of the
-conversation it held. A Peer's forwarded send never reaches the Lookout
-and keeps the 30 s budget, as does an agent's send through the MCP
-facade. If routing itself fails, the message is refused, not delivered
+and native, `/m` and `/remote` wait that long for its answer. Only the
+route may take that long, and at most 390 s of it (past that the message
+is refused as not sent; a reset the route started still finishes). The
+caller waits for the rest of every send, the delivery above all, at most
+30 s more (`call timed out; outcome is unknown, …`), but the delivery
+itself is never cut: it runs to its end, an idle-stopped target's resume
+and the Lookout's record of what it was shown included, and holds the
+conversation until it is done, so a reset never ends the conversation a
+message is still going into. A delivery wedged past 180 s lets the
+conversation go (and still runs on). A Peer's forwarded send never
+reaches the Lookout and keeps the 30 s budget, as does an agent's send
+through the MCP facade. If routing itself fails, the message is refused, not delivered
 to the conversation it named.
 
 ### Memory

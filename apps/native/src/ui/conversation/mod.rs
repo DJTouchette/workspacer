@@ -146,7 +146,7 @@ impl Workspace {
                 .navigation_selected
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
-            && !self.view.shell.busy
+            && !self.composer_held()
             && selected
                 .as_ref()
                 .is_some_and(|s| !s.stopped() || self.resumable(s) && self.resuming.is_none());
@@ -1088,7 +1088,7 @@ impl Workspace {
         // Mid-turn the send steers the running turn; Queue holds the draft
         // for the turn's end and Send now has the agent read it at once.
         let steering = self.composer_busy();
-        let send_label = if self.view.shell.busy {
+        let send_label = if self.composer_held() {
             "Sending…"
         } else {
             "Send message"
@@ -1220,7 +1220,7 @@ impl Workspace {
             .child(
                 Input::new(&self.composer)
                     .appearance(false)
-                    .disabled(self.view.shell.busy),
+                    .disabled(self.composer_held()),
             )
             .child(
                 div()
@@ -1343,13 +1343,13 @@ impl Workspace {
             .and_then(|id| self.turn_clocks.get(id.as_str()));
         let animate = (!self.view.shell.connected && self.connection_copy().animated)
             || self.view.conversation.loading
-            || self.view.shell.busy
+            || self.composer_held()
             || layout.working;
         let live = if !self.view.shell.connected {
             Some(self.connection_copy().label.to_owned())
         } else if self.view.conversation.loading {
             Some("Loading conversation…".to_owned())
-        } else if self.view.shell.busy {
+        } else if self.composer_held() {
             Some("Sending…".to_owned())
         } else if let Some(resting) = layout
             .working

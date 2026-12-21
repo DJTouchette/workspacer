@@ -34,6 +34,7 @@ mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOW });
 const calls = [];
 const replies = new Map();     // method -> (params) => result (throw = error)
 const reply = (method, fn) => replies.set(method, fn);
+const SILENT = Symbol('no answer');  // a reply that never comes
 let socket = null;
 let helloMethods = [];
 let helloScope = 'triage';
@@ -56,7 +57,11 @@ class FakeSocket {
     calls.push({ method: f.method, params: f.params });
     const fn = replies.get(f.method);
     let out;
-    try { out = { op: 'result', id: f.id, result: fn ? fn(f.params) : null }; }
+    try {
+      const result = fn ? fn(f.params) : null;
+      if (result === SILENT) return;
+      out = { op: 'result', id: f.id, result };
+    }
     catch (e) { out = { op: 'error', id: f.id, error: e.message }; }
     setTimeout(() => this.frame(out), 0);
   }
@@ -643,7 +648,34 @@ const skillNarrow = await S.removeSkill('triage-bugs');
 check('skills: a narrower token reads but never deletes', S.canReadSkills() === true && S.canRemoveSkills() === false
   && /cannot delete/.test(skillNarrow) && callsOf('lookout.skillRemove').length === n);
 
+// ── Last (it moves the clock on by minutes) ────────────────────────────
+// A send that starts the assistant's fresh conversation can take as long
+// as a launch: waited for past the usual 15 s, and a send with no answer in
+// the end may have gone through, so it never reads "Not sent".
+let shown = null;
+const noticeEl = { classList: { remove() {} }, setAttribute() {}, set innerHTML(html) { shown = html; } };
+const findEl = document.getElementById;
+document.getElementById = (id) => (id === 'notice' ? noticeEl : null);
+reply('sessions.sendMessage', () => SILENT);
+let answered = 'waiting';
+const slow = act.send('lk', 'start afresh').then((r) => { answered = r; });
+await settle(16000);
+check('a send is still waited for past the usual budget', answered === 'waiting' && shown === null, String(answered));
+mock.timers.tick(425000);
+await slow;
+check('a send with no answer resolves false', answered === false, String(answered));
+check('a send with no answer says it may have gone through', /may have been sent/.test(shown || '') && !/Not sent/.test(shown || ''), String(shown));
+reply('sessions.sendMessage', () => { throw new Error('call timed out; outcome is unknown, do not automatically retry'); });
+shown = null;
+await Promise.all([act.send('lk', 'stalled'), settle(200)]);
+check('the hub\'s own timeout is not "Not sent" either', /may have been sent/.test(shown || '') && !/Not sent/.test(shown || ''), String(shown));
+reply('sessions.sendMessage', () => { throw new Error('session is gone'); });
+shown = null;
+await Promise.all([act.send('lk', 'refused'), settle(200)]);
+check('a refused send says it was not sent', /Not sent: session is gone/.test(shown || ''), String(shown));
+document.getElementById = findEl;
+
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a slow send's wait and wording`);
 process.exit(0);

@@ -76,8 +76,16 @@ impl Workspace {
                     ui.errors.insert(key, error.clone());
                 }
             }
-        } else if !next.shell.busy {
-            // Another control won admission first; allow an explicit retry.
+        } else if !next.shell.busy
+            && !next
+                .sessions
+                .sending
+                .iter()
+                .any(|(_, session)| key.starts_with(&format!("{session}\0")))
+        {
+            // Another control won admission first (this answer is a send:
+            // it waits on nothing but a send to its own session); allow an
+            // explicit retry.
             ui.submitting = None;
         }
     }
@@ -242,7 +250,7 @@ impl Workspace {
 
     fn async_enabled(&self) -> bool {
         self.view.shell.connected
-            && !self.view.shell.busy
+            && !self.composer_held()
             && self.view.sessions.child.is_none()
             && self.async_questions.submitting.is_none()
             && self.selected_session().is_some_and(|s| !s.stopped())

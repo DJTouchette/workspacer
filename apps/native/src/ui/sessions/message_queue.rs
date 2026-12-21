@@ -140,7 +140,11 @@ impl Workspace {
                         });
                     }
                     // Another control won admission first: nothing was sent.
-                    None if receipt.is_some() && !next.shell.busy => {
+                    // (A send never holds the controller: its answer says
+                    // nothing about this change.)
+                    None if receipt.is_some_and(|r| r.action.sent_text().is_none())
+                        && !next.shell.busy =>
+                    {
                         edit.pending = None;
                         edit.problem = Some(Problem::Refused(
                             "The change was not sent; try again.".into(),

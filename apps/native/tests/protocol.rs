@@ -2115,6 +2115,88 @@ async fn queued_bubbles_wait_for_a_new_authoritative_user_turn() {
     .await;
 }
 
+#[tokio::test]
+async fn a_send_holds_only_its_own_session_until_answered() {
+    // A send may wait as long as a launch (the assistant starting a fresh
+    // conversation): it never holds the whole app, only a second send of
+    // its own session's draft.
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a")]))
+        .await;
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(1, "a"))
+        .await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("first".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    let waiting = view(&controller, |v| v.sessions.sending_to(&"a".into())).await;
+    assert!(!waiting.shell.busy, "a send does not hold the app");
+    // The same draft again while the first is unanswered: never sent.
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("first".into()),
+        })
+        .unwrap();
+    // Any other control still goes through meanwhile.
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Stop,
+        })
+        .unwrap();
+    let stop = loop {
+        let frame = hub.frame("call", None).await;
+        assert_ne!(
+            frame.value["method"], "sessions.sendMessage",
+            "a second send while the first waits"
+        );
+        if frame.value["method"] == "sessions.signal" {
+            break frame;
+        }
+    };
+    stop.result(json!({"ok":true})).await;
+    view(&controller, |v| {
+        v.sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| matches!(r.action, Action::Stop))
+            && !v.shell.busy
+            && v.sessions.sending_to(&"a".into())
+    })
+    .await;
+    send.result(json!({"ok":true})).await;
+    view(&controller, |v| {
+        !v.sessions.sending_to(&"a".into())
+            && v.sessions
+                .receipt
+                .as_ref()
+                .is_some_and(|r| matches!(r.action, Action::Send(_)))
+    })
+    .await;
+    // Answered: the next send goes.
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("second".into()),
+        })
+        .unwrap();
+    let second = hub.frame("call", Some("sessions.sendMessage")).await;
+    assert_eq!(second.value["params"]["text"], "second");
+}
+
 /// Send now, the hub-owned queue's calls (Send again as a queue-then-dismiss
 /// pair), queue state from snapshot rows, and refused live switches named in
 /// the notice.

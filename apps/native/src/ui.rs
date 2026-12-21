@@ -1476,9 +1476,11 @@ impl Workspace {
                     self.extras.answer_error =
                         same_question.then(|| receipt.error.clone()).flatten();
                     self.extras.answer_submission = None;
-                } else if !view.shell.busy {
+                } else if !view.shell.busy && receipt.action.sent_text().is_none() {
                     // Another control won admission before our queued command;
-                    // the controller is idle, so permit an explicit retry.
+                    // the controller is idle, so permit an explicit retry. (A
+                    // send never holds the controller: its answer says
+                    // nothing about ours.)
                     self.extras.answer_submission = None;
                 }
             }
@@ -1784,6 +1786,20 @@ impl Workspace {
         self.submit(Submit::Queue, window, cx);
     }
 
+    /// The composer cannot take a message now: an action holds the app
+    /// (`shell.busy`), or the selected session's own send still waits for
+    /// the hub's answer (its draft is still in the composer). Another
+    /// session's send never holds it.
+    pub(super) fn composer_held(&self) -> bool {
+        self.view.shell.busy
+            || self
+                .view
+                .sessions
+                .selected
+                .as_ref()
+                .is_some_and(|id| self.view.sessions.sending_to(id))
+    }
+
     /// The selected agent is mid-turn, waiting on a decision, or about to
     /// start a turn for a message still in flight: a message now steers it.
     pub(super) fn composer_busy(&self) -> bool {
@@ -1836,7 +1852,7 @@ impl Workspace {
         };
         let text = self.attachment_text(id.as_str(), &draft);
         if text.trim().is_empty()
-            || self.view.shell.busy
+            || self.composer_held()
             || !self.view.shell.connected
             || self.uploading()
         {

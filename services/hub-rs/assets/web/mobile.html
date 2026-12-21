@@ -1169,6 +1169,12 @@
     });
   }
   const errText = (e) => String((e && e.message) || e || 'failed').replace(/^Error:\s*/, '');
+  // A message to the assistant may first start its fresh conversation (a
+  // launch: the hub allows sessions.sendMessage 420 s): waited for that long.
+  const SEND_ANSWER_MS = 425000;
+  // No answer in time (ours, or the hub's "outcome is unknown"): the
+  // message may have gone through.
+  const sendUnknown = (e) => errText(e) === 'timeout' || /outcome is unknown/i.test(errText(e));
   function wsURL() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${location.host}/bus`;
@@ -4632,9 +4638,11 @@
     if (!text) return;
     if (hubGone(S.sessionId)) { toast('Hub offline'); return; }
     sendBtn.disabled = true;
-    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text })
+    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text }, SEND_ANSWER_MS)
       .then(() => { msgEl.value = ''; S.attach = []; renderAttach(); autosize(); })
-      .catch((e) => toast('Send failed: ' + errText(e)))
+      .catch((e) => toast(sendUnknown(e)
+        ? 'No answer in time: it may have been sent. Check the conversation before sending it again.'
+        : 'Send failed: ' + errText(e)))
       .finally(() => { sendBtn.disabled = false; });
   }
   function autosize() { msgEl.style.height = 'auto'; msgEl.style.height = Math.min(msgEl.scrollHeight, 120) + 'px'; }

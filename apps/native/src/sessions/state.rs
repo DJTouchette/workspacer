@@ -32,6 +32,13 @@ pub struct SessionsState {
     /// The roster is being (re-)read.
     pub loading: bool,
     pub pending_messages: Vec<PendingMessage>,
+    /// Sends the hub has not answered yet: (action number, session). A
+    /// send never holds the whole app (`shell.busy`): it can wait as long
+    /// as a launch (the assistant starting a fresh conversation), so only
+    /// its own session's composer waits for it, keeping its draft from
+    /// being sent twice. Unlike `pending_messages`, an entry stays until
+    /// the answer, even once the transcript shows the message.
+    pub sending: Vec<(u64, SessionId)>,
     pub receipt: Option<ActionReceipt>,
     /// When set, the conversation shows this subagent, not the selected
     /// session; the parent stays `selected`.
@@ -210,6 +217,11 @@ crate::typed_slots!(SessionsState {
 });
 
 impl SessionsState {
+    /// Whether a send to `id` is still waiting for the hub's answer.
+    pub fn sending_to(&self, id: &SessionId) -> bool {
+        self.sending.iter().any(|(_, session)| session == id)
+    }
+
     /// The hub's shared archive, once read (and when the hub keeps one).
     pub fn archive(&self) -> Option<&ArchiveSet> {
         self.archive.as_deref()

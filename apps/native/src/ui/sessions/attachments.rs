@@ -206,7 +206,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let busy = self.view.shell.busy;
+        let busy = self.composer_held();
         let remove = |this: &Self, ix: usize, cx: &mut Context<Self>| {
             this.icon_button(
                 "remove-attachment",

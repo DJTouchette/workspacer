@@ -132,6 +132,11 @@ impl ControllerLoop {
         if self.view.shell.busy {
             return;
         }
+        // One send per session at a time: its draft stays in the composer
+        // until the hub answers, so a second submit would send it twice.
+        if action.sent_text().is_some() && self.view.sessions.sending_to(&session) {
+            return;
+        }
         self.action_number += 1;
         let number = self.action_number;
         let valid = self.view.shell.connected
@@ -268,7 +273,13 @@ impl ControllerLoop {
                     before,
                 });
             }
-            self.view.shell.busy = true;
+            // A send holds only its own session (`sending`): it may wait as
+            // long as a launch, and the rest of the app stays usable.
+            if action.sent_text().is_some() {
+                self.view.sessions.sending.push((number, session.clone()));
+            } else {
+                self.view.shell.busy = true;
+            }
             let backend = self.backend.clone();
             let stream = self
                 .sessions
@@ -373,7 +384,11 @@ impl ControllerLoop {
         action: Action,
         result: Result<Value>,
     ) -> bool {
-        self.view.shell.busy = false;
+        if action.sent_text().is_some() {
+            self.view.sessions.sending.retain(|(n, _)| *n != number);
+        } else {
+            self.view.shell.busy = false;
+        }
         let reply = result.as_ref().ok().map(ActionReply::parse);
         let queued = reply.as_ref().is_some_and(ActionReply::queued);
         // After Stop: which of the user's messages still run.

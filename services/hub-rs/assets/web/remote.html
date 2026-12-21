@@ -281,13 +281,18 @@
     return `${proto}//${location.host}/bus`;
   }
 
+  // A message to the assistant may first start its fresh conversation (a
+  // launch: the hub allows sessions.sendMessage 420 s), so a send is waited
+  // for that long; every other call keeps the short wait.
+  const SEND_ANSWER_MS = 425000;
   function call(method, params) {
     return new Promise((resolve, reject) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return reject(new Error('offline'));
       const id = 'c' + (++callSeq);
       calls.set(id, { resolve, reject });
       ws.send(JSON.stringify({ op: 'call', id, method, params }));
-      setTimeout(() => { if (calls.has(id)) { calls.delete(id); reject(new Error('timeout')); } }, 12000);
+      const wait = method === 'sessions.sendMessage' ? SEND_ANSWER_MS : 12000;
+      setTimeout(() => { if (calls.has(id)) { calls.delete(id); reject(new Error('timeout')); } }, wait);
     });
   }
 
@@ -974,7 +979,12 @@
 
   async function doCall(method, params, okMsg) {
     try { await call(method, params); toast(okMsg); refresh(); if (view.name === 'chat') loadTranscript(); }
-    catch (e) { toast('Failed: ' + e.message); }
+    catch (e) {
+      // No answer in time (ours, or the hub's "outcome is unknown"): it may
+      // have gone through.
+      const unknown = e.message === 'timeout' || /outcome is unknown/i.test(e.message);
+      toast(unknown ? 'No answer in time: it may have gone through. Check before trying again.' : 'Failed: ' + e.message);
+    }
   }
 
   function truncate(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
