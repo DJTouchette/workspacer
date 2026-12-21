@@ -1826,6 +1826,7 @@ impl Workspace {
         self.sync_duration_labels(&view);
         self.sync_projects(&view);
         self.view = view;
+        self.note_conversation_read();
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);
@@ -2203,6 +2204,13 @@ impl Workspace {
                 }
                 self.user_sent_to(id.as_str(), cx);
             }
+            return;
+        }
+        // Stopped with nothing this composer can resume: say why, and keep
+        // the draft, rather than send it to an agent that is gone.
+        if let Some(session) = self.selected_session().filter(|s| s.stopped()) {
+            self.extras.notice = self.not_resumable_reason(session).into();
+            cx.notify();
             return;
         }
         let images = self.attachment_images(id.as_str());

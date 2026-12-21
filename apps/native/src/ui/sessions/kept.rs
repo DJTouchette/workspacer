@@ -12,6 +12,9 @@ use wks_native::sessions::child_agents::Delegated;
 /// Prefix of the notice a failed resume leaves on the conversation.
 pub(in crate::ui) const RESUME_FAILED: &str = "Could not resume this session: ";
 
+/// Bound on the sessions remembered as having nothing to resume.
+const MAX_NO_CONVERSATION: usize = 4096;
+
 impl Workspace {
     /// Stopped while open and not ended on purpose (the hub's open set lists
     /// it without an `ended` mark): shown as paused and resumable from its
@@ -23,21 +26,89 @@ impl Workspace {
 
     /// What this session shows, with the hub's open set (a launchable
     /// session it lists as paused) and the archive this client keeps.
+    /// A session with nothing to resume is never paused: it reads Ended,
+    /// whatever the open set says.
     pub(in crate::ui) fn display_state<'a>(&self, session: &'a Session) -> DisplayState<'a> {
         session.display_state(Overlays {
             paused: session.provider.resumable()
-                && self.view.sessions.is_paused(session.id.as_str()),
+                && self.view.sessions.is_paused(session.id.as_str())
+                && !self.nothing_to_resume(session),
             archived: self.archived(session.id.as_str()),
         })
     }
 
     /// The composer's next message resumes this stopped session: it is
-    /// paused, or it was opened from History's Resume.
+    /// paused, it was opened from History's Resume, or its conversation is
+    /// on screen (it ended, by a signal or by hand, with a transcript to
+    /// rejoin). Never one with nothing to resume.
     pub(in crate::ui) fn resumable(&self, session: &Session) -> bool {
-        self.paused(session)
-            || session.stopped()
-                && session.provider.resumable()
-                && self.extras.resume_open.as_deref() == Some(session.id.as_str())
+        session.stopped()
+            && session.provider.resumable()
+            && !self.nothing_to_resume(session)
+            && (self.paused(session)
+                || self.extras.resume_open.as_deref() == Some(session.id.as_str())
+                || self.conversation_read(session) == Some(true))
+    }
+
+    /// What the conversation shown says of `session`, once read: whether it
+    /// holds anything. `None` while it is not the one shown (or a child's
+    /// is), or is still being read.
+    pub(in crate::ui) fn conversation_read(&self, session: &Session) -> Option<bool> {
+        let conversation = &self.view.conversation;
+        (self.view.sessions.selected.as_ref() == Some(&session.id)
+            && self.view.sessions.child.is_none()
+            && !conversation.loading
+            && conversation.transcript.seq.is_some())
+        .then(|| !conversation.transcript.rows.is_empty())
+    }
+
+    /// A stopped Claude session whose conversation was read and is empty:
+    /// it stopped before its first message (started with none, then the
+    /// app closed), so the CLI has no conversation to `--resume` and
+    /// refuses one. It reads Ended in the list and the pane alike. Learned
+    /// when its conversation is read; one never opened is not known yet.
+    pub(in crate::ui) fn nothing_to_resume(&self, session: &Session) -> bool {
+        session.provider == Provider::Claude
+            && session.stopped()
+            && self.conversation_read(session).map_or_else(
+                || self.extras.no_conversation.contains(session.id.as_str()),
+                |has| !has,
+            )
+    }
+
+    /// Why the composer of this stopped session does not resume it, in
+    /// the words its hint line and a refused send use.
+    pub(in crate::ui) fn not_resumable_reason(&self, session: &Session) -> &'static str {
+        if self.nothing_to_resume(session) {
+            "Ended before its first message: nothing to resume. Start a new session instead."
+        } else if !session.provider.resumable() {
+            "Ended. This provider can't be resumed from here."
+        } else {
+            "Ended. Its conversation is still loading; send again once it shows to resume it."
+        }
+    }
+
+    /// Remember what the shown conversation said of a stopped session
+    /// (see [`Self::nothing_to_resume`]), for the list once it is left.
+    pub(in crate::ui) fn note_conversation_read(&mut self) {
+        let Some(session) = self.selected_session() else {
+            return;
+        };
+        let id = session.id.to_string();
+        match self.conversation_read(session) {
+            Some(false) if session.stopped() => {
+                if self.extras.no_conversation.len() < MAX_NO_CONVERSATION {
+                    self.extras.no_conversation.insert(id);
+                }
+            }
+            Some(_) => {
+                self.extras.no_conversation.remove(&id);
+            }
+            None if !session.stopped() => {
+                self.extras.no_conversation.remove(&id);
+            }
+            None => {}
+        }
     }
 
     /// Resume from History: open the session's transcript at once, with the

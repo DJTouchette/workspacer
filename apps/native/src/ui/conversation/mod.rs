@@ -1420,13 +1420,12 @@ impl Workspace {
         }
         let label = clock
             .and_then(|clock| clock.latest_completion_for(&self.view.conversation.transcript))
-            .unwrap_or_else(|| {
-                if layout.enabled {
-                    "Ready"
-                } else {
-                    "Session unavailable"
-                }
-                .into()
+            .unwrap_or_else(|| match self.selected_session().filter(|s| s.stopped()) {
+                // A stopped session's composer says what a message does.
+                Some(s) if self.resumable(s) => "Ready · sending resumes this session".into(),
+                Some(s) => self.not_resumable_reason(s).into(),
+                None if layout.enabled => "Ready".into(),
+                None => "Session unavailable".into(),
             });
         ComposerActivity {
             label,

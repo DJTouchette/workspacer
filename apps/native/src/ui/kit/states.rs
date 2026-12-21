@@ -214,13 +214,30 @@ impl Workspace {
                 "Its transcript appears here as it works.",
                 false,
             )
-        } else if self.selected_session().is_some_and(Session::stopped) {
-            (
-                "state-session-ended",
-                "This session has ended",
-                "Open session details to review its status or available resume options.",
-                false,
-            )
+        } else if let Some(stopped) = self.selected_session().filter(|s| s.stopped()) {
+            // The pane says what the list says: Paused or Ended.
+            if self.paused(stopped) {
+                (
+                    "state-session-paused",
+                    "This session is paused",
+                    "Send a message to pick it back up where it left off.",
+                    false,
+                )
+            } else if self.nothing_to_resume(stopped) {
+                (
+                    "state-session-ended",
+                    "This session has ended",
+                    "It stopped before its first message, so there is no conversation to resume. Start a new session to carry on.",
+                    false,
+                )
+            } else {
+                (
+                    "state-session-ended",
+                    "This session has ended",
+                    "Open session details to review its status or available resume options.",
+                    false,
+                )
+            }
         } else if self.selected_session().is_some() {
             (
                 "state-new-conversation",
