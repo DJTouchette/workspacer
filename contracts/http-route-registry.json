@@ -686,6 +686,21 @@
     },
     {
       "server": "claudemon-api",
+      "pattern": "/sessions/prewarm/held",
+      "file": "services/claudemon/src/daemon/api.rs",
+      "verbs": {
+        "GET": "crate::daemon::spawn::handle_prewarm_list"
+      },
+      "proofs": {
+        "GET": "daemon-policy"
+      },
+      "disposition": "loopback-confined",
+      "reason": "lists the held pre-warms' sessions and directories so worktree cleanup treats them as in use; read-only, same loopback boundary as the pre-warm itself",
+      "twin": "launch.prewarm",
+      "twinKind": "bus-method"
+    },
+    {
+      "server": "claudemon-api",
       "pattern": "/statusline/stream",
       "file": "services/claudemon/src/daemon/api.rs",
       "verbs": {

@@ -173,6 +173,13 @@ pub struct ShimInfo {
     /// What a hello must carry, when the transport needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// This shim honours [`PREWARM_FILE`]. False from a shim that predates
+    /// it: losing its engine would wind a pre-warmed agent down (and let it
+    /// write to its session) instead of killing it, so an engine must not
+    /// run a pre-warm under it. Not a protocol change: everything else such
+    /// a shim does is the same.
+    #[serde(default)]
+    pub prewarm: bool,
 }
 
 pub fn encode_bytes(data: &[u8]) -> String {

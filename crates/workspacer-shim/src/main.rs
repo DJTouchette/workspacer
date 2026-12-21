@@ -304,6 +304,7 @@ mod shim {
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0),
                 token: token.clone(),
+                prewarm: true,
             };
             let tmp = args.dir.join(format!("{SHIM_FILE}.tmp"));
             {

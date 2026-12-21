@@ -389,10 +389,23 @@ impl AgentProcess {
 
     /// A pre-warm started under a shim is adopted: a later engine now
     /// reattaches it as `record`'s session, and losing its engine no longer
-    /// kills it. Nothing to do for an agent not under a shim.
-    pub fn adopt_prewarm(&self, record: &EngineRecord) {
-        if let AgentProcess::Shim(shim) = self {
-            shim.adopt_prewarm(record);
+    /// kills it. Nothing to do for an agent not under a shim. An error means
+    /// the adoption may not hold (a later engine or the shim could still
+    /// kill the agent as a pre-warm): the caller must not drive it.
+    pub fn adopt_prewarm(&self, record: &EngineRecord) -> std::io::Result<()> {
+        match self {
+            AgentProcess::Shim(shim) => shim.adopt_prewarm(record),
+            AgentProcess::Group(_) => Ok(()),
+        }
+    }
+
+    /// Whether this agent's shim kills it as an unadopted pre-warm when its
+    /// engine goes ([`workspacer_shim::ShimInfo::prewarm`]). False for an
+    /// agent not under a shim.
+    pub fn shim_kills_prewarm(&self) -> bool {
+        match self {
+            AgentProcess::Shim(shim) => shim.kills_prewarm(),
+            AgentProcess::Group(_) => false,
         }
     }
 
@@ -600,7 +613,9 @@ impl Dormant {
 
     /// Replace the engine record (the session's settings changed).
     pub fn update(&self, record: &EngineRecord) {
-        rewrite_record(&self.dir, record);
+        if let Err(error) = rewrite_record(&self.dir, record) {
+            tracing::warn!(dir = %self.dir.display(), %error, "could not update an agent's engine record");
+        }
     }
 
     /// The session ended: its record goes.
@@ -673,15 +688,12 @@ fn sanitize(id: &str) -> String {
 }
 
 /// Replace the engine record in a state directory, atomically.
-fn rewrite_record(dir: &Path, record: &EngineRecord) {
+fn rewrite_record(dir: &Path, record: &EngineRecord) -> std::io::Result<()> {
     let tmp = dir.join(format!("{}.tmp", workspacer_shim::ENGINE_FILE));
-    let written = serde_json::to_vec_pretty(record)
+    serde_json::to_vec_pretty(record)
         .map_err(std::io::Error::other)
         .and_then(|bytes| write_private(&tmp, &bytes))
-        .and_then(|()| std::fs::rename(&tmp, dir.join(workspacer_shim::ENGINE_FILE)));
-    if let Err(error) = written {
-        tracing::warn!(dir = %dir.display(), %error, "could not update an agent's engine record");
-    }
+        .and_then(|()| std::fs::rename(&tmp, dir.join(workspacer_shim::ENGINE_FILE)))
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -783,6 +795,8 @@ pub mod shim {
         /// A blocking handle on the same connection, for [`Drop`].
         sync: Option<SyncStream>,
         finished: bool,
+        /// The shim honours the pre-warm mark ([`ShimInfo::prewarm`]).
+        kills_prewarm: bool,
     }
 
     impl ShimProcess {
@@ -817,20 +831,28 @@ pub mod shim {
         /// Replace what a later engine reads to drive this agent (something
         /// it needs was learned after the start).
         pub fn update_record(&self, record: &EngineRecord) {
-            super::rewrite_record(&self.dir, record);
+            if let Err(error) = super::rewrite_record(&self.dir, record) {
+                tracing::warn!(dir = %self.dir.display(), %error, "could not update an agent's engine record");
+            }
         }
 
         /// See [`super::AgentProcess::adopt_prewarm`]. The record first: a
         /// crash between the two leaves a session record whose agent is
         /// still killed if its engine goes, never a pre-warm record a later
-        /// engine would kill though a launch was driving it.
-        pub fn adopt_prewarm(&self, record: &EngineRecord) {
-            super::rewrite_record(&self.dir, record);
-            if let Err(error) = std::fs::remove_file(self.dir.join(workspacer_shim::PREWARM_FILE)) {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(session = %self.session_id, %error, "could not unmark an adopted pre-warm");
-                }
+        /// engine would kill though a launch was driving it. Either step
+        /// failing is an error: the caller kills the agent rather than
+        /// drive one that a later engine, or its shim, would kill.
+        pub fn adopt_prewarm(&self, record: &EngineRecord) -> std::io::Result<()> {
+            super::rewrite_record(&self.dir, record)?;
+            match std::fs::remove_file(self.dir.join(workspacer_shim::PREWARM_FILE)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
             }
+        }
+
+        /// See [`super::AgentProcess::shim_kills_prewarm`].
+        pub fn kills_prewarm(&self) -> bool {
+            self.kills_prewarm
         }
 
         /// Kill the agent outright and release the shim, without the
@@ -1372,6 +1394,7 @@ pub mod shim {
                 }),
                 sync: Some(sync),
                 finished: false,
+                kills_prewarm: found.info.prewarm,
             },
             replay,
         ))
@@ -1606,6 +1629,7 @@ pub mod shim {
                     socket,
                     started_at_ms: 0,
                     token: None,
+                    prewarm: true,
                 },
                 record: EngineRecord {
                     session_id: format!("fake-{}", uuid::Uuid::new_v4()),

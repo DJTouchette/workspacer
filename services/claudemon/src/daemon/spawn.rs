@@ -1108,8 +1108,10 @@ pub async fn handle_prewarm(
         tracing::info!(session = %resume, hook = %found.display(), "claude pre-warm skipped: a SessionStart hook is configured");
         return skip("session-start-hook");
     }
-    // The admission a launch here takes, held as long as the pre-warm is:
-    // it has no row, so worktree cleanup would otherwise see nothing there.
+    // The admission a launch here takes, held only until the pre-warm is
+    // listed (`GET /sessions/prewarm/held`), where worktree cleanup sees it as a
+    // launch's row: so cleanup cannot slip in between, and a held pre-warm
+    // never blocks maintenance.
     let admission = match super::worktree_admission::WorktreeAdmission::acquire(&payload.cwd) {
         Ok(admission) => admission,
         Err(err) => {
@@ -1138,6 +1140,20 @@ pub async fn handle_prewarm(
             skip("start-failed")
         }
     }
+}
+
+/// `GET /sessions/prewarm/held` — the pre-warms held now, oldest first:
+/// `[{"session_id", "cwd"}]`. A pre-warmed CLI has no row, so worktree
+/// cleanup reads this beside the session rows (under its maintenance
+/// lease) and treats each `cwd` as in use.
+pub async fn handle_prewarm_list(State(store): State<SessionStore>) -> impl IntoResponse {
+    let held: Vec<Value> = store
+        .warm
+        .held()
+        .into_iter()
+        .map(|(session_id, cwd)| json!({ "session_id": session_id, "cwd": cwd }))
+        .collect();
+    Json(Value::Array(held))
 }
 
 /// `POST /sessions/prewarm/discard` body.

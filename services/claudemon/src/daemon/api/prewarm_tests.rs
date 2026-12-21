@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-use crate::daemon::api::test_support::{post_json, request, test_state};
+use crate::daemon::api::test_support::{get, post_json, request, test_state};
 
 fn payload(cwd: &std::path::Path, bin: &str) -> Value {
     json!({
@@ -188,4 +188,66 @@ async fn a_discard_by_token_takes_only_that_prewarm() {
     .await;
     assert_eq!(answer, json!({"discarded": true}));
     assert!(state.store.warm.sessions().is_empty());
+}
+
+/// A linked worktree's layout as the admission fence reads it: `wt/.git`
+/// names `gitdirs/wt`. Returns `(worktree, gitdir)`.
+fn linked_worktree(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (worktree, gitdir) = (dir.join("wt"), dir.join("gitdirs").join("wt"));
+    std::fs::create_dir_all(worktree.join("config")).unwrap();
+    std::fs::create_dir_all(&gitdir).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", gitdir.display()),
+    )
+    .unwrap();
+    (worktree, gitdir)
+}
+
+/// A held pre-warm does not hold the worktree's maintenance fence (so
+/// worktree creation and cleanup are not refused for as long as it is
+/// held); instead it is listed, with its directory, for cleanup to treat as
+/// in use. While maintenance holds the fence, a pre-warm there is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_held_prewarm_is_listed_for_cleanup_and_never_blocks_maintenance() {
+    use crate::daemon::WorktreeMaintenance;
+    let state = test_state();
+    let dir = scratch();
+    let bin = quiet_bin(&dir);
+    let (worktree, gitdir) = linked_worktree(&dir);
+
+    let (status, listed) = request(state.clone(), get("/sessions/prewarm/held")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&listed).unwrap(), json!([]));
+
+    let mut body = payload(&worktree, &bin);
+    body["env"] = json!({"CLAUDE_CONFIG_DIR": worktree.join("config")});
+    let (_, answer) = post(&state, "/sessions/prewarm", body.clone()).await;
+    assert_eq!(answer, json!({"prewarmed": true}));
+    let (status, listed) = request(state.clone(), get("/sessions/prewarm/held")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed).unwrap(),
+        json!([{"session_id": "paused-1", "cwd": worktree.to_string_lossy()}])
+    );
+    let lease = WorktreeMaintenance::acquire_git_dir(&gitdir)
+        .expect("a held pre-warm leaves the maintenance fence free");
+
+    // Maintenance holds the fence: a pre-warm there is refused, and the
+    // one already held is left alone.
+    body["warm"] = json!("tok-2");
+    body["resume"] = json!("paused-2");
+    let (_, answer) = post(&state, "/sessions/prewarm", body).await;
+    assert_eq!(
+        answer,
+        json!({"prewarmed": false, "reason": "worktree-busy"})
+    );
+    assert_eq!(state.store.warm.sessions(), ["paused-1"]);
+    drop(lease);
+
+    let (_, answer) = post(&state, "/sessions/prewarm/discard", json!({})).await;
+    assert_eq!(answer, json!({"discarded": true}));
+    let (_, listed) = request(state.clone(), get("/sessions/prewarm/held")).await;
+    assert_eq!(serde_json::from_slice::<Value>(&listed).unwrap(), json!([]));
 }

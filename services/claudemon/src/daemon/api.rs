@@ -295,6 +295,10 @@ pub fn router_with_host(state: ApiState, bind_host: Option<String>) -> Router {
             post(crate::daemon::spawn::handle_prewarm),
         )
         .route(
+            "/sessions/prewarm/held",
+            get(crate::daemon::spawn::handle_prewarm_list),
+        )
+        .route(
             "/sessions/prewarm/discard",
             post(crate::daemon::spawn::handle_prewarm_discard),
         )

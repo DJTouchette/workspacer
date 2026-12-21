@@ -16,26 +16,41 @@
 //! ([`super::driver::prewarm_record`]): a later engine kills it instead of
 //! reattaching it, and its shim kills it if the engine goes away (see
 //! [`workspacer_shim::PREWARM_FILE`]). Adoption rewrites the record and
-//! drops the mark.
+//! drops the mark. A shim too old to know the mark
+//! ([`workspacer_shim::ShimInfo::prewarm`] false) would wind the CLI down
+//! when the engine goes, so a pre-warm under one is killed and refused
+//! (`reason: "old-shim"`).
 //!
 //! **Killed, never wound down.** The CLI appends a record to its session's
 //! transcript when it exits on its own (stdin closed, or SIGTERM), even
-//! with no turn taken. Every way a pre-warm ends that this engine controls
-//! kills it outright: discard, expiry, replacement, a dropped slot, engine
-//! shutdown. Where the engine itself dies, the tie does it: the shim (above),
+//! with no turn taken. Every way an unclaimed pre-warm ends that this
+//! engine controls kills it outright: discard, expiry, replacement, a
+//! dropped slot, engine shutdown. A claimed one is its spawn's: neither
+//! discard nor expiry touches it; adopted, it is the session's CLI and ends
+//! as any session's does; not adopted (another configuration, its CLI gone,
+//! adoption failing, or its spawn failing), it is killed outright the same
+//! way. Where the engine itself dies, the tie does it: the shim (above),
 //! or for a CLI not under a shim the OS (Linux `PR_SET_PDEATHSIG`, a Windows
 //! kill-on-close job). Elsewhere (macOS) an unshimmed CLI would see its stdin
 //! close and exit on its own, so a pre-warm that cannot run under a shim
 //! there is refused (`reason: "unshimmed"`). What remains: the shim itself
 //! crashing on macOS (its agent's stdin closes).
 //!
-//! A few are held at once ([`MAX_WARM`], one per session): every window may
-//! keep one, and the hub caps them. Each is keyed by its token, so a discard
+//! A few are held at once ([`MAX_WARM`], one per session): one per hub
+//! client (a bus connection: an app instance or a remote client, not a
+//! window), and the hub caps them. Each is keyed by its token, so a discard
 //! meant for one never takes a newer pre-warm of the same session, and a
 //! discard that arrives before its pre-warm does is remembered, so that
 //! pre-warm is refused when it lands. Each one is also discarded after its
-//! TTL if nothing claims it, and while held it keeps the worktree admission
-//! a launch would take, so worktree cleanup cannot reap its directory.
+//! TTL if nothing claims it.
+//!
+//! **Worktree maintenance.** A pre-warm takes the worktree admission a
+//! launch in its directory takes, and holds it only until it is listed
+//! ([`WarmSlot::held`], `GET /sessions/prewarm/held`), exactly as a launch holds
+//! it only until its row is registered. Worktree cleanup reads that list
+//! under its maintenance lease beside the session rows, so it never reaps a
+//! directory a pre-warmed CLI runs in, and a pre-warm never blocks
+//! maintenance for longer than a launch does.
 //!
 //! A session whose settings or plugins configure a `SessionStart` hook is
 //! never pre-warmed ([`session_start_hook`]): the hook would run for a
@@ -75,9 +90,8 @@ struct Entry {
     started: Instant,
     /// `None` while the CLI is still starting.
     process: Option<AgentProcess>,
-    /// The worktree admission a launch in this directory holds, kept while
-    /// the CLI runs with no row to show cleanup it is there.
-    _admission: Option<WorktreeAdmission>,
+    /// Where the CLI runs, listed for worktree cleanup ([`WarmSlot::held`]).
+    cwd: String,
 }
 
 impl Drop for Entry {
@@ -136,6 +150,17 @@ impl WarmSlot {
         slot.entries.iter().map(|e| e.session.clone()).collect()
     }
 
+    /// Every pre-warm held now (starting, running, or claimed by a spawn
+    /// that has not adopted it yet), as `(session, cwd)`, oldest first:
+    /// what worktree cleanup must treat as in use.
+    pub fn held(&self) -> Vec<(String, String)> {
+        let slot = self.slot.lock().unwrap();
+        slot.entries
+            .iter()
+            .map(|e| (e.session.clone(), e.cwd.clone()))
+            .collect()
+    }
+
     /// Hold a starting pre-warm for `session`, discarding any other of the
     /// session and, past [`MAX_WARM`], the oldest unclaimed one. Returns its
     /// serial, for [`Self::fill`], or why it is refused: its token was
@@ -144,9 +169,9 @@ impl WarmSlot {
     fn reserve(
         &self,
         session: &str,
+        cwd: &str,
         token: &str,
         fingerprint: Value,
-        admission: Option<WorktreeAdmission>,
     ) -> Result<u64, &'static str> {
         let (taken, serial) = {
             let mut slot = self.slot.lock().unwrap();
@@ -186,7 +211,7 @@ impl WarmSlot {
                 claimed: false,
                 started: Instant::now(),
                 process: None,
-                _admission: admission,
+                cwd: cwd.to_owned(),
             });
             (taken, serial)
         };
@@ -351,7 +376,16 @@ impl WarmSlot {
             process.kill();
             return None;
         }
-        process.adopt_prewarm(&super::driver::shim_record(cfg));
+        // Adoption must hold in full: a record still saying pre-warm would
+        // have the next engine kill a driven session, and a mark left behind
+        // would have its shim kill it when this engine goes. On any failure
+        // the CLI (which has taken no turn) is killed and the spawn starts
+        // its own.
+        if let Err(error) = process.adopt_prewarm(&super::driver::shim_record(cfg)) {
+            tracing::warn!(session = %entry.session, %error, "claude pre-warm could not be adopted; starting another");
+            process.kill();
+            return None;
+        }
         Some(Adopted {
             process,
             started: entry.started,
@@ -409,8 +443,10 @@ fn tied_without_a_shim() -> bool {
 /// Start `cfg`'s CLI as a pre-warm, beside any of other sessions (one of
 /// the same session is replaced), and expire it after `ttl` unless a spawn
 /// claims it. `cfg` must be exactly what the later spawn will build, or
-/// that spawn starts its own CLI. `admission` is held as long as the
-/// pre-warm is. Answers `None` once it is held, or why it is not.
+/// that spawn starts its own CLI. `admission` (the worktree admission a
+/// launch in `cfg.cwd` takes) is released once the pre-warm is listed in
+/// [`WarmSlot::held`], where worktree cleanup sees it. Answers `None` once
+/// it is held, or why it is not.
 pub async fn prewarm(
     slot: &WarmSlot,
     token: &str,
@@ -422,7 +458,10 @@ pub async fn prewarm(
         return Ok(Some("unshimmed"));
     }
     let fingerprint = serde_json::to_value(&cfg)?;
-    let serial = match slot.reserve(&cfg.session_id, token, fingerprint, admission) {
+    let reserved = slot.reserve(&cfg.session_id, &cfg.cwd, token, fingerprint);
+    // Listed (or refused): cleanup no longer needs the fence to see it.
+    drop(admission);
+    let serial = match reserved {
         Ok(serial) => serial,
         Err(reason) => return Ok(Some(reason)),
     };
@@ -435,6 +474,13 @@ pub async fn prewarm(
             slot.fail(serial);
             process.kill();
             return Ok(Some("unshimmed"));
+        }
+        Ok(process) if process.is_shim() && !process.shim_kills_prewarm() => {
+            // A shim that predates the mark would wind this CLI down (and
+            // have it write to its session) if the engine died.
+            slot.fail(serial);
+            process.kill();
+            return Ok(Some("old-shim"));
         }
         Ok(process) => {
             if let Some(process) = slot.fill(serial, process) {
@@ -845,7 +891,12 @@ echo $$ >> "{d}/graceful"
         let cfg = config(&dir.0, "warm-f", &bin);
         let serial = store
             .warm
-            .reserve("warm-f", "t1", serde_json::to_value(&cfg).unwrap(), None)
+            .reserve(
+                "warm-f",
+                &cfg.cwd,
+                "t1",
+                serde_json::to_value(&cfg).unwrap(),
+            )
             .unwrap();
         assert!(store.warm.claim("warm-f", Some("t1")));
         let adopting = {
