@@ -1695,6 +1695,39 @@ impl Workspace {
                     offset_in_item: px(0.),
                 });
             }
+            // Sends the hub has not echoed are drawn under the last row, so
+            // the rows above have not changed and nothing else moves the
+            // list: a new one would grow the last row below the composer
+            // until its echo landed. A send is the reader's own act, so it
+            // lands on the latest message even from history; a change of
+            // status re-measures the last row and keeps the tail if followed.
+            let unechoed = |v: &View| {
+                v.sessions
+                    .pending_messages
+                    .iter()
+                    .filter(|p| Some(&p.session) == v.sessions.selected.as_ref())
+                    .map(|p| (p.number, conversation::transcript::pending_status(p)))
+                    .collect::<Vec<_>>()
+            };
+            let (before, after) = (unechoed(&self.view), unechoed(&view));
+            if before != after && !new.is_empty() && view.sessions.child.is_none() {
+                let sent = after
+                    .iter()
+                    .any(|(n, _)| !before.iter().any(|(m, _)| m == n));
+                if !changed {
+                    self.list.splice(new.len() - 1..new.len(), 1);
+                }
+                if sent {
+                    self.follow = true;
+                    self.chat.restored = true;
+                }
+                if self.follow {
+                    self.list.scroll_to(ListOffset {
+                        item_ix: new.len(),
+                        offset_in_item: px(0.),
+                    });
+                }
+            }
         }
         if let Some(receipt) = &view.sessions.receipt
             && receipt.number > self.last_receipt

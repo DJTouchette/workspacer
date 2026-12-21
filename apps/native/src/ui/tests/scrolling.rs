@@ -598,3 +598,84 @@ fn opening_a_conversation_does_not_shift_it_after_the_first_paint(cx: &mut TestA
     assert_eq!(first, settled, "the tail space never moves after it paints");
     assert_eq!(settled, measured);
 }
+
+/// A send on a long thread shows its bubble at once, under the last message
+/// and above the composer, even when the reader had scrolled up: the
+/// transcript's rows have not changed (the hub has not echoed it yet), so
+/// nothing else moves the list.
+#[gpui::test]
+fn a_send_on_a_long_thread_lands_its_bubble_in_view(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, _| window.activate_window());
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 60,
+        first_seq: 1,
+        items: (0..60)
+            .map(|i| Item {
+                kind: "assistant_text".into(),
+                text: format!("Message {i}\n\nSome content."),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    let pending = |number: u64, text: &str| wks_native::controller::PendingMessage {
+        number,
+        session: "a".into(),
+        text: text.into(),
+        steered: false,
+        now: false,
+        queued: false,
+        accepted: false,
+        uuid: None,
+        before: None,
+        launch: true,
+        up: false,
+        after_roster: None,
+        listed: false,
+        resumed: true,
+        doubt: None,
+        unconfirmed: false,
+        taken_at: None,
+        shown_at: std::time::Instant::now(),
+    };
+    let send = |visual: &mut gpui::VisualTestContext, number: u64| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                let mut next = (*this.view).clone();
+                next.sessions
+                    .pending_messages
+                    .push(pending(number, "A message\nwith\nseveral\nlines\nof\ntext"));
+                this.update_view(Arc::new(next), window, cx);
+            })
+        });
+        // One frame: the bubble is in view on the frame the send is drawn.
+        visual.run_until_parked();
+    };
+    let in_view = |visual: &mut gpui::VisualTestContext| {
+        let bubble = visual
+            .debug_bounds("pending-message")
+            .expect("bubble drawn");
+        workspace.read_with(visual, |this, _| {
+            assert!(
+                bubble.bottom() <= this.composer_dock_bounds.top(),
+                "bubble {bubble:?} under the composer {:?}",
+                this.composer_dock_bounds
+            );
+            assert!(bubble.top() >= this.list.viewport_bounds().top());
+            assert!(this.follow);
+        });
+    };
+    send(&mut visual, 1);
+    in_view(&mut visual);
+    // Reading history, a new send still brings the reader to it.
+    visual.simulate_keystrokes("ctrl-u");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| assert!(!this.follow));
+    send(&mut visual, 2);
+    in_view(&mut visual);
+}
