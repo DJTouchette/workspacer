@@ -342,6 +342,8 @@ impl ControllerLoop {
             return None;
         }
         let id = SessionId::from(mint_session_id()?.as_str());
+        // Only what the hub reports at work while this one is shown counts.
+        self.seen_at_work.clear();
         self.launch_shown = Some(LaunchShown {
             number,
             session: id.clone(),
@@ -517,6 +519,8 @@ impl ControllerLoop {
     /// open before it is open again.
     async fn unshow_launch(&mut self, shown: &LaunchShown) {
         self.view.launch.shown = None;
+        // What was seen at work while it was shown named no launch.
+        self.seen_at_work.clear();
         self.replay_starting_reads(&shown.session, false);
         self.sessions.remove(&shown.session);
         self.fleet_dirty = true;
