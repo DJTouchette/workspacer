@@ -109,6 +109,7 @@ impl SessionStore {
             entry.provider = provider;
             if let Some(transport) = transport {
                 entry.transport = transport;
+                entry.transport_assumed = false;
             }
             if let Some(root) = config_root {
                 entry.config_root = Some(crate::session::account_usage::normalize_root(root));

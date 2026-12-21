@@ -1521,6 +1521,35 @@
       "surface": "get"
     },
     {
+      "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"stopped\",\"pending\":null,\"provider\":\"claude\",\"session_id\":\"transport_not_recorded\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"transport_assumed\":true,\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
+      "name": "transport_not_recorded",
+      "published": {
+        "archived": false,
+        "background_tasks": 0,
+        "compacting": false,
+        "compaction_count": 0,
+        "cwd": "/work/project",
+        "last_event": null,
+        "mode": "stopped",
+        "pending": null,
+        "provider": "claude",
+        "session_id": "transport_not_recorded",
+        "started_at": "2026-09-21T14:13:20Z",
+        "tool_calls": 0,
+        "transcript_path": null,
+        "transport": "pty",
+        "transport_assumed": true,
+        "updated_at": "2026-09-21T14:14:50Z",
+        "usage": {
+          "context_tokens": 0,
+          "cost_usd": 0.0,
+          "model": null
+        },
+        "user_prompts": 0
+      },
+      "surface": "get"
+    },
+    {
       "body": "{\"archived\":false,\"background_tasks\":0,\"compacting\":false,\"compaction_count\":0,\"cwd\":\"/work/project\",\"last_event\":null,\"mode\":\"input\",\"pending\":null,\"provider\":\"opencode\",\"requested_model\":\"anthropic/claude-sonnet\",\"requested_selection\":{\"context_window\":null,\"model\":\"anthropic/claude-sonnet\"},\"session_id\":\"selection_without_window\",\"started_at\":\"2026-09-21T14:13:20Z\",\"tool_calls\":0,\"transcript_path\":null,\"transport\":\"pty\",\"updated_at\":\"2026-09-21T14:14:50Z\",\"usage\":{\"context_tokens\":0,\"cost_usd\":0.0,\"model\":null},\"user_prompts\":0}",
       "name": "selection_without_window",
       "published": {

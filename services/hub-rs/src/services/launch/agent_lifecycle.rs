@@ -248,7 +248,9 @@ impl Lifecycle {
         Ok(rows.iter().any(|row| row["session_id"] == session))
     }
     /// Whether `session` ran in a terminal, as the engine that ran it
-    /// recorded: a resume of one this hub did not launch stays in one.
+    /// recorded: a resume that names no transport of one this hub did not
+    /// launch stays in one. A row nothing recorded a transport for only
+    /// reads as `pty`, and leaves the choice to the config.
     pub async fn ran_in_a_terminal(&self, session: &str) -> bool {
         let Ok(id) = uuid::Uuid::parse_str(session) else {
             return false;
@@ -256,7 +258,11 @@ impl Lifecycle {
         let id = id.to_string();
         self.phase("engine session", self.engine.session(&id))
             .await
-            .is_ok_and(|row| row["provider"] == "claude" && row["transport"] == "pty")
+            .is_ok_and(|row| {
+                row["provider"] == "claude"
+                    && row["transport"] == "pty"
+                    && row["transport_assumed"] != true
+            })
     }
     pub fn session_ids(&self) -> Vec<String> {
         self.rows.lock().unwrap().keys().cloned().collect()

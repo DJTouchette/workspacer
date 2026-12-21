@@ -236,16 +236,9 @@ impl Sessions {
                     .await,
             );
         };
-        let mut params = json!({"resumeSessionId": id});
+        let mut params = resume_params(id, &row);
         if images.is_empty() {
             params["message"] = json!(text);
-        }
-        // A launch record (this hub launched it) supplies everything else; the
-        // row covers a session it did not.
-        for key in ["provider", "cwd", "transport"] {
-            if let Some(value) = row[key].as_str().filter(|v| !v.is_empty()) {
-                params[key] = json!(value);
-            }
         }
         let resumed = async {
             let client = crate::client::Client::connect_service(&self.hub).await?;
@@ -502,5 +495,38 @@ mod tests {
                 "{refused}: {error}"
             );
         }
+    }
+}
+
+/// What the engine's `row` says of the launch that resumes `id`. A launch
+/// record (this hub launched it) supplies everything else; the row covers a
+/// session it did not. A transport the engine only assumed is left out, for
+/// the config to decide.
+fn resume_params(id: &str, row: &Value) -> Value {
+    let mut params = json!({"resumeSessionId": id});
+    for key in ["provider", "cwd", "transport"] {
+        if key == "transport" && row["transport_assumed"] == true {
+            continue;
+        }
+        if let Some(value) = row[key].as_str().filter(|v| !v.is_empty()) {
+            params[key] = json!(value);
+        }
+    }
+    params
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn a_resume_names_only_a_transport_the_engine_recorded() {
+        let mut row = json!({"provider":"claude","cwd":"/work","transport":"pty"});
+        assert_eq!(resume_params("s-1", &row)["transport"], "pty");
+        row["transport_assumed"] = json!(true);
+        assert_eq!(
+            resume_params("s-1", &row),
+            json!({"resumeSessionId":"s-1","provider":"claude","cwd":"/work"})
+        );
     }
 }

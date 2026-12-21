@@ -202,8 +202,10 @@ impl SessionStore {
                 if let Some(provider) = &s.provider {
                     st.provider = Provider::from(provider.as_str());
                 }
-                if s.transport.as_deref() == Some("stream") {
-                    st.transport = Transport::Stream;
+                match s.transport.as_deref() {
+                    Some("stream") => st.transport = Transport::Stream,
+                    Some(_) => {}
+                    None => st.transport_assumed = true,
                 }
                 if let Ok(t) = OffsetDateTime::from_unix_timestamp(s.created_at) {
                     st.started_at = t;
@@ -329,6 +331,7 @@ impl SessionStore {
             entry.stop_reason = None;
             entry.never_written = false;
             entry.looked_at = None;
+            entry.transport_assumed = false;
             // A spawn onto an existing id is a new telemetry life (resume or
             // restart). The prior process' context evidence cannot cross it.
             entry.execution_engine = self.engines.metadata(session_id);
@@ -388,6 +391,7 @@ impl SessionStore {
     pub fn set_transport(&self, session_id: &str, transport: Transport) {
         if let Some(mut entry) = self.states.get_mut(session_id) {
             entry.transport = transport;
+            entry.transport_assumed = false;
         }
     }
 
