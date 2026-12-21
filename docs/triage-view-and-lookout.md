@@ -258,7 +258,10 @@ starts the new conversation and delivers the message there. The answer
 then carries the new `sessionId` and `redirected: true`; native and
 `/m-next` follow it. The send holds the conversation until it is done: a
 reset that starts meanwhile waits for it, so a message is never delivered
-into a conversation that is then ended, and two sends past the idle
+into a conversation that is then ended. A current conversation the closing
+app paused is resumed with the message when the user's client asks
+(`resumePaused`, native's composer); a former one is never brought back by a
+message, not even with the Lookout off. Two sends past the idle
 limit start one fresh conversation. A message delivered to a
 conversation while it is being replaced does not date the user's
 activity. The digest and the memory blocks go before the message as on
@@ -270,7 +273,8 @@ and native, `/m` and `/remote` wait that long for its answer. Only the
 route may take that long, and at most 390 s of it (past that the message
 is refused as not sent; a reset the route started still finishes). The
 caller waits for the rest of every send, the delivery above all, at most
-30 s more (`call timed out; outcome is unknown, …`; when the route sent
+30 s more, or the whole 420 s when the user's message may first resume a
+stopped session (`call timed out; outcome is unknown, …`; when the route sent
 the message to a fresh conversation, the error names it: `…; it went to
 the assistant's fresh conversation <id>`), but the delivery
 itself is never cut: it runs to its end, an idle-stopped target's resume

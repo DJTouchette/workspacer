@@ -57,7 +57,7 @@ struct Sessions {
     /// client that read it as live keeps a ghost row.
     announced: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Single-flight for resuming idle-stopped sessions on a message (see
-    /// `send::resume_idle`): two messages racing to one paused session must
+    /// `send::resume_stopped`): two messages racing to one paused session must
     /// produce one resume, never two lives fighting over its id.
     /// Held across the resume; maps ids resumed this way to when.
     idle_resumes: tokio::sync::Mutex<BTreeMap<String, std::time::Instant>>,

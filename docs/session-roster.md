@@ -106,6 +106,10 @@ The hub maintains it itself, so every client agrees:
   see `.rivet/context/domains/session-lifecycle.md`) never gets an `ended`
   mark either: the process was freed, nobody finished the session, so it reads
   **Paused** and its next message resumes it.
+- A message resumes a session paused by the app closing only when the user
+  typed it (`sessions.sendMessage` with `resumePaused: true`, or a client's own
+  `launch.spawn` resume). For a manager or a Lookout conversation native always
+  asks the hub, which resumes the current one and never a replaced one.
 - **Hide = archive.** `sessionArchive` archiving an id removes it from `open`
   and `ended`. Restoring it adds it back to `open`, with an `ended` mark if
   the row is stopped. Every client's Hide/Close calls `sessionArchive.set`.

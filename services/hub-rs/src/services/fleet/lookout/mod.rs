@@ -3120,6 +3120,11 @@ impl LookoutObserver for Lookout {
         state.is_recorded(id) || state.lookouts.contains(id)
     }
 
+    fn is_former(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.is_recorded(id) && state.lookouts.contains(id)
+    }
+
     fn learn(&self, row: &Value) {
         let Some(id) = row_id(row) else { return };
         let mut state = self.state.lock().unwrap();

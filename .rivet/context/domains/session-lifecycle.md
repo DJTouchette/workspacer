@@ -202,12 +202,33 @@ separate statements (holding both would deadlock).
 The stopped row carries `stop_reason: "idle"` (cleared by `register_managed` /
 `register_spawn`). `session_open` gives it no `ended` mark, so it reads Paused.
 Hub `sessions.sendMessage` turns a definite refusal for such a session into a
-resume carrying the message (`sessions/send.rs::resume_idle`, single-flight,
-claudemon state checked rather than the lagging projection), so senders that
-are not native's composer (hub queue, child wakes, jobs) resume it too. Image
-sends are not auto-resumed. Claudemon still refuses input before a managed
-driver registers; the resume uses the spawn's first message rather than
-changing that.
+resume carrying the message (`sessions/service/send.rs::resume_stopped`,
+single-flight, claudemon state checked rather than the lagging projection), so
+senders that are not native's composer (hub queue, child wakes, jobs) resume it
+too. Claudemon still refuses input before a managed driver registers; the
+resume uses the spawn's first message rather than changing that.
+
+A session **paused by the closing app** (open, not marked ended, not seen live
+this run: `SessionOpen::closed_with_app`) resumes the same way only for the
+user's own send with `resumePaused: true`, which native's composer sets. An
+agent's or a Peer's message, a wake, a job, the hub queue and a client that does
+not ask still get the `ended` refusal, so reopening the app never starts what
+the user closed. With `resumePaused`:
+
+- a replaced manager's message resumes (or reaches) its successor, the answer
+  naming it (`sessionId`, `redirected: true`); the old one stays stopped, also
+  when the successor refuses. Only the replacement journal says a manager was
+  replaced; one whose children were merely reparented, with no journal
+  operation, still counts as current;
+- a former Lookout conversation's goes to the current one (the Lookout route
+  runs first), and to none when the Lookout is off;
+- images follow the resume as a second step (a launch carries text only), for
+  idle-stopped sessions too; without the flag an image send is refused.
+
+Native sends a paused manager's or Lookout conversation's message to the hub
+for this reason (`Workspace::hub_resumes`) and resumes every other paused
+session itself. A linked machine's manager is resumed by name: its hub takes
+ours for a Peer.
 
 A resume inherits the launch record's model selection (`contextWindow`,
 `effort`, `modelIdentity`, `exactModel`, for the same model only) and, when

@@ -602,9 +602,13 @@ fn from_user(from_session_id: Option<&SessionId>, caller_session_id: Option<&str
 /// `sessions.sendMessage { sessionId, text, delivery?, images?, fromSessionId? }`.
 /// `callerSessionId` is stamped by the MCP facade on an agent's send (and by
 /// the hub on its own deliveries): it only says the user did not write it.
+/// `resumePaused: true` is a client saying the user typed this: a session the
+/// closing app paused resumes with it. Counts only on the user's own send.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct SendMessage {
+    #[serde(deserialize_with = "lenient")]
+    resume_paused: Option<bool>,
     #[serde(deserialize_with = "lenient")]
     caller_session_id: Option<String>,
     #[serde(deserialize_with = "lenient")]
@@ -882,7 +886,8 @@ impl Sessions {
     /// never cut short (see [`deliver_holding`]): like a local handler
     /// the broker stopped waiting for, it finishes, bookkeeping included.
     async fn send(self: Arc<Self>, params: SendMessage, peer: bool) -> Result<Value> {
-        let mut deadline = tokio::time::Instant::now() + DELIVERY_BUDGET;
+        let started = tokio::time::Instant::now();
+        let mut deadline = started + DELIVERY_BUDGET;
         let id = session(&params.session_id)?;
         // Before anything is confined, routed or delivered: a Peer reaches
         // the Lookout only through `lookout.tell` (see `peer_lookout`; the
@@ -916,6 +921,7 @@ impl Sessions {
         // it last looked (see `LookoutObserver::user_message`); what it was
         // shown is marked read only once the send succeeded.
         let user = users_own(&params, peer);
+        let resume_paused = params.resume_paused == Some(true);
         let mut text = params.text;
         // The user's message to a Lookout conversation that a reset ended,
         // or to one that must start afresh now (it was idle too long, or
@@ -963,21 +969,36 @@ impl Sessions {
             }
             hold = route.hold;
         }
+        let wake_paused = user && resume_paused;
+        // A delivery that may first resume a session takes as long as a
+        // launch, and the user waits for it as for one.
+        if wake_paused && !self.running(&id) {
+            deadline = started + route_budget() + DELIVERY_BUDGET;
+        }
         let from = params.from_session_id;
         let result = deliver_holding(
             deadline,
             hold,
             DELIVERY_HOLD_CAP,
-            self.deliver_send(id, text, delivery, from, images, user),
+            self.deliver_send(id, text, delivery, from, images, user, wake_paused),
         )
         .await;
         where_it_went(result, fresh.as_deref())
+    }
+
+    /// This hub lists the session a message to `id` reaches as not stopped.
+    fn running(&self, id: &str) -> bool {
+        let rows = self.rows.read().unwrap();
+        self.routed(id)
+            .and_then(|target| rows.get(target.as_str()).cloned())
+            .is_some_and(|row| !crate::services::sessions::roster::ended(&row))
     }
 
     /// The delivery of a `sessions.sendMessage` to `id` (after its route):
     /// the Lookout's digest for the user's own message, the send, and once
     /// it went through, the Lookout's record of what it was shown. Runs to
     /// the end whether or not its caller still waits ([`deliver_holding`]).
+    #[allow(clippy::too_many_arguments)]
     async fn deliver_send(
         self: Arc<Self>,
         id: String,
@@ -986,6 +1007,7 @@ impl Sessions {
         from: Option<SessionId>,
         images: Vec<String>,
         user: bool,
+        wake_paused: bool,
     ) -> Result<Value> {
         let mut delivered = None;
         if user
@@ -1010,6 +1032,7 @@ impl Sessions {
                 from.as_ref().map(SessionId::as_str),
                 None,
                 &images,
+                wake_paused,
             )
             .await
             .into_result();
@@ -1678,6 +1701,19 @@ mod tests {
             *lookout.delivered.lock().unwrap(),
             vec![("lookout-1".to_owned(), 7, "hello".to_owned())]
         );
+        // The user's message to a session that does not run may resume it
+        // first: its caller waits as long as for a launch.
+        lineage.release.forget_permits(1);
+        let started = tokio::time::Instant::now();
+        let params: SendMessage =
+            parse(json!({"sessionId": "lookout-1", "text": "again", "resumePaused": true}))?;
+        let call = tokio::spawn(service.clone().send(params, false));
+        lineage.entered.notified().await;
+        let error = call.await?.unwrap_err();
+        assert_eq!(error.to_string(), crate::protocol::CALL_TIMED_OUT);
+        assert!(started.elapsed() >= route_budget() + DELIVERY_BUDGET);
+        lineage.release.add_permits(1);
+        let_go(&hold, 2).await;
         tokio::time::resume();
         drop(service);
         hub.shutdown()?;

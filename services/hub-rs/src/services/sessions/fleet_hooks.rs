@@ -89,6 +89,12 @@ pub(crate) trait LookoutObserver: Send + Sync {
         let _ = id;
         false
     }
+    /// Whether `id` is one of the Lookout's conversations but not the
+    /// current one.
+    fn is_former(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
     /// The user (not an agent, not the hub) sends `text` to `target`. When
     /// `target` is the Lookout, returns the text to deliver (with what
     /// happened since it last looked prefixed) and the event seq it shows.

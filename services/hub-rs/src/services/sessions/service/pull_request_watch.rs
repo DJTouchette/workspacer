@@ -225,7 +225,7 @@ impl Sessions {
         if deliver {
             let text = message(&link, &threads, &fresh);
             let outcome = self
-                .send_message(id, Some(&text), Delivery::default(), None, None, &[])
+                .send_message(id, Some(&text), Delivery::default(), None, None, &[], false)
                 .await;
             delivered = matches!(outcome, super::send::MessageOutcome::Delivered(_));
             if delivered {
