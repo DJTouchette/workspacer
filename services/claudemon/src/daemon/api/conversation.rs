@@ -615,6 +615,56 @@ async fn replayed_conversation(
     Retained::Live(conv.clone())
 }
 
+/// Whether `id` is a stopped Claude session that never wrote a transcript,
+/// as this engine can vouch: it spawned the session (so it knows the config
+/// root the CLI wrote under), nothing it recorded says the session was used
+/// (no prompt, no tool call, no first prompt, no transcript copy), and no
+/// transcript exists where that CLI writes one. The CLI writes its
+/// transcript with the first message, so such a session has nothing to
+/// `--resume`. An empty read alone never says this: a transcript that is
+/// only not found (another config dir, a session this engine did not spawn)
+/// answers `false`.
+pub(super) async fn never_written(store: &SessionStore, db: &Db, id: &str) -> bool {
+    let Some(state) = store.get(id) else {
+        return false;
+    };
+    let adapter = session_adapter(&state);
+    if !adapter.writes_claude_transcript()
+        || state.mode != SessionMode::Stopped
+        || state.config_root.is_none()
+        || state.user_prompts > 0
+        || state.tool_calls > 0
+    {
+        return false;
+    }
+    let (history, owned) = (db.clone(), id.to_owned());
+    let recorded = tokio::task::spawn_blocking(move || history.history_row(&owned))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let used = match recorded {
+        Some(Some(row)) => {
+            row.copy.is_some()
+                || row.user_prompts > 0
+                || row.tool_calls > 0
+                || row.first_prompt.is_some()
+        }
+        Some(None) => false,
+        // The record could not be read: nothing can be vouched for.
+        None => return false,
+    };
+    if used {
+        return false;
+    }
+    // The path a hook recorded (named before the CLI writes there), then
+    // the one discovery finds under the session's config root.
+    let recorded = state.transcript_path.clone().map(std::path::PathBuf::from);
+    let found = adapter.source_transcript(&state).await;
+    !tokio::task::spawn_blocking(move || recorded.into_iter().chain(found).any(|p| p.exists()))
+        .await
+        .unwrap_or(true)
+}
+
 /// A stopped Codex session's rollout as its view reads it. A tail carries
 /// the rollout's (path, length, mtime) from before it was read.
 enum CodexView {
@@ -715,6 +765,11 @@ pub(super) async fn get_conversation(
             // Nothing to cut, said as plainly as for a full window: a reply
             // without the list reads as an engine that ignored `clip`.
             reply["clipped"] = json!([]);
+        }
+        // Said only when known: a client reads its absence (an older
+        // engine, a transcript merely not found) as "may have one".
+        if q.since.is_none() && never_written(&store, &db, &id).await {
+            reply["never_written"] = json!(true);
         }
         return Json(reply).into_response();
     };
@@ -1000,6 +1055,74 @@ mod tests {
             .unwrap()
             .contains("Noted where we left off."));
         assert!(!state.conv.has_conversation("ended-1"));
+    }
+
+    /// A stopped Claude session this engine spawned, never used, with no
+    /// transcript where its CLI writes one: its empty read says it was never
+    /// written. A transcript merely not found (no recorded config root: the
+    /// engine cannot say where the CLI wrote), one the engine saw used, or a
+    /// file that is there says nothing of the kind.
+    #[tokio::test]
+    async fn an_empty_read_says_never_written_only_when_the_engine_can_vouch() {
+        let root = crate::testtmp::dir().join(format!("never-written-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        let empty_file = root.join("empty.jsonl");
+        std::fs::write(&empty_file, "").unwrap();
+        let state = test_state();
+        let restored = |id: &str,
+                        root: Option<&std::path::Path>,
+                        prompts: u64,
+                        path: Option<&std::path::Path>| {
+            crate::store::RestoredSession {
+                id: id.into(),
+                cwd: Some("/work/never-written".into()),
+                tool_calls: 0,
+                created_at: 1000,
+                last_event_at: 2000,
+                user_prompt_count: prompts,
+                model: None,
+                requested_model: None,
+                requested_selection: None,
+                transcript_path: path.map(|p| p.to_string_lossy().into_owned()),
+                config_root: root.map(|r| r.to_string_lossy().into_owned()),
+                provider: None,
+                transport: Some("stream".into()),
+            }
+        };
+        let ids = [
+            "nw-0d9f1c2e-never",
+            "nw-0d9f1c2e-noroot",
+            "nw-0d9f1c2e-used",
+            "nw-0d9f1c2e-file",
+        ];
+        state.store.hydrate(vec![
+            restored(ids[0], Some(&root), 0, None),
+            restored(ids[1], None, 0, None),
+            restored(ids[2], Some(&root), 1, None),
+            restored(ids[3], Some(&root), 0, Some(&empty_file)),
+        ]);
+        let mut said = Vec::new();
+        for id in ids {
+            let (status, body) = request(
+                state.clone(),
+                get(&format!("/sessions/{id}/conversation?limit=50")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let v = serde_json::from_slice::<Value>(&body).unwrap();
+            assert_eq!(v["items"], json!([]), "{id}: {v}");
+            said.push(v.get("never_written").cloned());
+        }
+        assert_eq!(said, [Some(json!(true)), None, None, None]);
+        // A delta read (`since`) never says it: only the whole read does.
+        let (_, body) = request(
+            state.clone(),
+            get(&format!("/sessions/{}/conversation?since=0", ids[0])),
+        )
+        .await;
+        let v = serde_json::from_slice::<Value>(&body).unwrap();
+        assert!(v.get("never_written").is_none(), "{v}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn hydrate_ended(state: &crate::daemon::api::ApiState, id: &str, path: String) {
