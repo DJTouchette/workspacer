@@ -2277,6 +2277,27 @@ mod republish_tests {
         assert!(!ctl.shells.contains_key(&id));
     }
 
+    /// A refused rename leaves no app-wide notice (it would outlive the
+    /// session it is about): its receipt carries one honest message for the
+    /// window that renamed.
+    #[tokio::test]
+    async fn a_refused_rename_says_so_on_its_receipt_only() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.action_settled(
+            7,
+            "a".into(),
+            Action::Rename("Mine".into()),
+            Err(anyhow::anyhow!("unknown session")),
+        );
+        assert_eq!(ctl.view.shell.notice, "");
+        let receipt = ctl.view.sessions.receipt.as_ref().expect("answered");
+        assert_eq!(
+            receipt.error.as_deref(),
+            Some("Name saved on this device only; the hub could not rename it: unknown session")
+        );
+    }
+
     /// The user picks another session while a new one is starting: its
     /// placeholder row stays through a roster read that cannot list it yet,
     /// as the launch shown (not only as a row just made), and the receipt

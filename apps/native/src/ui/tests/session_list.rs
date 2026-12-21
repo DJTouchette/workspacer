@@ -431,6 +431,50 @@ fn enter_saves_the_session_name_on_this_device(cx: &mut TestAppContext) {
     });
 }
 
+/// A rename the hub refuses gets one message in place of "Name saved",
+/// saying the name is kept on this device only.
+#[gpui::test]
+fn a_refused_hub_rename_replaces_name_saved(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.extras
+                .name
+                .update(cx, |input, cx| input.set_value("Release prep", window, cx));
+            this.save_session_name(cx);
+            assert_eq!(this.extras.notice, "Name saved");
+        })
+    });
+    let mut renamed = false;
+    while let Ok(command) = commands.try_effect() {
+        renamed |= matches!(
+            command,
+            Command::Act {
+                action: Action::Rename(_),
+                ..
+            }
+        );
+    }
+    assert!(renamed, "the hub is asked too");
+    let refusal = "Name saved on this device only; the hub could not rename it: unknown session";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = state("a");
+            view.sessions.push_receipt(ActionReceipt {
+                number: 1,
+                session: "a".into(),
+                action: Action::Rename("Release prep".into()),
+                error: Some(refusal.into()),
+                refusal: None,
+            });
+            this.update_view(Arc::new(view), window, cx);
+            assert_eq!(this.extras.notice, refusal);
+            assert!(this.extras.rename_sent.is_none());
+        })
+    });
+}
+
 /// A name the user saved for a session outranks the hub's automatic
 /// title, including one that lands later (a late result never wins).
 #[gpui::test]

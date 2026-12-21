@@ -1560,6 +1560,7 @@ impl Workspace {
             self.launch_opened = true;
         }
         self.receipts.advance(&view);
+        self.note_rename_receipts(cx);
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);

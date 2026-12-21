@@ -967,7 +967,7 @@ impl ControllerLoop {
             Action::Goal(_) => format!("Goal change refused: {error}"),
             Action::SandboxSetup => format!("Sandbox setup refused: {error}"),
             Action::Rename(_) => {
-                format!("Name saved on this device; the hub did not rename it: {error}")
+                format!("Name saved on this device only; the hub could not rename it: {error}")
             }
             Action::McpReconnect(server) => {
                 format!("Reconnecting {server} failed: {error}")
@@ -1037,7 +1037,10 @@ impl ControllerLoop {
                 }
             }
         });
-        if !quiet_send {
+        // A rename's answer is the renaming window's to say, in place of
+        // its "Name saved" (see the window's rename receipts): never a
+        // notice that outlives the session it was about.
+        if !quiet_send && !matches!(action, Action::Rename(_)) {
             self.view.shell.notice = notice;
             // A failed send's warning is cleared by the next send to the
             // same session that goes through; any other notice is not.

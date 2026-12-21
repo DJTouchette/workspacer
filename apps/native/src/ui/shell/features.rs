@@ -80,6 +80,9 @@ pub(in crate::ui) struct Extras {
     pub approval_details: bool,
     pub selected_options: Vec<std::collections::BTreeSet<usize>>,
     pub notice: String,
+    /// The session this window last asked the hub to rename, until its
+    /// answer: a refusal replaces this window's "Name saved".
+    pub rename_sent: Option<String>,
     /// Title-island notices the user closed, by slot and text: a slot that
     /// changes, or later repeats the same text, shows again.
     pub dismissed_notices: Vec<(&'static str, String)>,
@@ -530,6 +533,7 @@ impl Extras {
             no_conversation: Default::default(),
             no_resume: Default::default(),
             resumed_draft: None,
+            rename_sent: None,
             resume_echo: None,
             prewarm_asked: None,
             prewarm_sent: None,
@@ -1251,6 +1255,26 @@ impl Workspace {
     }
     /// Save the Session details name for this device; empty restores the
     /// agent's own title.
+    /// The hub's answer to this window's rename: a refusal says, in one
+    /// message, that the name is saved here only, replacing "Name saved".
+    pub(in crate::ui) fn note_rename_receipts(&mut self, cx: &mut Context<Self>) {
+        let Some(sent) = self.extras.rename_sent.clone() else {
+            return;
+        };
+        let answer = self
+            .receipts
+            .fresh
+            .iter()
+            .rfind(|r| matches!(r.action, Action::Rename(_)) && r.session.as_str() == sent);
+        if let Some(receipt) = answer {
+            if let Some(error) = &receipt.error {
+                self.extras.notice = error.clone();
+                cx.notify();
+            }
+            self.extras.rename_sent = None;
+        }
+    }
+
     pub(in crate::ui) fn save_session_name(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;
@@ -1279,6 +1303,7 @@ impl Workspace {
                 && self.selected_session().is_some_and(|s| s.label != name)
             {
                 self.act(Action::Rename(name), cx);
+                self.extras.rename_sent = Some(id.to_string());
             }
         }
         cx.notify();
