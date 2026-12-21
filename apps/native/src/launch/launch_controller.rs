@@ -370,7 +370,12 @@ impl ControllerLoop {
             mode: Some(SessionMode::Unknown),
             starting: Some(true),
             provider: Some(request.provider.clone()),
-            model: Some(request.model.clone()),
+            // What it will run, Provider default included, so the row does
+            // not read as the bare provider until the hub names its model.
+            model: Some(crate::launch::launch_model(
+                request,
+                &self.view.launch.catalog,
+            )),
             ..Default::default()
         };
         self.upsert_patch(&row);
@@ -1070,17 +1075,27 @@ impl ControllerLoop {
                     // load: no loader between the form and its first rows.
                     self.view.conversation.loading = false;
                 }
+                // A resume created nothing: it shows as the session picking
+                // back up, with no toast.
                 let created = spawned
                     .worktree
                     .as_ref()
                     .map(|w| w.notice())
-                    .unwrap_or_else(|| "Session created".into());
+                    .unwrap_or_else(|| {
+                        if fresh {
+                            "Session created".into()
+                        } else {
+                            "Session resumed".into()
+                        }
+                    });
                 self.view.shell.notice = if unsent_message.is_some() {
                     format!(
                         "{created}. Initial message delivery was not confirmed; check the conversation before sending the retained draft."
                     )
-                } else {
+                } else if fresh || spawned.worktree.is_some() {
                     created
+                } else {
+                    String::new()
                 };
                 self.view.launch.spawn_receipt = Some(SpawnReceipt {
                     number,

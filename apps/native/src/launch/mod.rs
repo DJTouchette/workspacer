@@ -432,7 +432,39 @@ pub fn parse_models(provider: &Provider, value: Value) -> Result<Vec<ModelChoice
     for model in &mut models {
         model.windows.sort_unstable();
     }
+    // Claude's Provider default is the hub's configured model
+    // (`claude.defaultModel`), when it names one: that row is the default.
+    if let Some(default) = claude
+        .then(|| value["defaultModel"].as_str())
+        .flatten()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        let default = default.strip_suffix("[1m]").unwrap_or(default);
+        for model in &mut models {
+            model.is_default = model.id == default;
+        }
+    }
     Ok(models)
+}
+
+/// The model a launch of `request` runs: the one it names, else (Provider
+/// default) the catalog's default for its provider, when the catalog is that
+/// provider's and says. Empty when neither says.
+pub fn launch_model(request: &new_session::NewSession, catalog: &Catalog) -> String {
+    let named = request.model.trim();
+    if !named.is_empty() {
+        return named.to_owned();
+    }
+    if catalog.key.provider != request.provider || catalog.key.agent != request.acp_agent {
+        return String::new();
+    }
+    catalog
+        .models
+        .iter()
+        .find(|m| m.is_default)
+        .map(|m| m.id.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -559,6 +591,42 @@ mod tests {
         ] {
             assert!(!uncertain_outcome(error), "{error}");
         }
+    }
+
+    /// Claude's Provider default is the hub's configured model: its row is
+    /// the default, and a launch that names no model shows it.
+    #[test]
+    fn claudes_configured_default_is_the_launchs_model() {
+        let models = parse_models(
+            &Provider::Claude,
+            json!({"defaultModel":"haiku","aliases":[{"model":"opus"},{"model":"haiku"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.is_default).collect::<Vec<_>>(),
+            [false, true]
+        );
+        let catalog = Catalog {
+            key: CatalogKey {
+                provider: Provider::Claude,
+                ..CatalogKey::default()
+            },
+            models,
+            ..Default::default()
+        };
+        let mut request = new_session::NewSession {
+            provider: Provider::Claude,
+            ..Default::default()
+        };
+        assert_eq!(launch_model(&request, &catalog), "haiku");
+        request.model = "opus".into();
+        assert_eq!(launch_model(&request, &catalog), "opus");
+        // Another provider's catalog says nothing of this launch.
+        let codex = new_session::NewSession {
+            provider: "codex".into(),
+            ..Default::default()
+        };
+        assert_eq!(launch_model(&codex, &catalog), "");
     }
 
     #[test]

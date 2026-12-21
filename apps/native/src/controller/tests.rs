@@ -1503,6 +1503,56 @@ mod republish_tests {
         }
     }
 
+    /// A new thread on Provider default shows the model the catalog says
+    /// that resolves to, not the bare provider, from its first frame; a
+    /// launch's receipt says "Session created", a resume's says nothing.
+    #[tokio::test]
+    async fn a_launchs_row_shows_its_model_and_only_a_new_session_is_created() {
+        use crate::launch::{Catalog, CatalogKey, ModelChoice};
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.view.launch.catalog = Catalog {
+            key: CatalogKey {
+                provider: "codex".into(),
+                cwd: "/work/project".into(),
+                agent: String::new(),
+            },
+            models: vec![ModelChoice {
+                id: "gpt-5.5".into(),
+                label: "GPT-5.5".into(),
+                is_default: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let id = ctl.view.launch.shown.clone().expect("shown early");
+        assert_eq!(ctl.sessions[&id].model, "gpt-5.5");
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":id.as_str(),"messageQueued":true})),
+        ))
+        .await;
+        assert_eq!(ctl.view.shell.notice, "Session created");
+
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.view.shell.notice = "message delivery rejected: session has ended".into();
+        ctl.handle_command(Command::Create(launch(Some("a")))).await;
+        assert!(ctl.view.shell.notice.is_empty(), "the resume answers it");
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(Some("a")),
+            None,
+            Ok(json!({"sessionId":"a","messageQueued":true})),
+        ))
+        .await;
+        assert_eq!(ctl.view.shell.notice, "", "no toast for a resume");
+    }
+
     /// An echoed launch whose session stops holds nothing: it reads Ended.
     #[tokio::test]
     async fn an_echoed_launch_whose_session_stops_waits_on_nothing() {
