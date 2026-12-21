@@ -90,6 +90,9 @@ pub struct Status {
     /// The provider found no conversation to resume in the session's latest
     /// life: what it was sent was never read.
     pub resume_refused: bool,
+    /// The engine proved the stopped session was never used: there is no
+    /// conversation to resume. False from an engine that does not say.
+    pub never_written: bool,
 }
 
 fn text(value: &Value, names: &[&str]) -> Option<String> {
@@ -177,6 +180,11 @@ impl Status {
         match field(row, &["resumeRefused", "resume_refused"]) {
             Some(refused) => self.resume_refused = *refused == true,
             None if full => self.resume_refused = false,
+            None => {}
+        }
+        match field(row, &["neverWritten", "never_written"]) {
+            Some(unused) => self.never_written = *unused == true,
+            None if full => self.never_written = false,
             None => {}
         }
         match field(row, &["messageReceipts", "message_receipts"]) {

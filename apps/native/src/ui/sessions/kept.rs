@@ -383,19 +383,23 @@ impl Workspace {
     /// before its first message (started with none, then the app closed),
     /// so the CLI has no conversation to `--resume` and refuses one. It
     /// reads Ended in the list and the pane alike. Only the engine's word
-    /// (`never_written` on its empty read) says so, never an empty read
-    /// alone: a transcript that is only not found (another config dir, a
-    /// crash, a linked machine) reads empty too, and that session may well
-    /// resume. Learned when its conversation is read; one never opened is
-    /// not known yet. Never one opened from History's Resume.
+    /// says so (`neverWritten` on its row, or `never_written` on its empty
+    /// read), never an empty read alone: a transcript that is only not found
+    /// (another config dir, a crash, a linked machine) reads empty too, and
+    /// that session may well resume. An older engine says it only when the
+    /// conversation is read; one never opened is not known yet then. Never
+    /// one that shows a conversation, or was opened from History's Resume.
     pub(in crate::ui) fn nothing_to_resume(&self, session: &Session) -> bool {
         session.provider == Provider::Claude
             && session.stopped()
             && self.extras.resume_open.as_deref() != Some(session.id.as_str())
             && (self.refused(session)
                 || self.shown_read(session).map_or_else(
-                    || self.extras.no_conversation.contains(session.id.as_str()),
-                    |(has, never_written)| !has && never_written,
+                    || {
+                        session.status.never_written
+                            || self.extras.no_conversation.contains(session.id.as_str())
+                    },
+                    |(has, never_written)| !has && (never_written || session.status.never_written),
                 ))
     }
 

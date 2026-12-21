@@ -1216,6 +1216,44 @@ fn a_session_with_no_conversation_reads_ended_in_the_list_and_the_pane(cx: &mut 
     );
 }
 
+/// The engine says on the row itself that a session was never used: the list
+/// reads Ended without it ever being opened, and so does the pane while its
+/// conversation loads. A row that shows a conversation is not one of them,
+/// and a new life takes it back.
+#[gpui::test]
+fn a_session_the_engine_calls_unused_reads_ended_without_being_opened(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut unused = session("a", "stopped");
+    unused.merge(&serde_json::json!({"sessionId":"a","mode":"stopped","compacting":false,"neverWritten":true}));
+    let status = |this: &Workspace| {
+        let a = &this.view.sessions.roster[0];
+        let label = this.status_of(a, this.palette()).0.to_string();
+        (label, this.resumable(a))
+    };
+    let roster = vec![unused.clone(), session("z", "input")];
+    show(&workspace, &mut visual, fleet(roster.clone(), "z"));
+    workspace.read_with(&visual, |this, _| assert_eq!(status(this).0, "Ended"));
+    let mut view = fleet(roster, "a");
+
+    show(&workspace, &mut visual, view.clone());
+    assert!(visual.debug_bounds("state-session-ended").is_some());
+
+    read_conversation(&mut view, &["hello"]);
+    show(&workspace, &mut visual, view);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(status(this), ("Paused".to_owned(), true))
+    });
+    // It lives again, then stops: nothing is claimed until said anew.
+    unused.merge(&serde_json::json!({"sessionId":"a","mode":"input","compacting":false}));
+    unused.merge(&serde_json::json!({"sessionId":"a","mode":"stopped","compacting":false}));
+    show(
+        &workspace,
+        &mut visual,
+        fleet(vec![unused, session("z", "input")], "z"),
+    );
+    workspace.read_with(&visual, |this, _| assert_eq!(status(this).0, "Paused"));
+}
+
 /// A paused session whose conversation is not on screen yet: the pane says
 /// Paused like the list, not "has ended".
 #[gpui::test]
