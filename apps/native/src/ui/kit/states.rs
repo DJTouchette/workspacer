@@ -8,7 +8,21 @@ pub(in crate::ui) struct ConnectionCopy {
     pub animated: bool,
 }
 
+/// How the embedded backend's thread reports a start (or run) that ended in
+/// an error (`embedded::EmbeddedBackend::start`).
+pub(in crate::ui) const BACKEND_FAILED: &str = "Backend failed: ";
+
 impl Workspace {
+    /// Why the local backend stopped, when it stopped on an error: its own
+    /// words (a refused identity, a locked database), which say what to do.
+    pub(in crate::ui) fn backend_failure(&self) -> Option<&str> {
+        (!self.view.shell.connected && self.extras.local_paths)
+            .then(|| self.view.shell.notice.strip_prefix(BACKEND_FAILED))
+            .flatten()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+    }
+
     pub(in crate::ui) fn connection_copy(&self) -> ConnectionCopy {
         let (label, title, description, animated) = if self.view.shell.connected {
             (
@@ -26,6 +40,20 @@ impl Workspace {
                 } else {
                     "Restart the local workspace through its owning host when you’re ready."
                 },
+                false,
+            )
+        } else if self.backend_failure().is_some() && !self.has_connected {
+            (
+                "Couldn’t start",
+                "Workspace couldn’t start",
+                "The local workspace stopped before it was ready. Fix the problem below, then restart the app.",
+                false,
+            )
+        } else if self.backend_failure().is_some() {
+            (
+                "Stopped",
+                "Workspace stopped",
+                "The local workspace stopped on an error. Fix the problem below, then restart the app.",
                 false,
             )
         } else if self.extras.local_paths {
@@ -269,6 +297,26 @@ impl Workspace {
                             .line_height(gpui::relative(1.5))
                             .text_color(rgb(p.muted))
                             .child(description),
+                    )
+                    .when_some(
+                        (key == "state-connection")
+                            .then(|| self.backend_failure())
+                            .flatten()
+                            .map(str::to_owned),
+                        |d, reason| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "backend-failure".into())
+                                    .w_full()
+                                    .rounded(px(p.control_radius))
+                                    .bg(rgb(p.surface))
+                                    .p_3()
+                                    .text_size(px(scale::META))
+                                    .line_height(gpui::relative(1.5))
+                                    .text_color(rgb(p.error))
+                                    .child(reason),
+                            )
+                        },
                     )
                     .when(
                         self.view.shell.power_paused && self.view.shell.can_resume_power_pause,

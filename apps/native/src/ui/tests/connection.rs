@@ -150,3 +150,49 @@ fn sidebar_footer_omits_a_healthy_connection_and_flags_a_lost_one(cx: &mut TestA
     let sidebar = visual.debug_bounds("session-sidebar").unwrap();
     assert!(sidebar.contains(&status.center()));
 }
+
+/// The local backend stopped on an error before it was ever ready: the
+/// window says it couldn't start and shows the backend's own reason (with
+/// its way forward), not a generic "unavailable", and an action refused
+/// afterwards ("Client busy or stopped") never replaces that reason.
+#[gpui::test]
+fn a_local_backend_that_failed_to_start_shows_its_reason(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    let reason = "STATE LOSS: remote-token is missing but this configuration directory contains existing state (/data/config holds tokens.json). Restore remote-token from a backup and start again, or start over with a new identity with WORKSPACER_ALLOW_NEW_TOKEN=1";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.extras.local_paths = true;
+            let mut view = View::default();
+            view.shell.notice = format!("Backend failed: {reason}");
+            this.update_view(Arc::new(view), window, cx);
+            this.local_notice = "Client busy or stopped; action was not queued".into();
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("state-connection").is_some());
+    assert!(visual.debug_bounds("backend-failure").is_some());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.backend_failure(), Some(reason));
+        let copy = this.connection_copy();
+        assert_eq!(copy.title, "Workspace couldn’t start");
+        assert_eq!(copy.label, "Couldn’t start");
+        assert!(!copy.animated);
+        let notice = this.title_notice();
+        assert!(notice.contains(reason), "{notice}");
+        assert!(!notice.contains("Client busy"), "{notice}");
+    });
+    // Any other lost local backend keeps the generic copy and no reason.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = View::default();
+            view.shell.notice = "Rust hub stopped unexpectedly".into();
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.backend_failure(), None);
+        assert_eq!(this.connection_copy().title, "Workspace unavailable");
+    });
+}

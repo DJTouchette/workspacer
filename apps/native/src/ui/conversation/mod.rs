@@ -425,7 +425,11 @@ impl Workspace {
     /// local backend that is still starting says so in the empty state
     /// instead.
     pub(super) fn title_notice(&self) -> String {
-        if !self.local_notice.is_empty() {
+        // A backend that stopped on an error stays the story: an action it
+        // could no longer take ("Client busy or stopped") never hides why.
+        if let Some(reason) = self.backend_failure() {
+            format!("{}: {reason}", self.connection_copy().title)
+        } else if !self.local_notice.is_empty() {
             self.local_notice.clone()
         } else if !self.view.shell.connected
             && self.view.shell.notice.starts_with("Starting Rust backend")
