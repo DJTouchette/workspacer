@@ -604,6 +604,69 @@ mod republish_tests {
         assert!(!ctl.switch_read, "disconnected");
     }
 
+    /// A ready is judged only against a read made for the selection shown.
+    /// Back from a subagent (before its read landed) the parent shows its
+    /// held rows, read for an earlier selection; with the read behind them
+    /// failed, a ready naming what that earlier read served still reads
+    /// again.
+    #[tokio::test]
+    async fn a_ready_judged_against_a_read_for_another_selection_reads_again() {
+        use crate::sessions::state::ChildTarget;
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream",
+                "subagents":[{"id":"task-1","description":"Audit","status":"running"}]}),
+        ))
+        .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        let first = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":3,"first_seq":1,"idle_epoch":41,
+                "items":[{"kind":"assistant_text","text":"Parent reply"}]})),
+        );
+        ctl.complete(first).await;
+        let revision = ctl.view.conversation.transcript.revision;
+        // The ready naming that read, now: nothing to read.
+        ctl.event(data(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":41}),
+        ))
+        .await;
+        assert!(!ctl.conversation_pending, "the same reading");
+
+        ctl.handle_command(Command::ViewChild(Some(ChildTarget {
+            parent: "a".into(),
+            agent: "task-1".into(),
+        })))
+        .await;
+        // Back before the child's read lands (that read would have said the
+        // transcript shown is no reading of the session's log).
+        assert!(ctl.child_pending);
+        ctl.handle_command(Command::ViewChild(None)).await;
+        assert!(ctl.conversation_pending);
+        let failed =
+            Completion::Conversation(ctl.epoch, ctl.selection, Err(anyhow!("Read failed")));
+        ctl.complete(failed).await;
+        assert!(!ctl.conversation_pending);
+        assert_eq!(
+            ctl.view.conversation.transcript.rows[0].text,
+            "Parent reply"
+        );
+        assert_eq!(
+            ctl.view.conversation.transcript.revision, revision,
+            "the held rows, as that read left them"
+        );
+        ctl.event(data(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":41}),
+        ))
+        .await;
+        assert!(ctl.conversation_pending, "read for another selection");
+    }
+
     /// The loop itself publishes an urgent change without its frame tick:
     /// with the tick an hour away, the switch still reaches the window.
     #[tokio::test]

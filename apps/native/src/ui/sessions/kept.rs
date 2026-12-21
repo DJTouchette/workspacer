@@ -204,6 +204,29 @@ impl Workspace {
             .cloned()
     }
 
+    /// The composer's text changed. A composer focused while its session
+    /// ran and still focused once it paused (idle shutdown) never takes
+    /// focus again, so focus alone would never ask for this session: the
+    /// first text typed into it while it is paused does, when nothing has
+    /// been asked or sent yet. Only text the user types counts: the
+    /// composer must hold focus and text (a draft put back by a switch, or
+    /// the composer cleared after a send, while unfocused is no ask), and
+    /// the pause itself still asks nothing.
+    pub(in crate::ui) fn prewarm_on_typing(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.extras.prewarm_asked.is_some() || self.extras.prewarm_sent.is_some() {
+            return;
+        }
+        let composer = self.composer.read(cx);
+        if composer.value().is_empty() || !composer.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(session) = self.selected_session().filter(|s| s.stopped()) else {
+            return;
+        };
+        self.extras.prewarm_asked = Some(session.id.to_string());
+        self.sync_prewarm();
+    }
+
     /// Tell the controller which session to keep warm when that changed: a
     /// switch elsewhere, another screen, or the session no longer paused
     /// discards the pre-warm (the hub's idle deadline is the backstop).

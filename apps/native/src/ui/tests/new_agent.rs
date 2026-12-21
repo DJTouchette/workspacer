@@ -3070,9 +3070,13 @@ fn a_starting_thread_shows_its_message_not_the_empty_thread_invitation(cx: &mut 
         assert!(visual.debug_bounds("state-thread-starting").is_some());
         assert!(visual.debug_bounds("state-new-conversation").is_none());
         assert!(visual.debug_bounds("focus-first-message").is_none());
+        // The composer's one activity label: in the notch while live, so
+        // not "Session unavailable" on the hint line.
         assert!(
-            visual.debug_bounds("composer-notch").is_some(),
-            "the composer says it is starting"
+            visual
+                .debug_bounds("composer-notch-says-Starting…")
+                .is_some(),
+            "the composer says it is starting ({receipt})"
         );
     }
 }

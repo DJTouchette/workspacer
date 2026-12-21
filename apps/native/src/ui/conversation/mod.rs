@@ -1490,7 +1490,11 @@ impl Workspace {
                             .debug_selector(|| "composer-notch-label".into())
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .child(label.to_owned()),
+                            .child({
+                                // What it says, for tests to read.
+                                let says = format!("composer-notch-says-{label}");
+                                div().debug_selector(move || says).child(label.to_owned())
+                            }),
                     ),
             )
     }

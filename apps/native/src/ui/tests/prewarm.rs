@@ -234,3 +234,92 @@ fn idle_shutdown_pausing_the_open_session_does_not_prewarm_it(cx: &mut TestAppCo
         "focusing the paused session's composer is"
     );
 }
+
+/// A composer focused while its session ran and still focused once idle
+/// shutdown paused it never takes focus again: the first text typed into
+/// it, now that it is paused, asks for the pre-warm instead (once). The
+/// pause itself, and the composer cleared or refilled without focus, ask
+/// nothing.
+#[gpui::test]
+fn typing_into_a_paused_sessions_still_focused_composer_prewarms_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut running = paused("a");
+    running.mode = Some("input".into());
+    let live = fleet(vec![running], "a");
+    let type_text = |visual: &mut gpui::VisualTestContext, text: &'static str| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            })
+        });
+        visual.run_until_parked();
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(live.clone()), window, cx);
+            this.composer.update(cx, |input, cx| {
+                input.focus(window, cx);
+                cx.emit(gpui_component::input::InputEvent::Focus);
+            });
+        })
+    });
+    visual.run_until_parked();
+    type_text(&mut visual, "while it runs");
+    type_text(&mut visual, "");
+    let (warm, _) = prewarms(&mut commands);
+    assert!(warm.iter().all(Option::is_none), "{:?}", ids(&warm));
+
+    // Idle shutdown pauses it; the composer keeps focus throughout.
+    let stopped = fleet(vec![paused("a")], "a");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(stopped.clone()), window, cx);
+            this.update_view(Arc::new(stopped.clone()), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        visual.update(|window, cx| workspace
+            .read(cx)
+            .composer
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)),
+        "still focused"
+    );
+    let (warm, created) = prewarms(&mut commands);
+    assert!(
+        warm.iter().all(Option::is_none) && created.is_empty(),
+        "pausing is no ask: {:?}",
+        ids(&warm)
+    );
+
+    type_text(&mut visual, "p");
+    assert_eq!(
+        ids(&prewarms(&mut commands).0),
+        vec![Some("a".into())],
+        "typing into it, paused, is"
+    );
+    type_text(&mut visual, "pi");
+    type_text(&mut visual, "pick");
+    assert!(prewarms(&mut commands).0.is_empty(), "asked once");
+
+    // Without focus, text put into the composer asks nothing.
+    let mut elsewhere = fleet(vec![paused("a"), paused("b")], "b");
+    elsewhere.sessions.selected = Some("b".into());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(elsewhere.clone()), window, cx);
+            this.update_view(Arc::new(elsewhere), window, cx);
+            window.focus(&this.focus);
+        })
+    });
+    visual.run_until_parked();
+    assert_eq!(ids(&prewarms(&mut commands).0), vec![None], "switched away");
+    type_text(&mut visual, "a draft put back");
+    assert!(
+        prewarms(&mut commands).0.is_empty(),
+        "unfocused text is no ask"
+    );
+}

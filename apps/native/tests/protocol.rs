@@ -1483,6 +1483,95 @@ async fn a_ready_naming_the_replay_already_read_needs_no_second_read() {
     again.result(idle(42, 4, "replayed again")).await;
 }
 
+fn replay(idle: u64, seq: u64, text: &str) -> Value {
+    let mut reply = snapshot(seq, text);
+    reply["idle_epoch"] = json!(idle);
+    reply
+}
+
+/// A ready naming the replay already read says nothing new only while the
+/// transcript is still as that read left it: once a delta has moved it on,
+/// the same `idle_epoch` reads again.
+#[tokio::test]
+async fn a_ready_naming_the_replay_reads_again_once_the_transcript_moved() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(replay(41, 3, "replayed")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"session_id":"a","seq":4,"items":[{"kind":"user_message","text":"moved on"}]}),
+        )
+        .await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(4)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":41}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(reread.value["params"]["sessionId"], "a");
+}
+
+/// A ready is judged only against a read made for the selection shown.
+/// Back from a subagent (before its read was answered) the parent shows
+/// its held rows, read for an earlier selection; with the read behind them
+/// failed, a ready naming what that earlier read served still reads again.
+#[tokio::test]
+async fn a_ready_after_switching_back_to_held_rows_reads_again() {
+    use wks_native::controller::ChildTarget;
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let mut parent = session("a");
+    parent["subagents"] = json!([{"id":"task-1","description":"Audit","status":"running"}]);
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([parent])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(replay(41, 3, "Parent reply")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+
+    controller
+        .command(Command::ViewChild(Some(ChildTarget {
+            parent: "a".into(),
+            agent: "task-1".into(),
+        })))
+        .unwrap();
+    // Back before the child's read is answered (a child read landing says
+    // the transcript shown is no reading of the session's log).
+    hub.frame("call", Some("sessions.subagentConversation"))
+        .await;
+    controller.command(Command::ViewChild(None)).unwrap();
+    let back = hub.frame("call", Some("sessions.conversation")).await;
+    back.send
+        .send(Message::Text(
+            json!({"op":"error", "id":back.value["id"], "error":"Read failed"}).to_string(),
+        ))
+        .await
+        .unwrap();
+    view(&controller, |v| {
+        v.sessions.child.is_none()
+            && v.shell.notice.starts_with("Conversation unavailable:")
+            && v.conversation
+                .transcript
+                .rows
+                .iter()
+                .any(|r| r.text == "Parent reply")
+    })
+    .await;
+    back.event(
+        "sessions.conversation.a",
+        json!({"ready":true,"seq":0,"idle_epoch":41}),
+    )
+    .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    assert_eq!(reread.value["params"]["sessionId"], "a");
+}
+
 #[tokio::test]
 async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     let mut hub = Hub::new().await;

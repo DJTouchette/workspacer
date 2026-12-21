@@ -917,11 +917,17 @@ impl Workspace {
             },
         )];
         // The `#` menu follows what is typed.
-        focus_watch.push(cx.subscribe(
+        focus_watch.push(cx.subscribe_in(
             &composer,
-            |this, _, event: &gpui_component::input::InputEvent, cx| {
+            window,
+            |this, _, event: &gpui_component::input::InputEvent, window, cx| {
                 match event {
-                    gpui_component::input::InputEvent::Change => this.follow_ref_token(cx),
+                    gpui_component::input::InputEvent::Change => {
+                        this.follow_ref_token(cx);
+                        // Typing into a paused session's composer that
+                        // stayed focused through the pause asks too.
+                        this.prewarm_on_typing(window, cx);
+                    }
                     // Focusing a paused session's composer pre-warms it.
                     gpui_component::input::InputEvent::Focus => {
                         this.extras.prewarm_asked = this
