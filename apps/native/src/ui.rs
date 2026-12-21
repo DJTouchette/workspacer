@@ -1777,7 +1777,14 @@ impl Workspace {
                     self.follow = true;
                     self.chat.restored = true;
                 }
-                if self.follow {
+                // The user's own send lands on it wherever they were; a
+                // status change keeps the tail only as the follow above
+                // does: in the active window, on the conversation.
+                if sent
+                    || (self.follow
+                        && window.is_window_active()
+                        && self.screen == Screen::Conversation)
+                {
                     self.list.scroll_to(ListOffset {
                         item_ix: new.len(),
                         offset_in_item: px(0.),

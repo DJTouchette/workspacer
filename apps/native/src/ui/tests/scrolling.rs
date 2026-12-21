@@ -680,6 +680,80 @@ fn a_send_on_a_long_thread_lands_its_bubble_in_view(cx: &mut TestAppContext) {
     in_view(&mut visual);
 }
 
+/// A bubble's status changing (sent, taken, queued) re-measures the last
+/// row, and keeps the tail only as the transcript's own follow does: in
+/// the active window, on the conversation. Away from it, nothing moves the
+/// list under the reader.
+#[gpui::test]
+fn a_bubbles_status_change_scrolls_only_on_the_conversation(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, _| window.activate_window());
+    let mut view = state("a");
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 60,
+        first_seq: 1,
+        items: (0..60)
+            .map(|i| Item {
+                kind: "assistant_text".into(),
+                text: format!("Message {i}\n\nSome content."),
+                ..Default::default()
+            })
+            .collect(),
+    });
+    view.sessions
+        .pending_messages
+        .push(wks_native::controller::PendingMessage {
+            number: 1,
+            session: "a".into(),
+            text: "A message".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: false,
+            uuid: None,
+            before: None,
+            launch: false,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: false,
+            doubt: None,
+            unconfirmed: false,
+            taken_at: None,
+            shown_at: std::time::Instant::now(),
+        });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+    });
+    visual.run_until_parked();
+    // Elsewhere (another screen), still following, the list left at its top.
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, _| {
+            this.screen = Screen::History;
+            this.follow = true;
+            this.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        })
+    });
+    // The hub takes the message: "Sending…" becomes "Sent".
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut next = (*this.view).clone();
+            next.sessions.pending_messages[0].accepted = true;
+            this.update_view(Arc::new(next), window, cx);
+        })
+    });
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.list.logical_scroll_top().item_ix,
+            0,
+            "nothing moved the list off screen"
+        );
+    });
+}
+
 /// A new thread's first message waits in the dock until the hub's first
 /// rows come, then belongs to the transcript. The frame that moves it lays
 /// the transcript's tail space out against the dock without it, so the
