@@ -375,6 +375,7 @@ impl ControllerLoop {
             model: Some(crate::launch::launch_model(
                 request,
                 &self.view.launch.catalog,
+                self.view.shell.claude_profiles.value.as_deref(),
             )),
             ..Default::default()
         };
