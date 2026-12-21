@@ -327,9 +327,8 @@ pub fn resolve(
         text(params, "transport")
     } else if matches!(text(&config[&provider], "transport"), "pty" | "stream") {
         text(&config[&provider], "transport")
-    } else if provider == "claude" {
-        "pty"
     } else {
+        // Terminal mode (`pty`) is opt-in, for Claude as for the rest.
         "stream"
     };
     let session_id = if resume.is_empty() { new_id } else { resume };

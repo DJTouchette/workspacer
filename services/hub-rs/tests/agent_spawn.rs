@@ -21,6 +21,8 @@ use workspacer_hub::services::{
 /// Which inventory read to hold (1-based), the signal that it was reached,
 /// and the permit that lets it answer.
 type HeldRead = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+/// A terminal session only the engine knows: this hub did not launch it.
+const RAN_IN_A_TERMINAL: &str = "6f0c2f4e-3a51-4a7c-9d0a-5a1f5f2b7c11";
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
@@ -89,6 +91,16 @@ impl LaunchEngine for Fake {
                     .map(|p| json!({"session_id":p.session_id,"mode":"input"}))
                     .collect::<Vec<_>>()
             ))
+        })
+    }
+    fn session<'a>(&'a self, session: &'a str) -> Operation<'a, Value> {
+        Box::pin(async move {
+            let transport = if session == RAN_IN_A_TERMINAL {
+                "pty"
+            } else {
+                "stream"
+            };
+            Ok(json!({"session_id":session,"provider":"claude","transport":transport}))
         })
     }
     fn spawn<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
@@ -426,6 +438,44 @@ async fn resume_keeps_provider_parent_label_and_result_contract_when_fields_are_
             .unwrap()
             .contains("wks-result")
     );
+}
+/// Claude launches over stream unless something says terminal: the request,
+/// the config, or, for a resume, what the session ran in before.
+#[tokio::test]
+async fn a_claude_launch_is_a_stream_unless_a_terminal_is_asked_for() {
+    let fixture = Fixture::new();
+    let launched = async |params: Value| {
+        let mut params = params;
+        params["provider"] = json!("claude");
+        params["cwd"] = json!(fixture.project);
+        fixture.coordinator.spawn_sanitized(params).await.unwrap();
+        let plan = fixture.fake.plans.lock().unwrap().pop().unwrap();
+        plan.endpoint == "/sessions/spawn"
+    };
+    assert!(!launched(json!({})).await);
+    assert!(launched(json!({"transport":"pty"})).await);
+    assert!(launched(json!({"resumeSessionId":RAN_IN_A_TERMINAL})).await);
+    let streamed = "0b7f3d1c-52d5-4f0e-8a77-0d5a8e6a9c42";
+    assert!(!launched(json!({"resumeSessionId":streamed})).await);
+    // One this hub launched keeps its own, whatever the engine says.
+    let spawned = fixture
+        .coordinator
+        .spawn_sanitized(json!({"provider":"claude","transport":"pty","cwd":fixture.project}))
+        .await
+        .unwrap();
+    let id = spawned["sessionId"].as_str().unwrap();
+    let generation = fixture.coordinator.lifecycle.records()[id]
+        .generation
+        .clone();
+    fixture.fake.plans.lock().unwrap().clear();
+    let lifecycle = &fixture.coordinator.lifecycle;
+    lifecycle.stopped(id, &generation).await.unwrap();
+    assert!(launched(json!({"resumeSessionId":id})).await);
+
+    Config::open(fixture.dir.path().join("config/config.yaml"))
+        .save(json!({"claude":{"transport":"pty"}}), true)
+        .unwrap();
+    assert!(launched(json!({})).await);
 }
 #[cfg(unix)]
 #[tokio::test]

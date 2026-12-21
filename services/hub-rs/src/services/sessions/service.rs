@@ -1439,12 +1439,23 @@ mod projection_tests {
         for id in ["one", "two"] {
             for event in ["SessionStart", "SessionEnd"] {
                 http.post(format!("http://{}/hook", ready.hook_addr))
-                    .json(&json!({"hook_event_name":event,"session_id":id,"cwd":dir.path()}))
+                    // Names a transcript that is never written: unused.
+                    .json(
+                        &json!({"hook_event_name":event,"session_id":id,"cwd":dir.path(),
+                        "transcript_path":dir.path().join(format!("{id}.jsonl"))}),
+                    )
                     .send()
                     .await?
                     .error_for_status()?;
             }
         }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine.client().request(Command::Sessions).await? != json!([]) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
         let hub = crate::Hub::start(Options::default())?;
         hub.ready().await?;
         let viewer = crate::client::Client::connect(&hub.handle()).await?;

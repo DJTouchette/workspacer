@@ -44,6 +44,10 @@ pub trait LaunchEngine: Send + Sync + 'static {
     fn sessions(&self) -> Operation<'_, Value> {
         Box::pin(async { bail!("engine session reconciliation is unavailable") })
     }
+    /// The engine's row for one session, in memory or in its history.
+    fn session<'a>(&'a self, _session: &'a str) -> Operation<'a, Value> {
+        Box::pin(async { bail!("engine session lookup is unavailable") })
+    }
     fn spawn<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value>;
     fn stop<'a>(&'a self, session: &'a str) -> Operation<'a, ()>;
     fn message<'a>(&'a self, _session: &'a str, _content: &'a str) -> Operation<'a, ()> {
@@ -69,6 +73,16 @@ impl LaunchEngine for EmbeddedClient {
             self.request(Command::Request {
                 method: "GET".into(),
                 path: "/sessions?state_only=true".into(),
+                payload: None,
+            })
+            .await
+        })
+    }
+    fn session<'a>(&'a self, session: &'a str) -> Operation<'a, Value> {
+        Box::pin(async move {
+            self.request(Command::Request {
+                method: "GET".into(),
+                path: format!("/sessions/{session}"),
                 payload: None,
             })
             .await
@@ -232,6 +246,17 @@ impl Lifecycle {
             .as_array()
             .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
         Ok(rows.iter().any(|row| row["session_id"] == session))
+    }
+    /// Whether `session` ran in a terminal, as the engine that ran it
+    /// recorded: a resume of one this hub did not launch stays in one.
+    pub async fn ran_in_a_terminal(&self, session: &str) -> bool {
+        let Ok(id) = uuid::Uuid::parse_str(session) else {
+            return false;
+        };
+        let id = id.to_string();
+        self.phase("engine session", self.engine.session(&id))
+            .await
+            .is_ok_and(|row| row["provider"] == "claude" && row["transport"] == "pty")
     }
     pub fn session_ids(&self) -> Vec<String> {
         self.rows.lock().unwrap().keys().cloned().collect()

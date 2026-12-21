@@ -822,6 +822,15 @@ impl SpawnCoordinator {
             }
             resume_selection(&mut params, &previous.metadata);
         }
+        // The planner's own fallback is stream: a terminal session nothing
+        // else describes is asked about, so resuming it stays in a terminal.
+        let resumed = text(&params, "resumeSessionId").to_owned();
+        if !resumed.is_empty()
+            && text(&params, "transport").is_empty()
+            && self.lifecycle.ran_in_a_terminal(&resumed).await
+        {
+            params["transport"] = json!("pty");
+        }
         // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
         // job, a resume of an older child) passes here: none makes a child of
         // the Lookout. The Lookout's own launch names no parent.

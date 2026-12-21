@@ -593,3 +593,26 @@ fn acp_launches_take_the_agent_from_config_and_never_from_the_caller() {
         assert!(error.contains(needle), "{params}: {error}");
     }
 }
+
+/// With nothing that names a transport, Claude is driven over stream-json,
+/// which needs no hooks. Terminal mode is asked for, in config or request.
+#[test]
+fn claude_falls_back_to_stream_and_a_terminal_is_opt_in() {
+    let root = tempfile::tempdir().unwrap();
+    let endpoint = |params: serde_json::Value, config: serde_json::Value| {
+        let mut params = params;
+        params["cwd"] = json!(root.path());
+        resolve(&params, &config, None, root.path(), "new-id", false)
+            .unwrap()
+            .endpoint
+    };
+    assert_eq!(endpoint(json!({}), json!({})), "/sessions/spawn-managed");
+    assert_eq!(
+        endpoint(json!({"transport":"pty"}), json!({})),
+        "/sessions/spawn"
+    );
+    assert_eq!(
+        endpoint(json!({}), json!({"claude":{"transport":"pty"}})),
+        "/sessions/spawn"
+    );
+}
