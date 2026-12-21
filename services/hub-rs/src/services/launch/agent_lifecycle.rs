@@ -18,7 +18,7 @@ use std::{
 use workspacer_kernel::ProjectPath;
 
 mod prewarm;
-pub use prewarm::PREWARM_TTL;
+pub use prewarm::{MAX_PREWARMS, Owner as PrewarmOwner, PREWARM_TTL};
 
 fn has_label(metadata: &Value) -> bool {
     metadata["label"]
@@ -54,8 +54,10 @@ pub trait LaunchEngine: Send + Sync + 'static {
     fn prewarm<'a>(&'a self, _plan: &'a Plan) -> Operation<'a, Value> {
         Box::pin(async { Ok(json!({"prewarmed": false, "reason": "engine"})) })
     }
-    /// Stop the pre-warmed CLI of `session`, unless a spawn has claimed it.
-    fn discard_prewarm<'a>(&'a self, _session: &'a str) -> Operation<'a, ()> {
+    /// Stop the pre-warmed CLI of `session` started with `token`, unless a
+    /// spawn has claimed it. A token the engine does not hold (yet) is
+    /// remembered there, so that pre-warm is refused if it arrives later.
+    fn discard_prewarm<'a>(&'a self, _session: &'a str, _token: &'a str) -> Operation<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -92,12 +94,12 @@ impl LaunchEngine for EmbeddedClient {
             .await
         })
     }
-    fn discard_prewarm<'a>(&'a self, session: &'a str) -> Operation<'a, ()> {
+    fn discard_prewarm<'a>(&'a self, session: &'a str, token: &'a str) -> Operation<'a, ()> {
         Box::pin(async move {
             self.request(Command::Request {
                 method: "POST".into(),
                 path: "/sessions/prewarm/discard".into(),
-                payload: Some(json!({"session_id": session})),
+                payload: Some(json!({"session_id": session, "token": token})),
             })
             .await?;
             Ok(())
@@ -164,8 +166,8 @@ pub struct Lifecycle {
     operations: tokio::sync::Mutex<()>,
     closing: std::sync::atomic::AtomicBool,
     stopping: tokio::sync::Notify,
-    /// The one resume pre-warm, if any (see [`prewarm`]).
-    warm: Mutex<Option<prewarm::Warm>>,
+    /// The resume pre-warms held, per client (see [`prewarm`]).
+    warm: Mutex<prewarm::Warms>,
 }
 /// Launch's facts on a session row: its lifecycle phase and launch settings.
 impl crate::services::sessions::snapshots::SnapshotEnricher for Lifecycle {
@@ -193,7 +195,7 @@ impl Lifecycle {
             operations: tokio::sync::Mutex::new(()),
             closing: std::sync::atomic::AtomicBool::new(false),
             stopping: tokio::sync::Notify::new(),
-            warm: Mutex::new(None),
+            warm: Mutex::new(Default::default()),
         }))
     }
     /// Serializes explicit session teardown with launch and resume.
@@ -663,7 +665,7 @@ impl Lifecycle {
         let evidence = ["dispatchAdmission", "workflowReservationToken"]
             .iter()
             .any(|key| plan.metadata.get(*key).is_some());
-        self.commit(
+        let committed = self.commit(
             |rows| {
                 if rows.get(&session).is_some_and(|r| {
                     matches!(r.phase, Phase::Preparing | Phase::Running) || r.revocation_pending
@@ -687,7 +689,12 @@ impl Lifecycle {
                 Ok(())
             },
             evidence,
-        )?;
+        );
+        if let Err(error) = committed {
+            // Taken from the hub's set above: nothing else would retire it.
+            self.retire_warm(warm).await;
+            return Err(error);
+        }
         let mut engine_started = false;
         let mut engine_attempted = false;
         let result = async {
@@ -798,13 +805,12 @@ impl Lifecycle {
                 } else {
                     Ok(())
                 };
-                if warm.is_some() && !engine_attempted {
-                    // Never asked, so never claimed: the engine still holds it.
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        self.engine.discard_prewarm(&session),
-                    )
-                    .await;
+                if let Some(warm) = warm.as_ref().filter(|_| !engine_started) {
+                    // Never accepted, so not claimed (an engine refusal comes
+                    // before its claim, and discards it there too) or, after
+                    // a lost answer, claimed by a spawn the stop above ends:
+                    // a discard by its token takes it only if still held.
+                    self.discard_engine_warm(warm).await;
                 }
                 let revoke = tokio::time::timeout(
                     std::time::Duration::from_secs(5),
@@ -853,7 +859,7 @@ impl Lifecycle {
         let mut active = std::collections::BTreeSet::new();
         // A pre-warm's credential is in use by its CLI, though no session is
         // live yet.
-        active.extend(self.prewarmed());
+        active.extend(self.prewarmed_sessions());
         for row in rows {
             let id = row["session_id"]
                 .as_str()

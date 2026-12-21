@@ -12,11 +12,19 @@
 //! MCP file rewritten with a credential that is revoked, the same as any
 //! launch that ended.
 //!
-//! One per hub (a new one discards the old), never while a launch holds the
-//! lifecycle, and discarded after [`PREWARM_TTL`] if nothing adopts it. It is
-//! no registered session, so the engine's idle shutdown never sees it: the
-//! TTL is its idle deadline. Once adopted it is an ordinary session, idle
-//! shutdown included.
+//! **Per client.** Each client (bus connection: a window) holds at most one;
+//! its next one replaces it, and its cancel discards only its own, so two
+//! windows never cancel each other's. One per session (a second of the same
+//! session replaces the first, whoever asked: two CLIs never resume one
+//! session), and at most [`MAX_PREWARMS`] in all, the oldest going first.
+//! Any client's launch of the session adopts it.
+//!
+//! Never while a launch holds the lifecycle, and discarded after
+//! [`PREWARM_TTL`] if nothing adopts it. A cancel that arrives while its
+//! pre-warm is still being prepared or started is remembered, and that
+//! pre-warm is discarded as it lands. It is no registered session, so the
+//! engine's idle shutdown never sees it: the TTL is its idle deadline. Once
+//! adopted it is an ordinary session, idle shutdown included.
 use super::{Lifecycle, Phase, Plan, validate};
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -27,7 +35,14 @@ use std::time::Duration;
 /// when the user looks elsewhere.
 pub const PREWARM_TTL: Duration = Duration::from_secs(5 * 60);
 
+/// The most pre-warms the hub holds at once, across clients.
+pub const MAX_PREWARMS: usize = 3;
+
+/// Who asked for a pre-warm: the client's bus connection.
+pub type Owner = u64;
+
 pub(super) struct Warm {
+    owner: Owner,
     session: String,
     generation: String,
     /// The engine's claim token for it.
@@ -36,6 +51,39 @@ pub(super) struct Warm {
     before: Value,
     /// The launch request after preparation.
     prepared: Value,
+}
+
+/// The pre-warm being prepared or started now (one at a time: it holds the
+/// lifecycle's operations lock).
+struct Pending {
+    owner: Owner,
+    session: String,
+    /// A cancel for it arrived: it is discarded as it lands.
+    cancelled: bool,
+}
+
+/// The hub's pre-warms.
+#[derive(Default)]
+pub(super) struct Warms {
+    /// Oldest first.
+    held: Vec<Warm>,
+    pending: Option<Pending>,
+}
+
+impl Warms {
+    /// Take out the held pre-warms `take` selects.
+    fn take(&mut self, mut take: impl FnMut(&Warm) -> bool) -> Vec<Warm> {
+        let mut taken = Vec::new();
+        let mut at = 0;
+        while at < self.held.len() {
+            if take(&self.held[at]) {
+                taken.push(self.held.remove(at));
+            } else {
+                at += 1;
+            }
+        }
+        taken
+    }
 }
 
 /// The launch request with its first message left out: what a pre-warm and
@@ -54,18 +102,33 @@ impl Lifecycle {
     /// of a paused Claude stream session, with no message. Answers
     /// `{"prewarmed": true}` or `{"prewarmed": false, "reason"}`.
     pub async fn prewarm(self: &Arc<Self>, plan: Plan) -> Result<Value> {
-        let service = self.clone();
-        tokio::spawn(async move { service.prewarm_owned(plan, PREWARM_TTL).await }).await?
+        self.prewarm_by(0, plan, PREWARM_TTL).await
     }
 
     /// [`Self::prewarm`] with its own TTL.
     #[doc(hidden)]
     pub async fn prewarm_for(self: &Arc<Self>, plan: Plan, ttl: Duration) -> Result<Value> {
-        let service = self.clone();
-        tokio::spawn(async move { service.prewarm_owned(plan, ttl).await }).await?
+        self.prewarm_by(0, plan, ttl).await
     }
 
-    async fn prewarm_owned(self: &Arc<Self>, mut plan: Plan, ttl: Duration) -> Result<Value> {
+    /// [`Self::prewarm`] for client `owner`, replacing that client's own
+    /// pre-warm, with its own TTL.
+    pub async fn prewarm_by(
+        self: &Arc<Self>,
+        owner: Owner,
+        plan: Plan,
+        ttl: Duration,
+    ) -> Result<Value> {
+        let service = self.clone();
+        tokio::spawn(async move { service.prewarm_owned(owner, plan, ttl).await }).await?
+    }
+
+    async fn prewarm_owned(
+        self: &Arc<Self>,
+        owner: Owner,
+        mut plan: Plan,
+        ttl: Duration,
+    ) -> Result<Value> {
         let skip = |reason: &str| Ok(json!({"prewarmed": false, "reason": reason}));
         if plan.provider != "claude"
             || plan.endpoint != "/sessions/spawn-managed"
@@ -101,8 +164,24 @@ impl Lifecycle {
         }) {
             return skip("live");
         }
-        let old = self.warm.lock().unwrap().take();
-        self.retire_warm(old).await;
+        // This client's last one, any of the session, and past the cap the
+        // oldest: retired before the new one starts.
+        let replaced = {
+            let mut warms = self.warm.lock().unwrap();
+            let mut taken = warms.take(|w| w.owner == owner || w.session == session);
+            while warms.held.len() >= MAX_PREWARMS {
+                taken.push(warms.held.remove(0));
+            }
+            warms.pending = Some(Pending {
+                owner,
+                session: session.clone(),
+                cancelled: false,
+            });
+            taken
+        };
+        for warm in replaced {
+            self.retire_warm(Some(warm)).await;
+        }
         let started = std::time::Instant::now();
         let generation = uuid::Uuid::new_v4().to_string();
         let token = uuid::Uuid::new_v4().to_string();
@@ -125,120 +204,192 @@ impl Lifecycle {
                 Ok(())
             });
         if let Err(error) = prepared {
+            self.warm.lock().unwrap().pending = None;
             self.revoke_warm(&session, &generation).await;
             return Err(error);
         }
         let prepared = plan.request.clone();
         plan.request["warm"] = json!(token);
-        let answer = self.phase("prewarm", self.engine.prewarm(&plan)).await;
-        match answer {
-            Ok(answer) if answer["prewarmed"] == true => {}
-            Ok(answer) => {
-                self.revoke_warm(&session, &generation).await;
-                return Ok(
-                    json!({"prewarmed": false, "reason": answer["reason"].as_str().unwrap_or("engine")}),
-                );
-            }
-            Err(error) => {
-                // The engine may have started it before the answer was lost.
-                let _ = self.engine.discard_prewarm(&session).await;
-                self.revoke_warm(&session, &generation).await;
-                return Err(error);
-            }
-        }
-        *self.warm.lock().unwrap() = Some(Warm {
+        let warm = Warm {
+            owner,
             session: session.clone(),
             generation: generation.clone(),
             token,
             before,
             prepared,
-        });
+        };
+        if self.cancelled_pending() {
+            self.warm.lock().unwrap().pending = None;
+            self.revoke_warm(&session, &generation).await;
+            return skip("cancelled");
+        }
+        let answer = self.phase("prewarm", self.engine.prewarm(&plan)).await;
+        let landed = match answer {
+            Ok(answer) if answer["prewarmed"] == true => Ok(()),
+            Ok(answer) => Err(Some(
+                answer["reason"].as_str().unwrap_or("engine").to_owned(),
+            )),
+            Err(error) => {
+                // The engine may have started it before the answer was lost,
+                // or may yet: a discard by its token covers both.
+                self.warm.lock().unwrap().pending = None;
+                self.retire_warm(Some(warm)).await;
+                return Err(error);
+            }
+        };
+        if let Err(reason) = landed {
+            self.warm.lock().unwrap().pending = None;
+            self.revoke_warm(&session, &generation).await;
+            return Ok(json!({"prewarmed": false, "reason": reason}));
+        }
+        // Held, unless a cancel came for it meanwhile.
+        let cancelled = {
+            let mut warms = self.warm.lock().unwrap();
+            let cancelled = warms.pending.take().is_some_and(|p| p.cancelled);
+            if cancelled {
+                Some(warm)
+            } else {
+                warms.held.push(warm);
+                None
+            }
+        };
+        if let Some(warm) = cancelled {
+            tracing::info!(session = %session, "pre-warm discarded: cancelled while it started");
+            self.retire_warm(Some(warm)).await;
+            return skip("cancelled");
+        }
         tracing::info!(session = %session, provider = "claude", stage = "prewarm_ready",
             elapsed_ms = started.elapsed().as_millis() as u64, "spawn-timing");
         let service = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep(ttl).await;
             if let Some(service) = service.upgrade() {
-                let expired = {
-                    let mut warm = service.warm.lock().unwrap();
-                    if warm.as_ref().is_some_and(|w| w.generation == generation) {
-                        warm.take()
-                    } else {
-                        None
-                    }
-                };
-                service.retire_warm(expired).await;
+                let expired = service
+                    .warm
+                    .lock()
+                    .unwrap()
+                    .take(|w| w.generation == generation);
+                for warm in expired {
+                    service.retire_warm(Some(warm)).await;
+                }
             }
         });
         Ok(json!({"prewarmed": true}))
     }
 
-    /// Discard the pre-warm (of `session` only, when one is named): the user
-    /// looked elsewhere. Returns whether there was one. A launch that has
-    /// already taken it is not affected.
+    /// Whether the pending pre-warm was cancelled.
+    fn cancelled_pending(&self) -> bool {
+        self.warm
+            .lock()
+            .unwrap()
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.cancelled)
+    }
+
+    /// Discard every client's pre-warm (of `session` only, when one is
+    /// named). Returns whether there was one. A launch that has already
+    /// taken it is not affected.
     pub async fn discard_prewarm(&self, session: Option<&str>) -> bool {
-        let taken = {
-            let mut warm = self.warm.lock().unwrap();
-            if warm
-                .as_ref()
-                .is_some_and(|w| session.is_none_or(|s| s == w.session))
-            {
-                warm.take()
-            } else {
-                None
-            }
+        self.discard_matching(None, session).await
+    }
+
+    /// Discard client `owner`'s pre-warm (of `session` only, when one is
+    /// named): the user looked elsewhere. Another client's is left alone.
+    /// One still being prepared or started is discarded as it lands.
+    /// Returns whether there was one.
+    pub async fn discard_prewarm_by(&self, owner: Owner, session: Option<&str>) -> bool {
+        self.discard_matching(Some(owner), session).await
+    }
+
+    async fn discard_matching(&self, owner: Option<Owner>, session: Option<&str>) -> bool {
+        let (taken, pending) = {
+            let mut warms = self.warm.lock().unwrap();
+            let matches = |w_owner: Owner, w_session: &str| {
+                owner.is_none_or(|o| o == w_owner) && session.is_none_or(|s| s == w_session)
+            };
+            let taken = warms.take(|w| matches(w.owner, &w.session));
+            let pending = warms.pending.as_mut().is_some_and(|p| {
+                if matches(p.owner, &p.session) {
+                    p.cancelled = true;
+                    true
+                } else {
+                    false
+                }
+            });
+            (taken, pending)
         };
-        let found = taken.is_some();
-        self.retire_warm(taken).await;
+        let found = !taken.is_empty() || pending;
+        for warm in taken {
+            self.retire_warm(Some(warm)).await;
+        }
         found
     }
 
-    /// The session pre-warmed now, if any.
+    /// The session pre-warmed last, if any.
     pub fn prewarmed(&self) -> Option<String> {
         self.warm
             .lock()
             .unwrap()
-            .as_ref()
+            .held
+            .last()
             .map(|w| w.session.clone())
+    }
+
+    /// Every session pre-warmed now, oldest first.
+    pub fn prewarmed_sessions(&self) -> Vec<String> {
+        self.warm
+            .lock()
+            .unwrap()
+            .held
+            .iter()
+            .map(|w| w.session.clone())
+            .collect()
     }
 
     /// For a launch of `plan`'s session, holding the lifecycle: the
     /// pre-warm it adopts, when it asks for exactly the launch that was
     /// prepared. A pre-warm of the session that differs is discarded, so its
-    /// CLI never runs beside the launch's. A pre-warm of another session is
+    /// CLI never runs beside the launch's. Pre-warms of other sessions are
     /// left alone.
     pub(super) async fn adopt_prewarm(&self, plan: &Plan) -> Option<Warm> {
-        let warm = {
-            let mut warm = self.warm.lock().unwrap();
-            if warm.as_ref().is_some_and(|w| w.session == plan.session_id) {
-                warm.take()
-            } else {
-                None
-            }
-        }?;
-        if without_message(&plan.request) == warm.before {
-            return Some(warm);
+        let mut taken = self
+            .warm
+            .lock()
+            .unwrap()
+            .take(|w| w.session == plan.session_id);
+        let adopted = taken
+            .iter()
+            .position(|w| without_message(&plan.request) == w.before)
+            .map(|at| taken.remove(at));
+        for warm in taken {
+            tracing::info!(session = %warm.session, "pre-warm discarded: the launch asks for another configuration");
+            self.retire_warm(Some(warm)).await;
         }
-        tracing::info!(session = %warm.session, "pre-warm discarded: the launch asks for another configuration");
-        self.retire_warm(Some(warm)).await;
-        None
+        adopted
     }
 
-    /// Stop the engine's pre-warmed CLI, then revoke its credential.
-    async fn retire_warm(&self, warm: Option<Warm>) {
+    /// Stop the engine's pre-warmed CLI (by its token, so never a newer
+    /// pre-warm of the session), then revoke its credential.
+    pub(super) async fn retire_warm(&self, warm: Option<Warm>) {
         let Some(warm) = warm else {
             return;
         };
+        self.discard_engine_warm(&warm).await;
+        self.revoke_warm(&warm.session, &warm.generation).await;
+    }
+
+    /// Ask the engine to stop `warm`'s CLI unless a spawn claimed it.
+    pub(super) async fn discard_engine_warm(&self, warm: &Warm) {
         if let Err(error) = tokio::time::timeout(
             Duration::from_secs(5),
-            self.engine.discard_prewarm(&warm.session),
+            self.engine.discard_prewarm(&warm.session, &warm.token),
         )
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out")))
         {
             tracing::warn!(session = %warm.session, %error, "pre-warm: the engine did not confirm the discard");
         }
-        self.revoke_warm(&warm.session, &warm.generation).await;
     }
 
     /// Revoke a pre-warm's credential. One that cannot be revoked now is

@@ -21,6 +21,10 @@ struct Fake {
     refuse_prewarm: AtomicBool,
     hold_prewarm: AtomicBool,
     release: tokio::sync::Notify,
+    /// The engine refuses spawns, before it would claim a pre-warm (a 4xx).
+    reject_spawn: AtomicBool,
+    /// The token of every discard, in order.
+    discarded_tokens: Mutex<Vec<String>>,
 }
 impl Fake {
     fn events(&self) -> Vec<String> {
@@ -70,6 +74,13 @@ impl LaunchEngine for Fake {
         Box::pin(async move {
             self.push("spawn".into());
             self.requests.lock().unwrap().push(plan.request.clone());
+            if self.reject_spawn.load(Ordering::SeqCst) {
+                return Err(claudemon::daemon::embedded::CommandRejected {
+                    status: 400,
+                    message: "unusable cwd".into(),
+                }
+                .into());
+            }
             Ok(json!({"session_id":plan.session_id,"first_message_queued":true}))
         })
     }
@@ -92,9 +103,10 @@ impl LaunchEngine for Fake {
             Ok(json!({"prewarmed": true}))
         })
     }
-    fn discard_prewarm<'a>(&'a self, session: &'a str) -> Operation<'a, ()> {
+    fn discard_prewarm<'a>(&'a self, session: &'a str, token: &'a str) -> Operation<'a, ()> {
         Box::pin(async move {
             self.push(format!("discard {session}"));
+            self.discarded_tokens.lock().unwrap().push(token.to_owned());
             Ok(())
         })
     }
@@ -102,11 +114,24 @@ impl LaunchEngine for Fake {
 
 /// A paused Claude stream session's resume, as launch.spawn resolves it.
 fn resume(home: &std::path::Path, extra: Value) -> spawn_plan::Plan {
-    let mut params = json!({"cwd":home,"provider":"claude","transport":"stream","resumeSessionId":"paused","label":"kept"});
+    resume_of("paused", home, extra)
+}
+
+/// [`resume`] of session `id`.
+fn resume_of(id: &str, home: &std::path::Path, extra: Value) -> spawn_plan::Plan {
+    let mut params = json!({"cwd":home,"provider":"claude","transport":"stream","resumeSessionId":id,"label":"kept"});
     for (key, value) in extra.as_object().unwrap() {
         params[key] = value.clone();
     }
-    spawn_plan::resolve(&params, &json!({}), None, home, "paused", false).unwrap()
+    spawn_plan::resolve(&params, &json!({}), None, home, id, false).unwrap()
+}
+
+/// The claim token the engine was given for the `n`th request (from 0).
+fn token_of(fake: &Fake, n: usize) -> String {
+    fake.requests.lock().unwrap()[n]["warm"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn generation_of(event: &str) -> String {
@@ -405,4 +430,179 @@ async fn reconciliation_does_not_sweep_the_prewarms_credential() {
     service.discard_prewarm(None).await;
     service.reconcile().await.unwrap();
     assert_eq!(fake.events().last().unwrap(), "sweep ");
+}
+
+/// An engine refusal that comes before the engine would claim the pre-warm
+/// (a 4xx) leaves the CLI held there: the launch discards it by its token
+/// and revokes its credential.
+#[tokio::test]
+async fn an_engine_refusal_before_the_claim_discards_the_adopted_prewarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = open(dir.path(), &fake);
+    service
+        .prewarm(resume(dir.path(), json!({})))
+        .await
+        .unwrap();
+    let warm = generation_of(&fake.events()[0]);
+    let token = token_of(&fake, 0);
+    fake.reject_spawn.store(true, Ordering::SeqCst);
+    assert!(
+        service
+            .launch(resume(dir.path(), json!({"message":"go"})))
+            .await
+            .is_err()
+    );
+    let events = fake.events();
+    let spawn = events.iter().position(|e| e == "spawn").unwrap();
+    let discard = events.iter().position(|e| e == "discard paused").unwrap();
+    assert!(spawn < discard, "{events:?}");
+    assert_eq!(*fake.discarded_tokens.lock().unwrap(), [token]);
+    assert_eq!(fake.count(&format!("revoke {warm}")), 1, "{events:?}");
+    assert_eq!(service.prewarmed(), None);
+    assert_eq!(service.record("paused").unwrap().phase, Phase::Failed);
+}
+
+/// A launch whose journal write fails after it took the pre-warm still
+/// retires it: the CLI is discarded and its credential revoked.
+#[tokio::test]
+async fn a_journal_failure_after_adoption_retires_the_prewarm() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = open(dir.path(), &fake);
+    service
+        .prewarm(resume(dir.path(), json!({})))
+        .await
+        .unwrap();
+    let warm = generation_of(&fake.events()[0]);
+    // The journal cannot be written: a directory where its file goes.
+    std::fs::create_dir(dir.path().join("launch.json")).unwrap();
+    let mut plan = resume(dir.path(), json!({"message":"go"}));
+    // Evidence makes the launch pay a journal write before the engine.
+    plan.metadata["dispatchAdmission"] = json!({"admitted": true});
+    assert!(service.launch(plan).await.is_err());
+    let events = fake.events();
+    assert!(!events.contains(&"spawn".to_owned()), "{events:?}");
+    assert!(events.contains(&"discard paused".to_owned()), "{events:?}");
+    assert_eq!(fake.count(&format!("revoke {warm}")), 1, "{events:?}");
+    assert_eq!(service.prewarmed(), None);
+}
+
+/// A cancel that arrives while the pre-warm is still starting is not lost:
+/// the pre-warm is discarded as it lands.
+#[tokio::test]
+async fn a_cancel_before_the_prewarm_is_held_discards_it_when_it_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    fake.hold_prewarm.store(true, Ordering::SeqCst);
+    let service = open(dir.path(), &fake);
+    let prewarm = {
+        let (service, plan) = (service.clone(), resume(dir.path(), json!({})));
+        tokio::spawn(async move { service.prewarm(plan).await })
+    };
+    until(|| fake.events().contains(&"prewarm".to_owned())).await;
+    assert!(
+        service.discard_prewarm(Some("paused")).await,
+        "the starting pre-warm is found"
+    );
+    fake.release.notify_one();
+    assert_eq!(
+        prewarm.await.unwrap().unwrap(),
+        json!({"prewarmed": false, "reason": "cancelled"})
+    );
+    let generation = generation_of(&fake.events()[0]);
+    let events = fake.events();
+    assert!(events.contains(&"discard paused".to_owned()), "{events:?}");
+    assert_eq!(fake.count(&format!("revoke {generation}")), 1);
+    assert_eq!(service.prewarmed(), None);
+}
+
+/// The engine is told which pre-warm to discard by its token, so a newer
+/// pre-warm of the same session is never taken by the old one's discard.
+#[tokio::test]
+async fn retiring_a_prewarm_names_its_own_token_not_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = open(dir.path(), &fake);
+    service
+        .prewarm(resume(dir.path(), json!({})))
+        .await
+        .unwrap();
+    service
+        .prewarm(resume(dir.path(), json!({})))
+        .await
+        .unwrap();
+    let (first, second) = (token_of(&fake, 0), token_of(&fake, 1));
+    assert_ne!(first, second);
+    assert_eq!(
+        *fake.discarded_tokens.lock().unwrap(),
+        [first],
+        "only the replaced one"
+    );
+    assert!(service.discard_prewarm(Some("paused")).await);
+    assert_eq!(fake.discarded_tokens.lock().unwrap().last(), Some(&second));
+}
+
+/// Each client holds its own: one window's cancel or next pre-warm never
+/// takes another window's. Any client's launch adopts it, and the hub holds
+/// at most `MAX_PREWARMS`, the oldest going first.
+#[tokio::test]
+async fn windows_hold_their_own_prewarms_up_to_the_cap() {
+    use workspacer_hub::services::launch::agent_lifecycle::{MAX_PREWARMS, PREWARM_TTL};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = open(dir.path(), &fake);
+    service
+        .prewarm_by(1, resume_of("a", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    service
+        .prewarm_by(2, resume_of("b", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    assert_eq!(service.prewarmed_sessions(), ["a", "b"]);
+    // Window 2 looks elsewhere: only its own goes.
+    assert!(!service.discard_prewarm_by(2, Some("a")).await);
+    assert!(service.discard_prewarm_by(2, None).await);
+    assert_eq!(service.prewarmed_sessions(), ["a"]);
+    // Window 1's next pre-warm replaces its own only.
+    service
+        .prewarm_by(2, resume_of("b", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    service
+        .prewarm_by(1, resume_of("c", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    assert_eq!(service.prewarmed_sessions(), ["b", "c"]);
+    // A pre-warm of a session another window holds takes it over: one CLI
+    // per session.
+    service
+        .prewarm_by(3, resume_of("b", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    assert_eq!(service.prewarmed_sessions(), ["c", "b"]);
+    // Past the cap the oldest goes.
+    for owner in 4..(4 + MAX_PREWARMS as u64) {
+        service
+            .prewarm_by(
+                owner,
+                resume_of(&format!("s{owner}"), dir.path(), json!({})),
+                PREWARM_TTL,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(service.prewarmed_sessions().len(), MAX_PREWARMS);
+    assert!(!service.prewarmed_sessions().contains(&"c".to_owned()));
+    // Another client's launch adopts it.
+    let last = format!("s{}", 3 + MAX_PREWARMS as u64);
+    let receipt = service
+        .launch(resume_of(&last, dir.path(), json!({"message":"go"})))
+        .await
+        .unwrap();
+    assert_eq!(receipt["messageQueued"], true);
+    let sent = fake.requests.lock().unwrap().last().cloned().unwrap();
+    assert!(sent["warm"].is_string(), "adopted");
+    assert!(!service.prewarmed_sessions().contains(&last));
 }
