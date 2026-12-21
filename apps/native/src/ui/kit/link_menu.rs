@@ -168,7 +168,7 @@ impl Workspace {
             div()
                 .absolute()
                 .left(px(12.))
-                .bottom(self.composer_dock_bounds.size.height + px(6.))
+                .bottom(self.dock_height() + px(6.))
                 .max_w(relative(0.8))
                 .child(
                     div()

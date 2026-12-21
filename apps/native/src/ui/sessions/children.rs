@@ -615,7 +615,7 @@ impl Workspace {
                 .h_full()
                 .overflow_y_scroll()
                 .pt(self.header_bounds.size.height + px(16.))
-                .pb(self.composer_dock_bounds.size.height + px(12.))
+                .pb(self.dock_height() + px(12.))
                 .child(
                     chrome::chat_column()
                         .child("Child sessions")

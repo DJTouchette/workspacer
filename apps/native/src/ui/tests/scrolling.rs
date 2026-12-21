@@ -541,3 +541,60 @@ fn a_negative_row_offset_then_scrolling_down_does_not_abort(cx: &mut TestAppCont
         "scrolled down from {before}: {after:?}"
     );
 }
+
+/// Opening a conversation paints its messages once, where they stay. The
+/// loading frame's composer carries its status tab ("Loading conversation…"),
+/// which makes the dock taller; the first frame with messages has none. The
+/// tail space under the messages is laid out against the dock as it is in
+/// that frame, not as last measured, so nothing moves a frame later.
+#[gpui::test]
+fn opening_a_conversation_does_not_shift_it_after_the_first_paint(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    view.conversation.loading = true;
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let loading = workspace.read_with(&visual, |this, _| this.dock_height());
+    let items: Vec<Item> = (0..40)
+        .map(|i| Item {
+            kind: if i % 2 == 0 {
+                "user_message"
+            } else {
+                "assistant_text"
+            }
+            .into(),
+            text: format!("Message {i}\n\nA paragraph."),
+            ..Default::default()
+        })
+        .collect();
+    view.conversation.loading = false;
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 40,
+        first_seq: 1,
+        items,
+    });
+    // The first frame with messages, built before the dock is measured again.
+    let first = visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.view = Arc::new(view.clone());
+            let _ = this.render_conversation(false, false, window, cx);
+            this.dock_height()
+        })
+    });
+    assert!(first < loading, "the status tab's room is gone at once");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let (settled, measured) = workspace.read_with(&visual, |this, _| {
+        (this.dock_height(), this.composer_dock_bounds.size.height)
+    });
+    assert_eq!(first, settled, "the tail space never moves after it paints");
+    assert_eq!(settled, measured);
+}

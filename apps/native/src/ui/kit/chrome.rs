@@ -843,7 +843,7 @@ impl Workspace {
             // arbitrary host error cover the transcript and composer.
             .max_h(
                 (window.viewport_size().height
-                    - self.composer_dock_bounds.size.height
+                    - self.dock_height()
                     // pt_3 + pb_5 use two rems at the user's font size.
                     - px(40.) - window.rem_size() * 2.
                     - if unzoom(window.viewport_size().height) < 300. { gpui::px(0.) } else { gpui::px(24.) })

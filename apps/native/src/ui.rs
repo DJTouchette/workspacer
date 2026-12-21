@@ -736,6 +736,11 @@ pub struct Workspace {
     view: Arc<View>,
     composer: Entity<InputState>,
     composer_dock_bounds: gpui::Bounds<gpui::Pixels>,
+    /// The room the composer's status tab took in the dock when it was
+    /// last measured, and the room it takes in the frame being built: see
+    /// [`Self::dock_height`].
+    dock_notch_room: gpui::Pixels,
+    frame_notch_room: gpui::Pixels,
     /// The dock's composer layer, measured: the cards above it get the rest
     /// of the dock's share of the window.
     composer_layer_height: gpui::Pixels,
@@ -1206,6 +1211,8 @@ impl Workspace {
             view: Arc::new(View::default()),
             composer,
             composer_dock_bounds: Default::default(),
+            dock_notch_room: Default::default(),
+            frame_notch_room: Default::default(),
             composer_layer_height: Default::default(),
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),

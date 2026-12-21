@@ -266,7 +266,7 @@ impl Workspace {
             .min_h_0()
             .pt(self.header_bounds.size.height + px(12.))
             .pb(if self.view.sessions.selected.is_some() {
-                self.composer_dock_bounds.size.height + px(12.)
+                self.dock_height() + px(12.)
             } else {
                 px(20.)
             })

@@ -163,6 +163,15 @@ impl Workspace {
             enabled,
             working,
         };
+        // Decided before anything is laid out against the dock's height.
+        self.frame_notch_room = if selected.is_some()
+            && self.view.sessions.child.is_none()
+            && self.composer_activity(layout).live
+        {
+            px(notch_height(compact) - if compact { 4. } else { 8. })
+        } else {
+            px(0.)
+        };
         let entity = cx.entity().downgrade();
         let transcript = list(self.list.clone(), move |ix, window, cx| {
             entity
@@ -175,7 +184,7 @@ impl Workspace {
         // This is scrollable tail space, not a smaller viewport: history still
         // paints behind the floating dock, while the last message can clear it.
         .pb(if selected.is_some() {
-            self.composer_dock_bounds.size.height + px(12.)
+            self.dock_height() + px(12.)
         } else {
             px(0.)
         });
@@ -253,6 +262,18 @@ impl Workspace {
             .children(terminal_panel)
     }
 
+    /// The dock's height as this frame lays it out: as last measured, with
+    /// the composer's status tab room as it is now rather than as it was
+    /// then. The tab comes and goes with the composer's live status (a
+    /// conversation loading, a turn running); taken from the lagging
+    /// measure alone, the transcript's tail space stayed one frame behind
+    /// it, and the messages jumped by its height a frame after they first
+    /// painted on opening a conversation.
+    pub(in crate::ui) fn dock_height(&self) -> gpui::Pixels {
+        (self.composer_dock_bounds.size.height - self.dock_notch_room + self.frame_notch_room)
+            .max(px(0.))
+    }
+
     /// Whether the session's tools float in the rail rather than the title.
     /// Only where the rail clears the centred chat column, so it never
     /// covers a card's own controls at the column's edge.
@@ -267,7 +288,7 @@ impl Workspace {
         div()
             .absolute()
             .top(self.header_bounds.size.height)
-            .bottom(self.composer_dock_bounds.size.height)
+            .bottom(self.dock_height())
             .right_3()
             .flex()
             .items_center()
@@ -452,7 +473,7 @@ impl Workspace {
             .absolute()
             .left_0()
             .w_full()
-            .bottom(self.composer_dock_bounds.size.height + px(6.))
+            .bottom(self.dock_height() + px(6.))
             .flex()
             .justify_center()
             .child(
@@ -523,10 +544,7 @@ impl Workspace {
             .relative()
             .flex_shrink_0()
             // Room for the status tab on the composer's top edge, while it shows.
-            .when(
-                composer_docked && self.composer_activity(layout).live,
-                |d| d.pt(px(notch_height(compact) - if compact { 4. } else { 8. })),
-            )
+            .pt(self.frame_notch_room)
             .pb(px(if compact { 8. } else { 16. }))
             .when(composer_docked, |d| {
                 d.child(self.render_composer(layout, window, cx))
@@ -549,6 +567,7 @@ impl Workspace {
                     changed
                 },
             ));
+        let notch_room = self.frame_notch_room;
         let dock_height = f32::from(self.composer_dock_bounds.size.height);
         let opaque_until = 1. - DOCK_FADE / (dock_height + DOCK_FADE).max(DOCK_FADE * 2.);
         div()
@@ -578,9 +597,11 @@ impl Workspace {
                     .flex_col()
                     .child(chrome::measure(
                         cx.entity().downgrade(),
-                        |this: &mut Self, bounds, _| {
-                            let changed = this.composer_dock_bounds != bounds;
+                        move |this: &mut Self, bounds, _| {
+                            let changed = this.composer_dock_bounds != bounds
+                                || this.dock_notch_room != notch_room;
                             this.composer_dock_bounds = bounds;
+                            this.dock_notch_room = notch_room;
                             changed
                         },
                     ))
