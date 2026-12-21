@@ -357,7 +357,13 @@ pub fn launch_settings(
         format!("claude-settings-{:016x}.json", hasher.finish())
     };
     let path = dir.join(name);
-    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+    if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+        // Marks it used today, for [`prune_launch_settings`].
+        let _ = fs::File::options()
+            .append(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+    } else {
         write_atomic(&path, &text).with_context(|| format!("writing {}", path.display()))?;
     }
     rest.splice(
@@ -369,6 +375,60 @@ pub fn launch_settings(
     );
     *argv = rest;
     Ok(path)
+}
+
+/// How long a launch settings file is kept after its last launch, however
+/// unused it looks.
+const LAUNCH_SETTINGS_KEEP: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Delete the per-launch settings files in `dir` that no agent can still be
+/// using. A terminal agent ends with the engine that started it unless a
+/// shim holds it, and a shim's record in `shims` names the file on its argv.
+/// So one that no record names, and that no launch used for a week, is
+/// unused. If any record cannot be read nothing is deleted. Called at boot,
+/// before this engine launches anything. Returns how many went.
+pub fn prune_launch_settings(dir: &Path, shims: &Path) -> std::io::Result<usize> {
+    let files = match fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err),
+    };
+    let mut records = String::new();
+    match fs::read_dir(shims) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                // The shim binaries' own folder.
+                if entry.file_name() == "bin" || !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                records += &fs::read_to_string(entry.path().join(workspacer_shim::ENGINE_FILE))?;
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let mut pruned = 0;
+    for file in files {
+        let file = file?;
+        let name = file.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|name| name.starts_with("claude-settings-") && name.ends_with(".json"))
+        else {
+            continue;
+        };
+        let old = file
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age > LAUNCH_SETTINGS_KEEP);
+        if old && !records.contains(name) {
+            fs::remove_file(file.path())?;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
 }
 
 /// What `claudemon init` says before it writes the user's settings file.
@@ -1225,5 +1285,74 @@ mod tests {
         let mentioned = format!(r#"{{"note":"{TAG}"}}"#);
         assert!(!case("mentioned.json", &mentioned).unwrap());
         assert!(case("malformed.json", &format!("{{ {TAG}")).is_err());
+    }
+
+    /// Only a file no shim's agent names, and no launch used lately, goes.
+    #[test]
+    fn launch_settings_are_pruned_only_when_nothing_can_use_them() {
+        let dir = scratch();
+        let (files, shims) = (dir.as_path().join("files"), dir.as_path().join("shims"));
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 0);
+        assert!(!files.exists());
+        fs::create_dir_all(&files).unwrap();
+        fs::create_dir_all(shims.join("bin")).unwrap();
+        let old = std::time::SystemTime::now() - LAUNCH_SETTINGS_KEEP * 2;
+        let make = |name: &str, old_file: bool| {
+            fs::write(files.join(name), "{}").unwrap();
+            if old_file {
+                let file = fs::File::options().append(true).open(files.join(name));
+                file.unwrap().set_modified(old).unwrap();
+            }
+        };
+        make("claude-settings-old.json", true);
+        make("claude-settings-held.json", true);
+        make("claude-settings-new.json", false);
+        make("someone-elses.json", true);
+        let shim = shims.join("s1.abcd");
+        fs::create_dir(&shim).unwrap();
+        // A shim whose record cannot be read may hold any of them.
+        assert!(prune_launch_settings(&files, &shims).is_err());
+        assert!(files.join("claude-settings-old.json").exists());
+        let argv = json!([
+            "claude",
+            "--settings",
+            files.join("claude-settings-held.json").to_string_lossy()
+        ]);
+        fs::write(
+            shim.join(workspacer_shim::ENGINE_FILE),
+            json!({"session_id": "s1", "config": {"argv": argv}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 1);
+        let mut left: Vec<String> = fs::read_dir(&files)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "claude-settings-held.json",
+                "claude-settings-new.json",
+                "someone-elses.json"
+            ]
+        );
+        // The shim is gone, and with it its agent.
+        fs::remove_dir_all(&shim).unwrap();
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 1);
+        // A relaunch with an old file's settings marks it used.
+        let launch = || {
+            let mut argv = args(&["claude"]);
+            let env = HashMap::from([(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                dir.as_path().join("none").to_string_lossy().into_owned(),
+            )]);
+            launch_settings(&mut argv, "/", &env, &files, 4321, true).unwrap()
+        };
+        let path = launch();
+        let file = fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+        assert_eq!(launch(), path);
+        assert_eq!(prune_launch_settings(&files, &shims).unwrap(), 0);
     }
 }

@@ -221,6 +221,17 @@ async fn run_controlled(
     }
     if let Some(settings) = crate::agent_shim::configure(&cfg.db_path) {
         reattach_shims(&settings, &db, &store, &conv).await;
+        // Before this engine launches a terminal agent of its own.
+        let (dir, shims) = (
+            cfg.db_path.with_file_name("claude-settings"),
+            settings.state_root.clone(),
+        );
+        match tokio::task::spawn_blocking(move || init::prune_launch_settings(&dir, &shims)).await?
+        {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "deleted unused launch settings files"),
+            Err(err) => tracing::debug!(?err, "launch settings files left in place"),
+        }
     }
 
     // Persistence runs out-of-band: subscribe to the raw-hook broadcast and
