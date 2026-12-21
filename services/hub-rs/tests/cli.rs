@@ -224,6 +224,7 @@ fn a_preseeded_config_alone_is_a_lost_identity_only_off_the_desktop() {
         .to_string();
     assert!(error.contains("STATE LOSS"), "{error}");
     assert!(error.contains("config.yaml"), "names the evidence: {error}");
+    assert!(error.contains("--allow-new-token"), "serve's own flag: {error}");
     let root = seeded();
     let before = Snapshot::take(root.path());
     let token = load_or_create_desktop_host_token_after(root.path(), false, &before).unwrap();
@@ -245,7 +246,9 @@ fn a_preseeded_config_alone_is_a_lost_identity_only_off_the_desktop() {
         assert!(error.contains("STATE LOSS"), "{error}");
         assert!(error.contains(evidence), "names the evidence: {error}");
         assert!(!error.contains("config.yaml"), "{error}");
-        assert!(error.contains("--allow-new-token"), "{error}");
+        // The app takes no flags: only its environment's escape is named.
+        assert!(!error.contains("--allow-new-token"), "{error}");
+        assert!(!error.contains("--token"), "{error}");
         assert!(error.contains("WORKSPACER_ALLOW_NEW_TOKEN=1"), "{error}");
         assert!(!root.path().join("remote-token").exists());
         load_or_create_desktop_host_token_after(root.path(), true, &before).unwrap();

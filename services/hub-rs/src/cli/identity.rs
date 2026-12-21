@@ -57,8 +57,13 @@ pub fn load_or_create_host_token_after(
     allow_new: bool,
     before: &crate::state_loss::Snapshot,
 ) -> Result<String> {
-    host_token(directory, allow_new, before, &[IDENTITY_LOCK])
+    host_token(directory, allow_new, before, &[IDENTITY_LOCK], SERVE_WAYS)
 }
+/// The ways forward a refused identity names, as the process that refused
+/// can take them: `serve` and `token init-host` take flags, the desktop
+/// app's embedded backend only its environment.
+const SERVE_WAYS: &str = "Restore remote-token from a backup and start again, supply --token, or start over with a new identity (everything paired must pair again) with --allow-new-token or WORKSPACER_ALLOW_NEW_TOKEN=1";
+const DESKTOP_WAYS: &str = "Restore remote-token from a backup and start again, or start over with a new identity (everything paired must pair again) by starting the app with WORKSPACER_ALLOW_NEW_TOKEN=1";
 /// [`load_or_create_host_token_after`] for the desktop app's own data
 /// folder, where nothing re-seeds a configuration: a `config.yaml` written
 /// before the first start (by hand, an installer, a test harness) is no
@@ -73,13 +78,14 @@ pub fn load_or_create_desktop_host_token_after(
 ) -> Result<String> {
     let mut neutral = vec![IDENTITY_LOCK];
     neutral.extend_from_slice(DESKTOP_SEEDED);
-    host_token(directory, allow_new, before, &neutral)
+    host_token(directory, allow_new, before, &neutral, DESKTOP_WAYS)
 }
 fn host_token(
     directory: &Path,
     allow_new: bool,
     before: &crate::state_loss::Snapshot,
     neutral: &[&str],
+    ways: &str,
 ) -> Result<String> {
     std::fs::create_dir_all(directory)?;
     let _lock = auth::StoreLock::take(&directory.join(".remote-token"))?;
@@ -101,7 +107,7 @@ fn host_token(
     );
     if !evidence.is_empty() && !allow_new {
         bail!(
-            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. Restore remote-token from a backup and start again, supply --token, or start over with a new identity (everything paired must pair again) with --allow-new-token or WORKSPACER_ALLOW_NEW_TOKEN=1",
+            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. {ways}",
             directory.display(),
             crate::state_loss::describe(&evidence),
         )

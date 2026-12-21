@@ -451,7 +451,13 @@ impl Workspace {
         // A backend that stopped on an error stays the story: an action it
         // could no longer take ("Client busy or stopped") never hides why.
         if let Some(reason) = self.backend_failure() {
-            format!("{}: {reason}", self.connection_copy().title)
+            // The pane's empty state already spells the reason out in full
+            // (`backend-failure`): the capsule names the state only.
+            if self.view.conversation.transcript.rows.is_empty() {
+                self.connection_copy().title.to_owned()
+            } else {
+                format!("{}: {reason}", self.connection_copy().title)
+            }
         } else if !self.local_notice.is_empty() {
             self.local_notice.clone()
         } else if !self.view.shell.connected

@@ -178,9 +178,32 @@ fn a_local_backend_that_failed_to_start_shows_its_reason(cx: &mut TestAppContext
         assert_eq!(copy.title, "Workspace couldn’t start");
         assert_eq!(copy.label, "Couldn’t start");
         assert!(!copy.animated);
+        // Said once: the pane spells the reason out, the capsule names the
+        // state.
+        let notice = this.title_notice();
+        assert_eq!(notice, "Workspace couldn’t start");
+        assert!(!notice.contains("Client busy"), "{notice}");
+    });
+    // With a conversation still on screen (no empty state to say it), the
+    // capsule carries the reason.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = View::default();
+            view.shell.notice = format!("Backend failed: {reason}");
+            view.conversation.transcript.rows.push_back(Arc::new(
+                wks_native::conversation::transcript::Row {
+                    role: "Assistant".into(),
+                    text: "Done.".into(),
+                    ..Default::default()
+                },
+            ));
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
         let notice = this.title_notice();
         assert!(notice.contains(reason), "{notice}");
-        assert!(!notice.contains("Client busy"), "{notice}");
     });
     // Any other lost local backend keeps the generic copy and no reason.
     visual.update(|window, cx| {

@@ -1866,23 +1866,28 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
     // What each read shows once folded: rows coalesce (a tool result folds
     // into its call), and the client's row and byte budget drops the oldest
     // past it, so the settled count is the fold's, never the item count's.
-    let folded = |reply: Value| -> Result<usize> {
+    // Folded as the controller folds each: the parent (a stream session) as
+    // a streaming transcript, a child's history as a whole read.
+    let folded = |reply: Value, streaming: bool| -> Result<usize> {
         let mut transcript = crate::conversation::transcript::Transcript::default();
-        transcript.snapshot(serde_json::from_value(reply)?);
+        transcript.snapshot_for_transport(serde_json::from_value(reply)?, streaming);
         Ok(transcript.rows.len())
     };
-    let parent_rows = folded(page(
-        &parent,
-        parent.len() as u64,
-        Some(crate::controller::CONVERSATION_PAGE),
-        None,
-    ))?;
+    let parent_rows = folded(
+        page(
+            &parent,
+            parent.len() as u64,
+            Some(crate::controller::CONVERSATION_PAGE),
+            None,
+        ),
+        true,
+    )?;
     let child_rows = children
         .iter()
         .map(|(id, items)| {
             Ok((
                 id.clone(),
-                folded(page(items, items.len() as u64, None, None))?,
+                folded(page(items, items.len() as u64, None, None), false)?,
             ))
         })
         .collect::<Result<BTreeMap<String, usize>>>()?;
