@@ -437,6 +437,55 @@ fn the_cli_reported_permission_mode_is_mirrored_on_the_session() {
     assert_eq!(wire["permission_mode"], "acceptEdits");
 }
 
+/// A message steered into a reply is echoed when it is sent, so its own
+/// answer directly follows that reply: a paragraph of its own, in the log
+/// and in what clients stream, never glued to it. One reply's text blocks
+/// and deltas still run together, and one after anything else starts clean.
+#[test]
+fn a_reply_right_after_another_starts_its_own_paragraph() {
+    let mut line = Line::new(false);
+    let mut deltas = line.conv.subscribe();
+    let start = |id: &str| json!({"type":"stream_event","event":{"type":"message_start","message":{"id":id}}});
+    let text = |text: &str| json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}});
+    let result = || json!({"type":"result","subtype":"success","is_error":false});
+    line.feed(start("m1"));
+    line.feed(text("one\n"));
+    // Steered in.
+    line.conv.push(
+        "sid-e",
+        vec![ConversationItem::UserMessage {
+            text: "reply ok".into(),
+            uuid: None,
+            receipt_uuid: None,
+            timestamp: None,
+        }],
+    );
+    for frame in [text("two"), text(" three"), result(), start("m2")] {
+        line.feed(frame);
+    }
+    for frame in [text("o"), text("k"), result()] {
+        line.feed(frame);
+    }
+    let texts: Vec<_> = line.conv.snapshot("sid-e").unwrap().1;
+    let texts: Vec<_> = texts
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["one\n", "two three\n\nok"]);
+    let mut streamed = String::new();
+    while let Ok(delta) = deltas.try_recv() {
+        for item in delta.items {
+            if let ConversationItem::AssistantText { text, .. } = item {
+                streamed.push_str(&text);
+            }
+        }
+    }
+    assert_eq!(streamed, "one\ntwo three\n\nok");
+}
+
 #[test]
 fn parallel_approval_does_not_clobber_a_live_question() {
     // Regression: the assistant emits AskUserQuestion + Bash in one turn.
@@ -1411,6 +1460,8 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*)
       n=$((n+1))
+      u=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+      printf '%s\n' "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$u\",\"state\":\"queued\"}"
       if [ "$n" = 1 ]; then
         printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-haiku-5-5"}}}'
       else
@@ -1465,8 +1516,6 @@ done
             .collect::<Vec<_>>()
     };
     store.submit_message(sid, "first".into());
-      u=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
-      printf '%s\n' "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$u\",\"state\":\"queued\"}"
     assert!(
         settles(|| store
             .get(sid)

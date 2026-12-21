@@ -50,6 +50,9 @@ pub struct StreamTotals {
     pub(super) tasks: TaskFold,
     /// What this CLI speaks, learned from `system/init` (see [`CliProtocol`]).
     pub(super) protocol: CliProtocol,
+    /// An API message began and none of its text has streamed yet: its first
+    /// is not a continuation of the reply before ([`super::driver`]).
+    pub(super) message_began: bool,
     /// The API message the current stream events belong to (`message_start`),
     /// for thinking deltas that do not name it themselves.
     pub(super) message_id: Option<String>,
@@ -248,6 +251,7 @@ pub fn translate(value: &Value, totals: &mut StreamTotals) -> Vec<AgentUpdate> {
                 "message_start" => {
                     out.push(AgentUpdate::Busy);
                     let message = event.get("message");
+                    totals.message_began = true;
                     if let Some(id) = message.and_then(|m| m.get("id")).and_then(Value::as_str) {
                         totals.message_id = Some(id.to_string());
                     }

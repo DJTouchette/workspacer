@@ -378,7 +378,11 @@ Claude stream wire facts, captured live on CLI 2.1.299 (2026-10-14):
   choose it (it must be a UUID). The same value is the frame's uuid and, for a send
   into an idle session, the echoed `user_message.uuid` (rewind/fork id); a steer
   into a running turn is echoed without one, but its receipts still arrive
-  under our uuid via `command_lifecycle`. The reply's `message_uuid` names it for Claude
+  under our uuid via `command_lifecycle`, and the
+  echo names that uuid as `receipt_uuid`. That echo lands where it was sent,
+  so its answer directly follows the reply it waited behind: the driver starts
+  a reply that follows assistant text with a blank line, or the two would fold
+  into one word. The reply's `message_uuid` names it for Claude
   stream rows only.
 - With `--include-hook-events`, hooks emit `system/hook_started {hook_id,
   hook_name, hook_event}` and later `hook_response {…, exit_code, stdout,

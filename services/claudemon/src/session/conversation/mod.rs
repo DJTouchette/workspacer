@@ -691,6 +691,16 @@ impl ConversationStore {
         let _ = self.tx.send(delta);
     }
 
+    /// Whether the log ends in assistant text, which more would fold into.
+    pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            matches!(
+                log.items.last(),
+                Some(ConversationItem::AssistantText { .. })
+            )
+        })
+    }
+
     /// Cut a managed session's log just before the user message whose `uuid`
     /// is given — the provider dropped that turn and everything after it
     /// (Codex `thread/revert`). The rebuilt log goes out as a `reset` delta,

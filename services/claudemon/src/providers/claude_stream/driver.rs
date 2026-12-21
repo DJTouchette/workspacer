@@ -1915,6 +1915,23 @@ pub(super) fn handle_line(
                 }
             }
             let mut updates = translate(value, totals);
+            // Text runs fold into one item here and in every client reading
+            // the stream, so a reply that directly follows another starts a
+            // paragraph of its own. Nothing stands between them when the
+            // second answers a message steered into the first: that one was
+            // echoed when it was sent.
+            if totals.message_began {
+                let text = updates.iter_mut().find_map(|update| match update {
+                    AgentUpdate::AssistantText(text) => Some(text),
+                    _ => None,
+                });
+                if let Some(text) = text {
+                    totals.message_began = false;
+                    if conv.ends_in_assistant_text(session_id) {
+                        text.insert_str(0, "\n\n");
+                    }
+                }
+            }
             if owed_interrupt {
                 updates.retain(|u| !matches!(u, AgentUpdate::Idle));
             } else if suppress_idle {
