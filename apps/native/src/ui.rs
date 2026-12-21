@@ -630,6 +630,50 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Which action receipts this window has acted on. Sends never hold the
+/// controller, so receipts settle out of action order (a Stop sent after a
+/// send can answer first) and several can settle between two reads of the
+/// view: each read acts on every kept receipt not seen before, never on the
+/// newest alone, and never by comparing action numbers.
+#[derive(Default)]
+struct ReceiptLog {
+    /// Numbers of the view's kept receipts, all acted on. A receipt once
+    /// dropped from the view never comes back, so only these need keeping.
+    seen: std::collections::HashSet<u64>,
+    /// Receipts the latest view brought, in settle order.
+    fresh: Vec<wks_native::controller::ActionReceipt>,
+    /// Receipts a read set aside before acting on them all (see `hold`).
+    held: Vec<wks_native::controller::ActionReceipt>,
+}
+
+impl ReceiptLog {
+    fn advance(&mut self, view: &View) {
+        let mut fresh = std::mem::take(&mut self.held);
+        fresh.extend(
+            view.sessions
+                .action_receipts()
+                .filter(|receipt| !self.seen.contains(&receipt.number))
+                .cloned(),
+        );
+        let excess = fresh
+            .len()
+            .saturating_sub(wks_native::sessions::state::MAX_ACTION_RECEIPTS);
+        fresh.drain(..excess);
+        self.fresh = fresh;
+        self.seen = view
+            .sessions
+            .action_receipts()
+            .map(|receipt| receipt.number)
+            .collect();
+    }
+
+    /// This read stopped before acting on all of its receipts: the next
+    /// one brings them again.
+    fn hold(&mut self) {
+        self.held = std::mem::take(&mut self.fresh);
+    }
+}
+
 pub struct Workspace {
     ui_bus: bus_commands::UiState,
     extras: features::Extras,
@@ -819,7 +863,8 @@ pub struct Workspace {
     main_window: Option<gpui::AnyWindowHandle>,
     list: ListState,
     drafts: HashMap<String, String>,
-    last_receipt: u64,
+    /// Action receipts not yet acted on, read once per view.
+    receipts: ReceiptLog,
     local_notice: String,
     /// A paused session resumed from its composer, awaiting its receipt.
     resuming: Option<String>,
@@ -1178,7 +1223,7 @@ impl Workspace {
             main_window: Some(window.window_handle()),
             list,
             drafts: HashMap::new(),
-            last_receipt: 0,
+            receipts: ReceiptLog::default(),
             local_notice: String::new(),
             resuming: None,
             follow: true,
@@ -1276,6 +1321,7 @@ impl Workspace {
 
     fn update_view(&mut self, view: Arc<View>, window: &mut Window, cx: &mut Context<Self>) {
         self.has_connected |= view.shell.connected;
+        self.receipts.advance(&view);
         let children_changed = self.sync_children(&view, cx);
         self.receive_chat_requests(&view, cx);
         self.sync_features(&view, window, cx);
@@ -1379,6 +1425,7 @@ impl Workspace {
                 });
                 self.apply_ui_requests(window, cx);
                 self.hold_viewer_focus(window, cx);
+                self.receipts.hold();
                 cx.notify();
                 return;
             }
@@ -1448,42 +1495,47 @@ impl Workspace {
                 });
             }
         }
-        if let Some(receipt) = &view.sessions.receipt
-            && receipt.number > self.last_receipt
-        {
-            self.last_receipt = receipt.number;
-            self.note_model_receipt(receipt);
-            if let Some((signature, answers)) = &self.extras.answer_submission {
-                let ours = matches!(&receipt.action, Action::Answers(sent, _) if sent == answers)
-                    && view.is_selected(receipt.session.as_str());
-                if ours {
-                    let same_question = *signature == self.extras.question_signature;
-                    self.extras.answers_sent = receipt.error.is_none() && same_question;
-                    if self.extras.answers_sent {
-                        self.forget_secret_answers(window, cx);
-                    }
-                    // An MCP link opens only now that its Open answer was
-                    // accepted, once per card, and exactly as validated.
-                    if let Some((card, url)) = self.tools.open_after.take()
-                        && self.extras.answers_sent
-                        && card == self.extras.question_signature
-                        && self.tools.opened.as_ref() != Some(&card)
-                        && wks_native::sessions::elicitation::web_url(&url)
-                    {
-                        self.tools.opened = Some(card);
-                        cx.open_url(&url);
-                    }
-                    self.extras.answer_error =
-                        same_question.then(|| receipt.error.clone()).flatten();
-                    self.extras.answer_submission = None;
-                } else if !view.shell.busy && receipt.action.sent_text().is_none() {
-                    // Another control won admission before our queued command;
-                    // the controller is idle, so permit an explicit retry. (A
-                    // send never holds the controller: its answer says
-                    // nothing about ours.)
-                    self.extras.answer_submission = None;
+        let fresh = self.receipts.fresh.clone();
+        // The answers' own receipt first: another control's, settling in the
+        // same read, says nothing about them.
+        if let Some((signature, answers)) = self.extras.answer_submission.clone() {
+            let ours = fresh.iter().find(|receipt| {
+                matches!(&receipt.action, Action::Answers(sent, _) if *sent == answers)
+                    && view.is_selected(receipt.session.as_str())
+            });
+            if let Some(receipt) = ours {
+                let same_question = signature == self.extras.question_signature;
+                self.extras.answers_sent = receipt.error.is_none() && same_question;
+                if self.extras.answers_sent {
+                    self.forget_secret_answers(window, cx);
                 }
+                // An MCP link opens only now that its Open answer was
+                // accepted, once per card, and exactly as validated.
+                if let Some((card, url)) = self.tools.open_after.take()
+                    && self.extras.answers_sent
+                    && card == self.extras.question_signature
+                    && self.tools.opened.as_ref() != Some(&card)
+                    && wks_native::sessions::elicitation::web_url(&url)
+                {
+                    self.tools.opened = Some(card);
+                    cx.open_url(&url);
+                }
+                self.extras.answer_error = same_question.then(|| receipt.error.clone()).flatten();
+                self.extras.answer_submission = None;
+            } else if !view.shell.busy
+                && fresh
+                    .iter()
+                    .any(|receipt| receipt.action.sent_text().is_none())
+            {
+                // Another control won admission before our queued command;
+                // the controller is idle, so permit an explicit retry. (A
+                // send never holds the controller: its answer says nothing
+                // about ours.)
+                self.extras.answer_submission = None;
             }
+        }
+        for receipt in &fresh {
+            self.note_model_receipt(receipt);
             if receipt.error.is_none()
                 && matches!(receipt.action, Action::Stop)
                 && let Some(clock) = self.turn_clocks.get_mut(receipt.session.as_str())

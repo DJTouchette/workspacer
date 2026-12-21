@@ -37,10 +37,25 @@ impl Workspace {
                     .push((name.clone(), file.path.clone()));
             }
         }
-        if let Some(receipt) = &next.sessions.receipt
-            && receipt.number > self.last_receipt
-        {
-            if receipt.error.is_none() && receipt.action.draft_text().is_some() {
+        let fresh = self.receipts.fresh.clone();
+        for receipt in &fresh {
+            if receipt.action.draft_text().is_none() {
+                // Another control's receipt: the draft's own action was never
+                // admitted (the controller was held), so nothing is in flight
+                // to retire it, unless a send to the session still waits, the
+                // controller holds another action again, or the draft's own
+                // receipt settled in this same read.
+                let in_flight = next.sessions.sending_to(&receipt.session)
+                    || next.shell.busy
+                    || fresh.iter().any(|other| {
+                        other.session == receipt.session && other.action.draft_text().is_some()
+                    });
+                if !in_flight {
+                    self.forget_sent_draft(receipt.session.as_str());
+                }
+                continue;
+            }
+            if receipt.error.is_none() {
                 let sent_draft = self.extras.sent_drafts.remove(receipt.session.as_str());
                 if let Some(sent) = sent_draft.clone() {
                     if self.view.sessions.selected.as_ref() == Some(&receipt.session) {
@@ -82,14 +97,18 @@ impl Workspace {
                     }
                 }
             } else {
-                self.extras
-                    .sent_attachments
-                    .remove(receipt.session.as_str());
-                self.extras.sent_quotes.remove(receipt.session.as_str());
-                self.extras.sent_drafts.remove(receipt.session.as_str());
-                self.refs.sent.remove(receipt.session.as_str());
+                self.forget_sent_draft(receipt.session.as_str());
             }
         }
+    }
+
+    /// The draft a session sent was refused or never went: it stays in the
+    /// composer, with its attachments, quotes and references.
+    fn forget_sent_draft(&mut self, session: &str) {
+        self.extras.sent_attachments.remove(session);
+        self.extras.sent_quotes.remove(session);
+        self.extras.sent_drafts.remove(session);
+        self.refs.sent.remove(session);
     }
 
     pub(in crate::ui) fn pick_attachment(&mut self, window: &mut Window, cx: &mut Context<Self>) {

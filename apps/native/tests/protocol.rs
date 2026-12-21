@@ -2197,6 +2197,104 @@ async fn a_send_holds_only_its_own_session_until_answered() {
     assert_eq!(second.value["params"]["text"], "second");
 }
 
+#[tokio::test]
+async fn receipts_that_settle_out_of_order_are_all_kept() {
+    // A send no longer holds the controller: a Stop sent after it can be
+    // answered first. Both receipts stay readable, in the order they
+    // settled, and the send's success leaves the Stop's notice alone.
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    hub.frame("call", Some("sessions.snapshots"))
+        .await
+        .result(json!([session("a")]))
+        .await;
+    hub.frame("call", Some("sessions.conversation"))
+        .await
+        .result(snapshot(1, "a"))
+        .await;
+    view(&controller, |v| {
+        v.selected_id() == Some("a") && !v.conversation.loading
+    })
+    .await;
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("first".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    view(&controller, |v| v.sessions.sending_to(&"a".into())).await;
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Stop,
+        })
+        .unwrap();
+    let stop = hub.frame("call", Some("sessions.signal")).await;
+    stop.result(json!({"ok":false,"error":"not running"})).await;
+    let stopped = view(&controller, |v| {
+        v.sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| matches!(r.action, Action::Stop))
+            && !v.shell.busy
+    })
+    .await;
+    let notice = stopped.shell.notice.clone();
+    assert!(notice.contains("not running"), "{notice}");
+    send.result(json!({"ok":true})).await;
+    let settled = view(&controller, |v| !v.sessions.sending_to(&"a".into())).await;
+    let order: Vec<_> = settled
+        .sessions
+        .action_receipts()
+        .map(|r| (r.number, matches!(r.action, Action::Send(_))))
+        .collect();
+    let (stop_number, send_number) = (order[0].0, order[1].0);
+    assert_eq!(order.len(), 2, "{order:?}");
+    assert!(!order[0].1 && order[1].1, "Stop, then the send: {order:?}");
+    assert!(
+        send_number < stop_number,
+        "the send was asked for first: {order:?}"
+    );
+    assert!(
+        settled
+            .sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r.number == send_number && r.error.is_none())
+    );
+    assert_eq!(
+        settled.shell.notice, notice,
+        "a quiet send keeps the notice"
+    );
+
+    // A send the hub stopped waiting for may still arrive: said so, not
+    // shown as the hub's raw text.
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("second".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    send.send
+        .send(Message::Text(
+            json!({"op":"error","id":send.value["id"],
+                "error":"call timed out; outcome is unknown, do not automatically retry"})
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    let unknown = view(&controller, |v| {
+        !v.sessions.sending_to(&"a".into()) && v.sessions.action_receipts().count() == 3
+    })
+    .await;
+    assert_eq!(
+        unknown.shell.notice,
+        "The message may have been sent; check the conversation before sending again"
+    );
+}
+
 /// Send now, the hub-owned queue's calls (Send again as a queue-then-dismiss
 /// pair), queue state from snapshot rows, and refused live switches named in
 /// the notice.

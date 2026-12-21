@@ -231,7 +231,7 @@ impl ControllerLoop {
                     }
             });
         if !valid {
-            self.view.sessions.receipt = Some(ActionReceipt {
+            self.view.sessions.push_receipt(ActionReceipt {
                 number,
                 session,
                 action,
@@ -242,7 +242,7 @@ impl ControllerLoop {
         } else {
             if let Some(text) = action.sent_text() {
                 if self.view.sessions.pending_messages.len() >= 32 {
-                    self.view.sessions.receipt = Some(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
+                    self.view.sessions.push_receipt(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
                     self.dirty = true;
                     return;
                 }
@@ -482,9 +482,22 @@ impl ControllerLoop {
             Action::SetEffort(_) => format!("Effort change refused: {error}"),
             Action::SetPermission { .. } => format!("Access change refused: {error}"),
             Action::Queue(op) => op.failure(&error),
+            // The hub stopped waiting for the delivery, which runs on: the
+            // message may well arrive.
+            Action::Send(_) | Action::SendNow(_) | Action::SendImages { .. }
+                if outcome_unknown(&error) =>
+            {
+                send_outcome_unknown(&error)
+            }
             _ => error,
         });
-        self.view.shell.notice = error.clone().unwrap_or_else(|| {
+        // A send that went through has nothing to say of its own: it leaves
+        // the notice to the action that set it (sends settle in any order
+        // with other actions, so a late one would wipe theirs).
+        let quiet_send = error.is_none()
+            && action.sent_text().is_some()
+            && !(as_markers && matches!(action, Action::SendImages { .. }));
+        let notice = error.clone().unwrap_or_else(|| {
             if queued && action.sent_text().is_none() {
                 "Change queued; the provider will apply it when ready".into()
             } else {
@@ -529,7 +542,10 @@ impl ControllerLoop {
                 }
             }
         });
-        self.view.sessions.receipt = Some(ActionReceipt {
+        if !quiet_send {
+            self.view.shell.notice = notice;
+        }
+        self.view.sessions.push_receipt(ActionReceipt {
             number,
             session,
             action,
@@ -538,5 +554,47 @@ impl ControllerLoop {
         self.fetch_fleet();
         self.fetch_conversation();
         true
+    }
+}
+
+/// A call whose outcome is unknown: the hub's timeout ("call timed out;
+/// outcome is unknown, …") or this app's own wait running out.
+fn outcome_unknown(error: &str) -> bool {
+    error.contains("outcome is unknown") || error.contains("outcome unknown")
+}
+
+/// What a send whose outcome is unknown says: it may have been sent (the
+/// hub's delivery runs on after the wait), so the draft stays but the
+/// conversation is the one to check, and the assistant's fresh
+/// conversation when the hub routed it there.
+fn send_outcome_unknown(error: &str) -> String {
+    if error.contains("fresh conversation") {
+        "The message may have been sent to the assistant's fresh conversation; check it before sending again".into()
+    } else {
+        "The message may have been sent; check the conversation before sending again".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_send_whose_outcome_is_unknown_says_it_may_have_been_sent() {
+        let hub = "call timed out; outcome is unknown, do not automatically retry";
+        assert!(outcome_unknown(hub));
+        assert!(outcome_unknown(
+            "Request timed out; outcome unknown. Check the session before retrying"
+        ));
+        assert!(!outcome_unknown("session not found"));
+        assert_eq!(
+            send_outcome_unknown(hub),
+            "The message may have been sent; check the conversation before sending again"
+        );
+        let routed = format!("{hub}; it went to the assistant's fresh conversation lookout-2");
+        assert!(
+            send_outcome_unknown(&routed).contains("fresh conversation; check it"),
+            "{routed}"
+        );
     }
 }

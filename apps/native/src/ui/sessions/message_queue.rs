@@ -111,17 +111,15 @@ impl Workspace {
                     .update(cx, |input, cx| input.set_value(text, window, cx));
             }
         }
-        let receipt = next
-            .sessions
-            .receipt
-            .as_ref()
-            .filter(|r| r.number > self.last_receipt);
+        let fresh = &self.receipts.fresh;
         let mut done = Vec::new();
         for (session, edit) in self.queue.edits.iter_mut() {
             let row = next.sessions.roster.iter().find(|s| s.id == *session);
             let current = row.and_then(|s| s.queue.entries.iter().find(|e| e.id == edit.id));
             if let Some(pending) = edit.pending.clone() {
-                let ours = receipt.filter(|r| {
+                // The change's own receipt, wherever it settled among this
+                // read's.
+                let ours = fresh.iter().find(|r| {
                     r.session == *session
                         && matches!(&r.action, Action::Queue(op) if *op == pending)
                 });
@@ -142,7 +140,7 @@ impl Workspace {
                     // Another control won admission first: nothing was sent.
                     // (A send never holds the controller: its answer says
                     // nothing about this change.)
-                    None if receipt.is_some_and(|r| r.action.sent_text().is_none())
+                    None if fresh.iter().any(|r| r.action.sent_text().is_none())
                         && !next.shell.busy =>
                     {
                         edit.pending = None;

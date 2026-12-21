@@ -781,6 +781,92 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
     );
 }
 
+/// A send no longer holds the controller, so a Stop sent after it can be
+/// answered first: the send's own receipt, settling later with a lower
+/// number, still retires its draft and attachments (not left to be sent
+/// twice), and the Stop's never takes them away while the send waits.
+#[gpui::test]
+fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let sent = || Action::Send("[Image: /remote/screen.png]\ninspect this".into());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.extras.attachments.insert(
+                "a".into(),
+                vec![("screen.png".into(), "/remote/screen.png".into())],
+            );
+            this.composer
+                .update(cx, |input, cx| input.set_value("inspect this", window, cx));
+            this.send(&SendMessage, window, cx);
+            // The Stop (action 2) settles while the send (action 1) waits.
+            let mut stopped = state("a");
+            stopped.sessions.sending.push((1, "a".into()));
+            stopped.sessions.push_receipt(ActionReceipt {
+                number: 2,
+                session: "a".into(),
+                action: Action::Stop,
+                error: None,
+            });
+            this.update_view(Arc::new(stopped.clone()), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "inspect this");
+            assert_eq!(this.extras.attachments["a"].len(), 1);
+            // Then the send's own answer.
+            let mut answered = stopped;
+            answered.sessions.sending.clear();
+            answered.sessions.push_receipt(ActionReceipt {
+                number: 1,
+                session: "a".into(),
+                action: sent(),
+                error: None,
+            });
+            this.update_view(Arc::new(answered), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "");
+            assert!(this.extras.attachments["a"].is_empty());
+            assert!(!this.extras.sent_attachments.contains_key("a"));
+            assert!(!this.extras.sent_drafts.contains_key("a"));
+        })
+    });
+    assert!(
+        matches!(commands.try_effect().unwrap(), Command::Act { session, action: Action::Send(text) } if session == "a" && text == "[Image: /remote/screen.png]\ninspect this")
+    );
+}
+
+/// Two receipts settling between two reads of the view are both acted on,
+/// whatever their order: the newest alone is not all there is.
+#[gpui::test]
+fn receipts_settling_in_one_read_are_all_acted_on(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.extras.attachments.insert(
+                "a".into(),
+                vec![("screen.png".into(), "/remote/screen.png".into())],
+            );
+            this.composer
+                .update(cx, |input, cx| input.set_value("inspect this", window, cx));
+            this.send(&SendMessage, window, cx);
+            let mut next = state("a");
+            next.sessions.push_receipt(ActionReceipt {
+                number: 1,
+                session: "a".into(),
+                action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
+                error: None,
+            });
+            next.sessions.push_receipt(ActionReceipt {
+                number: 2,
+                session: "a".into(),
+                action: Action::Stop,
+                error: None,
+            });
+            this.update_view(Arc::new(next), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "");
+            assert!(this.extras.attachments["a"].is_empty());
+        })
+    });
+}
+
 #[gpui::test]
 fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext) {
     let (workspace, mut visual, _, _) = fixture(cx);

@@ -39,7 +39,15 @@ pub struct SessionsState {
     /// being sent twice. Unlike `pending_messages`, an entry stays until
     /// the answer, even once the transcript shows the message.
     pub sending: Vec<(u64, SessionId)>,
+    /// The latest action receipt. Sends no longer hold the controller, so
+    /// receipts settle out of action order and several can settle between
+    /// two reads of the view: consumers read `action_receipts`, never this
+    /// alone.
     pub receipt: Option<ActionReceipt>,
+    /// The last `MAX_ACTION_RECEIPTS` receipts, in the order they settled
+    /// (`receipt` is the newest). Use `action_receipts`. Shared, as the
+    /// view is cloned on every publish and a send carries its text.
+    pub receipts: VecDeque<Arc<ActionReceipt>>,
     /// When set, the conversation shows this subagent, not the selected
     /// session; the parent stays `selected`.
     pub child: Option<ChildTarget>,
@@ -216,7 +224,31 @@ crate::typed_slots!(SessionsState {
     "session-forget" => forget,
 });
 
+/// Action receipts kept for the window to read: more than can settle
+/// between two of its reads (one per action in flight, and a send to each
+/// session at once).
+pub const MAX_ACTION_RECEIPTS: usize = 32;
+
 impl SessionsState {
+    /// Record a settled action: the newest receipt, kept among the recent.
+    pub fn push_receipt(&mut self, receipt: ActionReceipt) {
+        if self.receipts.len() >= MAX_ACTION_RECEIPTS {
+            self.receipts.pop_front();
+        }
+        self.receipts.push_back(Arc::new(receipt.clone()));
+        self.receipt = Some(receipt);
+    }
+
+    /// Every recent receipt, in settle order: the kept ones, then `receipt`
+    /// when it is not among them (a view built without `push_receipt`).
+    pub fn action_receipts(&self) -> impl Iterator<Item = &ActionReceipt> {
+        let latest = self
+            .receipt
+            .as_ref()
+            .filter(|r| !self.receipts.iter().any(|kept| kept.number == r.number));
+        self.receipts.iter().map(|kept| &**kept).chain(latest)
+    }
+
     /// Whether a send to `id` is still waiting for the hub's answer.
     pub fn sending_to(&self, id: &SessionId) -> bool {
         self.sending.iter().any(|(_, session)| session == id)

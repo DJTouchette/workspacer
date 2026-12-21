@@ -529,6 +529,59 @@ fn async_questions_answer_from_the_transcript_without_blocking_the_composer(
     });
 }
 
+/// An async answer is a send, which no longer holds the controller: a Stop
+/// sent after it and answered first neither re-enables the card nor hides
+/// the answer's own receipt when it settles later.
+#[gpui::test]
+fn an_async_answer_settling_after_a_later_stop_marks_its_card_answered(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(1000.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(async_view(Vec::new())), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    click_selector(&mut visual, "async-option-0-0");
+    click_selector(&mut visual, "async-submit");
+    let sent = sent_actions(&mut commands);
+    assert!(matches!(&sent[..], [Action::Send(_)]), "{sent:?}");
+    let mut stopped = async_view(Vec::new());
+    stopped.sessions.sending.push((1, "a".into()));
+    stopped.sessions.push_receipt(ActionReceipt {
+        number: 2,
+        session: "a".into(),
+        action: Action::Stop,
+        error: None,
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(stopped.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.async_answered("a\0item-9"));
+    });
+    let mut answered = stopped;
+    answered.sessions.sending.clear();
+    answered.sessions.push_receipt(ActionReceipt {
+        number: 1,
+        session: "a".into(),
+        action: sent[0].clone(),
+        error: None,
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(answered), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.async_answered("a\0item-9"));
+    });
+}
+
 /// After a reload the reply in the transcript marks its card answered and
 /// reads as the answers, not the raw envelope.
 #[gpui::test]

@@ -538,6 +538,31 @@ async fn deliver_holding<T: Send + 'static>(
     }
 }
 
+/// A send's answer, saying where it went when its route sent it to the
+/// assistant's `fresh` conversation, so the client follows it there. An
+/// error frame carries text only: when the outcome is unknown (the caller
+/// stopped waiting, the message may still arrive), the text keeps the
+/// hub's wording, which clients detect ("outcome is unknown"), and names
+/// the fresh conversation to check. A definite failure sent nothing there.
+fn where_it_went(result: Result<Value>, fresh: Option<&str>) -> Result<Value> {
+    let Some(fresh) = fresh else {
+        return result;
+    };
+    match result {
+        Ok(mut sent) => {
+            if sent.is_object() {
+                sent["sessionId"] = json!(fresh);
+                sent["redirected"] = json!(true);
+            }
+            Ok(sent)
+        }
+        Err(error) if error.to_string().contains("outcome is unknown") => Err(anyhow!(
+            "{error}; it went to the assistant's fresh conversation {fresh}"
+        )),
+        Err(error) => Err(error),
+    }
+}
+
 /// Whether a `sessions.sendMessage` is the user's own: no agent sender and
 /// no caller session. `callerSessionId` survives admission only from the
 /// hub's own connections and the facade's delegated one, which stamp it on
@@ -883,7 +908,7 @@ impl Sessions {
         // or to one that must start afresh now (it was idle too long, or
         // its folder changed), goes to the fresh conversation: never lost.
         let mut id = id.to_owned();
-        let mut redirected = false;
+        let mut fresh = None;
 
         // An agent's message names who wrote it, whether the facade stamped
         // its session (`callerSessionId`) or it named one (`fromSessionId`):
@@ -919,9 +944,9 @@ impl Sessions {
                     )
                 })??;
             deadline += routing.elapsed();
-            if let Some(fresh) = route.target {
-                id = fresh;
-                redirected = true;
+            if let Some(target) = route.target {
+                id = target.clone();
+                fresh = Some(target);
             }
             hold = route.hold;
         }
@@ -930,17 +955,10 @@ impl Sessions {
             deadline,
             hold,
             DELIVERY_HOLD_CAP,
-            self.deliver_send(id.clone(), text, delivery, from, images, user),
+            self.deliver_send(id, text, delivery, from, images, user),
         )
         .await;
-        // Say where it went, so the client follows the fresh conversation.
-        result.map(|mut sent| {
-            if redirected && sent.is_object() {
-                sent["sessionId"] = json!(id);
-                sent["redirected"] = json!(true);
-            }
-            sent
-        })
+        where_it_went(result, fresh.as_deref())
     }
 
     /// The delivery of a `sessions.sendMessage` to `id` (after its route):
@@ -1652,6 +1670,52 @@ mod tests {
         hub.shutdown()?;
         engine.shutdown().await?;
         Ok(())
+    }
+
+    #[test]
+    fn a_redirected_send_names_its_fresh_conversation_even_when_its_outcome_is_unknown() {
+        // Answered: the client follows the fresh conversation.
+        let sent = where_it_went(Ok(json!({"ok": true})), Some("lookout-2")).unwrap();
+        assert_eq!(
+            sent,
+            json!({"ok": true, "sessionId": "lookout-2", "redirected": true})
+        );
+        // Not redirected: the answer as it came.
+        assert_eq!(
+            where_it_went(Ok(json!({"ok": true})), None).unwrap(),
+            json!({"ok": true})
+        );
+        // Timed out after the route: still the hub's wording (clients read
+        // "outcome is unknown" as "may have been sent"), and where to look.
+        let timed_out = where_it_went(
+            Err(anyhow!(crate::protocol::CALL_TIMED_OUT)),
+            Some("lookout-2"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            timed_out.starts_with(crate::protocol::CALL_TIMED_OUT),
+            "{timed_out}"
+        );
+        assert!(timed_out.contains("outcome is unknown"), "{timed_out}");
+        assert!(
+            timed_out.ends_with("fresh conversation lookout-2"),
+            "{timed_out}"
+        );
+        // A definite failure sent nothing there; and an unknown outcome
+        // without a route has nothing to add.
+        assert_eq!(
+            where_it_went(Err(anyhow!("session not found")), Some("lookout-2"))
+                .unwrap_err()
+                .to_string(),
+            "session not found"
+        );
+        assert_eq!(
+            where_it_went(Err(anyhow!(crate::protocol::CALL_TIMED_OUT)), None)
+                .unwrap_err()
+                .to_string(),
+            crate::protocol::CALL_TIMED_OUT
+        );
     }
 
     #[test]

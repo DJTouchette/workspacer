@@ -270,7 +270,9 @@ and native, `/m` and `/remote` wait that long for its answer. Only the
 route may take that long, and at most 390 s of it (past that the message
 is refused as not sent; a reset the route started still finishes). The
 caller waits for the rest of every send, the delivery above all, at most
-30 s more (`call timed out; outcome is unknown, …`), but the delivery
+30 s more (`call timed out; outcome is unknown, …`; when the route sent
+the message to a fresh conversation, the error names it: `…; it went to
+the assistant's fresh conversation <id>`), but the delivery
 itself is never cut: it runs to its end, an idle-stopped target's resume
 and the Lookout's record of what it was shown included, and holds the
 conversation until it is done, so a reset never ends the conversation a
