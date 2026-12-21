@@ -311,7 +311,7 @@ impl RootAttribution {
 
 /// The `projects` directory a normalized root key points at. `""` is the
 /// daemon's default root.
-fn root_projects_dir(key: &str) -> std::path::PathBuf {
+pub(crate) fn root_projects_dir(key: &str) -> std::path::PathBuf {
     let root = if key.is_empty() {
         default_config_root()
     } else {

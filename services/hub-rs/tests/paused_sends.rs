@@ -33,7 +33,7 @@ fn a_users_message_resumes_only_the_conversation_it_belongs_to() {
     }
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("bin")).unwrap();
-    std::fs::create_dir(root.path().join("home")).unwrap();
+    std::fs::create_dir_all(root.path().join("home/.claude")).unwrap();
     let python = Command::new("python3")
         .args(["-I", "-S", "-c", "import sys; print(sys.executable)"])
         .scrub_host_authority()

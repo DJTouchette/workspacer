@@ -224,6 +224,7 @@ mod tests {
             "displaced_pending",
             "first_prompt",
             "conversation_on_record",
+            "looked_at",
             "live_subagents",
             "parent_turn_ended",
             "model_selection_epoch",

@@ -328,6 +328,7 @@ impl SessionStore {
             // A new life: whatever ended the last one no longer describes it.
             entry.stop_reason = None;
             entry.never_written = false;
+            entry.looked_at = None;
             // A spawn onto an existing id is a new telemetry life (resume or
             // restart). The prior process' context evidence cannot cross it.
             entry.execution_engine = self.engines.metadata(session_id);
@@ -679,12 +680,14 @@ impl SessionStore {
 
     /// Look, off the runtime, for the transcripts of `ids` that nothing on
     /// record says were used, and remember the answer on their rows (see
-    /// [`crate::session::evidence`]). Returns the ids proven unused now.
+    /// [`crate::session::evidence`]); a row whose answer changed is published.
+    /// Returns the ids proven unused now.
     ///
     /// `closing` is a terminal agent whose process is gone but whose row its
     /// teardown has yet to stop; a transcript found for one is recorded on
     /// its row, since without hooks nothing else would.
     async fn settle_use(&self, ids: Vec<String>, closing: bool) -> Vec<String> {
+        use crate::session::evidence::{look, Trace};
         let open = |state: &SessionState| {
             state.provider.is_claude()
                 && !state.conversation_recorded()
@@ -703,12 +706,9 @@ impl SessionStore {
             return Vec::new();
         }
         let states: Vec<SessionState> = asked.iter().map(|(state, _)| state.clone()).collect();
-        let Ok(traces) =
-            tokio::task::spawn_blocking(move || crate::session::evidence::look(&states)).await
-        else {
+        let Ok(traces) = tokio::task::spawn_blocking(move || look(&states)).await else {
             return Vec::new();
         };
-        use crate::session::evidence::Trace;
         let mut unused = Vec::new();
         for ((asked, generation), trace) in asked.into_iter().zip(traces) {
             let id = asked.session_id;
@@ -717,45 +717,59 @@ impl SessionStore {
             if self.spawn_generation(&id) != generation {
                 continue;
             }
-            let Some(mut entry) = self.states.get_mut(&id).filter(|entry| open(entry)) else {
-                continue;
+            let changed = {
+                let Some(mut entry) = self.states.get_mut(&id).filter(|entry| open(entry)) else {
+                    continue;
+                };
+                let hidden = entry.is_empty_stopped();
+                entry.never_written = trace == Trace::Absent;
+                entry.looked_at = Some(std::time::Instant::now());
+                if let Trace::Found(path) = &trace {
+                    entry.conversation_on_record = true;
+                    if closing && entry.transcript_path.is_none() {
+                        entry.transcript_path = Some(path.to_string_lossy().into_owned());
+                    }
+                }
+                if entry.never_written {
+                    unused.push(id.clone());
+                }
+                (hidden != entry.is_empty_stopped()).then(|| entry.clone())
             };
-            entry.never_written = trace == Trace::Absent;
-            if let (true, Trace::Found(path), None) = (closing, &trace, &entry.transcript_path) {
-                entry.transcript_path = Some(path.to_string_lossy().into_owned());
-            }
-            if entry.never_written {
-                unused.push(id);
+            if let Some(state) = changed {
+                self.publish_settled(state);
             }
         }
         unused
     }
 
-    /// Settle whether one stopped session was ever used, and publish its row
-    /// if the answer changed.
-    pub async fn settle_stopped(&self, session_id: &str) {
-        let unused = || {
-            self.states
-                .get(session_id)
-                .is_some_and(|state| state.is_empty_stopped())
-        };
-        let before = unused();
-        self.settle_use(vec![session_id.to_owned()], false).await;
-        if before == unused() {
-            return;
-        }
-        if let Some(state) = self.native_get(session_id) {
-            let _ = self.update_tx.send(SessionUpdate {
-                session_id: session_id.to_owned(),
-                event: "Managed".to_string(),
-                state,
-            });
-        }
+    fn publish_settled(&self, state: SessionState) {
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: state.session_id.clone(),
+            event: "Managed".to_string(),
+            state,
+        });
     }
 
-    /// Settle every restored row at boot, before anyone asks for the list.
+    /// Settle whether one stopped session was ever used, looking anew.
+    pub async fn settle_stopped(&self, session_id: &str) {
+        self.settle_use(vec![session_id.to_owned()], false).await;
+    }
+
+    /// Settle, in one look, every stopped row no recent look answered: all
+    /// the restored ones at boot, and later what a timeout or a lag left, or
+    /// an answer older than [`crate::session::evidence::LOOK_AGAIN`].
     pub async fn settle_restored(&self) {
-        let ids = self.states.iter().map(|e| e.key().clone()).collect();
+        let ids = self
+            .states
+            .iter()
+            .filter(|state| {
+                state.mode == SessionMode::Stopped
+                    && state
+                        .looked_at
+                        .is_none_or(|at| at.elapsed() >= crate::session::evidence::LOOK_AGAIN)
+            })
+            .map(|state| state.key().clone())
+            .collect();
         self.settle_use(ids, false).await;
     }
 
@@ -767,10 +781,17 @@ impl SessionStore {
             .is_empty()
     }
 
-    /// History holds a copy of this session's transcript: it was used.
+    /// History holds a copy of this session's transcript: it was used. A row
+    /// that said otherwise takes it back.
     pub(crate) fn note_conversation_on_record(&self, session_id: &str) {
-        if let Some(mut entry) = self.states.get_mut(session_id) {
+        let withdrawn = self.states.get_mut(session_id).and_then(|mut entry| {
+            let hidden = entry.is_empty_stopped();
             entry.conversation_on_record = true;
+            entry.never_written = false;
+            hidden.then(|| entry.clone())
+        });
+        if let Some(state) = withdrawn {
+            self.publish_settled(state);
         }
     }
 
