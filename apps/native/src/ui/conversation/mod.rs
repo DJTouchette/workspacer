@@ -185,6 +185,22 @@ impl Workspace {
         let only_children = empty
             && self.view.sessions.child.is_none()
             && !self.child_ui.agents.unanchored.is_empty();
+        // A thread just started with its first message (shown before the
+        // hub answers, or not echoed yet): that message is the thread, in
+        // the dock with how it stands, and no empty-thread invitation to
+        // write a first message shows above it.
+        let starting_thread = empty
+            && !only_children
+            && self.view.sessions.child.is_none()
+            && self.view.shell.connected
+            && !self.view.conversation.loading
+            && self.view.sessions.selected.as_ref().is_some_and(|id| {
+                self.view
+                    .sessions
+                    .pending_messages
+                    .iter()
+                    .any(|p| &p.session == id)
+            });
         let chat = div()
             .relative()
             .flex_1()
@@ -201,7 +217,15 @@ impl Workspace {
                     changed
                 },
             ))
-            .when(empty && !only_children, |d| {
+            .when(starting_thread, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "state-thread-starting".into())
+                        .flex_1()
+                        .min_h_0(),
+                )
+            })
+            .when(empty && !only_children && !starting_thread, |d| {
                 d.child(self.render_empty_state(compact, window, cx))
             })
             .when(only_children, |d| {
@@ -1347,7 +1371,13 @@ impl Workspace {
             .selected
             .as_ref()
             .and_then(|id| self.turn_clocks.get(id.as_str()));
+        // A launch shown ahead of its receipt, or a session not yet at its
+        // first turn: neither can take a message yet, and neither is
+        // unavailable.
+        let starting = self.view.launching_selected()
+            || self.selected_session().is_some_and(Session::starting);
         let animate = (!self.view.shell.connected && self.connection_copy().animated)
+            || starting
             || self.view.conversation.loading
             || self.view.shell.busy
             || layout.working;
@@ -1357,6 +1387,8 @@ impl Workspace {
             Some("Loading conversation…".to_owned())
         } else if self.view.shell.busy {
             Some("Sending…".to_owned())
+        } else if starting {
+            Some("Starting…".to_owned())
         } else if let Some(resting) = layout
             .working
             .then(|| self.selected_session().and_then(|s| s.resting_label(now)))

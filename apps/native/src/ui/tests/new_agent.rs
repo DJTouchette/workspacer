@@ -3009,3 +3009,70 @@ fn the_worktree_switch_is_offered_for_repositories_and_sent_on_launch(cx: &mut T
         })
     });
 }
+
+/// A thread just started with its first message shows that message and a
+/// neutral starting state: not the empty thread's invitation to write a
+/// first message above it, nor "Session unavailable" under the composer.
+/// Shown ahead of the receipt, and after it until the message is echoed.
+#[gpui::test]
+fn a_starting_thread_shows_its_message_not_the_empty_thread_invitation(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let view = |receipt: bool| {
+        let mut view = state("a");
+        Arc::make_mut(&mut view.sessions.roster).push(Session {
+            id: "proposed".into(),
+            label: "New".into(),
+            mode: Some("unknown".into()),
+            starting_flag: true,
+            ..Default::default()
+        });
+        view.sessions.selected = Some("proposed".into());
+        if !receipt {
+            view.launch.creating = true;
+            view.launch.shown = Some("proposed".into());
+            view.launch.shown_number = 1;
+        }
+        view.sessions
+            .pending_messages
+            .push(wks_native::sessions::state::PendingMessage {
+                number: 1,
+                session: "proposed".into(),
+                text: "Fix the flaky test".into(),
+                steered: false,
+                now: false,
+                queued: false,
+                accepted: receipt,
+                uuid: None,
+                before: None,
+                launch: true,
+                up: false,
+                after_roster: None,
+                listed: false,
+                resumed: false,
+                doubt: None,
+                unconfirmed: false,
+                taken_at: None,
+            });
+        view
+    };
+    for receipt in [false, true] {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.show_screen(Screen::Conversation, window, cx);
+                this.update_view(Arc::new(view(receipt)), window, cx);
+            })
+        });
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("pending-message").is_some(),
+            "{receipt}"
+        );
+        assert!(visual.debug_bounds("state-thread-starting").is_some());
+        assert!(visual.debug_bounds("state-new-conversation").is_none());
+        assert!(visual.debug_bounds("focus-first-message").is_none());
+        assert!(
+            visual.debug_bounds("composer-notch").is_some(),
+            "the composer says it is starting"
+        );
+    }
+}

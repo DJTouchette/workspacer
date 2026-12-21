@@ -208,6 +208,14 @@ impl Workspace {
     /// switch elsewhere, another screen, or the session no longer paused
     /// discards the pre-warm (the hub's idle deadline is the backstop).
     pub(in crate::ui) fn sync_prewarm(&mut self) {
+        // Asked while it was running (its composer focused mid-turn, say):
+        // nobody asked to warm a paused session. Idle shutdown pausing it
+        // later must not read as that ask and start it straight back up.
+        if self.selected_session().is_some_and(|s| {
+            Some(s.id.as_str()) == self.extras.prewarm_asked.as_deref() && !s.stopped()
+        }) {
+            self.extras.prewarm_asked = None;
+        }
         let wanted = self.prewarm_wanted();
         if wanted.is_none()
             && self.extras.prewarm_asked.is_some()

@@ -180,3 +180,57 @@ fn only_a_paused_claude_stream_session_on_this_hub_is_prewarmed(cx: &mut TestApp
         assert!(warm.iter().all(Option::is_none), "{id}: {:?}", ids(&warm));
     }
 }
+
+/// Idle shutdown pausing the session on screen is no ask to warm it: its
+/// composer was focused while it ran, and nothing is pre-warmed when it
+/// pauses. Focusing the composer again, once it is paused, is.
+#[gpui::test]
+fn idle_shutdown_pausing_the_open_session_does_not_prewarm_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut running = paused("a");
+    running.mode = Some("input".into());
+    let live = fleet(vec![running], "a");
+    let focus_composer = |visual: &mut gpui::VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    cx.emit(gpui_component::input::InputEvent::Focus);
+                });
+            })
+        });
+        visual.run_until_parked();
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(live.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    focus_composer(&mut visual);
+    let (warm, _) = prewarms(&mut commands);
+    assert!(warm.iter().all(Option::is_none), "{:?}", ids(&warm));
+
+    // The engine's idle shutdown stops it; the hub lists it paused.
+    let stopped = fleet(vec![paused("a")], "a");
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(stopped.clone()), window, cx);
+            this.update_view(Arc::new(stopped), window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let (warm, created) = prewarms(&mut commands);
+    assert!(
+        warm.iter().all(Option::is_none) && created.is_empty(),
+        "pausing is no ask: {:?}",
+        ids(&warm)
+    );
+
+    focus_composer(&mut visual);
+    assert_eq!(
+        ids(&prewarms(&mut commands).0),
+        vec![Some("a".into())],
+        "focusing the paused session's composer is"
+    );
+}
