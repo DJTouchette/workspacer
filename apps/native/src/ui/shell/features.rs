@@ -297,6 +297,13 @@ pub(in crate::ui) struct Extras {
     /// Stopped sessions whose conversation was read and found empty: they
     /// have nothing to resume ([`Workspace::nothing_to_resume`]).
     pub no_conversation: std::collections::HashSet<String>,
+    /// Sessions whose resume the provider refused as having no conversation
+    /// ("No conversation found"): nothing to resume, whatever a read says.
+    pub no_resume: std::collections::HashSet<String>,
+    /// A resume the hub took, and the draft it carried, until the session
+    /// shows its turn: kept so a provider that then finds no conversation
+    /// to resume gives the draft back.
+    pub resumed_draft: Option<(String, String)>,
     /// The paused session opened to resume, or whose composer took focus:
     /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
     pub prewarm_asked: Option<String>,
@@ -518,6 +525,8 @@ impl Extras {
             archive_pending: Default::default(),
             resume_open: None,
             no_conversation: Default::default(),
+            no_resume: Default::default(),
+            resumed_draft: None,
             prewarm_asked: None,
             prewarm_sent: None,
             archive_inflight: Default::default(),

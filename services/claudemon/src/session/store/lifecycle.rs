@@ -72,6 +72,24 @@ impl SessionStore {
         cwd: &str,
         provider: impl Into<Provider>,
     ) -> SessionState {
+        self.register_managed_as(session_id, cwd, provider, None, None)
+    }
+
+    /// [`Self::register_managed`], with the transport and the Claude config
+    /// root the launch runs with stamped on the row before its `Spawn`
+    /// update. The history recorder writes a row at that update; a session
+    /// that is never used (started with no message) may get no other record
+    /// before the app closes, and its row, all a restarted engine has of it,
+    /// must say how it ran and where its CLI writes, or the engine can no
+    /// longer vouch that it never wrote a transcript (`never_written`).
+    pub fn register_managed_as(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        provider: impl Into<Provider>,
+        transport: Option<Transport>,
+        config_root: Option<&str>,
+    ) -> SessionState {
         let provider = provider.into();
         let fresh_epoch = self.fresh_context_telemetry_epoch();
         let state = {
@@ -84,6 +102,12 @@ impl SessionStore {
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
             entry.provider = provider;
+            if let Some(transport) = transport {
+                entry.transport = transport;
+            }
+            if let Some(root) = config_root {
+                entry.config_root = Some(crate::session::account_usage::normalize_root(root));
+            }
             entry.execution_engine = self.engines.metadata(session_id);
             entry.context_telemetry_epoch = fresh_epoch;
             entry.status_line = None;

@@ -16,6 +16,24 @@ pub(in crate::ui) const RESUME_FAILED: &str = "Could not resume this session: ";
 pub(in crate::ui) const NOTHING_TO_RESUME: &str =
     "Ended before its first message: nothing to resume. Start a new session instead.";
 
+/// What a session the provider found no conversation for says: it reads
+/// Ended, its draft kept.
+pub(in crate::ui) const NO_CONVERSATION_FOUND: &str =
+    "Nothing to resume: Claude has no conversation for this session. Start a new session instead.";
+
+/// The Claude CLI's words when a resume names a conversation it does not
+/// have (its session never wrote one, or it was deleted).
+const NO_CONVERSATION: &str = "No conversation found";
+
+/// Whether `text` (a resume's refusal, a transcript row) is the provider
+/// saying it has no conversation to resume.
+pub(in crate::ui) fn says_no_conversation(text: &str) -> bool {
+    text.contains(NO_CONVERSATION)
+}
+
+/// Bound on the sessions remembered as refused a resume.
+const MAX_NO_RESUME: usize = 1024;
+
 /// The engine's own words for a message refused because its session has
 /// ended (claudemon's `/message` conflict), read only from a hub that types
 /// no refusals ([`resumable_refusal`]).
@@ -127,16 +145,79 @@ impl Workspace {
         session.provider == Provider::Claude
             && session.stopped()
             && self.extras.resume_open.as_deref() != Some(session.id.as_str())
-            && self.shown_read(session).map_or_else(
-                || self.extras.no_conversation.contains(session.id.as_str()),
-                |(has, never_written)| !has && never_written,
-            )
+            && (self.extras.no_resume.contains(session.id.as_str())
+                || self.shown_read(session).map_or_else(
+                    || self.extras.no_conversation.contains(session.id.as_str()),
+                    |(has, never_written)| !has && never_written,
+                ))
+    }
+
+    /// The provider refused to resume `session` as having no conversation:
+    /// it reads Ended from here on, the notice says why, and the draft the
+    /// resume carried comes back to the composer.
+    pub(in crate::ui) fn no_conversation_found(
+        &mut self,
+        session: &str,
+        draft: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.extras.no_resume.len() < MAX_NO_RESUME {
+            self.extras.no_resume.insert(session.to_owned());
+        }
+        if self.extras.resume_open.as_deref() == Some(session) {
+            self.extras.resume_open = None;
+        }
+        self.extras.notice = NO_CONVERSATION_FOUND.into();
+        self.restore_resume_draft(session, draft, window, cx);
+        cx.notify();
+    }
+
+    /// A resume the hub took ([`Self::resume_with`]) is settled by what its
+    /// session shows: the provider's "No conversation found" under its
+    /// message (it had nothing to resume: [`Self::no_conversation_found`]),
+    /// or a turn of its own (it took; the draft is let go).
+    pub(in crate::ui) fn watch_resumed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.extras.resumed_draft.as_ref() else {
+            return;
+        };
+        if !self.view.is_selected(id)
+            || self.view.sessions.child.is_some()
+            || self.view.conversation.loading
+        {
+            return;
+        }
+        let rows = &self.view.conversation.transcript.rows;
+        let since = rows
+            .iter()
+            .rposition(|r| r.role == "You")
+            .map_or(0, |ix| ix + 1);
+        let refused = rows
+            .iter()
+            .skip(since)
+            .any(|row| says_no_conversation(&row.text));
+        let took = !refused
+            && (self
+                .selected_session()
+                .is_some_and(|s| s.working() || s.busy())
+                || rows
+                    .iter()
+                    .skip(since)
+                    .any(|row| row.role == "Assistant" || row.role == "Tool"));
+        if refused {
+            let (id, draft) = self.extras.resumed_draft.take().unwrap_or_default();
+            self.no_conversation_found(&id, draft, window, cx);
+        } else if took {
+            self.extras.resumed_draft = None;
+        }
     }
 
     /// What the composer of this stopped session says a message does, on
     /// its hint line; a refused send says the first of these too.
     pub(in crate::ui) fn stopped_hint(&self, session: &Session) -> &'static str {
-        if self.nothing_to_resume(session) {
+        if self.extras.no_resume.contains(session.id.as_str()) && self.nothing_to_resume(session) {
+            NO_CONVERSATION_FOUND
+        } else if self.nothing_to_resume(session) {
             NOTHING_TO_RESUME
         } else if self.resumable(session) || self.resumes_after_refusal(session) {
             "Ready · sending resumes this session"

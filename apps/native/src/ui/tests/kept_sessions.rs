@@ -522,6 +522,71 @@ fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
     });
 }
 
+/// A session the app paused that the provider then finds no conversation
+/// for (an idle start's: its CLI never wrote one): the resume is taken,
+/// and the CLI's "No conversation found" lands under its message. It then
+/// reads Ended, the notice says why, and the draft comes back. The same
+/// when the hub's receipt itself says so.
+#[gpui::test]
+fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAppContext) {
+    for refused_on_receipt in [false, true] {
+        let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+        let view = fleet(vec![session("a", "stopped")], "a");
+        show(&workspace, &mut visual, view.clone());
+        workspace.read_with(&visual, |this, _| {
+            assert!(this.paused(&this.view.sessions.roster[0]));
+        });
+        send_text(&workspace, &mut visual, "carry on");
+        let (_, creates) = sent(&mut commands);
+        assert_eq!(creates.len(), 1, "resumed");
+        let error = "No conversation found with session ID: a";
+        let mut next = view.clone();
+        next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            number: 1,
+            session: Some("a".into()),
+            error: refused_on_receipt.then(|| error.to_owned()),
+            unsent_message: None,
+        });
+        if !refused_on_receipt {
+            // Taken; then the CLI's refusal under the message, and the stop.
+            show(&workspace, &mut visual, next.clone());
+            workspace.read_with(&visual, |this, cx| {
+                assert_eq!(this.composer.read(cx).value(), "", "on its way");
+            });
+            let transcript = &mut next.conversation.transcript;
+            transcript.seq = Some(2);
+            for (role, text) in [
+                ("You", "carry on".to_owned()),
+                ("Assistant", format!("⚠️ Error: {error}\n")),
+            ] {
+                transcript
+                    .rows
+                    .push_back(Arc::new(wks_native::conversation::transcript::Row {
+                        role: role.into(),
+                        text,
+                        ..Default::default()
+                    }));
+            }
+        }
+        show(&workspace, &mut visual, next);
+        workspace.read_with(&visual, |this, cx| {
+            let a = &this.view.sessions.roster[0];
+            assert!(this.nothing_to_resume(a), "{refused_on_receipt}");
+            assert_eq!(this.status_of(a, this.palette()).0, "Ended");
+            assert_eq!(
+                this.extras.notice,
+                crate::ui::sessions::kept::NO_CONVERSATION_FOUND
+            );
+            assert_eq!(
+                this.stopped_hint(a),
+                crate::ui::sessions::kept::NO_CONVERSATION_FOUND
+            );
+            assert_eq!(this.composer.read(cx).value(), "carry on", "draft kept");
+            assert!(this.extras.resumed_draft.is_none());
+        });
+    }
+}
+
 /// An ended manager is never resumed from its composer (the hub routes its
 /// messages, and refuses them once it has ended): its hint says so, and
 /// so does the notice once a message is refused, naming History's Resume

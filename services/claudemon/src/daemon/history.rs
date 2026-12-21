@@ -6,7 +6,8 @@
 //! once evicted from memory. This task follows the session-update stream
 //! instead, which every provider drives:
 //!
-//! - A row is written on every mode change, and at most every
+//! - A row is written on every mode change (or change of the transport or
+//!   config root it runs with), and at most every
 //!   [`RECORD_EVERY`] otherwise. A row is only *created* for a session seen in
 //!   an agent mode, so terminal shells, which share the spawn path, never
 //!   enter History.
@@ -46,7 +47,24 @@ struct Recorder {
     db: Db,
     copies: mpsc::Sender<SessionState>,
     seen_agent: HashSet<String>,
-    last: HashMap<String, (SessionMode, Instant)>,
+    last: HashMap<String, (Mark, Instant)>,
+}
+
+/// What a row write is due on whenever it changes: the session's mode, and
+/// the transport and config root it runs with (what a restarted engine
+/// needs to read and resume it, stamped once at its launch).
+type Mark = (
+    SessionMode,
+    crate::session::state::Transport,
+    Option<String>,
+);
+
+fn mark(state: &SessionState) -> Mark {
+    (
+        state.mode,
+        state.transport.clone(),
+        state.config_root.clone(),
+    )
 }
 
 impl Recorder {
@@ -93,16 +111,18 @@ impl Recorder {
         if history::agent_mode(state.mode) {
             self.seen_agent.insert(id.clone());
         }
-        let prior = self.last.get(&id).copied();
-        let changed = prior.is_none_or(|(mode, _)| mode != state.mode);
+        let now = mark(&state);
+        let prior = self.last.get(&id);
+        let stopping = prior.is_none_or(|(was, _)| was.0 != state.mode);
+        let changed = prior.is_none_or(|(was, _)| *was != now);
         let due = prior.is_none_or(|(_, at)| at.elapsed() >= RECORD_EVERY);
         if !changed && !due {
             return;
         }
-        self.last.insert(id, (state.mode, Instant::now()));
+        self.last.insert(id, (now, Instant::now()));
         let stopped = state.mode == SessionMode::Stopped;
         self.write(vec![state.clone()]).await;
-        if changed && stopped {
+        if stopping && stopped {
             self.queue_copy(state);
         }
     }
@@ -115,7 +135,7 @@ impl Recorder {
                 self.seen_agent.insert(state.session_id.clone());
             }
             self.last
-                .insert(state.session_id.clone(), (state.mode, Instant::now()));
+                .insert(state.session_id.clone(), (mark(state), Instant::now()));
         }
         self.write(states.clone()).await;
         for state in states {
@@ -252,5 +272,62 @@ mod tests {
             std::fs::read(&copy.copy).unwrap(),
             std::fs::read(&transcript).unwrap()
         );
+    }
+
+    /// A Claude stream session started with no message and never used gets
+    /// one record, at its registration, before the app may close: that row
+    /// already says it ran on the stream transport and where its CLI writes
+    /// (its config root), so a restarted engine rebuilds it as it was and
+    /// can still vouch that it never wrote a transcript. Before, the row
+    /// read `pty` with no config root, and the session read Paused after a
+    /// restart, then failed to resume ("No conversation found").
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unused_stream_session_is_recorded_with_its_transport_and_config_root() {
+        use crate::session::state::Transport;
+        let store = SessionStore::new();
+        let db = Db::open(crate::testtmp::db_path("recorder-idle")).unwrap();
+        spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let root = crate::testtmp::dir().join(format!("idle-root-{}", std::process::id()));
+        let root_text = root.to_string_lossy().into_owned();
+        store.register_managed_as(
+            "idle-1",
+            "/work/idle",
+            "claude",
+            Some(Transport::Stream),
+            Some(&root_text),
+        );
+        let row = until(|| db.history_row("idle-1").unwrap()).await;
+        assert_eq!(row.transport(), "stream");
+        assert_eq!(row.config_root.as_deref(), Some(root_text.as_str()));
+
+        // A restarted engine: the row is all it has of it.
+        let restarted = SessionStore::new();
+        restarted.hydrate(
+            db.load_recent_sessions(10)
+                .unwrap()
+                .into_iter()
+                .filter(|s| s.id == "idle-1")
+                .collect(),
+        );
+        let state = restarted.get("idle-1").expect("rebuilt");
+        assert_eq!(state.transport, Transport::Stream);
+        assert_eq!(state.config_root.as_deref(), Some(root_text.as_str()));
+
+        // A row first written without them is written again once the row
+        // has them: a change of transport or root is due a write too.
+        store.register_managed("late-1", "/work/late", "claude");
+        until(|| db.history_row("late-1").unwrap()).await;
+        store.set_transport("late-1", Transport::Stream);
+        store.set_config_root("late-1", &root_text);
+        // Any update of it, its mode unchanged.
+        store.set_observed_permission_mode("late-1", "plan");
+        let row = until(|| {
+            db.history_row("late-1")
+                .unwrap()
+                .filter(|r| r.config_root.is_some())
+        })
+        .await;
+        assert_eq!(row.transport(), "stream");
     }
 }

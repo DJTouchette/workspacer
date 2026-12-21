@@ -989,15 +989,14 @@ pub fn reattach_session(
     };
     tokio::spawn(async move {
         let session_id = cfg.session_id.clone();
-        store.register_managed(
+        store.register_managed_as(
             &session_id,
             &cfg.cwd,
             crate::session::state::Provider::Claude,
-        );
-        store.set_transport(&session_id, crate::session::state::Transport::Stream);
-        store.set_config_root(
-            &session_id,
-            &crate::session::account_usage::root_from_spawn_env(&cfg.env),
+            Some(crate::session::state::Transport::Stream),
+            Some(&crate::session::account_usage::root_from_spawn_env(
+                &cfg.env,
+            )),
         );
         let generation = store.claim_generation(&session_id);
         // Seeded before reconnecting: a line the CLI writes after the replay

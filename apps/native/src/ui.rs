@@ -1575,6 +1575,11 @@ impl Workspace {
                     self.restore_resume_draft(&resumed, draft.clone(), window, cx);
                 }
                 match &receipt.error {
+                    // The provider has no conversation to resume: the
+                    // session reads Ended, and the draft comes back.
+                    Some(error) if kept::says_no_conversation(error) => {
+                        self.no_conversation_found(&resumed, draft, window, cx);
+                    }
                     Some(error) => {
                         self.extras.notice = format!("{}{error}", kept::RESUME_FAILED);
                         self.restore_resume_draft(&resumed, draft, window, cx);
@@ -1584,6 +1589,11 @@ impl Workspace {
                             self.extras.notice.clear();
                         }
                         self.extras.quotes.remove(&resumed);
+                        // Held until the session shows the resume took: a
+                        // provider that finds nothing to resume says so
+                        // only once its CLI has started (`watch_resumed`).
+                        self.extras.resumed_draft = (!resume_restored && !draft.is_empty())
+                            .then(|| (resumed.clone(), draft));
                     }
                 }
             }
@@ -1937,6 +1947,7 @@ impl Workspace {
         self.sync_projects(&view);
         self.view = view;
         self.note_conversation_read();
+        self.watch_resumed(window, cx);
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);

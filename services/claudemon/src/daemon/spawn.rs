@@ -1432,19 +1432,25 @@ pub(crate) fn start_native_managed(
         payload.resume.as_deref().filter(|_| payload.fork),
     );
     let register_and_spawn = |generation: Option<u64>| {
-        store.register_managed(&session_id, &payload.cwd, payload.provider.clone());
+        // Same attribution stamp as the PTY path, and for the same reason. Only
+        // Claude has per-config-root accounts, so recording it for a codex/copilot
+        // session would assert something that has no meaning there. Stamped
+        // with the registration, with Claude's transport (its managed adapter
+        // is the stream one), so the history's first record of the session
+        // (perhaps its only one, for a session never used) carries both.
+        let claude = adapter.bills_claude_account();
+        let config_root =
+            claude.then(|| crate::session::account_usage::root_from_spawn_env(&payload.env));
+        store.register_managed_as(
+            &session_id,
+            &payload.cwd,
+            payload.provider.clone(),
+            claude.then_some(crate::session::state::Transport::Stream),
+            config_root.as_deref(),
+        );
         // After the row is (re)registered, so a previous life's teardown
         // cannot drop them, and before any seed or prompt reaches the log.
         conv.set_launch_preambles(&session_id, preambles.clone());
-        // Same attribution stamp as the PTY path, and for the same reason. Only
-        // Claude has per-config-root accounts, so recording it for a codex/copilot
-        // session would assert something that has no meaning there.
-        if adapter.bills_claude_account() {
-            store.set_config_root(
-                &session_id,
-                &crate::session::account_usage::root_from_spawn_env(&payload.env),
-            );
-        }
         // Queued BEFORE the driver task starts and before the 200 below, so it is
         // waiting when `register_managed_input` drains it. Doing it here rather
         // than leaving it to the caller is the whole point: `register_managed`
