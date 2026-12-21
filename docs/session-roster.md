@@ -200,7 +200,12 @@ seen, including hidden (archived) ones, which are labelled as such.
 - **Sidebar ids idle more than 7 days.** The roster fills an `open` id with no
   in-memory row from `GET /sessions/{id}` (cached, refreshed on
   `sessionOpen.changed`), so sidebar sessions never vanish because claudemon
-  evicted them from memory.
+  evicted them from memory. The same fill lists stopped sessions the engine's
+  default list leaves out for want of a counted prompt or tool call, which
+  without Claude's hooks is all of them. So `sessions.snapshots` waits for the
+  first fill after a start (at most 2 s: a slow engine never hangs it), and a
+  row found after a list was already answered is announced as a
+  `sessions.snapshot`.
 - **Transcript copies.** claudemon copies each session's provider transcript
   into `<data>/transcripts/<provider>/<sessionId>.<ext>` when the session stops
   and at least every few minutes while it is live (only if the file changed),

@@ -781,7 +781,12 @@ impl Sessions {
         self.reparent(&params).await
     }
 
-    async fn list(self: Arc<Self>, params: ListParams) -> Result<Value> {
+    pub(super) async fn list(self: Arc<Self>, params: ListParams) -> Result<Value> {
+        // Until the sidebar is read once, the rows are not the whole list.
+        if self.roster.open.is_some() {
+            self.evicted.wait_filled().await;
+        }
+        self.evicted.set_answered();
         let rows = self.listed_rows();
         let fleet = params.view.as_deref() == Some("fleet");
         if !fleet && params.known.is_none() {

@@ -7,26 +7,55 @@
 //! reads each missing sidebar id once and lists it as a stopped row. A
 //! sidebar session therefore never vanishes because the engine let its
 //! in-memory row go. A 404 means the id is genuinely unknown: not listed.
+//!
+//! The engine's default list also leaves out stopped sessions it counted no
+//! prompt or tool call in, which is every session of an install that runs
+//! without Claude's hooks. The projection is then rightly empty after the
+//! startup seed, and the whole sidebar comes from here. So the first fill is
+//! part of startup: a roster read waits for it ([`Evicted::wait_filled`],
+//! never past [`FIRST_FILL_WAIT`]), and rows found after a read was already
+//! answered are announced ([`Evicted::answered`]).
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    sync::RwLock,
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
+use tokio::{sync::watch, time::Instant};
 
 /// Reads per pass, so a large migrated sidebar fills over a few passes
 /// instead of one burst.
 pub(super) const MAX_READS_PER_PASS: usize = 64;
 /// Concurrent reads within a pass.
 pub(super) const CONCURRENCY: usize = 8;
+/// The longest a roster read waits for the first fill, counted from when the
+/// session service was made: a slow or hung engine delays the list by this
+/// much once, and what it answers later is announced.
+pub(super) const FIRST_FILL_WAIT: Duration = Duration::from_secs(2);
 
-#[derive(Default)]
 pub(super) struct Evicted {
     /// `Some(row)` lists the id; `None` remembers a 404 until the sidebar
     /// changes.
     rows: RwLock<BTreeMap<String, Option<Value>>>,
     /// Sidebar version the negative entries were learned at.
     version: RwLock<Option<i64>>,
+    /// Whether the first fill is over.
+    filled: watch::Sender<bool>,
+    /// When a roster read stops waiting for it.
+    wait_until: Instant,
+    /// A roster read was answered: a client holds a list that lacks whatever
+    /// a later pass finds.
+    answered: AtomicBool,
+}
+
+impl Default for Evicted {
+    fn default() -> Self {
+        Self::waiting(FIRST_FILL_WAIT)
+    }
 }
 
 /// What one fill pass reads, and which cached ids it drops.
@@ -57,6 +86,38 @@ pub(super) fn is_not_found(error: &anyhow::Error) -> bool {
 }
 
 impl Evicted {
+    pub(super) fn waiting(first_fill: Duration) -> Self {
+        Self {
+            rows: Default::default(),
+            version: Default::default(),
+            filled: watch::channel(false).0,
+            wait_until: Instant::now() + first_fill,
+            answered: AtomicBool::new(false),
+        }
+    }
+
+    /// The first fill is over, whatever it could read.
+    pub(super) fn set_filled(&self) {
+        self.filled.send_replace(true);
+    }
+
+    /// Wait for the first fill, but never past [`FIRST_FILL_WAIT`].
+    pub(super) async fn wait_filled(&self) {
+        let mut filled = self.filled.subscribe();
+        let _ = tokio::time::timeout_at(self.wait_until, filled.wait_for(|done| *done)).await;
+    }
+
+    /// A roster read is about to be answered. Called before it reads the
+    /// rows, so a pass landing meanwhile is in the answer or announced.
+    pub(super) fn set_answered(&self) {
+        self.answered.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether some client may hold a list from before now.
+    pub(super) fn answered(&self) -> bool {
+        self.answered.load(Ordering::SeqCst)
+    }
+
     /// Cached rows for ids still missing from the projection.
     pub(super) fn listed(&self, resident: &BTreeSet<String>) -> Vec<Value> {
         self.rows
