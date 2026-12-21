@@ -408,20 +408,8 @@ async fn reattach_shims(
     store: &SessionStore,
     conv: &ConversationStore,
 ) {
-    let (prewarms, found): (Vec<_>, Vec<_>) = crate::agent_shim::discover(settings)
-        .into_iter()
-        .partition(|shim| shim.record.is_prewarm());
-    // A pre-warm no spawn adopted is killed, never reattached: it took no
-    // turn, and nothing would ever drive it. (Its shim kills it on its own
-    // once its engine goes; this covers a shim that missed that.)
-    for prewarm in prewarms {
-        tracing::info!(session = %prewarm.record.session_id, "killing a pre-warm a previous engine left");
-        tokio::spawn(async move {
-            if let Ok((agent, _)) = crate::agent_shim::attach(&prewarm).await {
-                agent.kill();
-            }
-        });
-    }
+    // A pre-warm no spawn adopted is killed, never reattached.
+    let found = crate::agent_shim::discover_killing_prewarms(settings);
     let dormant = crate::agent_shim::discover_dormant(settings);
     if found.is_empty() && dormant.is_empty() {
         return;

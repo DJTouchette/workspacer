@@ -21,9 +21,12 @@
 //! - After the agent is gone and the engine has released it (or the orphan
 //!   timeout passed), the shim deletes its state directory and socket.
 //! - An agent marked as an unadopted pre-warm ([`PREWARM_FILE`] in its state
-//!   directory) is killed outright as soon as its engine goes, and at the
-//!   orphan timeout, rather than wound down: it took no turn, and a CLI
-//!   that exits on its own writes to its session on the way out.
+//!   directory) is killed outright as soon as its engine goes, and once no
+//!   engine has been connected for the pre-warm window (`--prewarm-secs`,
+//!   default 60 s, never longer than the orphan timeout) — which covers an
+//!   engine that died before it ever connected — rather than wound down: it
+//!   took no turn, and a CLI that exits on its own writes to its session on
+//!   the way out.
 //! - With `--pty` the agent runs on a terminal the shim allocates (it leads
 //!   a session of its own with that terminal as its controlling tty) instead
 //!   of pipes; its output is the stdout stream, its input stdin.
@@ -52,6 +55,11 @@ mod shim {
 
     /// Default when the engine passes no `--orphan-secs`.
     const DEFAULT_ORPHAN: Duration = Duration::from_secs(30 * 60);
+    /// Default when the engine passes no `--prewarm-secs`: how long an
+    /// agent still marked as an unadopted pre-warm may go with no engine
+    /// connected. Longer than an engine takes to connect to a shim it just
+    /// started (its launch, connect and handshake limits).
+    const DEFAULT_PREWARM_WINDOW: Duration = Duration::from_secs(60);
     /// How long the agent gets after an orphan timeout closes its stdin.
     const ORPHAN_GRACE: Duration = Duration::from_secs(3);
     /// Between SIGTERM and SIGKILL.
@@ -65,6 +73,8 @@ mod shim {
         dir: PathBuf,
         socket: PathBuf,
         orphan: Duration,
+        /// See [`DEFAULT_PREWARM_WINDOW`].
+        prewarm: Duration,
         pty: Option<(u16, u16)>,
         program: OsString,
         args: Vec<OsString>,
@@ -83,9 +93,10 @@ mod shim {
             Some("--version") => return Ok(Cli::Version),
             Some("run") => false,
             Some("daemon") => true,
-            _ => return Err("usage: wks-shim run --dir <dir> --socket <path> [--orphan-secs <n>] [--pty <cols>x<rows>] -- <program> [args...]".into()),
+            _ => return Err("usage: wks-shim run --dir <dir> --socket <path> [--orphan-secs <n>] [--prewarm-secs <n>] [--pty <cols>x<rows>] -- <program> [args...]".into()),
         };
         let (mut dir, mut socket, mut orphan, mut pty) = (None, None, DEFAULT_ORPHAN, None);
+        let mut prewarm = DEFAULT_PREWARM_WINDOW;
         loop {
             let flag = argv.next().ok_or("missing `--` before the agent command")?;
             let mut value = || argv.next().ok_or(format!("{flag:?} needs a value"));
@@ -100,6 +111,14 @@ mod shim {
                         .and_then(|s| s.parse::<u64>().ok())
                         .ok_or("--orphan-secs takes a whole number of seconds")?;
                     orphan = Duration::from_secs(secs);
+                }
+                Some("--prewarm-secs") => {
+                    let secs = value()?;
+                    let secs = secs
+                        .to_str()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .ok_or("--prewarm-secs takes a whole number of seconds")?;
+                    prewarm = Duration::from_secs(secs);
                 }
                 Some("--pty") => {
                     let size = value()?;
@@ -119,6 +138,7 @@ mod shim {
             dir: dir.ok_or("--dir is required")?,
             socket: socket.ok_or("--socket is required")?,
             orphan,
+            prewarm,
             pty,
             program,
             args: argv.collect(),
@@ -249,6 +269,8 @@ mod shim {
         shim_pid: u32,
         child_pid: i32,
         orphan: Duration,
+        /// See [`DEFAULT_PREWARM_WINDOW`].
+        prewarm: Duration,
         /// The agent's process: its terminal, and on Windows its job.
         agent: sys::Agent,
         /// What a client must present in its hello, where the transport is
@@ -326,6 +348,7 @@ mod shim {
                 shim_pid,
                 child_pid,
                 orphan: args.orphan,
+                prewarm: args.prewarm.min(args.orphan),
                 agent,
                 token,
                 state: Mutex::new(State {
@@ -395,6 +418,23 @@ mod shim {
             loop {
                 if state.finishing && state.exit.is_some() {
                     break;
+                }
+                // An unadopted pre-warm with no engine: one whose engine
+                // went is killed as the connection drops, but an engine
+                // that died before it ever connected leaves only this.
+                if state.client.is_none()
+                    && !state.stopping
+                    && state.detached_since.elapsed() >= shared.prewarm
+                    && shared.dir.join(PREWARM_FILE).exists()
+                {
+                    drop(state);
+                    log(format_args!(
+                        "no engine for {:?}; an unadopted pre-warm",
+                        shared.prewarm
+                    ));
+                    kill_unadopted(&shared);
+                    state = shared.lock();
+                    continue;
                 }
                 if state.client.is_none()
                     && !state.stopping

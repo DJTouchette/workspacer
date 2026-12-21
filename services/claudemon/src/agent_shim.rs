@@ -721,6 +721,27 @@ pub fn discover(settings: &Settings) -> Vec<Found> {
     shim::discover(settings)
 }
 
+/// [`discover`], killing the unadopted pre-warms among the shims found
+/// instead of returning them: each is reconnected and killed outright in a
+/// task of its own (it took no turn, and nothing would ever drive it). The
+/// shim kills such an agent itself once its engine goes; this covers a shim
+/// that missed that (one that predates the mark, or a mark it could not
+/// see). Must run inside a runtime. Returns the other shims.
+pub fn discover_killing_prewarms(settings: &Settings) -> Vec<Found> {
+    let (prewarms, found): (Vec<_>, Vec<_>) = discover(settings)
+        .into_iter()
+        .partition(|shim| shim.record.is_prewarm());
+    for prewarm in prewarms {
+        tracing::info!(session = %prewarm.record.session_id, "killing a pre-warm a previous engine left");
+        tokio::spawn(async move {
+            if let Ok((agent, _)) = attach(&prewarm).await {
+                agent.kill();
+            }
+        });
+    }
+    found
+}
+
 /// Reconnect to `found` and read its whole journal. Returns the agent and the
 /// replay (stdout trimmed to whole lines: a partial last line is delivered
 /// through the agent's stdout instead, ahead of live output).

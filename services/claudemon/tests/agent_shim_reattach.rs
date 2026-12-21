@@ -1622,10 +1622,13 @@ fn a_shimmed_prewarm_is_adopted_and_survives_a_restart() {
     agent_shim::reset();
 }
 
-/// An unadopted pre-warm never outlives its engine, detaching or not, and
-/// is killed outright: it never winds down and writes on its way out.
+/// Dropping the store (with it the held pre-warm's entry) kills an
+/// unadopted pre-warm outright, though the engine detaches: it never winds
+/// down and writes on its way out. (This is the engine's own end; a crash,
+/// where nothing is dropped, is
+/// [`an_unadopted_prewarm_is_killed_by_its_shim_when_its_engine_crashes`].)
 #[test]
-fn an_unadopted_shimmed_prewarm_is_killed_with_its_engine() {
+fn dropping_the_store_kills_an_unadopted_shimmed_prewarm() {
     use claudemon::providers::claude_stream::warm;
     let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
     let Some(fx) = fixture() else { return };
@@ -1658,5 +1661,279 @@ fn an_unadopted_shimmed_prewarm_is_killed_with_its_engine() {
         !lines(&fx.dir.join("graceful")).contains(&pid),
         "killed outright, nothing written on the way out"
     );
+    agent_shim::reset();
+}
+
+/// Set in a copy of this test binary run as a pre-warming engine that then
+/// dies: the fixture directory to use.
+const CRASH_DIR: &str = "WKS_PREWARM_CRASH_DIR";
+/// With [`CRASH_DIR`]: remove the pre-warm mark before dying, as a shim
+/// that never saw it would behave.
+const CRASH_UNMARK: &str = "WKS_PREWARM_CRASH_UNMARK";
+
+/// The settings of the fixture at `dir` (as [`fixture`] makes them).
+fn settings_at(dir: &Path) -> Settings {
+    Settings {
+        bin: shim_bin().expect("the parent found a shim binary"),
+        state_root: dir.join("state"),
+        socket_root: dir.join("s"),
+        orphan: Duration::from_secs(60),
+    }
+}
+
+/// In the child: pre-warm `sid` under a shim, then die without dropping or
+/// sending anything, as a crashed engine does (every descriptor closes).
+fn crash_after_prewarm(dir: &Path, sid: &str) -> ! {
+    use claudemon::providers::claude_stream::warm;
+    let settings = agent_shim::install(settings_at(dir), true);
+    let mut cfg = config(sid, dir, &dir.join("counting-claude"));
+    cfg.resume = Some(sid.into());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let answer = warm::prewarm(store.prewarms(), "t1", cfg, warm::WARM_TTL, None)
+            .await
+            .unwrap();
+        assert_eq!(answer, None, "held");
+        assert!(settles(|| lines(&dir.join("starts")).len() == 1).await);
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1);
+        if std::env::var_os(CRASH_UNMARK).is_some() {
+            std::fs::remove_file(found[0].dir.join(workspacer_shim::PREWARM_FILE)).unwrap();
+        }
+        std::mem::forget(store);
+    });
+    std::process::exit(0)
+}
+
+/// Run `test` of this binary as a child engine that pre-warms in `dir` and
+/// crashes; returns the pre-warmed CLI's pid.
+fn crashed_engine(test: &str, dir: &Path, unmark: bool) -> String {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CRASH_DIR, dir);
+    if unmark {
+        child.env(CRASH_UNMARK, "1");
+    }
+    let status = child.status().unwrap();
+    assert!(status.success(), "the child engine pre-warmed: {status}");
+    lines(&dir.join("starts"))[0].clone()
+}
+
+fn pid_alive(pid: &str) -> bool {
+    let pid: i32 = pid.parse().unwrap();
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+                .is_some_and(|state| state != 'Z' && state != 'X')
+        })
+        .unwrap_or(false)
+}
+
+/// The engine crashes with a pre-warm held: nothing is dropped, its
+/// connection to the shim just goes. The shim finds the mark and kills the
+/// CLI outright at once, long before its orphan timeout (60 s here).
+#[test]
+fn an_unadopted_prewarm_is_killed_by_its_shim_when_its_engine_crashes() {
+    if let Some(dir) = std::env::var_os(CRASH_DIR) {
+        crash_after_prewarm(Path::new(&dir), "prewarm-crash-1");
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    write_counting_stub(&fx.dir);
+    let began = std::time::Instant::now();
+    let pid = crashed_engine(
+        "an_unadopted_prewarm_is_killed_by_its_shim_when_its_engine_crashes",
+        &fx.dir,
+        false,
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        assert!(
+            settles(|| !pid_alive(&pid) && agent_shim::discover(&fx.settings).is_empty()).await,
+            "the shim killed its CLI and cleaned up"
+        );
+    });
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "not the orphan timeout"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !lines(&fx.dir.join("graceful")).contains(&pid),
+        "killed outright, nothing written on the way out"
+    );
+}
+
+/// A pre-warm whose shim did not kill it when its engine crashed (here its
+/// mark is gone, as under a shim that never knew it) is still recorded as
+/// a pre-warm: the next engine kills it outright instead of reattaching it.
+#[test]
+fn a_restarted_engine_kills_a_prewarm_its_shim_left_running() {
+    if let Some(dir) = std::env::var_os(CRASH_DIR) {
+        crash_after_prewarm(Path::new(&dir), "prewarm-stray-1");
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    write_counting_stub(&fx.dir);
+    let pid = crashed_engine(
+        "a_restarted_engine_kills_a_prewarm_its_shim_left_running",
+        &fx.dir,
+        true,
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(pid_alive(&pid), "the shim left it running");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&fx.settings);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].record.is_prewarm());
+        // What a restarted engine's `reattach_shims` does first.
+        assert!(
+            agent_shim::discover_killing_prewarms(&fx.settings).is_empty(),
+            "nothing to reattach"
+        );
+        assert!(
+            settles(|| !pid_alive(&pid) && agent_shim::discover(&fx.settings).is_empty()).await,
+            "killed, and its shim cleaned up"
+        );
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !lines(&fx.dir.join("graceful")).contains(&pid),
+        "killed outright, nothing written on the way out"
+    );
+}
+
+/// Adoption that cannot be completed (`sabotage` breaks one of its two
+/// steps) kills the pre-warmed CLI and the spawn starts its own: a driven
+/// session is never left with a pre-warm record a later engine would kill,
+/// or a mark its shim would kill it for.
+fn a_failed_adoption_starts_cold(sid: &str, sabotage: fn(&Path)) {
+    use claudemon::providers::claude_stream::warm;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let stub = write_counting_stub(&fx.dir);
+    let mut cfg = config(sid, &fx.dir, &stub);
+    cfg.resume = Some(sid.into());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let answer = warm::prewarm(store.prewarms(), "t1", cfg.clone(), warm::WARM_TTL, None)
+            .await
+            .unwrap();
+        assert_eq!(answer, None);
+        assert!(settles(|| lines(&fx.dir.join("starts")).len() == 1).await);
+        let warmed = lines(&fx.dir.join("starts"))[0].clone();
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1);
+        sabotage(&found[0].dir);
+
+        assert!(store.prewarms().claim(sid, Some("t1")));
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "claude");
+        store.set_transport(sid, Transport::Stream);
+        spawn_session(store.clone(), conv, cfg.clone());
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "list the root".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| store
+                .get(sid)
+                .is_some_and(|s| s.mode == SessionMode::Approval))
+            .await
+        );
+        let starts = lines(&fx.dir.join("starts"));
+        assert_eq!(starts.len(), 2, "a cold start answered");
+        assert!(
+            settles(|| !pid_alive(&warmed)).await,
+            "the pre-warm was killed"
+        );
+        assert!(
+            !lines(&fx.dir.join("graceful")).contains(&warmed),
+            "killed outright"
+        );
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1, "only the cold start's shim");
+        assert!(!found[0].record.is_prewarm());
+        assert!(!found[0].dir.join(workspacer_shim::PREWARM_FILE).exists());
+        store.terminate_managed(sid);
+        assert!(settles(|| agent_shim::discover(&settings).is_empty()).await);
+    });
+    agent_shim::reset();
+}
+
+#[test]
+fn an_adoption_that_cannot_rewrite_the_record_kills_the_prewarm_and_starts_cold() {
+    // The record is written through a temporary file; a directory there
+    // makes the write fail (whoever the test runs as).
+    a_failed_adoption_starts_cold("prewarm-norecord-1", |dir| {
+        std::fs::create_dir(dir.join(format!("{}.tmp", workspacer_shim::ENGINE_FILE))).unwrap();
+    });
+}
+
+#[test]
+fn an_adoption_that_cannot_remove_the_mark_kills_the_prewarm_and_starts_cold() {
+    // A mark that cannot be unlinked: a directory with something in it.
+    a_failed_adoption_starts_cold("prewarm-nounmark-1", |dir| {
+        let mark = dir.join(workspacer_shim::PREWARM_FILE);
+        std::fs::remove_file(&mark).unwrap();
+        std::fs::create_dir(&mark).unwrap();
+        std::fs::write(mark.join("keep"), b"").unwrap();
+    });
+}
+
+/// A shim too old to know the pre-warm mark would wind an unadopted CLI
+/// down when its engine goes: a pre-warm under one is killed and refused.
+#[test]
+fn a_prewarm_under_a_shim_without_mark_support_is_refused() {
+    use claudemon::providers::claude_stream::warm;
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    // The real shim, its info rewritten as an older one wrote it.
+    let old = fx.dir.join("old-shim");
+    std::fs::write(
+        &old,
+        format!(
+            r#"#!/bin/sh
+"{real}" "$@"; status=$?
+while [ "$1" != "--dir" ]; do shift; done
+sed -i 's/"prewarm": true/"prewarm": false/' "$2/shim.json"
+exit $status
+"#,
+            real = fx.settings.bin.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut settings = fx.settings.clone();
+    settings.bin = old;
+    let settings = agent_shim::install(settings, true);
+    let sid = "prewarm-oldshim-1";
+    let stub = write_counting_stub(&fx.dir);
+    let mut cfg = config(sid, &fx.dir, &stub);
+    cfg.resume = Some(sid.into());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let answer = warm::prewarm(store.prewarms(), "t1", cfg, warm::WARM_TTL, None)
+            .await
+            .unwrap();
+        assert_eq!(answer, Some("old-shim"));
+        assert!(store.prewarms().sessions().is_empty());
+        assert!(settles(|| agent_shim::discover(&settings).is_empty()).await);
+        for pid in lines(&fx.dir.join("starts")) {
+            assert!(settles(|| !pid_alive(&pid)).await);
+            assert!(!lines(&fx.dir.join("graceful")).contains(&pid));
+        }
+    });
     agent_shim::reset();
 }

@@ -58,6 +58,7 @@ fn start_env(orphan_secs: u64, flags: &[&str], env: &[(&str, &str)], agent: &[&s
             .unwrap();
     assert_eq!(info.child_pid as i32, child_pid);
     assert_eq!(info.socket, socket);
+    assert!(info.prewarm, "this shim honours the pre-warm mark");
     Started {
         _tmp: tmp,
         dir,
@@ -340,6 +341,54 @@ fn an_unadopted_prewarm_is_killed_at_the_orphan_timeout() {
     assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!tmp.path().join("graceful").exists());
+}
+
+/// An engine that dies after starting a pre-warm's shim but before it ever
+/// connects leaves no connection to drop: the shim kills the marked agent
+/// once the pre-warm window passes with no engine, long before the orphan
+/// timeout. An unmarked agent is left to the orphan timeout as before.
+#[test]
+fn an_unadopted_prewarm_no_engine_ever_connected_to_is_killed_after_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let marked = start_with(600, &["--prewarm-secs", "1"], &agent);
+    std::fs::write(marked.dir.join(workspacer_shim::PREWARM_FILE), b"").unwrap();
+    let unmarked = start_with(600, &["--prewarm-secs", "1"], &["cat"]);
+    let began = Instant::now();
+    assert!(wait_until(Duration::from_secs(10), || !alive(
+        marked.child_pid
+    )));
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(wait_until(Duration::from_secs(5), || !marked.dir.exists()
+        && !marked.socket.exists()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !tmp.path().join("graceful").exists(),
+        "killed, never wound down"
+    );
+    assert!(alive(unmarked.child_pid), "only a marked agent");
+    let mut client = Client::connect(&unmarked.socket, 0);
+    client.replay();
+    client.send(&ToShim::Stop { grace_ms: 0 });
+    assert!(matches!(client.next(), Some(FromShim::Exited { .. })));
+}
+
+#[test]
+fn a_bad_prewarm_window_is_refused() {
+    let output = Command::new(env!("CARGO_BIN_EXE_wks-shim"))
+        .args([
+            "run",
+            "--dir",
+            "/nonexistent/d",
+            "--socket",
+            "/nonexistent/s",
+        ])
+        .args(["--prewarm-secs", "soon", "--", "cat"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--prewarm-secs"));
 }
 
 #[test]
