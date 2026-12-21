@@ -129,6 +129,11 @@ impl Evicted {
             .collect()
     }
 
+    /// The cached row of one id.
+    pub(super) fn row(&self, id: &str) -> Option<Value> {
+        self.rows.read().unwrap().get(id).cloned().flatten()
+    }
+
     /// One pass: forget a 404 learned under an older sidebar, drop ids that
     /// left the sidebar or came back into memory, then read missing ones.
     /// Transport errors are retried on the next pass. Returns the rows this

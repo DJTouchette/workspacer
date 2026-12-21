@@ -708,6 +708,16 @@ impl Handle {
             .await
             .map_err(|_| anyhow!("hub stopped before publishing event"))
     }
+    /// Waits for room in the command queue, and returns it to publish with.
+    /// A producer that must check something at the moment it publishes does
+    /// its waiting here, before the check.
+    pub(crate) async fn publish_slot(&self) -> Result<PublishSlot<'_>> {
+        self.tx
+            .reserve()
+            .await
+            .map(PublishSlot)
+            .map_err(|_| anyhow!("hub stopped before publishing event"))
+    }
     fn submit(&self, command: Command) -> Result<()> {
         self.tx.try_send(command).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
@@ -717,6 +727,15 @@ impl Handle {
                 anyhow!("hub stopped; command was not submitted")
             }
         })
+    }
+}
+
+/// Room for one event in the hub's command queue ([`Handle::publish_slot`]).
+pub(crate) struct PublishSlot<'a>(mpsc::Permit<'a, Command>);
+
+impl PublishSlot<'_> {
+    pub(crate) fn publish(self, event: Event) {
+        self.0.send(Command::Publish(event));
     }
 }
 

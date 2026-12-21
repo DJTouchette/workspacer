@@ -701,20 +701,45 @@ impl Sessions {
     }
     /// Tell clients that already read the roster about sidebar rows found
     /// since, which nothing else would before their next full read.
+    ///
+    /// A session resumed or closed since the read is not news: each is
+    /// checked under the mutation lock as it is published, so its stopped
+    /// row never follows what the resume or the close said. The lock is only
+    /// tried, never waited for or held across an await: the first fill is
+    /// polled beside the update handler, which takes the same lock, and
+    /// would stop being polled with its place in the queue.
     async fn announce_found(&self, found: &std::collections::BTreeSet<String>) {
-        for row in self.retained_rows() {
-            let known = SessionRow::new(&row)
-                .id_wire()
-                .is_some_and(|id| found.contains(id));
-            if !known || !self.listed(&row) {
-                continue;
-            }
-            let event = Event::new("sessions.snapshot", "brain", self.enrich(row));
-            if let Err(error) = self.hub.publish_wait(event).await {
-                eprintln!("sidebar session could not be announced: {error}");
-                return;
+        for id in found {
+            loop {
+                let slot = match self.hub.publish_slot().await {
+                    Ok(slot) => slot,
+                    Err(error) => {
+                        eprintln!("sidebar session could not be announced: {error}");
+                        return;
+                    }
+                };
+                if let Ok(_mutation) = self.mutations.try_lock() {
+                    if let Some(row) = self.retained_row(id) {
+                        slot.publish(Event::new("sessions.snapshot", "brain", row));
+                    }
+                    break;
+                }
+                drop(slot);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }
+    }
+    /// One session's enriched row from the engine's history, as the roster
+    /// lists it now: `None` for one the projection holds, a closed one, or
+    /// one off the sidebar.
+    fn retained_row(&self, id: &str) -> Option<Value> {
+        if self.rows.read().unwrap().contains_key(id)
+            || !self.dismissals.allows(id, &self.generation(id))
+        {
+            return None;
+        }
+        let row = self.evicted.row(id)?;
+        self.listed(&row).then(|| self.enrich(row))
     }
     /// Sidebar rows the projection does not hold (read from the engine's
     /// history), as `sessions.snapshots` lists them before the roster
@@ -1386,10 +1411,6 @@ mod projection_tests {
         Ok(())
     }
 
-    /// docs/session-roster.md: a layout that omits a session no longer
-    /// swallows its stopped transition (the session is on the sidebar, marked
-    /// ended before the stop is published), and a starting stream session is
-    /// published marked `starting`.
     /// Every session was stopped with no prompt or tool counted (as all are
     /// without Claude's hooks): the engine's default list, so the seed, holds
     /// none of them, and the sidebar comes from the fill alone.
@@ -1520,6 +1541,35 @@ mod projection_tests {
                 .is_err()
         );
 
+        // Resumed, or closed, between the read and its announcement: their
+        // stopped rows would follow what the resume and the close said.
+        let service = make(sidebar_fill::Evicted::default(), &["one", "two"])?;
+        service.evicted.set_answered();
+        let changing = service.mutations.lock().await;
+        let fill = tokio::spawn({
+            let service = service.clone();
+            async move { service.fill_evicted().await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while service.retained_rows().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        service
+            .rows
+            .write()
+            .unwrap()
+            .insert("one".into(), json!({"sessionId":"one","mode":"input"}));
+        service
+            .dismissals
+            .dismiss("two", String::new(), json!({"sessionId":"two"}));
+        drop(changing);
+        tokio::time::timeout(Duration::from_secs(5), fill).await??;
+        let late = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+        assert!(late.is_err(), "{late:?}");
+
         // Nothing on the sidebar: the empty list does not wait it out.
         let service = make(sidebar_fill::Evicted::waiting(Duration::from_secs(60)), &[])?;
         service.first_fill().await;
@@ -1531,6 +1581,11 @@ mod projection_tests {
         engine.shutdown().await?;
         Ok(())
     }
+
+    /// docs/session-roster.md: a layout that omits a session no longer
+    /// swallows its stopped transition (the session is on the sidebar, marked
+    /// ended before the stop is published), and a starting stream session is
+    /// published marked `starting`.
     #[tokio::test]
     async fn roster_publishes_uncurated_ends_and_starting_sessions() -> Result<()> {
         use claudemon::daemon::{
