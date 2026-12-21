@@ -308,6 +308,16 @@ impl Core {
             return;
         };
         peer.closed.send_replace(true);
+        // A client's pre-warms go with its connection: a reconnect has a new
+        // id, so nothing could name them again until their TTL.
+        if let Some(lifecycle) = self.services.lifecycle.clone()
+            && lifecycle.holds_prewarm(id)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move {
+                lifecycle.discard_prewarms_of(id).await;
+            });
+        }
         // Negotiated relays retain per-caller local connections for terminal
         // leases. Release that identity even when no RPC is currently pending.
         let relays: Vec<_> = self

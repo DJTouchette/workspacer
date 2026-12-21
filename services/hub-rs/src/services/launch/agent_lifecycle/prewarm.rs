@@ -12,12 +12,22 @@
 //! MCP file rewritten with a credential that is revoked, the same as any
 //! launch that ended.
 //!
-//! **Per client.** Each client (bus connection: a window) holds at most one;
-//! its next one replaces it, and its cancel discards only its own, so two
-//! windows never cancel each other's. One per session (a second of the same
-//! session replaces the first, whoever asked: two CLIs never resume one
-//! session), and at most [`MAX_PREWARMS`] in all, the oldest going first.
-//! Any client's launch of the session adopts it.
+//! **Per client.** Each client, that is each hub bus connection, holds at
+//! most one; its next one replaces it, and its cancel discards only its
+//! own. A client is a connection, not a window: the native app has one bus
+//! connection per process, shared by all its windows (they settle to one
+//! pre-warm between them), so keying separates app instances, TUI and
+//! remote clients, and the calls a provider relay forwards (the relay opens
+//! one local connection per upstream caller, and closes it when that caller
+//! disconnects or after 60 s without a call). One per session (a second of
+//! the same session replaces the first, whoever asked: two CLIs never
+//! resume one session), and at most [`MAX_PREWARMS`] in all, the oldest
+//! going first. Any client's launch of the session adopts it.
+//!
+//! A client's pre-warms are discarded when its connection closes
+//! ([`Lifecycle::discard_prewarms_of`]). A client that reconnected has a new
+//! connection id, so a cancel naming a session, from a client holding no
+//! pre-warm at all, takes whichever client's pre-warm of it there is.
 //!
 //! Never while a launch holds the lifecycle, and discarded after
 //! [`PREWARM_TTL`] if nothing adopts it. A cancel that arrives while its
@@ -295,11 +305,38 @@ impl Lifecycle {
     }
 
     /// Discard client `owner`'s pre-warm (of `session` only, when one is
-    /// named): the user looked elsewhere. Another client's is left alone.
+    /// named): the user looked elsewhere. Another client's is left alone,
+    /// except that a cancel naming a session, from a client that holds no
+    /// pre-warm at all, takes any client's pre-warm of that session: a
+    /// client that reconnected has a new connection, so the pre-warm it
+    /// asked for is held under its old one. (The cost: such a cancel also
+    /// takes the pre-warm of that session another client asked for since.)
     /// One still being prepared or started is discarded as it lands.
     /// Returns whether there was one.
     pub async fn discard_prewarm_by(&self, owner: Owner, session: Option<&str>) -> bool {
-        self.discard_matching(Some(owner), session).await
+        if self.discard_matching(Some(owner), session).await {
+            return true;
+        }
+        match session {
+            Some(session) if !self.holds_prewarm(owner) => {
+                self.discard_matching(None, Some(session)).await
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether client `owner` holds a pre-warm, or has one starting.
+    pub fn holds_prewarm(&self, owner: Owner) -> bool {
+        let warms = self.warm.lock().unwrap();
+        warms.held.iter().any(|w| w.owner == owner)
+            || warms.pending.as_ref().is_some_and(|p| p.owner == owner)
+    }
+
+    /// Client `owner` disconnected: discard every pre-warm it holds (one
+    /// still starting is discarded as it lands). Its next connection has
+    /// another id, so nothing it sends could name these again.
+    pub async fn discard_prewarms_of(&self, owner: Owner) -> bool {
+        self.discard_matching(Some(owner), None).await
     }
 
     async fn discard_matching(&self, owner: Option<Owner>, session: Option<&str>) -> bool {

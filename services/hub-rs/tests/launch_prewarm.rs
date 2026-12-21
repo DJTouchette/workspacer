@@ -606,3 +606,77 @@ async fn windows_hold_their_own_prewarms_up_to_the_cap() {
     assert!(sent["warm"].is_string(), "adopted");
     assert!(!service.prewarmed_sessions().contains(&last));
 }
+
+/// A client that reconnected has a new connection, so its cancel names a
+/// pre-warm held under its old one: a cancel of a session from a client
+/// holding no pre-warm at all takes whichever client's pre-warm of it there
+/// is. A client holding one of its own still leaves the others alone.
+#[tokio::test]
+async fn a_reconnected_clients_cancel_takes_the_prewarm_its_old_connection_held() {
+    use workspacer_hub::services::launch::agent_lifecycle::PREWARM_TTL;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = open(dir.path(), &fake);
+    service
+        .prewarm_by(1, resume_of("a", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    service
+        .prewarm_by(2, resume_of("b", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    assert!(
+        !service.discard_prewarm_by(2, Some("a")).await,
+        "2 holds its own"
+    );
+    assert!(
+        !service.discard_prewarm_by(7, None).await,
+        "names no session"
+    );
+    assert_eq!(service.prewarmed_sessions(), ["a", "b"]);
+    let token = token_of(&fake, 0);
+    // Client 1 came back as connection 7.
+    assert!(service.discard_prewarm_by(7, Some("a")).await);
+    assert_eq!(service.prewarmed_sessions(), ["b"]);
+    assert_eq!(fake.discarded_tokens.lock().unwrap().last(), Some(&token));
+    assert!(!service.discard_prewarm_by(7, Some("a")).await, "gone");
+}
+
+/// A client's pre-warms go when its connection closes, including one still
+/// starting (discarded as it lands); other clients' stay.
+#[tokio::test]
+async fn a_closed_connection_discards_its_prewarms() {
+    use workspacer_hub::services::launch::agent_lifecycle::PREWARM_TTL;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service = open(dir.path(), &fake);
+    service
+        .prewarm_by(1, resume_of("a", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    service
+        .prewarm_by(2, resume_of("b", dir.path(), json!({})), PREWARM_TTL)
+        .await
+        .unwrap();
+    assert!(service.holds_prewarm(1) && service.holds_prewarm(2));
+    assert!(!service.holds_prewarm(3));
+    assert!(service.discard_prewarms_of(1).await);
+    assert_eq!(service.prewarmed_sessions(), ["b"]);
+    assert!(!service.holds_prewarm(1));
+    assert!(!service.discard_prewarms_of(1).await);
+
+    fake.hold_prewarm.store(true, Ordering::SeqCst);
+    let starting = {
+        let (service, plan) = (service.clone(), resume_of("c", dir.path(), json!({})));
+        tokio::spawn(async move { service.prewarm_by(3, plan, PREWARM_TTL).await })
+    };
+    until(|| fake.count("prewarm") == 3).await;
+    assert!(service.holds_prewarm(3), "one starting counts");
+    assert!(service.discard_prewarms_of(3).await);
+    fake.release.notify_one();
+    assert_eq!(
+        starting.await.unwrap().unwrap(),
+        json!({"prewarmed": false, "reason": "cancelled"})
+    );
+    assert_eq!(service.prewarmed_sessions(), ["b"]);
+}
