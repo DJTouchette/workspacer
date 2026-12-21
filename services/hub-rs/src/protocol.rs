@@ -167,9 +167,15 @@ impl Frame {
     /// the code of the [`workspacer_kernel::Refusal`] it carries, if any.
     pub fn failure(id: impl Into<String>, error: &anyhow::Error) -> Self {
         Self {
+            // A refusal added as context is found on the error itself, not
+            // in its chain of causes.
             code: error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<workspacer_kernel::Refusal>())
+                .downcast_ref::<workspacer_kernel::Refusal>()
+                .or_else(|| {
+                    error
+                        .chain()
+                        .find_map(|cause| cause.downcast_ref::<workspacer_kernel::Refusal>())
+                })
                 .map(|refusal| refusal.code.clone())
                 .unwrap_or_default(),
             ..Self::error(id, error.to_string())
@@ -316,6 +322,13 @@ mod tests {
             Refusal::of(back.as_ref()).map(|r| r.code.as_str()),
             Some(refusal::ENDED)
         );
+
+        // A refusal added as context to another error still gives its code.
+        let wrapped = anyhow::anyhow!("daemon returned 409 Conflict").context(Refusal {
+            code: refusal::ENDED.into(),
+            message: "session has ended".into(),
+        });
+        assert_eq!(Frame::failure("9", &wrapped).code, refusal::ENDED);
 
         let plain = Frame::failure("8", &anyhow::anyhow!("no provider for x"));
         assert!(plain.code.is_empty());

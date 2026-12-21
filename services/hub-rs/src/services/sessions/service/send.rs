@@ -289,21 +289,26 @@ impl Sessions {
                 }
                 MessageOutcome::Delivered(wire)
             }
-            Err(error) => match error.downcast_ref::<CommandRejected>() {
-                Some(rejected) => match refusal(rejected.status, &rejected.message) {
-                    // Typed for the caller, in the engine's own words.
-                    Some(code) => {
-                        let message = error.to_string();
-                        MessageOutcome::Rejected(error.context(Refusal {
-                            code: code.into(),
-                            message,
-                        }))
-                    }
-                    None => MessageOutcome::Rejected(error),
-                },
-                None => MessageOutcome::Uncertain(error),
-            },
+            Err(error) => engine_failure(error),
         }
+    }
+}
+
+/// What a failed `/message` request to the engine means: an explicit
+/// refusal (`CommandRejected`) is definite, and typed for the caller when
+/// its status names one, in the engine's own words; anything else may have
+/// been delivered. The typed refusal is the error itself, as on the
+/// lineage path, so its code reaches the `error` frame and the client.
+fn engine_failure(error: anyhow::Error) -> MessageOutcome {
+    let Some(rejected) = error.downcast_ref::<CommandRejected>() else {
+        return MessageOutcome::Uncertain(error);
+    };
+    match refusal(rejected.status, &rejected.message) {
+        Some(code) => MessageOutcome::Rejected(anyhow::Error::new(Refusal {
+            code: code.into(),
+            message: error.to_string(),
+        })),
+        None => MessageOutcome::Rejected(error),
     }
 }
 
@@ -325,9 +330,44 @@ pub(super) fn refusal(status: u16, message: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{confined_images, refusal};
+    use super::{MessageOutcome, confined_images, engine_failure, refusal};
+    use claudemon::daemon::embedded::CommandRejected;
     use serde_json::json;
     use workspacer_kernel::refusal::{ENDED, GONE};
+
+    /// The engine's refusal on the direct (no-lineage) path reaches the
+    /// caller's `error` frame with its code, in the engine's words, as the
+    /// lineage path's does; a refusal its status does not type carries no
+    /// code, and a failure that is not a refusal stays uncertain.
+    #[test]
+    fn a_direct_refusal_carries_its_code_to_the_error_frame() {
+        let rejected = |status: u16, message: &str| {
+            anyhow::Error::new(CommandRejected {
+                status,
+                message: message.into(),
+            })
+        };
+        let stopped = "daemon returned 409 Conflict: session has ended";
+        let MessageOutcome::Rejected(error) = engine_failure(rejected(409, stopped)) else {
+            panic!("a refusal is definite")
+        };
+        let frame = crate::protocol::Frame::failure("1", &error);
+        assert_eq!(frame.code, ENDED);
+        assert_eq!(frame.error, stopped);
+        assert_eq!(
+            workspacer_kernel::Refusal::of(error.as_ref()).map(|r| r.code.as_str()),
+            Some(ENDED)
+        );
+
+        let MessageOutcome::Rejected(error) = engine_failure(rejected(400, "bad text")) else {
+            panic!("a refusal is definite")
+        };
+        assert!(crate::protocol::Frame::failure("2", &error).code.is_empty());
+        assert!(matches!(
+            engine_failure(anyhow::anyhow!("timed out")),
+            MessageOutcome::Uncertain(_)
+        ));
+    }
 
     /// The engine's refusals of a message, typed by status: 409 is its
     /// refusal of a stopped session, 404 "session not found" of one it no
