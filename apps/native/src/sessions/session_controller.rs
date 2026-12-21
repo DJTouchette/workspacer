@@ -90,6 +90,14 @@ const MAX_ECHOED_LAUNCHES: usize = 32;
 /// Transcript roles the agent writes: a reply, a tool call, its thinking.
 const AGENT_ROLES: [&str; 3] = ["Assistant", "Tool", "Thinking"];
 
+/// A transcript row that reports a failure: the engine's notice, a tool's
+/// or a command's error, or a provider error the engine writes as the
+/// agent's text (`⚠️ Error: …`).
+fn failure_row(row: &crate::conversation::transcript::Row) -> bool {
+    matches!(row.role.as_str(), "Notice" | "Tool error" | "Command error")
+        || (row.role == "Assistant" && row.text.trim_start().starts_with("⚠️ Error:"))
+}
+
 impl ControllerLoop {
     /// A launch's first turn ran even where its session was never seen at
     /// work and its usage says nothing (first seen up only once the turn
@@ -128,6 +136,21 @@ impl ControllerLoop {
                         && row.timestamp_ms.is_some_and(|at| at >= taken.at_ms)
                 });
             if marked || written {
+                self.launch_turned.insert(p.number);
+            }
+        }
+        // A provider that fails before any turn (an API or launch error,
+        // a driver notice) writes its error under the echo of the message
+        // with no timestamp, and may never report itself at work or end a
+        // turn: an echoed launch of the conversation shown ends its
+        // Starting there, not at [`FIRST_TURN_WITHIN`]. Only after the echo:
+        // what came before it may be an earlier life's.
+        let failed_since_echo = rows
+            .iter()
+            .rposition(|row| row.role == "You")
+            .is_some_and(|echo| rows.iter().skip(echo + 1).any(|row| failure_row(row)));
+        if let Some(shown) = shown.filter(|_| failed_since_echo) {
+            for p in self.echoed_launches.iter().filter(|p| &p.session == shown) {
                 self.launch_turned.insert(p.number);
             }
         }

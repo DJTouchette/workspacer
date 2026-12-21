@@ -1588,6 +1588,60 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, id), "Ended");
     }
 
+    /// A provider that fails before any turn writes its error under the
+    /// echo (no timestamp) and may never report a turn: the echoed launch
+    /// stops holding Starting at that error, not a minute later. An error
+    /// from before the echo (an earlier life's) says nothing of this one.
+    #[tokio::test]
+    async fn an_error_under_the_echo_ends_the_starting_overlay() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let id = ctl.view.launch.shown.clone().expect("shown early");
+        let id = id.as_str();
+        ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+            .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":id,"messageQueued":true})),
+        ))
+        .await;
+        let read = |ctl: &mut ControllerLoop, items: Value| {
+            ctl.conversation_pending = true;
+            Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(json!({"seq":items.as_array().unwrap().len(),"first_seq":1,"items":items})),
+            )
+        };
+        let earlier = read(
+            &mut ctl,
+            json!([
+                {"kind":"assistant_text","text":"⚠️ Error: from before\n"},
+                {"kind":"user_message","text":"carry on"}
+            ]),
+        );
+        ctl.complete(earlier).await;
+        ctl.publish(&updates);
+        assert_eq!(ctl.echoed_launches.len(), 1);
+        assert_eq!(shown_state(&ctl, id), "Starting", "nothing since the echo");
+        let failed = read(
+            &mut ctl,
+            json!([
+                {"kind":"assistant_text","text":"⚠️ Error: from before\n"},
+                {"kind":"user_message","text":"carry on"},
+                {"kind":"assistant_text","text":"⚠️ Error: API Error: 401 invalid key\n"}
+            ]),
+        );
+        ctl.complete(failed).await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, id), "Idle", "its error ended the wait");
+    }
+
     /// The echo of a resume's message can land while the hub's roster still
     /// says the session is stopped (it refreshes the row behind its
     /// answer), and a new thread's before any row of it: the echoed launch
