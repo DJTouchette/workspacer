@@ -612,10 +612,9 @@ impl ControllerLoop {
         {
             self.resync_after_read = true;
         }
-        let window_first_seq = result
-            .as_ref()
-            .ok()
-            .and_then(|v| PageHeader::parse(v).window_first_seq);
+        let header = result.as_ref().ok().map(PageHeader::parse);
+        let window_first_seq = header.as_ref().and_then(|h| h.window_first_seq);
+        let never_written = header.is_some_and(|h| h.never_written);
         match result.and_then(|v| {
             ConversationSnapshot::from_reply(v)
                 .map(|(snapshot, _)| snapshot)
@@ -643,6 +642,7 @@ impl ControllerLoop {
                             window_first_seq,
                             streaming,
                         );
+                        self.view.conversation.transcript.never_written = never_written;
                         self.transcript_epoch = self.epoch;
                         self.mark_read(read_at);
                         if self
@@ -686,7 +686,10 @@ impl ControllerLoop {
                             return true;
                         }
                     }
-                    None => transcript.snapshot_page(snapshot, window_first_seq, streaming),
+                    None => {
+                        transcript.snapshot_page(snapshot, window_first_seq, streaming);
+                        transcript.never_written = never_written;
+                    }
                 }
                 self.transcript_epoch = self.epoch;
                 if self

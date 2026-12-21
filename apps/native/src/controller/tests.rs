@@ -1481,6 +1481,28 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, "a"), "Working");
     }
 
+    /// The engine's `never_written` on a whole read is kept with the
+    /// transcript it read, and a read without it clears it.
+    #[tokio::test]
+    async fn a_whole_read_carries_the_engines_never_written() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        for (reply, said) in [
+            (
+                json!({"seq":0,"first_seq":0,"items":[],"never_written":true}),
+                true,
+            ),
+            (json!({"seq":0,"first_seq":0,"items":[]}), false),
+        ] {
+            ctl.conversation_pending = true;
+            let read = Completion::Conversation(ctl.epoch, ctl.selection, Ok(reply));
+            ctl.complete(read).await;
+            assert_eq!(ctl.view.conversation.transcript.never_written, said);
+        }
+    }
+
     /// An echoed launch whose session stops holds nothing: it reads Ended.
     #[tokio::test]
     async fn an_echoed_launch_whose_session_stops_waits_on_nothing() {

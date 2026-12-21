@@ -12,6 +12,15 @@ use wks_native::sessions::child_agents::Delegated;
 /// Prefix of the notice a failed resume leaves on the conversation.
 pub(in crate::ui) const RESUME_FAILED: &str = "Could not resume this session: ";
 
+/// What a session with nothing to resume says of a message.
+pub(in crate::ui) const NOTHING_TO_RESUME: &str =
+    "Ended before its first message: nothing to resume. Start a new session instead.";
+
+/// The engine's own words for a message refused because its session has
+/// ended (claudemon's `/message` conflict). The hub passes them through
+/// whole; only this refusal is followed by a resume from here.
+const ENDED_REFUSAL: &str = "has ended and cannot accept chat input";
+
 /// Bound on the sessions remembered as having nothing to resume.
 const MAX_NO_CONVERSATION: usize = 4096;
 
@@ -37,54 +46,81 @@ impl Workspace {
         })
     }
 
-    /// The composer's next message resumes this stopped session: it is
-    /// paused, it was opened from History's Resume, or its conversation is
-    /// on screen (it ended, by a signal or by hand, with a transcript to
-    /// rejoin). Never one with nothing to resume.
+    /// The composer's next message resumes this stopped session from here:
+    /// it is paused, or it was opened from History's Resume (the user's
+    /// explicit ask, which nothing here vetoes: a CLI that finds nothing to
+    /// resume says so on the receipt). Any other stopped session's message
+    /// goes to the hub, which decides ([`Self::resumes_after_refusal`]).
     pub(in crate::ui) fn resumable(&self, session: &Session) -> bool {
         session.stopped()
             && session.provider.resumable()
-            && !self.nothing_to_resume(session)
             && (self.paused(session)
-                || self.extras.resume_open.as_deref() == Some(session.id.as_str())
-                || self.conversation_read(session) == Some(true))
+                || self.extras.resume_open.as_deref() == Some(session.id.as_str()))
+    }
+
+    /// A stopped session whose message goes to the hub (`sessions.sendMessage`)
+    /// rather than resuming it here: the hub routes a former Lookout
+    /// conversation's to the current one, a replaced manager's to its
+    /// successor, and resumes one stopped for idleness itself. Only when it
+    /// refuses the message as sent to a session that has ended is a plain
+    /// resumable session resumed from here, with that message; never a
+    /// Lookout conversation or a manager, whose messages the hub routes.
+    pub(in crate::ui) fn resumes_after_refusal(&self, session: &Session) -> bool {
+        session.stopped()
+            && session.provider.resumable()
+            && !session.lookout
+            && !session.wake_target
+            && !self.nothing_to_resume(session)
     }
 
     /// What the conversation shown says of `session`, once read: whether it
-    /// holds anything. `None` while it is not the one shown (or a child's
-    /// is), or is still being read.
-    pub(in crate::ui) fn conversation_read(&self, session: &Session) -> Option<bool> {
+    /// holds anything, and whether the engine vouched that the session never
+    /// wrote a transcript. `None` while it is not the one shown (or a
+    /// child's is), or is still being read.
+    fn shown_read(&self, session: &Session) -> Option<(bool, bool)> {
         let conversation = &self.view.conversation;
         (self.view.sessions.selected.as_ref() == Some(&session.id)
             && self.view.sessions.child.is_none()
             && !conversation.loading
             && conversation.transcript.seq.is_some())
-        .then_some(!conversation.transcript.rows.is_empty())
+        .then_some((
+            !conversation.transcript.rows.is_empty(),
+            conversation.transcript.never_written,
+        ))
     }
 
-    /// A stopped Claude session whose conversation was read and is empty:
-    /// it stopped before its first message (started with none, then the
-    /// app closed), so the CLI has no conversation to `--resume` and
-    /// refuses one. It reads Ended in the list and the pane alike. Learned
-    /// when its conversation is read; one never opened is not known yet.
+    /// A stopped Claude session that never wrote a transcript: it stopped
+    /// before its first message (started with none, then the app closed),
+    /// so the CLI has no conversation to `--resume` and refuses one. It
+    /// reads Ended in the list and the pane alike. Only the engine's word
+    /// (`never_written` on its empty read) says so, never an empty read
+    /// alone: a transcript that is only not found (another config dir, a
+    /// crash, a linked machine) reads empty too, and that session may well
+    /// resume. Learned when its conversation is read; one never opened is
+    /// not known yet. Never one opened from History's Resume.
     pub(in crate::ui) fn nothing_to_resume(&self, session: &Session) -> bool {
         session.provider == Provider::Claude
             && session.stopped()
-            && self.conversation_read(session).map_or_else(
+            && self.extras.resume_open.as_deref() != Some(session.id.as_str())
+            && self.shown_read(session).map_or_else(
                 || self.extras.no_conversation.contains(session.id.as_str()),
-                |has| !has,
+                |(has, never_written)| !has && never_written,
             )
     }
 
-    /// Why the composer of this stopped session does not resume it, in
-    /// the words its hint line and a refused send use.
-    pub(in crate::ui) fn not_resumable_reason(&self, session: &Session) -> &'static str {
+    /// What the composer of this stopped session says a message does, on
+    /// its hint line; a refused send says the first of these too.
+    pub(in crate::ui) fn stopped_hint(&self, session: &Session) -> &'static str {
         if self.nothing_to_resume(session) {
-            "Ended before its first message: nothing to resume. Start a new session instead."
+            NOTHING_TO_RESUME
+        } else if self.resumable(session) || self.resumes_after_refusal(session) {
+            "Ready · sending resumes this session"
+        } else if session.lookout {
+            "Ended · sending goes to the Lookout's current conversation"
         } else if !session.provider.resumable() {
             "Ended. This provider can't be resumed from here."
         } else {
-            "Ended. Its conversation is still loading; send again once it shows to resume it."
+            "Ended"
         }
     }
 
@@ -95,8 +131,8 @@ impl Workspace {
             return;
         };
         let id = session.id.to_string();
-        match self.conversation_read(session) {
-            Some(false) if session.stopped() => {
+        match self.shown_read(session) {
+            Some((false, true)) if session.stopped() => {
                 if self.extras.no_conversation.len() < MAX_NO_CONVERSATION {
                     self.extras.no_conversation.insert(id);
                 }
@@ -221,6 +257,61 @@ impl Workspace {
         }
     }
 
+    /// A message the hub refused because its session has ended: a plain
+    /// resumable session still on screen resumes from here with that
+    /// message (see [`Self::resumes_after_refusal`]), and the draft moves
+    /// to its bubble, coming back if the resume is refused in turn. Any
+    /// other refusal leaves the draft in the composer, where a refused send
+    /// always leaves it. Says whether it resumed.
+    pub(in crate::ui) fn resume_after_refusal(
+        &mut self,
+        next: &View,
+        receipt: &wks_native::sessions::state::ActionReceipt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains(ENDED_REFUSAL))
+        {
+            return false;
+        }
+        // Text alone: a message with images was not resumable from here
+        // before either (a resume carries path markers, not uploads).
+        let (Action::Send(text) | Action::SendNow(text)) = &receipt.action else {
+            return false;
+        };
+        let id = receipt.session.as_str();
+        if !next.is_selected(id)
+            || next.sessions.child.is_some()
+            || self.resuming.is_some()
+            || next.launch.creating
+        {
+            return false;
+        }
+        let Some(session) = next
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id.as_str() == id)
+            .filter(|s| self.resumes_after_refusal(s))
+            .cloned()
+        else {
+            return false;
+        };
+        let draft = self.composer.read(cx).value().to_string();
+        self.resume_with(&session, text.clone(), cx);
+        if self.resuming.as_deref() != Some(id) {
+            return false;
+        }
+        self.drafts.remove(id);
+        self.resume_draft = Some(draft);
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        true
+    }
+
     /// Resume a paused session with `text` as its next message: the same
     /// session continues (same id, same conversation) on its provider, model
     /// and access. Errors come back on the spawn receipt.
@@ -291,7 +382,9 @@ impl Workspace {
         if composer.value().is_empty() || !composer.focus_handle(cx).is_focused(window) {
             return;
         }
-        let Some(session) = self.selected_session().filter(|s| s.stopped()) else {
+        // Only a session this composer resumes itself: a message to one the
+        // user ended goes to the hub, which may route it elsewhere.
+        let Some(session) = self.selected_session().filter(|s| self.resumable(s)) else {
             return;
         };
         self.extras.prewarm_asked = Some(session.id.to_string());

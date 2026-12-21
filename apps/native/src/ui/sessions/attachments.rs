@@ -82,6 +82,9 @@ impl Workspace {
                     }
                 }
             } else {
+                if receipt.action.draft_text().is_some() {
+                    self.resume_after_refusal(next, receipt, window, cx);
+                }
                 self.extras
                     .sent_attachments
                     .remove(receipt.session.as_str());

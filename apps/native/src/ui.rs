@@ -2213,10 +2213,16 @@ impl Workspace {
             }
             return;
         }
-        // Stopped with nothing this composer can resume: say why, and keep
-        // the draft, rather than send it to an agent that is gone.
-        if let Some(session) = self.selected_session().filter(|s| s.stopped()) {
-            self.extras.notice = self.not_resumable_reason(session).into();
+        // Stopped with nothing to resume: say why, and keep the draft.
+        // Any other stopped session's message goes to the hub, which routes
+        // it, resumes a session stopped for idleness, or refuses it as ended
+        // (then a plain resumable session resumes from here:
+        // `resume_after_refusal`). A refused send keeps its draft.
+        if self
+            .selected_session()
+            .is_some_and(|s| self.nothing_to_resume(s))
+        {
+            self.extras.notice = kept::NOTHING_TO_RESUME.into();
             cx.notify();
             return;
         }

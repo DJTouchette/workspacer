@@ -152,9 +152,11 @@ impl Workspace {
             && !self.view.launching_selected()
             // A resume on its way already reads Starting (not stopped): it
             // takes nothing more until its receipt.
+            // A stopped one takes a message unless it has nothing to resume:
+            // it resumes it, or the hub routes or refuses it.
             && selected.as_ref().is_some_and(|s| {
                 !s.stopped() && self.resuming.as_deref() != Some(s.id.as_str())
-                    || self.resumable(s) && self.resuming.is_none()
+                    || s.stopped() && !self.nothing_to_resume(s) && self.resuming.is_none()
             });
         let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
@@ -1439,20 +1441,37 @@ impl Workspace {
                 animate,
             };
         }
-        let label = clock
-            .and_then(|clock| clock.latest_completion_for(&self.view.conversation.transcript))
-            .unwrap_or_else(|| match self.selected_session().filter(|s| s.stopped()) {
-                // A stopped session's composer says what a message does.
-                Some(s) if self.resumable(s) => "Ready · sending resumes this session".into(),
-                Some(s) => self.not_resumable_reason(s).into(),
-                None if layout.enabled => "Ready".into(),
-                None => "Session unavailable".into(),
-            });
+        let label = self.composer_idle_label(
+            clock.and_then(|clock| clock.latest_completion_for(&self.view.conversation.transcript)),
+            layout.enabled,
+        );
         ComposerActivity {
             label,
             live: false,
             animate: false,
         }
+    }
+
+    /// The hint line of a composer with nothing live to show: the last
+    /// turn's summary (`completion`), Ready, or why it takes nothing. A
+    /// stopped session's says what a message does, ahead of that summary:
+    /// the turn is over, and the next message is what the user decides.
+    pub(in crate::ui) fn composer_idle_label(
+        &self,
+        completion: Option<String>,
+        enabled: bool,
+    ) -> String {
+        if let Some(s) = self.selected_session().filter(|s| s.stopped()) {
+            return self.stopped_hint(s).into();
+        }
+        completion.unwrap_or_else(|| {
+            if enabled {
+                "Ready"
+            } else {
+                "Session unavailable"
+            }
+            .into()
+        })
     }
 
     /// The live status on a tab joined to the composer's top edge: sloped

@@ -433,46 +433,180 @@ fn read_conversation(view: &mut View, texts: &[&str]) {
     }
 }
 
-/// A session ended on purpose (the hub's `sessions.signal` SIGTERM marks
-/// it ended in the open set) still reads Ended, but with its conversation
-/// on screen the composer's message resumes it, as History's Resume would:
-/// Ctrl+Enter no longer does nothing.
+/// The refusal a send to an ended session comes back with, as the hub
+/// passes the engine's answer on.
+const ENDED: &str = r#"message delivery rejected: daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","expected":"input","mode":"stopped"}"#;
+
+/// The receipt of a send of `text` to `session`, refused with `error`.
+fn refused(view: &View, number: u64, session: &str, text: &str, error: &str) -> View {
+    let mut view = view.clone();
+    view.sessions.receipt = Some(wks_native::sessions::state::ActionReceipt {
+        number,
+        session: session.into(),
+        action: Action::Send(text.into()),
+        error: Some(error.into()),
+    });
+    view
+}
+
+/// Type `text` into the composer and send it.
+fn send_text(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+            this.send(&SendMessage, window, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+/// What the window sent: messages (`Act`) and launches (`Create`).
+fn sent(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> (Vec<String>, Vec<NewSession>) {
+    let (mut acts, mut creates) = (Vec::new(), Vec::new());
+    while let Ok(command) = commands.try_effect() {
+        match command {
+            Command::Act {
+                action: Action::Send(text),
+                ..
+            } => acts.push(text),
+            Command::Create(request) => creates.push(request),
+            _ => {}
+        }
+    }
+    (acts, creates)
+}
+
+/// A session ended on purpose (the hub's `sessions.signal` SIGTERM marks it
+/// ended in the open set) reads Ended, and its composer's message goes to
+/// the hub, as any message does: the hub routes it (a former Lookout
+/// conversation's to the current one, a replaced manager's to its
+/// successor) or resumes a session it stopped for idleness. Only its
+/// refusal as sent to a session that has ended resumes a plain session
+/// from here, with that message; until then the draft stays put.
 #[gpui::test]
-fn an_ended_session_with_a_conversation_resumes_from_its_composer(cx: &mut TestAppContext) {
+fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
+    cx: &mut TestAppContext,
+) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
     let mut view = fleet(vec![session("b", "stopped")], "b");
     view.sessions.set_open(Some(open_set(&["b"], &["b"])));
     read_conversation(&mut view, &["Done."]);
-    show(&workspace, &mut visual, view);
+    show(&workspace, &mut visual, view.clone());
     workspace.read_with(&visual, |this, _| {
         let b = &this.view.sessions.roster[0];
         assert_eq!(this.status_of(b, this.palette()).0, "Ended");
-        assert!(this.resumable(b));
+        assert!(!this.resumable(b), "not resumed from here first");
+        assert!(this.resumes_after_refusal(b));
     });
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.composer.update(cx, |input, cx| {
-                input.set_value("one more thing", window, cx)
-            });
-            this.send(&SendMessage, window, cx);
-        })
-    });
-    let request = std::iter::from_fn(|| commands.try_effect().ok())
-        .find_map(|c| match c {
-            Command::Create(request) => Some(request),
-            Command::Act { .. } => panic!("an ended session is resumed, not sent to"),
-            _ => None,
-        })
-        .expect("send resumes the session");
+    send_text(&workspace, &mut visual, "one more thing");
+    let (acts, creates) = sent(&mut commands);
+    assert_eq!(acts, ["one more thing"], "sent to the hub");
+    assert!(creates.is_empty());
+    show(
+        &workspace,
+        &mut visual,
+        refused(&view, 1, "b", "one more thing", ENDED),
+    );
+    let (acts, creates) = sent(&mut commands);
+    assert!(acts.is_empty());
+    let [request] = &creates[..] else {
+        panic!("the refusal resumes it: {creates:?}")
+    };
     assert_eq!(request.resume_session_id.as_deref(), Some("b"));
     assert_eq!(request.message, "one more thing");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value(), "", "now its bubble");
+        assert_eq!(this.resume_draft.as_deref(), Some("one more thing"));
+    });
+}
+
+/// The hub routes a Lookout conversation's messages and a manager's: a
+/// refusal of one is never followed by a resume from here, and neither is
+/// any refusal but "ended" of a plain session. The draft stays every time.
+#[gpui::test]
+fn lookout_and_manager_sessions_and_other_refusals_are_never_resumed_from_here(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut lookout = session("l", "stopped");
+    lookout.lookout = true;
+    let mut manager = session("m", "stopped");
+    manager.wake_target = true;
+    let cases = [
+        (lookout, ENDED),
+        (manager, ENDED),
+        (
+            session("b", "stopped"),
+            "Replacement ownership routing contains a cycle",
+        ),
+    ];
+    for (number, (stopped, error)) in (1..).zip(cases) {
+        let id = stopped.id.to_string();
+        let mut view = fleet(vec![stopped], &id);
+        view.sessions.set_open(Some(open_set(&[&id], &[&id])));
+        read_conversation(&mut view, &["Done."]);
+        show(&workspace, &mut visual, view.clone());
+        send_text(&workspace, &mut visual, "carry on");
+        let (acts, _) = sent(&mut commands);
+        assert_eq!(acts, ["carry on"], "{id}: sent to the hub");
+        show(
+            &workspace,
+            &mut visual,
+            refused(&view, number, &id, "carry on", error),
+        );
+        let (_, creates) = sent(&mut commands);
+        assert!(creates.is_empty(), "{id}: not resumed from here");
+        workspace.read_with(&visual, |this, cx| {
+            assert_eq!(
+                this.composer.read(cx).value(),
+                "carry on",
+                "{id}: draft kept"
+            );
+        });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx))
+            })
+        });
+    }
+}
+
+/// A stopped session's hint line says what a message does, ahead of the
+/// summary of its last turn ("Took 3s" read after End); a live one's shows
+/// the summary.
+#[gpui::test]
+fn a_stopped_sessions_hint_comes_before_its_last_turns_summary(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = fleet(vec![session("b", "stopped"), session("d", "input")], "b");
+    view.sessions.set_open(Some(open_set(&["b"], &["b"])));
+    read_conversation(&mut view, &["Done."]);
+    show(&workspace, &mut visual, view.clone());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.composer_idle_label(Some("Took 3s".into()), true),
+            "Ready · sending resumes this session"
+        );
+    });
+    view.sessions.selected = Some("d".into());
+    show(&workspace, &mut visual, view);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.composer_idle_label(Some("Took 3s".into()), true),
+            "Took 3s"
+        );
+    });
 }
 
 /// A session started with no message and stopped when the app closed is
 /// Paused in the hub's open set, but has no conversation: Claude refuses
-/// to `--resume` it. Once its empty conversation is read the list and the
-/// pane agree it Ended, and the composer says why rather than sending.
-/// Until it is read it reads Paused in both.
+/// to `--resume` it. Once the engine says its transcript was never written
+/// (`never_written` on its empty read), the list and the pane agree it
+/// Ended, and the composer says why rather than sending. Until it is read
+/// it reads Paused in both, and an empty read alone (a transcript only not
+/// found) leaves it Paused and resumable. History's Resume is never
+/// refused.
 #[gpui::test]
 fn a_session_with_no_conversation_reads_ended_in_the_list_and_the_pane(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -488,10 +622,19 @@ fn a_session_with_no_conversation_reads_ended_in_the_list_and_the_pane(cx: &mut 
     let view = fleet(sessions.clone(), "a");
     show(&workspace, &mut visual, view.clone());
     assert!(visual.debug_bounds("state-session-paused").is_some());
-    // Read, and empty.
-    let mut read = view;
+    // Read, and empty, with nothing said of why: still Paused.
+    let mut read = view.clone();
     read_conversation(&mut read, &[]);
-    show(&workspace, &mut visual, read);
+    show(&workspace, &mut visual, read.clone());
+    assert!(visual.debug_bounds("state-session-paused").is_some());
+    workspace.read_with(&visual, |this, _| {
+        let a = &this.view.sessions.roster[0];
+        assert_eq!(this.status_of(a, this.palette()).0, "Paused");
+        assert!(this.resumable(a), "an empty read alone vetoes nothing");
+    });
+    // The engine vouches it never wrote one.
+    read.conversation.transcript.never_written = true;
+    show(&workspace, &mut visual, read.clone());
     assert!(visual.debug_bounds("state-session-ended").is_some());
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -505,17 +648,36 @@ fn a_session_with_no_conversation_reads_ended_in_the_list_and_the_pane(cx: &mut 
             assert_eq!(this.composer.read(cx).value(), "hello", "the draft stays");
         })
     });
+    let (acts, creates) = sent(&mut commands);
     assert!(
-        std::iter::from_fn(|| commands.try_effect().ok())
-            .all(|c| !matches!(c, Command::Create(_) | Command::Act { .. })),
+        acts.is_empty() && creates.is_empty(),
         "nothing is sent or launched"
     );
     // Left for another session, the list still says Ended.
-    show(&workspace, &mut visual, fleet(sessions, "z"));
+    show(&workspace, &mut visual, fleet(sessions.clone(), "z"));
     workspace.read_with(&visual, |this, _| {
         let a = &this.view.sessions.roster[0];
         assert_eq!(this.status_of(a, this.palette()).0, "Ended");
     });
+    // Opened from History's Resume: the user's ask goes through.
+    show(&workspace, &mut visual, read);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let a = this.view.sessions.roster[0].clone();
+            this.open_to_resume(&a, window, cx);
+            assert!(this.resumable(&a), "History's Resume is never vetoed");
+            this.composer
+                .update(cx, |input, cx| input.set_value("try anyway", window, cx));
+            this.send(&SendMessage, window, cx);
+        })
+    });
+    let (_, creates) = sent(&mut commands);
+    assert!(
+        creates
+            .iter()
+            .any(|r| r.resume_session_id.as_deref() == Some("a")),
+        "{creates:?}"
+    );
 }
 
 /// A paused session whose conversation is not on screen yet: the pane says

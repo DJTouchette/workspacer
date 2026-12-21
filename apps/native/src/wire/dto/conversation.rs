@@ -68,6 +68,10 @@ pub struct PageHeader {
     pub before: Option<u64>,
     #[serde(default, deserialize_with = "lenient")]
     pub window_first_seq: Option<u64>,
+    /// The engine vouches that the session never wrote a transcript (see
+    /// [`crate::conversation::transcript::Transcript::never_written`]).
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    pub never_written: bool,
 }
 
 impl PageHeader {

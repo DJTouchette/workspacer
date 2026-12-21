@@ -323,3 +323,43 @@ fn typing_into_a_paused_sessions_still_focused_composer_prewarms_it(cx: &mut Tes
         "unfocused text is no ask"
     );
 }
+
+/// A session the user ended reads Ended, and its message goes to the hub,
+/// which may route it elsewhere: typing into its composer warms nothing.
+/// Only a paused one, or one opened from History's Resume, is warmed.
+#[gpui::test]
+fn typing_into_an_ended_sessions_composer_prewarms_nothing(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut ended = fleet(vec![paused("a")], "a");
+    ended.sessions.set_open(Some(
+        wks_native::wire::dto::session_sets::open_set(
+            &serde_json::json!({"version":2,"open":{"a":1},"ended":{"a":1}}),
+        )
+        .unwrap(),
+    ));
+    // Its conversation is on screen.
+    ended.conversation.transcript.seq = Some(1);
+    ended.conversation.transcript.rows.push_back(Arc::new(
+        wks_native::conversation::transcript::Row {
+            role: "Assistant".into(),
+            text: "Done.".into(),
+            ..Default::default()
+        },
+    ));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(ended.clone()), window, cx);
+            this.composer.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.set_value("one more thing", window, cx);
+            });
+        })
+    });
+    visual.run_until_parked();
+    let (warm, created) = prewarms(&mut commands);
+    assert!(
+        warm.iter().all(Option::is_none) && created.is_empty(),
+        "{:?}",
+        ids(&warm)
+    );
+}

@@ -427,6 +427,11 @@ pub struct Transcript {
     pub revision: u64,
     next_key: u64,
     history: bool,
+    /// The engine said, of the last whole read, that the session never
+    /// wrote a transcript (`never_written`): a Claude session stopped before
+    /// its first message, with nothing to `--resume`. An empty read alone
+    /// never says so (a transcript only not found reads empty too).
+    pub never_written: bool,
 }
 
 impl Transcript {

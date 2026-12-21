@@ -298,6 +298,11 @@ impl ControllerLoop {
                 });
             }
             Ok(mut params) => {
+                // A resume answers what was said of the session before it
+                // (a send refused as ended, say): that notice is done.
+                if request.resume_session_id.is_some() {
+                    self.view.shell.notice.clear();
+                }
                 self.view.launch.creating = true;
                 self.view.launch.resuming =
                     request.resume_session_id.as_deref().map(SessionId::from);
