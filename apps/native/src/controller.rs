@@ -355,6 +355,15 @@ pub(crate) struct ControllerLoop {
     /// launch's session at its prompt is still starting, not idle (see
     /// [`Self::session_list`]).
     pub(crate) launch_turned: BTreeSet<u64>,
+    /// What each launch's session (by launch number) had spent when first
+    /// seen up after the hub took it: usage that has grown since is a turn
+    /// run, even when no reading of it at work ever arrived (a lagging
+    /// stream, then a roster read after the turn was done).
+    pub(crate) launch_baseline: BTreeMap<u64, crate::sessions::session::TurnMark>,
+    /// Sessions the hub reported at work while a launch was shown ahead of
+    /// its receipt: the hub may name the launch's session itself, and its
+    /// first turn can be reported before the receipt says which it is.
+    pub(crate) seen_at_work: BTreeSet<SessionId>,
     /// The sessions the roster last published shows as still starting for
     /// that reason: a change republishes the roster.
     pub(crate) awaiting_shown: BTreeSet<SessionId>,
@@ -454,6 +463,8 @@ impl ControllerLoop {
             created_rows: Vec::new(),
             resume_shown: None,
             launch_turned: BTreeSet::new(),
+            launch_baseline: BTreeMap::new(),
+            seen_at_work: BTreeSet::new(),
             awaiting_shown: BTreeSet::new(),
             launch_shown: None,
             starting_reads: BTreeMap::new(),
@@ -723,6 +734,11 @@ impl ControllerLoop {
     /// Once a second: slow fleet and usage reads, terminal keepalives, and
     /// conversation polling where there is no push feed.
     pub(crate) fn maintain(&mut self) {
+        // A launch's Starting overlay ends by time too: republish when it
+        // has, without waiting on another snapshot.
+        if self.awaiting_sessions() != self.awaiting_shown {
+            self.dirty = true;
+        }
         if !self.view.shell.connected {
             return;
         }
@@ -977,9 +993,12 @@ impl ControllerLoop {
         self.fetch_conversation();
         self.dirty = true;
         // The user picked this: show the switch (and any rows held) now,
-        // and the read it waits on the moment it lands.
+        // and the read it waits on the moment it lands (when one went: none
+        // does for no selection, while disconnected, or for a launch ahead
+        // of its receipt). Re-reading the conversation shown is no switch,
+        // though a switch still waiting goes on waiting, on this read.
         self.urgent = true;
-        self.switch_read = true;
+        self.switch_read = (self.switch_read || !keep) && self.conversation_pending;
     }
 
     /// What a settled request asks of the loop beyond its context's slice.

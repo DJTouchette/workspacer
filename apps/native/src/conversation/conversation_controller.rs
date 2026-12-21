@@ -181,7 +181,12 @@ impl ControllerLoop {
         }
         self.dirty = true;
         self.urgent = true;
-        self.switch_read = true;
+        // Only a read actually sent is waited on.
+        self.switch_read = if entering {
+            self.child_pending
+        } else {
+            self.conversation_pending
+        };
     }
 
     /// Keep the settled transcript being left by a switch. One still

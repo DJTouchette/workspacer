@@ -464,6 +464,146 @@ mod republish_tests {
         assert!(ctl.dirty && !ctl.take_urgent(), "a later reconciling read");
     }
 
+    /// Switching fast between held conversations: only the read for the
+    /// selection now shown is waited on. Reads for selections already left
+    /// land fenced off and change nothing (nor use up the wait), and the
+    /// current one still publishes at once.
+    #[tokio::test]
+    async fn rapid_switching_waits_only_on_the_current_selections_read() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        for id in ["a", "b", "c"] {
+            ctl.event(data(
+                "sessions.snapshot",
+                json!({"sessionId":id,"mode":"input","transport":"stream"}),
+            ))
+            .await;
+        }
+        let read = |ctl: &ControllerLoop, selection: u64, text: &str| {
+            Completion::Conversation(
+                ctl.epoch,
+                selection,
+                Ok(json!({"seq":1,"first_seq":1,"items":[{"kind":"assistant_text","text":text}]})),
+            )
+        };
+        for id in ["a", "b", "c"] {
+            ctl.handle_command(Command::Select(id.into())).await;
+            let first = read(&ctl, ctl.selection, id);
+            ctl.complete(first).await;
+            assert!(ctl.take_urgent());
+        }
+        let mut left = Vec::new();
+        for id in ["a", "b", "c"] {
+            ctl.handle_command(Command::Select(id.into())).await;
+            assert!(ctl.take_urgent(), "{id}'s held rows at once");
+            assert!(ctl.switch_read, "its read is waited on");
+            left.push(ctl.selection);
+        }
+        let current = left.pop().unwrap();
+        for selection in left {
+            let stale = read(&ctl, selection, "stale");
+            ctl.complete(stale).await;
+            assert!(!ctl.take_urgent(), "a read for a selection left");
+            assert!(ctl.switch_read, "still waiting on the current one");
+            assert_eq!(ctl.view.conversation.transcript.rows[0].text, "c");
+        }
+        let fresh = read(&ctl, current, "c, since");
+        ctl.complete(fresh).await;
+        assert!(ctl.take_urgent(), "the current read, at once");
+        assert!(!ctl.switch_read);
+        assert_eq!(ctl.view.conversation.transcript.rows[0].text, "c, since");
+    }
+
+    /// A switch's read overtaken by a `ready` that says nothing of where
+    /// the log stood is read again (resync): the wait carries over to that
+    /// second read, which publishes at once when it lands.
+    #[tokio::test]
+    async fn a_switch_read_followed_by_a_resync_keeps_the_wait() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        for id in ["a", "b"] {
+            ctl.event(data(
+                "sessions.snapshot",
+                json!({"sessionId":id,"mode":"input","transport":"stream"}),
+            ))
+            .await;
+        }
+        let read = |ctl: &ControllerLoop, seq: u64, text: &str| {
+            Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(
+                    json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":text}]}),
+                ),
+            )
+        };
+        for id in ["a", "b"] {
+            ctl.handle_command(Command::Select(id.into())).await;
+            let first = read(&ctl, 1, id);
+            ctl.complete(first).await;
+            ctl.take_urgent();
+        }
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert!(ctl.take_urgent() && ctl.switch_read);
+        ctl.event(data(
+            "sessions.conversation.a",
+            json!({"session_id":"a","ready":true}),
+        ))
+        .await;
+        assert!(ctl.resync_after_read);
+        let overtaken = read(&ctl, 2, "a, overtaken");
+        ctl.complete(overtaken).await;
+        assert!(ctl.conversation_pending, "read again");
+        assert!(ctl.switch_read, "the wait carries over");
+        assert!(!ctl.take_urgent());
+        let fresh = read(&ctl, 3, "a, since");
+        ctl.complete(fresh).await;
+        assert!(ctl.take_urgent(), "the read after the resync, at once");
+        assert!(!ctl.switch_read);
+        assert_eq!(ctl.view.conversation.transcript.rows[0].text, "a, since");
+    }
+
+    /// Only a read actually sent is waited on: none goes for no selection,
+    /// while disconnected, or for a launch ahead of its receipt, and a
+    /// re-read of the conversation shown (a reconnect's re-select) is no
+    /// switch.
+    #[tokio::test]
+    async fn a_switch_waits_only_on_a_read_it_sent() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"a","mode":"input","transport":"stream"}),
+        ))
+        .await;
+        ctl.select(None).await;
+        assert!(!ctl.switch_read, "no selection");
+
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert!(ctl.switch_read && ctl.conversation_pending);
+        let first = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":1,"first_seq":1,"items":[{"kind":"assistant_text","text":"a"}]})),
+        );
+        ctl.complete(first).await;
+        assert!(!ctl.switch_read);
+        ctl.select(Some("a".into())).await;
+        assert!(ctl.conversation_pending, "re-read behind the rows shown");
+        assert!(!ctl.switch_read, "no switch");
+
+        ctl.handle_command(Command::Create(launch(None))).await;
+        assert!(ctl.view.launch.shown.is_some());
+        assert!(
+            !ctl.conversation_pending && !ctl.switch_read,
+            "a launch ahead of its receipt"
+        );
+
+        ctl.view.shell.connected = false;
+        ctl.select(Some("a".into())).await;
+        assert!(!ctl.switch_read, "disconnected");
+    }
+
     /// The loop itself publishes an urgent change without its frame tick:
     /// with the tick an hour away, the switch still reaches the window.
     #[tokio::test]
@@ -649,15 +789,289 @@ mod republish_tests {
             "its turn ran, though the echo is not read yet"
         );
 
-        // Echoed before any reading of it at work: its bubble goes, and the
-        // roster says so without waiting on another snapshot.
+        // Echoed before any reading of it at work: the read that echoes it
+        // retires its bubble in the very publish that lands it (bubbles are
+        // reconciled before the roster is built), with no other snapshot.
         ctl.view.sessions.pending_messages.push(bubble(2, "b"));
         ctl.event(snapshot("b", "input")).await;
+        ctl.handle_command(Command::Select("b".into())).await;
         ctl.publish(&updates);
         assert_eq!(shows(&ctl, "b"), "Starting");
-        ctl.view.sessions.pending_messages.retain(|p| p.number != 2);
+        ctl.complete(Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":1,"first_seq":1,
+                "items":[{"kind":"user_message","text":"Fix the flaky test"}]})),
+        ))
+        .await;
+        let waiting = |ctl: &ControllerLoop| {
+            ctl.view
+                .sessions
+                .pending_messages
+                .iter()
+                .any(|p| p.number == 2)
+        };
+        assert!(waiting(&ctl), "not yet reconciled");
         ctl.publish(&updates);
-        assert_eq!(shows(&ctl, "b"), "Idle");
+        assert!(!waiting(&ctl), "echoed");
+        assert_eq!(shows(&ctl, "b"), "Idle", "in the same publish");
+    }
+
+    fn first_turn_bubble(number: u64, session: &str) -> crate::sessions::state::PendingMessage {
+        crate::sessions::state::PendingMessage {
+            number,
+            session: session.into(),
+            text: "Fix the flaky test".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: false,
+            doubt: None,
+            unconfirmed: false,
+            taken_at: Some(std::time::Instant::now()),
+        }
+    }
+
+    fn shown_state(ctl: &ControllerLoop, id: &str) -> &'static str {
+        use crate::sessions::display_state::DisplayState;
+        let roster = ctl.view.sessions.roster.clone();
+        let session = roster.iter().find(|s| s.id.as_str() == id).unwrap();
+        match session.display_state(Default::default()) {
+            DisplayState::Starting => "Starting",
+            DisplayState::Input => "Idle",
+            DisplayState::Responding => "Working",
+            DisplayState::Ended => "Ended",
+            _ => "other",
+        }
+    }
+
+    fn row(id: &str, mode: &str, extra: Value) -> Value {
+        let mut row = json!({"sessionId":id,"mode":mode,"transport":"stream"});
+        if let (Some(row), Some(extra)) = (row.as_object_mut(), extra.as_object()) {
+            row.extend(extra.clone());
+        }
+        row
+    }
+
+    /// The Starting overlay is bounded: past [`FIRST_TURN_WITHIN`] since the
+    /// hub took the launch, a session at its prompt reads Idle (a provider
+    /// that never reports busy, a turn this client never heard of), and the
+    /// once-a-second upkeep republishes the roster when that happens.
+    #[tokio::test]
+    async fn the_starting_overlay_ends_by_time_and_republishes() {
+        use crate::sessions::session_controller::FIRST_TURN_WITHIN;
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.view
+            .sessions
+            .pending_messages
+            .push(first_turn_bubble(1, "a"));
+        ctl.event(data("sessions.snapshot", row("a", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting");
+        ctl.maintain();
+        assert!(!ctl.dirty, "nothing changed yet");
+
+        let long_ago = std::time::Instant::now()
+            .checked_sub(FIRST_TURN_WITHIN + Duration::from_secs(1))
+            .unwrap();
+        ctl.view.sessions.pending_messages[0].taken_at = Some(long_ago);
+        ctl.maintain();
+        assert!(ctl.dirty, "the overlay ended: republish");
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Idle");
+        assert_eq!(
+            ctl.view.sessions.pending_messages.len(),
+            1,
+            "the bubble itself still waits for its echo"
+        );
+    }
+
+    /// A stop ends the overlay: a stopped session reads Ended, never
+    /// Starting, and its launch is no longer counted as awaiting a turn.
+    #[tokio::test]
+    async fn the_starting_overlay_ends_when_the_session_stops() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.view
+            .sessions
+            .pending_messages
+            .push(first_turn_bubble(1, "a"));
+        ctl.event(data("sessions.snapshot", row("a", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting");
+        ctl.event(data("sessions.snapshot", row("a", "stopped", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Ended");
+        assert!(ctl.awaiting_shown.is_empty());
+    }
+
+    /// The reading of a launch's session at work can be missed altogether (a
+    /// lagging stream, then a roster read after the turn was done). A
+    /// roster read that shows it has spent since (tokens, cost, a model
+    /// request) says its turn ran: Idle, not Starting. A resumed session's
+    /// spend from before the resume is learned, not taken for a turn.
+    #[tokio::test]
+    async fn a_roster_read_showing_spend_ends_the_starting_overlay() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let epoch = ctl.epoch;
+        ctl.view
+            .sessions
+            .pending_messages
+            .push(first_turn_bubble(1, "a"));
+        let mut resumed = first_turn_bubble(2, "r");
+        resumed.resumed = true;
+        ctl.view.sessions.pending_messages.push(resumed);
+        let read = |rows: Value| Completion::Fleet(epoch, Ok(rows));
+        ctl.fetch_fleet();
+        ctl.complete(read(json!([
+            row("a", "input", json!({"costUSD":0.0,"tokens":0})),
+            row("r", "input", json!({"costUSD":1.5,"tokens":9000})),
+        ])))
+        .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting", "nothing spent yet");
+        assert_eq!(
+            shown_state(&ctl, "r"),
+            "Starting",
+            "what it spent before the resume"
+        );
+
+        ctl.fetch_fleet();
+        ctl.complete(read(json!([
+            row("a", "input", json!({"costUSD":0.02,"tokens":1200})),
+            row("r", "input", json!({"costUSD":1.5,"tokens":9000})),
+        ])))
+        .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Idle", "its turn ran unseen");
+        assert_eq!(shown_state(&ctl, "r"), "Starting", "no more spent");
+
+        ctl.fetch_fleet();
+        ctl.complete(read(json!([
+            row("a", "input", json!({"costUSD":0.02,"tokens":1200})),
+            row("r", "input", json!({"costUSD":1.6,"tokens":9800})),
+        ])))
+        .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "r"), "Idle", "spent since the resume");
+        assert_eq!(shown_state(&ctl, "a"), "Idle");
+    }
+
+    /// A bubble the hub has not taken yet (the launch is still out) holds
+    /// its session at Starting too; one the roster no longer confirms holds
+    /// nothing.
+    #[tokio::test]
+    async fn unaccepted_bubbles_hold_starting_and_unconfirmed_ones_do_not() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let mut unaccepted = first_turn_bubble(1, "a");
+        (unaccepted.accepted, unaccepted.taken_at) = (false, None);
+        ctl.view.sessions.pending_messages.push(unaccepted);
+        ctl.view
+            .sessions
+            .pending_messages
+            .push(first_turn_bubble(2, "b"));
+        for id in ["a", "b"] {
+            ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+                .await;
+        }
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "b"), "Starting");
+        // As two roster reads that doubted it would leave it (a snapshot of
+        // it running clears the doubt again).
+        ctl.view.sessions.pending_messages[1].unconfirmed = true;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting");
+        assert_eq!(shown_state(&ctl, "b"), "Idle");
+    }
+
+    /// The hub may name a launch's session itself: until the receipt the
+    /// bubble names the proposed id, so a reading of the real session at
+    /// work that comes first names no bubble. The receipt carries it over:
+    /// that session at its prompt afterwards has turned, and reads Idle.
+    #[tokio::test]
+    async fn a_first_turn_reported_before_a_renaming_receipt_still_counts() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        assert!(ctl.view.launch.shown.is_some(), "shown early");
+        ctl.event(data(
+            "sessions.snapshot",
+            row("real", "responding", json!({})),
+        ))
+        .await;
+        ctl.event(data("sessions.snapshot", row("real", "input", json!({}))))
+            .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":"real","messageQueued":true})),
+        ))
+        .await;
+        let bubble = ctl
+            .view
+            .sessions
+            .pending_messages
+            .iter()
+            .find(|p| p.launch)
+            .expect("its bubble");
+        assert_eq!(bubble.session.as_str(), "real");
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "real"), "Idle", "its turn already ran");
+
+        // Still at work when the receipt lands: turned as well.
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        ctl.event(data(
+            "sessions.snapshot",
+            row("busy", "responding", json!({})),
+        ))
+        .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":"busy","messageQueued":true})),
+        ))
+        .await;
+        ctl.event(data("sessions.snapshot", row("busy", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "busy"), "Idle");
+
+        // A launch the hub reported nothing of at work still waits.
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":"quiet","messageQueued":true})),
+        ))
+        .await;
+        ctl.event(data("sessions.snapshot", row("quiet", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "quiet"), "Starting");
     }
 
     /// A launch's bubble is retired by the echo of its own message, whatever

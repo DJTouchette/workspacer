@@ -923,6 +923,8 @@ impl ControllerLoop {
             }
         }
         self.view.launch.shown = None;
+        // What the hub reported at work while the launch was out.
+        let seen_at_work = std::mem::take(&mut self.seen_at_work);
         let result = result.and_then(|value| {
             let spawned = Spawned::parse(&value);
             let id = spawned.session().cloned().ok_or_else(|| {
@@ -972,9 +974,19 @@ impl ControllerLoop {
                         self.created_rows
                             .retain(|row| row.id() != Some(&shown.session));
                         self.fleet_dirty = true;
+                        // A reading of this session at work that came before
+                        // the receipt (so named no bubble) was its first turn.
+                        let turned = seen_at_work.contains(&id)
+                            || self
+                                .sessions
+                                .get(&id)
+                                .is_some_and(crate::sessions::session_controller::at_work);
                         for pending in &mut self.view.sessions.pending_messages {
                             if pending.session == shown.session {
                                 pending.session = id.clone();
+                                if pending.launch && turned {
+                                    self.launch_turned.insert(pending.number);
+                                }
                             }
                         }
                     }

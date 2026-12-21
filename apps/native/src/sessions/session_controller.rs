@@ -15,6 +15,24 @@ use crate::sessions::state::{ActionReceipt, PendingMessage};
 use crate::wire::dto::decode::Ack;
 use crate::wire::dto::session::{ActionReply, SessionPatch};
 
+/// How long after the hub took a launch its session, at its prompt, still
+/// reads Starting while its message waits on a first turn. A provider
+/// reports a turn within seconds of its message; one loading slowly (MCP
+/// servers, a cold model) is still well inside this.
+pub(crate) const FIRST_TURN_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The hub reports `session` at work: a turn under way, a card, or
+/// background work.
+pub(crate) fn at_work(session: &Session) -> bool {
+    matches!(
+        session.display_state(Default::default()),
+        DisplayState::Responding
+            | DisplayState::Approval
+            | DisplayState::Question
+            | DisplayState::Background
+    )
+}
+
 impl ControllerLoop {
     pub(crate) fn reconcile_messages(&mut self) {
         // A launch's message that the hub took is echoed by the agent it
@@ -157,25 +175,37 @@ impl ControllerLoop {
         let session = self.sessions.entry(id.into()).or_default();
         let before = session.clone();
         crate::wire::dto::merge_session_row(session, data);
-        let at_work = matches!(
-            session.display_state(Default::default()),
-            DisplayState::Responding
-                | DisplayState::Approval
-                | DisplayState::Question
-                | DisplayState::Background
-        );
+        let at_work = at_work(session);
+        let up = !session.stopped();
+        let mark = session.turn_mark();
         if *session != before {
             self.fleet_dirty = true;
         }
-        if at_work {
-            let pending = &self.view.sessions.pending_messages;
-            for message in pending.iter().filter(|p| p.launch && p.session == id) {
+        if at_work && self.launch_shown.is_some() && self.seen_at_work.len() < MAX_SESSIONS {
+            self.seen_at_work.insert(id.into());
+        }
+        if !up {
+            return;
+        }
+        let pending = &self.view.sessions.pending_messages;
+        for message in pending.iter().filter(|p| p.launch && p.session == id) {
+            // At work, or (read after the turn was done) spent more than it
+            // had: a new session nothing, a resumed one what it had when
+            // first seen up again.
+            let fresh = !message.resumed;
+            let baseline = self
+                .launch_baseline
+                .entry(message.number)
+                .or_insert(if fresh { Default::default() } else { mark });
+            let turned = at_work || baseline.turned(mark, fresh);
+            if turned {
                 self.launch_turned.insert(message.number);
             }
-            // Only launches still waiting on their echo are remembered.
-            self.launch_turned
-                .retain(|number| pending.iter().any(|p| p.launch && p.number == *number));
         }
+        // Only launches still waiting on their echo are remembered.
+        let waiting = |number: &u64| pending.iter().any(|p| p.launch && p.number == *number);
+        self.launch_turned.retain(waiting);
+        self.launch_baseline.retain(|number, _| waiting(number));
     }
 
     /// Whether `session` is a launch's (or a resume's) that this client
@@ -184,12 +214,17 @@ impl ControllerLoop {
     /// at work since. The hub's first reading of it is usually "at its
     /// prompt", before the message it was launched with has started a
     /// turn; that reads Starting here, never Idle.
+    /// Held only [`FIRST_TURN_WITHIN`] after the hub took the launch: a
+    /// provider that never reports itself at work, or a turn this client
+    /// never heard of, must not read Starting (and sort under Working) for
+    /// good.
     pub(crate) fn awaiting_first_turn(&self, session: &Session) -> bool {
         session.display_state(Default::default()) == DisplayState::Input
             && self.view.sessions.pending_messages.iter().any(|p| {
                 p.launch
                     && !p.unconfirmed
                     && p.session == session.id
+                    && p.taken_at.is_none_or(|at| at.elapsed() < FIRST_TURN_WITHIN)
                     && !self.launch_turned.contains(&p.number)
             })
     }

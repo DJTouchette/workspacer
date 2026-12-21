@@ -152,7 +152,47 @@ pub struct Session {
     pub references: Vec<crate::sessions::session_references::SessionReference>,
 }
 
+/// What a session has spent so far, as its row reports it: tokens, tool
+/// calls, cost (in micro-dollars) and its last model request. Each grows
+/// only with a turn; a session's mode, label or activity stamp can move
+/// without one (its own start moves them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnMark([Option<u64>; 5]);
+
+impl TurnMark {
+    /// Whether `now` shows a turn run since `self` was taken. A figure
+    /// unreported then counts only for a session that started fresh: a
+    /// resumed one reports what it had spent before (`fresh` false), and
+    /// that figure is learned into `self` instead.
+    pub fn turned(&mut self, now: TurnMark, fresh: bool) -> bool {
+        let mut turned = false;
+        for (then, now) in self.0.iter_mut().zip(now.0) {
+            match (*then, now) {
+                (Some(then), Some(now)) => turned |= now > then,
+                (None, Some(now)) if fresh => turned |= now > 0,
+                (None, Some(_)) => *then = now,
+                _ => {}
+            }
+        }
+        turned
+    }
+}
+
 impl Session {
+    /// See [`TurnMark`].
+    pub fn turn_mark(&self) -> TurnMark {
+        let t = &self.telemetry;
+        TurnMark([
+            t.tokens,
+            t.output_tokens,
+            t.tool_calls,
+            t.cost_usd.map(|usd| (usd * 1e6) as u64),
+            self.prompt_cache
+                .as_ref()
+                .and_then(|cache| u64::try_from(cache.last_request_at).ok()),
+        ])
+    }
+
     /// The provider's wire id (`claude`, `codex`, ...).
     pub fn provider_id(&self) -> &str {
         self.provider.as_str()
