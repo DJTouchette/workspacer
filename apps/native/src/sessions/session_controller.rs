@@ -33,7 +33,58 @@ pub(crate) fn at_work(session: &Session) -> bool {
     )
 }
 
+/// What a launch had to go on when the hub took it (see
+/// [`ControllerLoop::note_first_turns`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LaunchTaken {
+    /// The hub's finished-turn mark for its session then (`sessionSeen`).
+    pub unseen: Option<i64>,
+    /// Wall-clock ms when the hub took it.
+    pub at_ms: i64,
+}
+
+/// Transcript roles the agent writes: a reply, a tool call, its thinking.
+const AGENT_ROLES: [&str; 3] = ["Assistant", "Tool", "Thinking"];
+
 impl ControllerLoop {
+    /// A launch's first turn ran even where its session was never seen at
+    /// work and its usage says nothing (first seen up only once the turn
+    /// was over, with no comparable usage): the hub marked a turn finished
+    /// since it took the launch, or the transcript shows the agent writing
+    /// after it. Either ends the Starting overlay at once instead of at
+    /// [`FIRST_TURN_WITHIN`]. Neither can come before the turn has begun,
+    /// so the session's first "at its prompt" reading still reads Starting.
+    pub(crate) fn note_first_turns(&mut self) {
+        let pending = &self.view.sessions.pending_messages;
+        self.launch_taken
+            .retain(|number, _| pending.iter().any(|p| p.launch && p.number == *number));
+        let shown = (!self.view.conversation.loading && self.view.sessions.child.is_none())
+            .then_some(self.view.sessions.selected.as_ref())
+            .flatten();
+        let rows = &self.view.conversation.transcript.rows;
+        for p in pending.iter().filter(|p| p.launch) {
+            let Some(taken) = self.launch_taken.get(&p.number) else {
+                continue;
+            };
+            if self.launch_turned.contains(&p.number) {
+                continue;
+            }
+            let marked = self
+                .view
+                .sessions
+                .unseen_since(p.session.as_str())
+                .is_some_and(|at| Some(at) != taken.unseen);
+            let written = shown == Some(&p.session)
+                && rows.iter().rev().any(|row| {
+                    AGENT_ROLES.contains(&row.role.as_str())
+                        && row.timestamp_ms.is_some_and(|at| at >= taken.at_ms)
+                });
+            if marked || written {
+                self.launch_turned.insert(p.number);
+            }
+        }
+    }
+
     pub(crate) fn reconcile_messages(&mut self) {
         // A launch's message that the hub took is echoed by the agent it
         // started. Once that session has stopped no echo is coming (the

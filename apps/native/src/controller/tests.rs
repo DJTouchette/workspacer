@@ -1116,6 +1116,82 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, "quiet"), "Idle", "its turn ran");
     }
 
+    /// A resume first seen up only once its turn was over, with no usage to
+    /// compare, need not wait out [`FIRST_TURN_WITHIN`]: a finished-turn
+    /// mark the hub set since it took the launch, or the agent's writing
+    /// in the transcript stamped after it, ends the overlay. An older mark
+    /// and the history it resumed hold it, so it still never flashes Idle.
+    #[tokio::test]
+    async fn a_turn_mark_or_the_agents_writing_ends_the_starting_overlay() {
+        use crate::conversation::transcript::Row;
+        use crate::sessions::session_controller::LaunchTaken;
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let now = chrono::Utc::now().timestamp_millis();
+        for (number, id) in [(1, "marked"), (2, "written")] {
+            ctl.event(data("sessions.snapshot", row(id, "stopped", json!({}))))
+                .await;
+            let mut resumed = first_turn_bubble(number, id);
+            resumed.resumed = true;
+            ctl.view.sessions.pending_messages.push(resumed);
+            ctl.launch_taken.insert(
+                number,
+                LaunchTaken {
+                    unseen: Some(now - 60_000),
+                    at_ms: now,
+                },
+            );
+            ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+                .await;
+        }
+        let seen = |version: i64, at: i64| {
+            data(
+                events::SESSION_SEEN_CHANGED,
+                json!({"version":version,"unseen":{"marked":at}}),
+            )
+        };
+        // The mark it had before the resume, republished: no turn.
+        ctl.event(seen(1, now - 60_000)).await;
+        ctl.view.sessions.selected = Some("written".into());
+        let agent = |text: &str, at: i64| {
+            Arc::new(Row {
+                role: "Assistant".into(),
+                text: text.into(),
+                timestamp_ms: Some(at),
+                ..Default::default()
+            })
+        };
+        // The history the resume replayed.
+        ctl.view
+            .conversation
+            .transcript
+            .rows
+            .push_back(agent("earlier", now - 60_000));
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "marked"), "Starting");
+        assert_eq!(shown_state(&ctl, "written"), "Starting");
+
+        ctl.event(seen(2, now + 1_500)).await;
+        ctl.view
+            .conversation
+            .transcript
+            .rows
+            .push_back(agent("done", now + 1_500));
+        ctl.publish(&updates);
+        assert_eq!(
+            shown_state(&ctl, "marked"),
+            "Idle",
+            "the hub saw a turn end"
+        );
+        assert_eq!(shown_state(&ctl, "written"), "Idle", "the agent replied");
+        assert_eq!(
+            ctl.view.sessions.pending_messages.len(),
+            2,
+            "the bubbles themselves still wait for their echo"
+        );
+    }
+
     /// A bubble the hub has not taken yet (the launch is still out) holds
     /// its session at Starting too; one the roster no longer confirms holds
     /// nothing.

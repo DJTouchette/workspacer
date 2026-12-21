@@ -360,6 +360,12 @@ pub(crate) struct ControllerLoop {
     /// run, even when no reading of it at work ever arrived (a lagging
     /// stream, then a roster read after the turn was done).
     pub(crate) launch_baseline: BTreeMap<u64, crate::sessions::session::TurnMark>,
+    /// What each launch (by number) had to go on when the hub took it: the
+    /// hub's finished-turn mark for its session then, and the wall time.
+    /// A turn that ended since moves that mark, and the transcript shows
+    /// the agent's reply stamped after it, even when usage says nothing
+    /// (see [`crate::sessions::session_controller::LaunchTaken`]).
+    pub(crate) launch_taken: BTreeMap<u64, crate::sessions::session_controller::LaunchTaken>,
     /// Sessions the hub reported at work while a launch was shown ahead of
     /// its receipt: the hub may name the launch's session itself, and its
     /// first turn can be reported before the receipt says which it is.
@@ -464,6 +470,7 @@ impl ControllerLoop {
             resume_shown: None,
             launch_turned: BTreeSet::new(),
             launch_baseline: BTreeMap::new(),
+            launch_taken: BTreeMap::new(),
             seen_at_work: BTreeSet::new(),
             awaiting_shown: BTreeSet::new(),
             launch_shown: None,
@@ -718,6 +725,7 @@ impl ControllerLoop {
         // session's starting overlay in this same roster.
         self.reconcile_messages();
         self.rename_aliases();
+        self.note_first_turns();
         let awaiting = self.awaiting_sessions();
         if awaiting != self.awaiting_shown {
             self.awaiting_shown = awaiting;
