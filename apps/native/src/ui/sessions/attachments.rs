@@ -8,6 +8,9 @@ use wks_native::sessions::attachments::AttachmentSource;
 /// `Some(None)` unavailable or not an image).
 pub(in crate::ui) type DraftFile = (String, String, Option<Option<Arc<gpui::Image>>>);
 
+/// Files attached to a draft: name and hub path.
+pub(in crate::ui) type DraftAttachments = Vec<(String, String)>;
+
 impl Workspace {
     /// Finished uploads join their session's draft; an acknowledged send
     /// retires the draft and attachments it carried, and a refused one
@@ -39,7 +42,8 @@ impl Workspace {
         }
         let fresh = self.receipts.fresh.clone();
         for receipt in &fresh {
-            if receipt.action.draft_text().is_none() {
+            let session = receipt.session.as_str();
+            let Some(message) = receipt.action.draft_text() else {
                 // Another control's receipt: the draft's own action was never
                 // admitted (the controller was held), so nothing is in flight
                 // to retire it, unless a send to the session still waits, the
@@ -51,60 +55,30 @@ impl Workspace {
                         other.session == receipt.session && other.action.draft_text().is_some()
                     });
                 if !in_flight {
-                    self.forget_sent_draft(receipt.session.as_str());
+                    self.extras.sent_drafts.remove(session);
                 }
+                continue;
+            };
+            // Only the draft's own answer settles it: a question card's
+            // reply is a send too, and says nothing about the composer.
+            if self
+                .extras
+                .sent_drafts
+                .get(session)
+                .is_none_or(|sent| sent.message != message)
+            {
                 continue;
             }
             if receipt.error.is_none() {
-                let sent_draft = self.extras.sent_drafts.remove(receipt.session.as_str());
-                // The sent draft leaves the composer; what was typed onto
-                // it while the send waited stays, without the sent part.
-                if let Some(sent) = &sent_draft {
-                    self.drop_sent_draft(receipt.session.as_str(), sent, window, cx);
+                if let Some(sent) = self.extras.sent_drafts.remove(session) {
+                    self.let_sent_draft_go(session, &sent, window, cx);
                 }
-                if let Some(sent) = self
-                    .extras
-                    .sent_attachments
-                    .remove(receipt.session.as_str())
-                    && let Some(draft) = self.extras.attachments.get_mut(receipt.session.as_str())
-                {
-                    draft.retain(|item| !sent.contains(item));
-                }
-                if let Some(sent) = self.extras.sent_quotes.remove(receipt.session.as_str())
-                    && let Some(draft) = self.extras.quotes.get_mut(receipt.session.as_str())
-                {
-                    draft.retain(|quote| !sent.contains(quote));
-                }
-                if let Some(sent) = self.refs.sent.remove(receipt.session.as_str()) {
-                    if let Some(picked) = self.refs.picked.get_mut(receipt.session.as_str()) {
-                        picked.retain(|item| !sent.iter().any(|s| s.id() == item.id()));
-                    }
-                    // What the message was about stays on the session.
-                    let draft = sent_draft.as_deref().unwrap_or_default();
-                    for choice in sent.iter().filter(|c| {
-                        wks_native::workspace::references::draft_contains_ref(draft, &c.insert)
-                    }) {
-                        self.attach_reference(
-                            receipt.session.as_str(),
-                            crate::ui::sessions::session_refs::attach_choice(choice),
-                            cx,
-                        );
-                    }
-                }
-            } else {
-                self.resume_after_refusal(next, receipt, window, cx);
-                self.forget_sent_draft(receipt.session.as_str());
+            } else if !self.resume_after_refusal(next, receipt, window, cx) {
+                // Refused: it stays in the composer, with its attachments,
+                // quotes and references.
+                self.extras.sent_drafts.remove(session);
             }
         }
-    }
-
-    /// The draft a session sent was refused or never went: it stays in the
-    /// composer, with its attachments, quotes and references.
-    fn forget_sent_draft(&mut self, session: &str) {
-        self.extras.sent_attachments.remove(session);
-        self.extras.sent_quotes.remove(session);
-        self.extras.sent_drafts.remove(session);
-        self.refs.sent.remove(session);
     }
 
     pub(in crate::ui) fn pick_attachment(&mut self, window: &mut Window, cx: &mut Context<Self>) {

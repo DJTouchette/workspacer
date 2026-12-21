@@ -154,7 +154,7 @@ pub(in crate::ui) struct Extras {
     pub electron_import_error: String,
     pub keep_running: std::rc::Rc<std::cell::Cell<bool>>,
     pub upload_receipt: u64,
-    pub attachments: HashMap<String, Vec<(String, String)>>,
+    pub attachments: HashMap<String, super::sessions::attachments::DraftAttachments>,
     /// Uploaded size by hub path, from each `files.upload` result: decides
     /// whether an image is small enough to send as real image input.
     pub attachment_sizes: HashMap<String, u64>,
@@ -172,13 +172,15 @@ pub(in crate::ui) struct Extras {
     /// The list's visible height as last drawn, for scrolling a row into
     /// view (the list draws only the rows near it, so it scrolls itself).
     pub slash_list_height: gpui::Pixels,
-    pub sent_drafts: HashMap<String, String>,
+    /// Each session's draft out as a send, until its receipt.
+    pub sent_drafts: HashMap<String, crate::ui::sessions::sent::SentDraft>,
+    /// Where the composer's caret or selection started when last seen
+    /// (UTF-16): where the next change to it begins.
+    pub composer_from: usize,
     pub answer_watches: Vec<gpui::Subscription>,
-    pub sent_attachments: HashMap<String, Vec<(String, String)>>,
-    /// Passages quoted from the chat for each session's next message, the
-    /// ones a send in flight carried, and the selection Quote would take.
+    /// Passages quoted from the chat for each session's next message,
+    /// and the selection Quote would take.
     pub quotes: HashMap<String, Vec<String>>,
-    pub sent_quotes: HashMap<String, Vec<String>>,
     pub quote_pick: Option<quotes::QuotePick>,
     pub history_page: usize,
     pub history_scroll: gpui::ScrollHandle,
@@ -307,13 +309,10 @@ pub(in crate::ui) struct Extras {
     /// whether it was seen at rest since: shown stopped meanwhile
     /// ([`Workspace::end_refused`]).
     pub refused_live: std::collections::BTreeMap<String, bool>,
-    /// A resume the hub took, and the draft it carried, until the session
-    /// shows its turn: kept so a provider that then finds no conversation
-    /// to resume gives the draft back.
-    pub resumed_draft: Option<crate::ui::sessions::kept::ResumedDraft>,
-    /// The resume out (its message, and the conversation's last row when it
-    /// went), until its receipt: what [`Self::resumed_draft`] anchors on.
-    pub resume_echo: Option<crate::ui::sessions::kept::ResumedDraft>,
+    /// Resumes out or taken by the hub, one per session, each with the draft
+    /// it carried until its conversation says whether it took: a provider
+    /// that then finds no conversation to resume gives the draft back.
+    pub resumes: Vec<crate::ui::sessions::kept::Resume>,
     /// The paused session opened to resume, or whose composer took focus:
     /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
     pub prewarm_asked: Option<String>,
@@ -451,10 +450,9 @@ impl Extras {
             slash_menu_height: gpui::Pixels::ZERO,
             slash_list_height: gpui::Pixels::ZERO,
             sent_drafts: HashMap::new(),
+            composer_from: 0,
             answer_watches: Vec::new(),
-            sent_attachments: HashMap::new(),
             quotes: HashMap::new(),
-            sent_quotes: HashMap::new(),
             quote_pick: None,
             history_page: 0,
             history_scroll: gpui::ScrollHandle::new(),
@@ -537,9 +535,8 @@ impl Extras {
             no_conversation: Default::default(),
             no_resume: Default::default(),
             refused_live: Default::default(),
-            resumed_draft: None,
+            resumes: Vec::new(),
             rename_sent: None,
-            resume_echo: None,
             prewarm_asked: None,
             prewarm_sent: None,
             archive_inflight: Default::default(),
@@ -1258,8 +1255,6 @@ impl Workspace {
         self.permission = Permission::Ask;
         self.load_models(true, cx);
     }
-    /// Save the Session details name for this device; empty restores the
-    /// agent's own title.
     /// The hub's answer to this window's rename: a refusal says, in one
     /// message, that the name is saved here only, replacing "Name saved".
     pub(in crate::ui) fn note_rename_receipts(&mut self, cx: &mut Context<Self>) {
@@ -1280,6 +1275,8 @@ impl Workspace {
         }
     }
 
+    /// Save the Session details name for this device; empty restores the
+    /// agent's own title.
     pub(in crate::ui) fn save_session_name(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.view.sessions.selected.clone() else {
             return;

@@ -4,7 +4,7 @@
 use super::*;
 use wks_native::{requests::SessionsRequest, shell::navigation::SessionSection};
 
-fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::UnseenSet> {
+pub(super) fn unseen(version: i64, ids: &[&str]) -> Option<wks_native::sessions::sets::UnseenSet> {
     let unseen: serde_json::Map<_, _> = ids
         .iter()
         .map(|id| (id.to_string(), serde_json::json!(1000)))

@@ -899,9 +899,6 @@ pub struct Workspace {
     local_notice: String,
     /// A paused session resumed from its composer, awaiting its receipt.
     resuming: Option<String>,
-    /// The composer draft that resume took: the message shows as a bubble at
-    /// once, and a refusal puts the draft back.
-    resume_draft: Option<String>,
     /// The conversation the user last picked, until its content arrives
     /// (`perf::OPEN`).
     open_wait: (
@@ -993,6 +990,7 @@ impl Workspace {
                 match event {
                     gpui_component::input::InputEvent::Change => {
                         this.follow_ref_token(cx);
+                        this.follow_sent_draft(cx);
                         // Typing into a paused session's composer that
                         // stayed focused through the pause asks too.
                         this.prewarm_on_typing(window, cx);
@@ -1011,6 +1009,16 @@ impl Workspace {
                 }
             },
         ));
+        focus_watch.push(
+            cx.observe_in(&composer, window, |this, composer, window, cx| {
+                // Runs after a change's own event, so that one still reads
+                // where it began.
+                let selection = composer.update(cx, |input, cx| {
+                    gpui::EntityInputHandler::selected_text_range(input, true, window, cx)
+                });
+                this.extras.composer_from = selection.map_or(0, |s| s.range.start.min(s.range.end));
+            }),
+        );
         focus_watch.push(cx.subscribe(
             &search,
             |this, _, event: &gpui_component::input::InputEvent, cx| {
@@ -1337,7 +1345,6 @@ impl Workspace {
             receipts: ReceiptLog::default(),
             local_notice: String::new(),
             resuming: None,
-            resume_draft: None,
             open_wait: Default::default(),
             launch_opened: false,
             launch_held: None,
@@ -1579,65 +1586,53 @@ impl Workspace {
             // A composer resume reports here, on the conversation it resumes,
             // not in the New Agent form; the draft is only cleared once it took.
             if let Some(resumed) = self.resuming.take() {
-                // The composer was cleared when the message went out as a
-                // bubble; whatever it holds now was typed since.
-                let draft = self.resume_draft.take().unwrap_or_default();
-                let echo = self.extras.resume_echo.take();
+                let resume = self.resume_answered().unwrap_or_default();
+                let sent = &resume.sent;
                 // The hub took the resume but not its message: the draft
                 // comes back the way a refusal returns it, ahead of anything
                 // typed since, rather than replacing that.
                 resume_restored = receipt.error.is_none()
                     && receipt.unsent_message.is_some()
-                    && !draft.is_empty();
-                if resume_restored {
-                    self.restore_resume_draft(&resumed, draft.clone(), window, cx);
-                }
+                    && !sent.draft.is_empty();
                 match &receipt.error {
                     // The provider has no conversation to resume: the
                     // session reads Ended, and the draft comes back.
                     Some(error) if kept::says_no_conversation(error) => {
-                        self.no_conversation_found(&resumed, draft, window, cx);
+                        self.no_conversation_found(&resumed, sent, window, cx);
                     }
                     Some(error) => {
                         self.extras.notice = format!("{}{error}", kept::RESUME_FAILED);
-                        self.restore_resume_draft(&resumed, draft, window, cx);
+                        self.restore_sent_draft(&resumed, sent, window, cx);
                     }
                     None => {
                         if self.extras.notice.starts_with(kept::RESUME_FAILED) {
                             self.extras.notice.clear();
                         }
-                        self.extras.quotes.remove(&resumed);
-                        if !resume_restored {
-                            self.drop_sent_draft(&resumed, &draft, window, cx);
+                        if resume_restored {
+                            self.restore_sent_draft(&resumed, sent, window, cx);
+                        } else {
+                            // Held until the session shows the resume took: a
+                            // provider that finds nothing to resume says so
+                            // only once its CLI has started (`watch_resumes`).
+                            self.let_sent_draft_go(&resumed, sent, window, cx);
+                            self.watch_resume(resume);
                         }
-                        // Held until the session shows the resume took: a
-                        // provider that finds nothing to resume says so
-                        // only once its CLI has started (`watch_resumed`).
-                        let echo = echo.filter(|echo| echo.session == resumed);
-                        self.extras.resumed_draft =
-                            (!resume_restored && !draft.is_empty()).then(|| kept::ResumedDraft {
-                                draft,
-                                ..echo.unwrap_or_else(|| kept::ResumedDraft {
-                                    session: resumed.clone(),
-                                    ..Default::default()
-                                })
-                            });
                     }
                 }
             } else if self.spawn_pending
-                && let Some(echo) = self.extras.resume_echo.take()
+                && let Some(resume) = self.resume_answered()
             {
                 // A resume from the form (Session details › Resume session…):
                 // settled the same way, its message the form's prompt. A
                 // refused one leaves the prompt on the form.
                 match &receipt.error {
                     Some(error) if kept::says_no_conversation(error) => {
-                        self.mark_no_conversation(&echo.session);
+                        self.mark_no_conversation(&resume.session);
                     }
                     Some(_) => {}
-                    None if receipt.unsent_message.is_none() && !echo.draft.is_empty() => {
-                        self.extras.resumed_draft = Some(echo);
-                    }
+                    // Also one with no first message: its CLI may find no
+                    // conversation just the same.
+                    None if receipt.unsent_message.is_none() => self.watch_resume(resume),
                     None => {}
                 }
             }
@@ -1894,10 +1889,8 @@ impl Workspace {
                 clock.interrupt();
             }
             if receipt.error.is_none()
-                && let Some(sent) = receipt.action.draft_text().or(match &receipt.action {
-                    Action::Answer(sent, _) => Some(sent.as_str()),
-                    _ => None,
-                })
+                // A send settles its own draft (`sync_attachments`).
+                && let Action::Answer(sent, _) = &receipt.action
             {
                 if view.is_selected(receipt.session.as_str()) {
                     if self.composer.read(cx).value().as_ref() == sent
@@ -2001,7 +1994,7 @@ impl Workspace {
         // below reads what needs you.
         self.mark_viewed_seen(window, cx);
         self.note_conversation_read();
-        self.watch_resumed(window, cx);
+        self.watch_resumes(window, cx);
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);
@@ -2414,12 +2407,12 @@ impl Workspace {
             } else if kind != Submit::Queue {
                 // A resume carries text alone: images go as path markers.
                 let text = self.attachment_text_with(id.as_str(), &draft, &[]);
-                self.resume_with(&session, text, cx);
+                let sent = self.outgoing(id.as_str(), draft.clone(), text).cleared();
+                self.resume_with(&session, sent, cx);
                 if self.resuming.as_deref() == Some(id.as_str()) {
                     // The message shows as the user's bubble from here on;
                     // a refusal puts the draft back.
                     self.drafts.remove(id.as_str());
-                    self.resume_draft = Some(draft);
                     self.composer
                         .update(cx, |input, cx| input.set_value("", window, cx));
                 } else {
@@ -2456,30 +2449,9 @@ impl Workspace {
             _ if now => Action::SendNow(text),
             Submit::Send | Submit::Now => Action::Send(text),
         };
-        let attachments = self
-            .extras
-            .attachments
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        let quotes = self
-            .extras
-            .quotes
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        let picked_refs = self
-            .refs
-            .picked
-            .get(id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        self.extras.sent_drafts.insert(id.to_string(), draft);
-        self.extras.sent_quotes.insert(id.to_string(), quotes);
-        self.extras
-            .sent_attachments
-            .insert(id.to_string(), attachments);
-        self.refs.sent.insert(id.to_string(), picked_refs);
+        let message = action.draft_text().unwrap_or_default().to_owned();
+        let sent = self.outgoing(id.as_str(), draft, message);
+        self.extras.sent_drafts.insert(id.to_string(), sent);
         self.act(action, cx);
         // Writing to a lineage set aside or marked done brings it back.
         self.user_sent_to(id.as_str(), cx);
@@ -2666,23 +2638,24 @@ impl Workspace {
         }
         let cwd = request.cwd.clone();
         // A resume from here is watched like the composer's: its prompt is
-        // the message whose echo settles it (`watch_resumed`).
-        let echo = request.resume_session_id.as_deref().map(|id| {
+        // the message whose echo settles it (`watch_resumes`).
+        let resume = request.resume_session_id.as_deref().map(|id| {
             let shown = (self.view.is_selected(id)
                 && self.view.sessions.child.is_none()
                 && !self.view.conversation.loading)
                 .then_some(&self.view.conversation.transcript.rows);
-            kept::ResumedDraft {
-                draft: request.message.clone(),
-                ..kept::ResumedDraft::sent(id, request.message.clone(), shown)
-            }
+            let message = request.message.clone();
+            let sent = sessions::sent::SentDraft::new(message.clone(), message).cleared();
+            kept::Resume::new(id, sent, shown)
         });
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
         {
             Ok(()) => {
-                self.extras.resume_echo = echo;
+                if let Some(resume) = resume {
+                    self.resume_out(resume);
+                }
                 self.spawn_pending = true;
                 self.launched_cwd = cwd;
                 self.spawn_wait.begin();

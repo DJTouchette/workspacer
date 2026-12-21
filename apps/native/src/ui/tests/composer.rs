@@ -257,6 +257,7 @@ fn late_send_completion_does_not_clear_another_sessions_draft(cx: &mut TestAppCo
             this.update_view(Arc::new(state("a")), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("Alpha draft", window, cx));
+            this.send(&SendMessage, window, cx);
             this.update_view(Arc::new(state("b")), window, cx);
             this.composer
                 .update(cx, |input, cx| input.set_value("Beta draft", window, cx));
@@ -828,7 +829,6 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
             this.update_view(Arc::new(answered), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
             assert!(this.extras.attachments["a"].is_empty());
-            assert!(!this.extras.sent_attachments.contains_key("a"));
             assert!(!this.extras.sent_drafts.contains_key("a"));
         })
     });
@@ -1693,31 +1693,94 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
 #[gpui::test]
 fn text_typed_onto_a_waiting_send_keeps_only_what_was_added(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    send_and_wait(&workspace, &mut visual, "hi");
+    super::kept_sessions::type_on(&workspace, &mut visual, " and more");
+    assert_eq!(answered(&workspace, &mut visual, "hi"), "and more");
+    assert!(
+        matches!(commands.try_effect().unwrap(), Command::Act { action: Action::Send(text), .. } if text == "hi")
+    );
+}
+
+/// Session "a" sends `text`, and the hub has not answered yet.
+fn send_and_wait(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.update_view(Arc::new(state("a")), window, cx);
             this.composer
-                .update(cx, |input, cx| input.set_value("hi", window, cx));
+                .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
             this.send(&SendMessage, window, cx);
             let mut waiting = state("a");
             waiting.sessions.sending.push((1, "a".into()));
-            this.update_view(Arc::new(waiting.clone()), window, cx);
+            this.update_view(Arc::new(waiting), window, cx);
             this.composer
-                .update(cx, |input, cx| input.set_value("hi and more", window, cx));
-            let mut answered = waiting;
-            answered.sessions.sending.clear();
-            answered.sessions.push_receipt(ActionReceipt {
-                number: 1,
-                session: "a".into(),
-                action: Action::Send("hi".into()),
-                error: None,
-                refusal: None,
-            });
-            this.update_view(Arc::new(answered), window, cx);
-            assert_eq!(this.composer.read(cx).value().as_ref(), "and more");
+                .update(cx, |input, cx| input.focus(window, cx));
         })
     });
-    assert!(
-        matches!(commands.try_effect().unwrap(), Command::Act { action: Action::Send(text), .. } if text == "hi")
-    );
+    visual.run_until_parked();
+}
+
+/// The hub takes the send of `text`: what the composer holds then.
+fn answered(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) -> String {
+    let mut answered = state("a");
+    answered.sessions.push_receipt(ActionReceipt {
+        number: 1,
+        session: "a".into(),
+        action: Action::Send(text.into()),
+        error: None,
+        refusal: None,
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(answered), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(visual, |this, cx| {
+        this.composer.read(cx).value().to_string()
+    })
+}
+
+/// The same words typed again after the draft are a message of their own:
+/// they stay once the send is answered.
+#[gpui::test]
+fn the_sent_words_typed_again_while_it_waits_stay(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    send_and_wait(&workspace, &mut visual, "yes");
+    super::kept_sessions::type_on(&workspace, &mut visual, " yes");
+    assert_eq!(answered(&workspace, &mut visual, "yes"), "yes");
+}
+
+/// A waiting "go" replaced by a message that happens to start with it is
+/// not "go" with something added: every character of it stays, pasted over
+/// the draft or typed after clearing it.
+#[gpui::test]
+fn a_new_message_starting_like_the_waiting_one_stays_whole(cx: &mut TestAppContext) {
+    for pasted in [true, false] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        send_and_wait(&workspace, &mut visual, "go");
+        visual.simulate_keystrokes("ctrl-a");
+        visual.run_until_parked();
+        if pasted {
+            visual.update(|_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("google it".into()))
+            });
+            visual.simulate_keystrokes("ctrl-v");
+        } else {
+            visual.simulate_keystrokes("backspace");
+            visual.run_until_parked();
+            for key in "google it".chars() {
+                visual.simulate_input(&key.to_string());
+                visual.run_until_parked();
+            }
+        }
+        visual.run_until_parked();
+        workspace.read_with(&visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value(), "google it", "{pasted}");
+        });
+        assert_eq!(
+            answered(&workspace, &mut visual, "go"),
+            "google it",
+            "{pasted}"
+        );
+    }
 }
