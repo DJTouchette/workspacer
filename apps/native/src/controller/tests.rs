@@ -1503,32 +1503,47 @@ mod republish_tests {
         }
     }
 
-    /// A new thread on Provider default shows the model the catalog says
-    /// that resolves to, not the bare provider, from its first frame; a
-    /// launch's receipt says "Session created", a resume's says nothing.
+    /// A new Claude thread on Provider default shows the model the catalog
+    /// says that resolves to (the hub's claude.defaultModel), not the bare
+    /// provider, from its first frame; another provider's, whose CLI picks
+    /// its own default, names none until the hub does. A launch's receipt
+    /// says "Session created", a resume's says nothing.
     #[tokio::test]
     async fn a_launchs_row_shows_its_model_and_only_a_new_session_is_created() {
         use crate::launch::{Catalog, CatalogKey, ModelChoice};
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
-        ctl.view.launch.catalog = Catalog {
+        let catalog = |provider: &str, id: &str| Catalog {
             key: CatalogKey {
-                provider: "codex".into(),
+                provider: provider.into(),
                 cwd: "/work/project".into(),
                 agent: String::new(),
             },
             models: vec![ModelChoice {
-                id: "gpt-5.5".into(),
-                label: "GPT-5.5".into(),
+                id: id.into(),
+                label: id.into(),
                 is_default: true,
                 ..Default::default()
             }],
             ..Default::default()
         };
+        {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            ctl.view.launch.catalog = catalog("claude", "opus");
+            let claude = NewSession {
+                provider: "claude".into(),
+                ..launch(None)
+            };
+            ctl.handle_command(Command::Create(claude)).await;
+            let id = ctl.view.launch.shown.clone().expect("shown early");
+            assert_eq!(ctl.sessions[&id].model, "opus");
+        }
+        ctl.view.launch.catalog = catalog("codex", "gpt-5.5");
         ctl.handle_command(Command::Create(launch(None))).await;
         let number = ctl.action_number;
         let id = ctl.view.launch.shown.clone().expect("shown early");
-        assert_eq!(ctl.sessions[&id].model, "gpt-5.5");
+        assert_eq!(ctl.sessions[&id].model, "", "codex picks its own");
         ctl.complete(Completion::Spawn(
             number,
             launch(None),
