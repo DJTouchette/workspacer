@@ -90,11 +90,14 @@ const MAX_ECHOED_LAUNCHES: usize = 32;
 /// Transcript roles the agent writes: a reply, a tool call, its thinking.
 const AGENT_ROLES: [&str; 3] = ["Assistant", "Tool", "Thinking"];
 
-/// A transcript row that reports a failure: the engine's notice, a tool's
-/// or a command's error, or a provider error the engine writes as the
-/// agent's text (`⚠️ Error: …`).
+/// A transcript row that reports a failure: a tool's or a command's error,
+/// or a provider error the engine writes as the agent's text
+/// (`⚠️ Error: …`). Never a driver notice: the engine writes those for
+/// what does not stop a session too (a hook that failed, a launch setting
+/// it could not apply, a declined MCP request), and a launch is no less
+/// under way for one.
 fn failure_row(row: &crate::conversation::transcript::Row) -> bool {
-    matches!(row.role.as_str(), "Notice" | "Tool error" | "Command error")
+    matches!(row.role.as_str(), "Tool error" | "Command error")
         || (row.role == "Assistant" && row.text.trim_start().starts_with("⚠️ Error:"))
 }
 
@@ -139,8 +142,8 @@ impl ControllerLoop {
                 self.launch_turned.insert(p.number);
             }
         }
-        // A provider that fails before any turn (an API or launch error,
-        // a driver notice) writes its error under the echo of the message
+        // A provider that fails before any turn (an API or launch error)
+        // writes its error under the echo of the message
         // with no timestamp, and may never report itself at work or end a
         // turn: an echoed launch of the conversation shown ends its
         // Starting there, not at [`FIRST_TURN_WITHIN`]. Only after the echo:

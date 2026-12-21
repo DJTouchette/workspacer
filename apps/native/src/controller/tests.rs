@@ -1657,6 +1657,42 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, id), "Idle", "its error ended the wait");
     }
 
+    /// A driver notice under the echo is not a failure: the engine writes
+    /// one for a hook that failed (and goes on), so the launch keeps
+    /// holding Starting rather than flashing Idle before its turn.
+    #[tokio::test]
+    async fn a_notice_under_the_echo_keeps_the_starting_overlay() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let id = ctl.view.launch.shown.clone().expect("shown early");
+        let id = id.as_str();
+        ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+            .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":id,"messageQueued":true})),
+        ))
+        .await;
+        ctl.conversation_pending = true;
+        let noticed = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":2,"first_seq":1,"items":[
+                {"kind":"user_message","text":"carry on"},
+                {"kind":"assistant_text","notice":true,"text":"Hook SessionStart failed with exit code 1"}
+            ]})),
+        );
+        ctl.complete(noticed).await;
+        ctl.publish(&updates);
+        assert_eq!(ctl.echoed_launches.len(), 1, "still waiting on its turn");
+        assert_eq!(shown_state(&ctl, id), "Starting", "a notice is no failure");
+    }
+
     /// The echo of a resume's message can land while the hub's roster still
     /// says the session is stopped (it refreshes the row behind its
     /// answer), and a new thread's before any row of it: the echoed launch
