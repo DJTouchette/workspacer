@@ -475,13 +475,17 @@ impl FirstReply {
 /// Start the CLI for `cfg`: version-gated flags, environment, and its own
 /// process group (under an agent shim when shims are on).
 async fn spawn_cli(cfg: &SpawnConfig) -> anyhow::Result<AgentProcess> {
-    spawn_cli_as(cfg, true).await
+    spawn_cli_as(cfg, Some(shim_record(cfg))).await
 }
 
-/// [`spawn_cli`], with `shimmed: false` never under a shim: a pre-warmed CLI
-/// (see [`super::warm`]) must not outlive this engine, or a later engine
-/// would reattach it as a session that was never launched.
-pub(super) async fn spawn_cli_as(cfg: &SpawnConfig, shimmed: bool) -> anyhow::Result<AgentProcess> {
+/// [`spawn_cli`] under a shim recording `record` (when shims are on), or
+/// with `None` never under a shim. A pre-warm (see [`super::warm`]) passes
+/// its own record ([`prewarm_record`]), so it runs under a shim exactly as
+/// the cold resume it stands in for would, but marked as not yet adopted.
+pub(super) async fn spawn_cli_as(
+    cfg: &SpawnConfig,
+    record: Option<EngineRecord>,
+) -> anyhow::Result<AgentProcess> {
     let mut argv = build_argv(cfg);
     // ONE `--version` probe per spawn (`cli_version`: cached per resolved
     // binary, negative-cached, single-flight) decides every version-gated
@@ -523,7 +527,6 @@ pub(super) async fn spawn_cli_as(cfg: &SpawnConfig, shimmed: bool) -> anyhow::Re
         .no_console_window();
     // Under an agent shim when shims are on, so the CLI survives this engine
     // restarting (see `crate::agent_shim`); otherwise directly.
-    let record = shimmed.then(|| shim_record(cfg));
     AgentProcess::spawn(&mut command, record.as_ref())
         .await
         .with_context(|| format!("spawning `{} {}`", cfg.bin, argv.join(" ")))
@@ -538,6 +541,15 @@ pub(super) fn shim_record(cfg: &SpawnConfig) -> EngineRecord {
         transport: "stream".into(),
         config: serde_json::to_value(cfg).unwrap_or(Value::Null),
     }
+}
+
+/// [`shim_record`] for a pre-warm no spawn has adopted yet: a later engine
+/// kills it rather than reattaching it, and its shim kills it if its engine
+/// goes (see [`crate::agent_shim::PREWARM_SUFFIX`]).
+pub(super) fn prewarm_record(cfg: &SpawnConfig) -> EngineRecord {
+    let mut record = shim_record(cfg);
+    record.transport.push_str(crate::agent_shim::PREWARM_SUFFIX);
+    record
 }
 
 /// A reattached shim's journal, and who waits for it to be replayed.

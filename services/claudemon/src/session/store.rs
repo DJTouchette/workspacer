@@ -207,12 +207,18 @@ pub struct SessionStore {
     proof_retries: Arc<super::background_tasks::ProofRetries>,
     /// Turn checkpoints: per-session workers and their settings source.
     checkpoints: super::checkpoints::Checkpoints,
-    /// The engine's one pre-warmed Claude stream CLI, if any (see
+    /// The engine's pre-warmed Claude stream CLIs (see
     /// [`crate::providers::claude_stream::warm`]).
     pub(crate) warm: crate::providers::claude_stream::warm::WarmSlot,
 }
 
 impl SessionStore {
+    /// The engine's pre-warmed Claude stream CLIs, for integration tests.
+    #[doc(hidden)]
+    pub fn prewarms(&self) -> &crate::providers::claude_stream::warm::WarmSlot {
+        &self.warm
+    }
+
     pub fn new() -> Self {
         let (update_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (hook_tx, _) = broadcast::channel(HOOK_BROADCAST_CAPACITY);

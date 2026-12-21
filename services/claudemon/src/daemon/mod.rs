@@ -383,7 +383,7 @@ async fn run_controlled(
         )),
     };
     // A pre-warmed CLI is no session: nothing keeps it across a restart.
-    store_for_shutdown.warm.discard(None);
+    store_for_shutdown.warm.discard(None, None);
     store_for_shutdown.shutdown_children().await;
     // Let managed drivers observe closed input channels and run their teardown.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -408,7 +408,20 @@ async fn reattach_shims(
     store: &SessionStore,
     conv: &ConversationStore,
 ) {
-    let found = crate::agent_shim::discover(settings);
+    let (prewarms, found): (Vec<_>, Vec<_>) = crate::agent_shim::discover(settings)
+        .into_iter()
+        .partition(|shim| shim.record.is_prewarm());
+    // A pre-warm no spawn adopted is killed, never reattached: it took no
+    // turn, and nothing would ever drive it. (Its shim kills it on its own
+    // once its engine goes; this covers a shim that missed that.)
+    for prewarm in prewarms {
+        tracing::info!(session = %prewarm.record.session_id, "killing a pre-warm a previous engine left");
+        tokio::spawn(async move {
+            if let Ok((agent, _)) = crate::agent_shim::attach(&prewarm).await {
+                agent.kill();
+            }
+        });
+    }
     let dormant = crate::agent_shim::discover_dormant(settings);
     if found.is_empty() && dormant.is_empty() {
         return;

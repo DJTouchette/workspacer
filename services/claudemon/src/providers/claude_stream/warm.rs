@@ -1,8 +1,8 @@
 //! Resume pre-warm: a paused Claude stream session's `--resume` CLI started
 //! before its next message, so the message does not wait for the CLI to boot.
 //!
-//! A pre-warmed CLI is held out of sight. It has no row, no driver and no
-//! shim, nothing is written to it, and nothing it prints is read, until a
+//! A pre-warmed CLI is held out of sight. It has no row and no driver,
+//! nothing is written to it, and nothing it prints is read, until a
 //! `/sessions/spawn-managed` for the same session presents the pre-warm's
 //! token (`SpawnManagedPayload::warm`) and asks for exactly the launch
 //! configuration it was started with. Then [`super::spawn_session`] drives it
@@ -10,14 +10,37 @@
 //! (another configuration, no token, a PTY spawn) discards it first, so two
 //! CLIs never resume one session.
 //!
-//! At most one is held per engine: a new pre-warm replaces the old. Each one
-//! is also discarded after its TTL if nothing claims it, and goes down with
-//! the engine (it runs in a plain process group, never under a shim, so no
-//! later engine can mistake it for a launched session and reattach it).
+//! It runs under an agent shim exactly as the cold resume it stands in for
+//! would, so once adopted it survives an engine restart (an app update) like
+//! any launched session. Until then its shim record says it is a pre-warm
+//! ([`super::driver::prewarm_record`]): a later engine kills it instead of
+//! reattaching it, and its shim kills it if the engine goes away (see
+//! [`workspacer_shim::PREWARM_FILE`]). Adoption rewrites the record and
+//! drops the mark.
+//!
+//! **Killed, never wound down.** The CLI appends a record to its session's
+//! transcript when it exits on its own (stdin closed, or SIGTERM), even
+//! with no turn taken. Every way a pre-warm ends that this engine controls
+//! kills it outright: discard, expiry, replacement, a dropped slot, engine
+//! shutdown. Where the engine itself dies, the tie does it: the shim (above),
+//! or for a CLI not under a shim the OS (Linux `PR_SET_PDEATHSIG`, a Windows
+//! kill-on-close job). Elsewhere (macOS) an unshimmed CLI would see its stdin
+//! close and exit on its own, so a pre-warm that cannot run under a shim
+//! there is refused (`reason: "unshimmed"`). What remains: the shim itself
+//! crashing on macOS (its agent's stdin closes).
+//!
+//! A few are held at once ([`MAX_WARM`], one per session): every window may
+//! keep one, and the hub caps them. Each is keyed by its token, so a discard
+//! meant for one never takes a newer pre-warm of the same session, and a
+//! discard that arrives before its pre-warm does is remembered, so that
+//! pre-warm is refused when it lands. Each one is also discarded after its
+//! TTL if nothing claims it, and while held it keeps the worktree admission
+//! a launch would take, so worktree cleanup cannot reap its directory.
 //!
 //! A session whose settings or plugins configure a `SessionStart` hook is
 //! never pre-warmed ([`session_start_hook`]): the hook would run for a
 //! session the user may never send to.
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,13 +50,18 @@ use serde_json::Value;
 
 use super::SpawnConfig;
 use crate::agent_shim::AgentProcess;
+use crate::daemon::WorktreeAdmission;
 
 /// How long an unclaimed pre-warm is kept. The hub discards it sooner (when
 /// the user looks elsewhere); this is the engine's own backstop.
-pub(crate) const WARM_TTL: Duration = Duration::from_secs(10 * 60);
+pub const WARM_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// How long a discarded CLI gets to exit on its own once its stdin closes.
-const RETIRE_GRACE: Duration = Duration::from_secs(2);
+/// The most pre-warms held at once; a new one past it replaces the oldest
+/// unclaimed one. The hub holds fewer; this is the engine's own backstop.
+pub(crate) const MAX_WARM: usize = 4;
+
+/// How many tokens discarded before their pre-warm arrived are remembered.
+const CANCELLED_MEMORY: usize = 16;
 
 struct Entry {
     session: String,
@@ -47,15 +75,31 @@ struct Entry {
     started: Instant,
     /// `None` while the CLI is still starting.
     process: Option<AgentProcess>,
+    /// The worktree admission a launch in this directory holds, kept while
+    /// the CLI runs with no row to show cleanup it is there.
+    _admission: Option<WorktreeAdmission>,
+}
+
+impl Drop for Entry {
+    /// However an entry goes (discarded, replaced, expired, or dropped with
+    /// the engine), a CLI still in it is killed outright.
+    fn drop(&mut self) {
+        if let Some(process) = self.process.take() {
+            process.kill();
+        }
+    }
 }
 
 #[derive(Default)]
 struct Slot {
-    entry: Option<Entry>,
+    /// Oldest first.
+    entries: Vec<Entry>,
     serial: u64,
+    /// Tokens discarded before their pre-warm was held.
+    cancelled: VecDeque<String>,
 }
 
-/// The engine's one pre-warmed CLI, shared by every clone of the store.
+/// The engine's pre-warmed CLIs, shared by every clone of the store.
 #[derive(Clone, Default)]
 pub struct WarmSlot {
     slot: Arc<Mutex<Slot>>,
@@ -69,22 +113,72 @@ pub(crate) struct Adopted {
     pub(crate) started: Instant,
 }
 
+/// Retire every entry in `taken`, saying why.
+fn retire_all(taken: Vec<Entry>, why: &'static str) -> bool {
+    let any = !taken.is_empty();
+    for entry in taken {
+        retire(entry, why);
+    }
+    any
+}
+
 impl WarmSlot {
-    /// The session pre-warmed now, if any.
+    /// The most recently pre-warmed session held now, if any.
     #[cfg(test)]
     pub(crate) fn session(&self) -> Option<String> {
         let slot = self.slot.lock().unwrap();
-        slot.entry.as_ref().map(|entry| entry.session.clone())
+        slot.entries.last().map(|entry| entry.session.clone())
     }
 
-    /// Hold a starting pre-warm for `session`, discarding any other. Returns
-    /// its serial, for [`Self::fill`].
-    fn reserve(&self, session: &str, token: &str, fingerprint: Value) -> u64 {
-        let (old, serial) = {
+    /// Every session pre-warmed now, oldest first.
+    pub fn sessions(&self) -> Vec<String> {
+        let slot = self.slot.lock().unwrap();
+        slot.entries.iter().map(|e| e.session.clone()).collect()
+    }
+
+    /// Hold a starting pre-warm for `session`, discarding any other of the
+    /// session and, past [`MAX_WARM`], the oldest unclaimed one. Returns its
+    /// serial, for [`Self::fill`], or why it is refused: its token was
+    /// discarded already (`cancelled`), or a spawn is driving the session
+    /// (`live`).
+    fn reserve(
+        &self,
+        session: &str,
+        token: &str,
+        fingerprint: Value,
+        admission: Option<WorktreeAdmission>,
+    ) -> Result<u64, &'static str> {
+        let (taken, serial) = {
             let mut slot = self.slot.lock().unwrap();
+            if let Some(at) = slot.cancelled.iter().position(|t| t == token) {
+                slot.cancelled.remove(at);
+                return Err("cancelled");
+            }
+            if slot
+                .entries
+                .iter()
+                .any(|e| e.claimed && e.session == session)
+            {
+                return Err("live");
+            }
+            let mut taken = Vec::new();
+            let mut at = 0;
+            while at < slot.entries.len() {
+                if slot.entries[at].session == session {
+                    taken.push(slot.entries.remove(at));
+                } else {
+                    at += 1;
+                }
+            }
+            while slot.entries.len() >= MAX_WARM {
+                match slot.entries.iter().position(|e| !e.claimed) {
+                    Some(at) => taken.push(slot.entries.remove(at)),
+                    None => break,
+                }
+            }
             slot.serial += 1;
             let serial = slot.serial;
-            let old = slot.entry.replace(Entry {
+            slot.entries.push(Entry {
                 session: session.to_owned(),
                 token: token.to_owned(),
                 fingerprint,
@@ -92,14 +186,13 @@ impl WarmSlot {
                 claimed: false,
                 started: Instant::now(),
                 process: None,
+                _admission: admission,
             });
-            (old, serial)
+            (taken, serial)
         };
         self.changed.notify_waiters();
-        if let Some(old) = old {
-            retire(old, "replaced");
-        }
-        serial
+        retire_all(taken, "replaced");
+        Ok(serial)
     }
 
     /// The pre-warm `serial` started its CLI. Hands the process back when the
@@ -107,7 +200,7 @@ impl WarmSlot {
     fn fill(&self, serial: u64, process: AgentProcess) -> Option<AgentProcess> {
         let back = {
             let mut slot = self.slot.lock().unwrap();
-            match slot.entry.as_mut().filter(|entry| entry.serial == serial) {
+            match slot.entries.iter_mut().find(|e| e.serial == serial) {
                 Some(entry) => {
                     entry.process = Some(process);
                     None
@@ -121,13 +214,13 @@ impl WarmSlot {
 
     /// The pre-warm `serial` could not start its CLI.
     fn fail(&self, serial: u64) {
-        {
+        let taken = {
             let mut slot = self.slot.lock().unwrap();
-            if slot.entry.as_ref().is_some_and(|e| e.serial == serial) {
-                slot.entry = None;
-            }
-        }
+            let at = slot.entries.iter().position(|e| e.serial == serial);
+            at.map(|at| slot.entries.remove(at))
+        };
         self.changed.notify_waiters();
+        drop(taken);
     }
 
     /// The TTL of pre-warm `serial` ran out: discard it unless a spawn
@@ -135,63 +228,76 @@ impl WarmSlot {
     pub(crate) fn expire(&self, serial: u64) -> bool {
         let taken = {
             let mut slot = self.slot.lock().unwrap();
-            if slot
-                .entry
-                .as_ref()
-                .is_some_and(|e| e.serial == serial && !e.claimed)
-            {
-                slot.entry.take()
-            } else {
-                None
-            }
+            let at = slot
+                .entries
+                .iter()
+                .position(|e| e.serial == serial && !e.claimed);
+            at.map(|at| slot.entries.remove(at))
         };
         self.changed.notify_waiters();
         taken.map(|entry| retire(entry, "expired")).is_some()
     }
 
-    /// Discard the pre-warm (of `session` only, when one is named). Returns
-    /// whether one was discarded. A claimed one is a launch now, not a
-    /// pre-warm, and is left to its spawn.
-    pub(crate) fn discard(&self, session: Option<&str>) -> bool {
+    /// Discard the pre-warms matching `session` and `token` (each only when
+    /// given; neither: all of them). Returns whether one was discarded. A
+    /// claimed one is a launch now, not a pre-warm, and is left to its
+    /// spawn. A token that matches nothing is remembered, so the pre-warm it
+    /// names is refused if it arrives after all.
+    pub fn discard(&self, session: Option<&str>, token: Option<&str>) -> bool {
         let taken = {
             let mut slot = self.slot.lock().unwrap();
-            if slot
-                .entry
-                .as_ref()
-                .is_some_and(|e| !e.claimed && session.is_none_or(|s| s == e.session))
-            {
-                slot.entry.take()
-            } else {
-                None
+            let matches = |e: &Entry| {
+                session.is_none_or(|s| s == e.session) && token.is_none_or(|t| t == e.token)
+            };
+            let mut taken = Vec::new();
+            let mut at = 0;
+            while at < slot.entries.len() {
+                if !slot.entries[at].claimed && matches(&slot.entries[at]) {
+                    taken.push(slot.entries.remove(at));
+                } else {
+                    at += 1;
+                }
             }
+            if let Some(token) = token {
+                if taken.is_empty() && !slot.entries.iter().any(|e| e.token == token) {
+                    if slot.cancelled.len() >= CANCELLED_MEMORY {
+                        slot.cancelled.pop_front();
+                    }
+                    slot.cancelled.push_back(token.to_owned());
+                }
+            }
+            taken
         };
         self.changed.notify_waiters();
-        taken.map(|entry| retire(entry, "discarded")).is_some()
+        retire_all(taken, "discarded")
     }
 
     /// A spawn for `session` is about to start. With the pre-warm's token
     /// the pre-warm is now this spawn's ([`Self::adopt`]); without it any
     /// pre-warm of the session is discarded, so it never runs beside the
     /// spawn's own CLI. Returns whether the spawn claimed one.
-    pub(crate) fn claim(&self, session: &str, token: Option<&str>) -> bool {
+    pub fn claim(&self, session: &str, token: Option<&str>) -> bool {
         let (claimed, taken) = {
             let mut slot = self.slot.lock().unwrap();
-            match slot.entry.as_mut() {
-                Some(entry) if entry.session == session => {
-                    if !entry.claimed && token.is_some_and(|t| t == entry.token) {
-                        entry.claimed = true;
-                        (true, None)
-                    } else {
-                        (false, slot.entry.take())
-                    }
+            let mut claimed = false;
+            let mut taken = Vec::new();
+            let mut at = 0;
+            while at < slot.entries.len() {
+                let entry = &mut slot.entries[at];
+                if entry.session != session {
+                    at += 1;
+                } else if !claimed && !entry.claimed && token.is_some_and(|t| t == entry.token) {
+                    entry.claimed = true;
+                    claimed = true;
+                    at += 1;
+                } else {
+                    taken.push(slot.entries.remove(at));
                 }
-                _ => (false, None),
             }
+            (claimed, taken)
         };
         self.changed.notify_waiters();
-        if let Some(entry) = taken {
-            retire(entry, "superseded");
-        }
+        retire_all(taken, "superseded");
         claimed
     }
 
@@ -199,15 +305,11 @@ impl WarmSlot {
     pub(crate) fn release(&self, session: &str) {
         let taken = {
             let mut slot = self.slot.lock().unwrap();
-            if slot
-                .entry
-                .as_ref()
-                .is_some_and(|e| e.claimed && e.session == session)
-            {
-                slot.entry.take()
-            } else {
-                None
-            }
+            let at = slot
+                .entries
+                .iter()
+                .position(|e| e.claimed && e.session == session);
+            at.map(|at| slot.entries.remove(at))
         };
         self.changed.notify_waiters();
         if let Some(entry) = taken {
@@ -218,7 +320,8 @@ impl WarmSlot {
     /// The claimed pre-warm of `cfg`'s session, when it was started with
     /// exactly `cfg` and its CLI is still running; waits for one still
     /// starting. Any other claimed pre-warm of the session is retired, and
-    /// the caller starts its own CLI.
+    /// the caller starts its own CLI. An adopted CLI under a shim is
+    /// recorded as the session's from here on.
     pub(crate) async fn adopt(&self, cfg: &SpawnConfig) -> Option<Adopted> {
         let mut entry = loop {
             let changed = self.changed.notified();
@@ -226,13 +329,12 @@ impl WarmSlot {
             changed.as_mut().enable();
             {
                 let mut slot = self.slot.lock().unwrap();
-                match slot.entry.as_ref() {
-                    Some(e) if e.session == cfg.session_id && e.claimed => {
-                        if e.process.is_some() {
-                            break slot.entry.take().unwrap();
-                        }
-                    }
-                    _ => return None,
+                let at = slot
+                    .entries
+                    .iter()
+                    .position(|e| e.session == cfg.session_id && e.claimed)?;
+                if slot.entries[at].process.is_some() {
+                    break slot.entries.remove(at);
                 }
             }
             changed.await;
@@ -246,8 +348,10 @@ impl WarmSlot {
         let mut process = entry.process.take().unwrap();
         if process.exited().now_or_never().is_some() {
             tracing::info!(session = %entry.session, "claude pre-warm: its CLI had exited; starting another");
+            process.kill();
             return None;
         }
+        process.adopt_prewarm(&super::driver::shim_record(cfg));
         Some(Adopted {
             process,
             started: entry.started,
@@ -255,55 +359,88 @@ impl WarmSlot {
     }
 }
 
-/// Close the CLI's stdin (its signal to wind down) and take it down,
-/// whatever it started.
-fn retire(mut entry: Entry, why: &'static str) {
-    tracing::info!(session = %entry.session, why, "claude pre-warm discarded");
-    let Some(process) = entry.process.take() else {
-        return;
-    };
-    retire_process(process);
+/// A spawn-managed request's hold on the pre-warm its token names: unless
+/// the spawn gets as far as [`Self::claim`], dropping this discards that
+/// pre-warm, so a spawn refused early (a 4xx) never leaves its CLI held
+/// until the TTL.
+pub(crate) struct WarmClaim {
+    slot: WarmSlot,
+    token: Option<String>,
 }
 
-/// A pre-warm is killed outright. The CLI writes its cost record to the
-/// session's transcript when it exits on its own (stdin closed, or SIGTERM),
-/// even with no turn taken; SIGKILL leaves the transcript as it was.
-fn retire_process(process: AgentProcess) {
-    match process {
-        // Dropping the group SIGKILLs it before its pipes close; the
-        // command's `kill_on_drop` reaps it.
-        AgentProcess::Group(group) => drop(group),
-        // Never a pre-warm (spawned unshimmed); stopped as a session would be.
-        mut shimmed @ AgentProcess::Shim(_) => {
-            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-                return;
-            };
-            runtime.spawn(async move {
-                drop(shimmed.take_io());
-                shimmed.shutdown(RETIRE_GRACE).await;
-            });
+impl WarmClaim {
+    pub(crate) fn new(slot: &WarmSlot, token: Option<&str>) -> Self {
+        Self {
+            slot: slot.clone(),
+            token: token.map(str::to_owned),
+        }
+    }
+
+    /// [`WarmSlot::claim`] for `session` with this spawn's token.
+    pub(crate) fn claim(mut self, session: &str) -> bool {
+        let token = self.token.take();
+        self.slot.claim(session, token.as_deref())
+    }
+}
+
+impl Drop for WarmClaim {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            if self.slot.discard(None, Some(&token)) {
+                tracing::info!("claude pre-warm discarded: its spawn was refused");
+            }
         }
     }
 }
 
-/// Start `cfg`'s CLI as the engine's pre-warm, replacing any other, and
-/// expire it after `ttl` unless a spawn claims it. `cfg` must be exactly what
-/// the later spawn will build, or that spawn starts its own CLI.
-pub(crate) async fn prewarm(
+/// Take a pre-warm down: killed outright (see the module docs).
+fn retire(entry: Entry, why: &'static str) {
+    tracing::info!(session = %entry.session, why, "claude pre-warm discarded");
+    drop(entry);
+}
+
+/// Whether a CLI not under a shim is killed with this engine by the OS:
+/// Linux and Windows tie it (see `crate::tied_child`); elsewhere it would
+/// see its stdin close and exit on its own, writing to its session.
+fn tied_without_a_shim() -> bool {
+    cfg!(any(target_os = "linux", windows, test))
+}
+
+/// Start `cfg`'s CLI as a pre-warm, beside any of other sessions (one of
+/// the same session is replaced), and expire it after `ttl` unless a spawn
+/// claims it. `cfg` must be exactly what the later spawn will build, or
+/// that spawn starts its own CLI. `admission` is held as long as the
+/// pre-warm is. Answers `None` once it is held, or why it is not.
+pub async fn prewarm(
     slot: &WarmSlot,
     token: &str,
     cfg: SpawnConfig,
     ttl: Duration,
-) -> anyhow::Result<()> {
+    admission: Option<WorktreeAdmission>,
+) -> anyhow::Result<Option<&'static str>> {
+    if !tied_without_a_shim() && crate::agent_shim::settings().is_none() {
+        return Ok(Some("unshimmed"));
+    }
     let fingerprint = serde_json::to_value(&cfg)?;
-    let serial = slot.reserve(&cfg.session_id, token, fingerprint);
+    let serial = match slot.reserve(&cfg.session_id, token, fingerprint, admission) {
+        Ok(serial) => serial,
+        Err(reason) => return Ok(Some(reason)),
+    };
     let started = Instant::now();
-    match super::driver::spawn_cli_as(&cfg, false).await {
+    let record = super::driver::prewarm_record(&cfg);
+    match super::driver::spawn_cli_as(&cfg, Some(record)).await {
+        Ok(process) if !process.is_shim() && !tied_without_a_shim() => {
+            // The shim could not start: nothing would kill this CLI if the
+            // engine died.
+            slot.fail(serial);
+            process.kill();
+            return Ok(Some("unshimmed"));
+        }
         Ok(process) => {
             if let Some(process) = slot.fill(serial, process) {
                 tracing::info!(session = %cfg.session_id, "claude pre-warm discarded while starting");
-                retire_process(process);
-                return Ok(());
+                process.kill();
+                return Ok(Some("cancelled"));
             }
         }
         Err(error) => {
@@ -318,7 +455,7 @@ pub(crate) async fn prewarm(
         tokio::time::sleep(ttl).await;
         slot.expire(serial);
     });
-    Ok(())
+    Ok(None)
 }
 
 /// Where a `SessionStart` hook is configured for a Claude CLI started in
@@ -564,7 +701,7 @@ echo $$ >> "{d}/graceful"
         let bin = stub(&dir.0);
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         let cfg = config(&dir.0, "warm-a", &bin);
-        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL)
+        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
         assert!(settles(|| dir.starts().len() == 1).await);
@@ -595,7 +732,7 @@ echo $$ >> "{d}/graceful"
         let bin = stub(&dir.0);
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         let cfg = config(&dir.0, "warm-b", &bin);
-        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL)
+        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
         assert!(settles(|| dir.starts().len() == 1).await);
@@ -621,7 +758,7 @@ echo $$ >> "{d}/graceful"
         let bin = stub(&dir.0);
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         let cfg = config(&dir.0, "warm-c", &bin);
-        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL)
+        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
         assert!(settles(|| dir.starts().len() == 1).await);
@@ -647,9 +784,15 @@ echo $$ >> "{d}/graceful"
         let bin = stub(&dir.0);
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         let cfg = config(&dir.0, "warm-d", &bin);
-        prewarm(&store.warm, "t1", cfg.clone(), Duration::from_millis(150))
-            .await
-            .unwrap();
+        prewarm(
+            &store.warm,
+            "t1",
+            cfg.clone(),
+            Duration::from_millis(150),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(store.warm.claim("warm-d", Some("t1")));
         tokio::time::sleep(Duration::from_millis(400)).await;
         let pid = dir.started(1).await;
@@ -672,9 +815,15 @@ echo $$ >> "{d}/graceful"
         let bin = stub(&dir.0);
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         let cfg = config(&dir.0, "warm-e", &bin);
-        prewarm(&store.warm, "t1", cfg.clone(), Duration::from_millis(100))
-            .await
-            .unwrap();
+        prewarm(
+            &store.warm,
+            "t1",
+            cfg.clone(),
+            Duration::from_millis(100),
+            None,
+        )
+        .await
+        .unwrap();
         let warm = dir.started(1).await;
         assert!(settles(|| store.warm.session().is_none()).await, "expired");
         assert!(settles(|| !alive(warm)).await);
@@ -696,7 +845,8 @@ echo $$ >> "{d}/graceful"
         let cfg = config(&dir.0, "warm-f", &bin);
         let serial = store
             .warm
-            .reserve("warm-f", "t1", serde_json::to_value(&cfg).unwrap());
+            .reserve("warm-f", "t1", serde_json::to_value(&cfg).unwrap(), None)
+            .unwrap();
         assert!(store.warm.claim("warm-f", Some("t1")));
         let adopting = {
             let (slot, cfg) = (store.warm.clone(), cfg.clone());
@@ -704,7 +854,7 @@ echo $$ >> "{d}/graceful"
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!adopting.is_finished(), "waits for the CLI still starting");
-        let process = super::super::driver::spawn_cli_as(&cfg, false)
+        let process = super::super::driver::spawn_cli_as(&cfg, None)
             .await
             .unwrap();
         let pid = process.id();
@@ -723,14 +873,14 @@ echo $$ >> "{d}/graceful"
         let bin = stub(&dir.0);
         let (store, conv) = (SessionStore::new(), ConversationStore::new());
         let cfg = config(&dir.0, "warm-g", &bin);
-        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL)
+        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
         let first = dir.started(1).await;
-        assert!(store.warm.discard(Some("warm-g")));
+        assert!(store.warm.discard(Some("warm-g"), None));
         assert!(settles(|| !alive(first)).await);
-        assert!(!store.warm.discard(Some("warm-g")), "nothing left");
-        prewarm(&store.warm, "t2", cfg.clone(), WARM_TTL)
+        assert!(!store.warm.discard(Some("warm-g"), None), "nothing left");
+        prewarm(&store.warm, "t2", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
         assert!(settles(|| dir.starts().len() == 2).await);
@@ -746,23 +896,164 @@ echo $$ >> "{d}/graceful"
         assert!(settles(|| !alive(second)).await);
     }
 
+    /// Pre-warms of different sessions are held side by side (a window
+    /// each); a second of the same session replaces the first; past the cap
+    /// the oldest goes.
     #[tokio::test]
-    async fn a_new_prewarm_replaces_the_old_one() {
+    async fn prewarms_of_other_sessions_coexist_and_one_of_the_same_session_replaces() {
         let dir = Scratch::new();
         let bin = stub(&dir.0);
         let store = SessionStore::new();
-        prewarm(&store.warm, "t1", config(&dir.0, "warm-h", &bin), WARM_TTL)
+        prewarm(
+            &store.warm,
+            "t1",
+            config(&dir.0, "warm-h", &bin),
+            WARM_TTL,
+            None,
+        )
+        .await
+        .unwrap();
+        let first = dir.started(1).await;
+        prewarm(
+            &store.warm,
+            "t2",
+            config(&dir.0, "warm-i", &bin),
+            WARM_TTL,
+            None,
+        )
+        .await
+        .unwrap();
+        let second = dir.started(2).await;
+        assert!(alive(first), "another session's pre-warm is left alone");
+        assert_eq!(store.warm.sessions(), ["warm-h", "warm-i"]);
+        // The same session again: the first CLI goes.
+        prewarm(
+            &store.warm,
+            "t3",
+            config(&dir.0, "warm-h", &bin),
+            WARM_TTL,
+            None,
+        )
+        .await
+        .unwrap();
+        let third = dir.started(3).await;
+        assert!(settles(|| !alive(first)).await);
+        assert_eq!(store.warm.sessions(), ["warm-i", "warm-h"]);
+        // Past the cap the oldest goes.
+        for (n, sid) in ["warm-j", "warm-k", "warm-l"].iter().enumerate() {
+            prewarm(
+                &store.warm,
+                &format!("c{n}"),
+                config(&dir.0, sid, &bin),
+                WARM_TTL,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(store.warm.sessions().len(), MAX_WARM);
+        assert!(settles(|| !alive(second)).await, "the oldest was replaced");
+        assert!(alive(third));
+        assert!(store.warm.discard(None, None));
+        assert!(settles(|| !alive(third)).await);
+        assert!(store.warm.sessions().is_empty());
+    }
+
+    /// A discard meant for an older pre-warm of a session never takes the
+    /// newer one that replaced it.
+    #[tokio::test]
+    async fn a_stale_discard_does_not_kill_a_newer_prewarm_of_the_session() {
+        let dir = Scratch::new();
+        let bin = stub(&dir.0);
+        let store = SessionStore::new();
+        let cfg = config(&dir.0, "warm-s", &bin);
+        prewarm(&store.warm, "old", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
         let first = dir.started(1).await;
-        prewarm(&store.warm, "t2", config(&dir.0, "warm-i", &bin), WARM_TTL)
+        prewarm(&store.warm, "new", cfg.clone(), WARM_TTL, None)
             .await
             .unwrap();
-        assert!(settles(|| !alive(first)).await, "at most one per engine");
-        assert_eq!(store.warm.session().as_deref(), Some("warm-i"));
         let second = dir.started(2).await;
-        assert!(store.warm.discard(None));
+        assert!(settles(|| !alive(first)).await);
+        assert!(
+            !store.warm.discard(Some("warm-s"), Some("old")),
+            "the old one is gone already"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(alive(second), "the newer pre-warm is untouched");
+        assert_eq!(store.warm.sessions(), ["warm-s"]);
+        assert!(store.warm.discard(Some("warm-s"), Some("new")));
         assert!(settles(|| !alive(second)).await);
+    }
+
+    /// A discard that arrives before its pre-warm (the hub gave up waiting)
+    /// is remembered: the pre-warm is refused when it lands, and no CLI runs.
+    #[tokio::test]
+    async fn a_discard_before_the_prewarm_lands_refuses_it() {
+        let dir = Scratch::new();
+        let bin = stub(&dir.0);
+        let store = SessionStore::new();
+        assert!(!store.warm.discard(Some("warm-c"), Some("early")));
+        let answer = prewarm(
+            &store.warm,
+            "early",
+            config(&dir.0, "warm-c", &bin),
+            WARM_TTL,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer, Some("cancelled"));
+        assert!(store.warm.sessions().is_empty());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(dir.starts().is_empty(), "no CLI started");
+        // Only that token: the next pre-warm of the session is held.
+        let answer = prewarm(
+            &store.warm,
+            "later",
+            config(&dir.0, "warm-c", &bin),
+            WARM_TTL,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer, None);
+        let pid = dir.started(1).await;
+        assert!(store.warm.discard(None, Some("later")));
+        assert!(settles(|| !alive(pid)).await);
+    }
+
+    /// A spawn refused before it claims its pre-warm (a 4xx) discards it,
+    /// rather than leaving its CLI held until the TTL; one that claims it
+    /// keeps it.
+    #[tokio::test]
+    async fn a_spawn_refused_before_its_claim_discards_its_prewarm() {
+        let dir = Scratch::new();
+        let bin = stub(&dir.0);
+        let store = SessionStore::new();
+        let cfg = config(&dir.0, "warm-r", &bin);
+        prewarm(&store.warm, "t1", cfg.clone(), WARM_TTL, None)
+            .await
+            .unwrap();
+        let pid = dir.started(1).await;
+        drop(WarmClaim::new(&store.warm, Some("t1")));
+        assert!(settles(|| !alive(pid)).await, "discarded with the refusal");
+        assert!(
+            !dir.lines("graceful").contains(&pid.to_string()),
+            "killed outright"
+        );
+        assert!(store.warm.sessions().is_empty());
+
+        prewarm(&store.warm, "t2", cfg.clone(), WARM_TTL, None)
+            .await
+            .unwrap();
+        let pid = dir.started(2).await;
+        assert!(WarmClaim::new(&store.warm, Some("t2")).claim("warm-r"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(alive(pid), "a claimed pre-warm is its spawn's");
+        store.warm.release("warm-r");
+        assert!(settles(|| !alive(pid)).await);
     }
 
     #[test]

@@ -141,3 +141,51 @@ async fn a_prewarm_publishes_nothing_and_is_discarded_on_request() {
     let (_, answer) = post(&state, "/sessions/prewarm/discard", json!({})).await;
     assert_eq!(answer, json!({"discarded": false}));
 }
+
+/// A spawn that presents the pre-warm's token but is refused before it can
+/// claim it (here, an unusable cwd) discards that pre-warm at once, rather
+/// than leaving its CLI held until the TTL.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_spawn_refused_before_its_claim_discards_the_prewarm_it_names() {
+    let state = test_state();
+    let dir = scratch();
+    let bin = quiet_bin(&dir);
+    let (_, answer) = post(&state, "/sessions/prewarm", payload(&dir, &bin)).await;
+    assert_eq!(answer, json!({"prewarmed": true}));
+    assert_eq!(state.store.warm.sessions(), ["paused-1"]);
+
+    let mut spawn = payload(&dir.join("gone"), &bin);
+    spawn["first_message"] = json!("hi");
+    let (status, _) = post(&state, "/sessions/spawn-managed", spawn).await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(state.store.warm.sessions().is_empty(), "discarded");
+    assert!(state.store.list().is_empty());
+}
+
+/// A discard names the pre-warm by its token: another token leaves it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_discard_by_token_takes_only_that_prewarm() {
+    let state = test_state();
+    let dir = scratch();
+    let bin = quiet_bin(&dir);
+    let (_, answer) = post(&state, "/sessions/prewarm", payload(&dir, &bin)).await;
+    assert_eq!(answer, json!({"prewarmed": true}));
+    let (_, answer) = post(
+        &state,
+        "/sessions/prewarm/discard",
+        json!({"session_id": "paused-1", "token": "older"}),
+    )
+    .await;
+    assert_eq!(answer, json!({"discarded": false}));
+    assert_eq!(state.store.warm.sessions(), ["paused-1"]);
+    let (_, answer) = post(
+        &state,
+        "/sessions/prewarm/discard",
+        json!({"session_id": "paused-1", "token": "tok"}),
+    )
+    .await;
+    assert_eq!(answer, json!({"discarded": true}));
+    assert!(state.store.warm.sessions().is_empty());
+}

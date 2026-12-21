@@ -241,7 +241,7 @@ pub async fn handle(
         if let Some(source) = resume_from_argv(&payload.argv) {
             // A PTY resume never drives a pre-warmed stream CLI: one held
             // for this session must not run beside it.
-            store.warm.discard(Some(&source));
+            store.warm.discard(Some(&source), None);
             restore_history_transcript(&db, &source).await;
         }
         attach_launch_hooks(&mut payload).await;
@@ -876,6 +876,10 @@ pub async fn handle_managed(
     State(db): State<crate::store::Db>,
     Json(mut payload): Json<SpawnManagedPayload>,
 ) -> impl IntoResponse {
+    // Any refusal before the claim below discards the pre-warm this spawn
+    // names, rather than leaving its CLI held until the TTL.
+    let warm =
+        crate::providers::claude_stream::warm::WarmClaim::new(&store.warm, payload.warm.as_deref());
     let Some(adapter) = crate::providers::adapter::managed_adapter(&payload.provider) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -979,7 +983,7 @@ pub async fn handle_managed(
         };
     // Last, once nothing below can refuse: a pre-warm of this session is
     // this spawn's now, or (no or another token) discarded before it starts.
-    let claimed = store.warm.claim(&session_id, payload.warm.as_deref());
+    let claimed = warm.claim(&session_id);
     let first_message_queued = match registry.start(
         prepared,
         &store,
@@ -1020,7 +1024,9 @@ pub async fn handle_managed(
 ///
 /// Answers `{"prewarmed": true}`, or `{"prewarmed": false, "reason"}` when
 /// this session is not pre-warmed (it is live, its engine is not this one, a
-/// `SessionStart` hook is configured). A malformed request is a 400.
+/// `SessionStart` hook is configured, its worktree is busy, it could not run
+/// under a shim where nothing else would kill it with the engine, or it was
+/// discarded before it was held). A malformed request is a 400.
 pub async fn handle_prewarm(
     State(store): State<SessionStore>,
     State(db): State<crate::store::Db>,
@@ -1102,6 +1108,15 @@ pub async fn handle_prewarm(
         tracing::info!(session = %resume, hook = %found.display(), "claude pre-warm skipped: a SessionStart hook is configured");
         return skip("session-start-hook");
     }
+    // The admission a launch here takes, held as long as the pre-warm is:
+    // it has no row, so worktree cleanup would otherwise see nothing there.
+    let admission = match super::worktree_admission::WorktreeAdmission::acquire(&payload.cwd) {
+        Ok(admission) => admission,
+        Err(err) => {
+            tracing::info!(session = %resume, %err, "claude pre-warm skipped: the worktree is busy");
+            return skip("worktree-busy");
+        }
+    };
     let facade = crate::providers::Facade {
         mcp_url: payload.mcp.clone(),
         instructions: payload.instructions.clone(),
@@ -1112,10 +1127,12 @@ pub async fn handle_prewarm(
         &token,
         cfg,
         crate::providers::claude_stream::warm::WARM_TTL,
+        admission,
     )
     .await
     {
-        Ok(()) => Json(json!({ "prewarmed": true })).into_response(),
+        Ok(None) => Json(json!({ "prewarmed": true })).into_response(),
+        Ok(Some(reason)) => skip(reason),
         Err(err) => {
             tracing::warn!(?err, session = %resume, "claude pre-warm failed to start");
             skip("start-failed")
@@ -1126,18 +1143,26 @@ pub async fn handle_prewarm(
 /// `POST /sessions/prewarm/discard` body.
 #[derive(Debug, Default, Deserialize)]
 pub struct PrewarmDiscardPayload {
-    /// Only this session's pre-warm; absent = whichever is held.
+    /// Only this session's pre-warm; absent = any session.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Only the pre-warm started with this token (`warm`); absent = any.
+    /// A token that names nothing held is remembered, so its pre-warm is
+    /// refused should it arrive after the discard.
+    #[serde(default)]
+    pub token: Option<String>,
 }
 
-/// `POST /sessions/prewarm/discard` — stop the held pre-warm (of one session
-/// when named) unless a spawn has claimed it. `{"discarded": bool}`.
+/// `POST /sessions/prewarm/discard` — stop the held pre-warms (of one
+/// session, or one token, when named) unless a spawn has claimed them.
+/// `{"discarded": bool}`.
 pub async fn handle_prewarm_discard(
     State(store): State<SessionStore>,
     Json(payload): Json<PrewarmDiscardPayload>,
 ) -> impl IntoResponse {
-    let discarded = store.warm.discard(payload.session_id.as_deref());
+    let discarded = store
+        .warm
+        .discard(payload.session_id.as_deref(), payload.token.as_deref());
     Json(json!({ "discarded": discarded }))
 }
 

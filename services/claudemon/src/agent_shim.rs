@@ -263,6 +263,20 @@ pub struct EngineRecord {
     pub config: serde_json::Value,
 }
 
+/// Appended to a record's `transport` while its agent is a pre-warm no
+/// engine has adopted (`stream` becomes `stream+prewarm`). A later engine
+/// kills such an agent instead of reattaching it, and an engine that does
+/// not know the suffix has no driver for the transport and leaves it to the
+/// shim, which kills it itself (see [`workspacer_shim::PREWARM_FILE`]).
+pub const PREWARM_SUFFIX: &str = "+prewarm";
+
+impl EngineRecord {
+    /// Whether this is an unadopted pre-warm's record.
+    pub fn is_prewarm(&self) -> bool {
+        self.transport.ends_with(PREWARM_SUFFIX)
+    }
+}
+
 /// One record of a reconnected shim's journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
@@ -358,6 +372,27 @@ impl AgentProcess {
         match self {
             AgentProcess::Group(_) => false,
             AgentProcess::Shim(shim) => shim.stdout_unjournaled(),
+        }
+    }
+
+    /// Kill the agent outright, with no chance to wind down (SIGKILL to its
+    /// group, or terminating its job): for a pre-warm that took no turn,
+    /// whose CLI would otherwise write to its session as it exits. Works
+    /// without a runtime.
+    pub fn kill(self) {
+        match self {
+            // Dropping the group SIGKILLs it before its pipes close.
+            AgentProcess::Group(group) => drop(group),
+            AgentProcess::Shim(mut shim) => shim.kill_now(),
+        }
+    }
+
+    /// A pre-warm started under a shim is adopted: a later engine now
+    /// reattaches it as `record`'s session, and losing its engine no longer
+    /// kills it. Nothing to do for an agent not under a shim.
+    pub fn adopt_prewarm(&self, record: &EngineRecord) {
+        if let AgentProcess::Shim(shim) = self {
+            shim.adopt_prewarm(record);
         }
     }
 
@@ -785,6 +820,44 @@ pub mod shim {
             super::rewrite_record(&self.dir, record);
         }
 
+        /// See [`super::AgentProcess::adopt_prewarm`]. The record first: a
+        /// crash between the two leaves a session record whose agent is
+        /// still killed if its engine goes, never a pre-warm record a later
+        /// engine would kill though a launch was driving it.
+        pub fn adopt_prewarm(&self, record: &EngineRecord) {
+            super::rewrite_record(&self.dir, record);
+            if let Err(error) = std::fs::remove_file(self.dir.join(workspacer_shim::PREWARM_FILE)) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(session = %self.session_id, %error, "could not unmark an adopted pre-warm");
+                }
+            }
+        }
+
+        /// Kill the agent outright and release the shim, without the
+        /// runtime: written straight onto the connection, ahead of anything
+        /// still queued. See [`super::AgentProcess::kill`].
+        pub fn kill_now(&mut self) {
+            if self.finished {
+                return;
+            }
+            self.finished = true;
+            // SIGKILL; a Windows shim terminates the agent's job for it.
+            let messages = [ToShim::Signal { signal: 9 }, ToShim::Stop { grace_ms: 0 }];
+            let mut line = b"\n".to_vec();
+            for message in &messages {
+                line.extend(to_line(message));
+            }
+            let written = self.sync.as_mut().is_some_and(|sync| {
+                use std::io::Write;
+                sync.write_all(&line).is_ok()
+            });
+            if !written {
+                for message in messages {
+                    let _ = self.commands.send(message);
+                }
+            }
+        }
+
         /// Send a message to the shim. False once the connection is gone.
         pub fn send(&self, message: ToShim) -> bool {
             self.commands.send(message).is_ok()
@@ -940,6 +1013,10 @@ pub mod shim {
         dir: &Path,
     ) -> anyhow::Result<Found> {
         write_private(&dir.join(ENGINE_FILE), &serde_json::to_vec_pretty(record)?)?;
+        if record.is_prewarm() {
+            // Before the shim starts: it must never run unmarked.
+            write_private(&dir.join(workspacer_shim::PREWARM_FILE), b"")?;
+        }
         private_dir(&settings.socket_root)?;
         let socket = settings
             .socket_root

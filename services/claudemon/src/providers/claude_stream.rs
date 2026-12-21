@@ -32,7 +32,8 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 mod translate;
-pub(crate) mod warm;
+#[doc(hidden)]
+pub mod warm;
 
 use config::*;
 use control::*;

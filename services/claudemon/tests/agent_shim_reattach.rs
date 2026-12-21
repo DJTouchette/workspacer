@@ -1518,3 +1518,145 @@ fn a_hybrid_pi_tui_is_reattached_and_still_takes_prompts() {
     });
     agent_shim::reset();
 }
+
+/// [`write_stub`] that also answers `--version` and records each start's
+/// pid in `starts`, and `graceful` when it winds down on its own (as the
+/// real CLI appends to its transcript).
+fn write_counting_stub(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("counting-claude");
+    let d = dir.display();
+    std::fs::write(
+        &path,
+        format!(
+            r#"#!/bin/sh
+case "$1" in --version) echo "2.1.300 (Claude Code)"; exit 0;; esac
+echo $$ >> "{d}/starts"
+trap 'echo $$ >> "{d}/graceful"; exit 0' TERM
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '%s\n' '{{"type":"control_request","request_id":"cli-1","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"ls /"}},"tool_use_id":"tu-1"}}}}'
+      ;;
+    *'"subtype":"success"'*'"cli-1"'*|*'"cli-1"'*'"subtype":"success"'*)
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"done","duration_ms":1,"usage":{{"input_tokens":1,"output_tokens":1}},"total_cost_usd":0.01}}'
+      ;;
+  esac
+done
+echo $$ >> "{d}/graceful"
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A pre-warm runs under a shim exactly as a cold resume would, marked as
+/// not yet adopted. The spawn that claims it drives that same CLI (no
+/// second one), the mark goes, and the session then survives its engine
+/// like any launched one: a new engine reattaches it mid-approval.
+#[test]
+fn a_shimmed_prewarm_is_adopted_and_survives_a_restart() {
+    use claudemon::providers::claude_stream::warm;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let sid = "prewarm-adopt-1";
+    let stub = write_counting_stub(&fx.dir);
+    let mut cfg = config(sid, &fx.dir, &stub);
+    cfg.resume = Some(sid.into());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let answer = warm::prewarm(store.prewarms(), "t1", cfg.clone(), warm::WARM_TTL, None)
+            .await
+            .unwrap();
+        assert_eq!(answer, None, "held");
+        assert!(settles(|| lines(&fx.dir.join("starts")).len() == 1).await);
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1, "under a shim");
+        assert!(found[0].record.is_prewarm(), "recorded as a pre-warm");
+        assert!(found[0].dir.join(workspacer_shim::PREWARM_FILE).exists());
+
+        assert!(store.prewarms().claim(sid, Some("t1")));
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "claude");
+        store.set_transport(sid, Transport::Stream);
+        spawn_session(store.clone(), conv, cfg.clone());
+        assert!(
+            settles(|| matches!(
+                store.submit_message(sid, "list the root".into()),
+                MessageOutcome::Sent
+            ))
+            .await
+        );
+        assert!(
+            settles(|| store
+                .get(sid)
+                .is_some_and(|s| s.mode == SessionMode::Approval))
+            .await
+        );
+        assert_eq!(
+            lines(&fx.dir.join("starts")).len(),
+            1,
+            "the pre-warmed CLI answered; no second one started"
+        );
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].record.is_prewarm(), "recorded as the session's");
+        assert_eq!(found[0].record.transport, "stream");
+        assert!(!found[0].dir.join(workspacer_shim::PREWARM_FILE).exists());
+    });
+    // An update restart: the engine goes, detaching.
+    drop(runtime);
+    second_engine_answers(&settings, sid, reattach_session);
+    agent_shim::reset();
+}
+
+/// An unadopted pre-warm never outlives its engine, detaching or not, and
+/// is killed outright: it never winds down and writes on its way out.
+#[test]
+fn an_unadopted_shimmed_prewarm_is_killed_with_its_engine() {
+    use claudemon::providers::claude_stream::warm;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let sid = "prewarm-drop-1";
+    let stub = write_counting_stub(&fx.dir);
+    let mut cfg = config(sid, &fx.dir, &stub);
+    cfg.resume = Some(sid.into());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let pid = runtime.block_on(async {
+        let store = SessionStore::new();
+        warm::prewarm(store.prewarms(), "t1", cfg.clone(), warm::WARM_TTL, None)
+            .await
+            .unwrap();
+        assert!(settles(|| lines(&fx.dir.join("starts")).len() == 1).await);
+        assert_eq!(agent_shim::discover(&settings).len(), 1);
+        lines(&fx.dir.join("starts"))[0].clone()
+    });
+    // The store (and with it the held pre-warm) goes with the runtime.
+    drop(runtime);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        assert!(
+            settles(|| agent_shim::discover(&settings).is_empty()).await,
+            "the shim and its CLI are gone"
+        );
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !lines(&fx.dir.join("graceful")).contains(&pid),
+        "killed outright, nothing written on the way out"
+    );
+    agent_shim::reset();
+}

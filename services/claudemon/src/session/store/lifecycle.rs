@@ -19,6 +19,9 @@ impl SessionStore {
     /// under a shim are left alone: their drivers are dropped with the runtime
     /// and a later engine reattaches to them.
     pub(crate) async fn shutdown_children(&self) {
+        // Pre-warms are killed outright, detaching or not: none was adopted,
+        // and a later engine would only kill them (see `warm`).
+        self.warm.discard(None, None);
         let detaching = crate::agent_shim::detaching();
         let managed: Vec<String> = self
             .channels
@@ -812,8 +815,12 @@ impl SessionStore {
     /// engine-bound, or with a terminal attached). A host must not reap
     /// agent processes while any remain, or it ends them instead of pausing.
     pub fn held_sessions(&self) -> Vec<String> {
-        let mut held: std::collections::BTreeSet<String> =
-            self.channels.inputs.iter().map(|e| e.key().clone()).collect();
+        let mut held: std::collections::BTreeSet<String> = self
+            .channels
+            .inputs
+            .iter()
+            .map(|e| e.key().clone())
+            .collect();
         held.extend(self.pty.wrappers.iter().map(|e| e.key().clone()));
         held.into_iter().collect()
     }
@@ -850,11 +857,8 @@ impl SessionStore {
                     // other order would deadlock against it.
                     let current =
                         self.managed_activity.get(&id).map(|entry| entry.value().1) == Some(seq);
-                    let stop = current
-                        && self
-                            .states
-                            .get(&id)
-                            .is_some_and(|state| stoppable(&state));
+                    let stop =
+                        current && self.states.get(&id).is_some_and(|state| stoppable(&state));
                     // Untracked in the same step: nothing restarts the clock
                     // of a session that is already on its way down.
                     if stop {
