@@ -53,7 +53,10 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
-    if method == "fleet.reportProgress" && !identity.trusted() {
+    // Progress goes to the reporting session's parent: only an identity
+    // that may assert a session names it. An operator credential (a paired
+    // device, a Peer hub's link) reports as no one's worker.
+    if method == "fleet.reportProgress" && !identity.may_assert_session() {
         if let Some(map) = params.as_object_mut() {
             map.retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));
         }
@@ -269,6 +272,33 @@ mod tests {
     #[test]
     fn progress_and_replay_use_verified_identity() {
         assert_eq!(sanitize(&scoped("view",false),"fleet.reportProgress",json!({"callerSessionId":"forged","CallerSessionId":"also-forged","text":"progress"})).unwrap(),json!({"text":"progress"}));
+        // An operator credential (a paired device, a hand-minted token) and
+        // a Peer hub, even on the host credential, report as no session; the
+        // hub's own connections and the facade's delegated one keep theirs.
+        let mut peer = Identity::host("t");
+        peer.federated = true;
+        for identity in [scoped("operator", false), scoped("triage", false), peer] {
+            assert_eq!(
+                sanitize(
+                    &identity,
+                    "fleet.reportProgress",
+                    json!({"callerSessionId":"worker","CallerSessionId":"worker","note":"n"})
+                )
+                .unwrap(),
+                json!({"note":"n"})
+            );
+        }
+        for identity in [Identity::host("t"), scoped("operator", true)] {
+            assert_eq!(
+                sanitize(
+                    &identity,
+                    "fleet.reportProgress",
+                    json!({"callerSessionId":"worker","note":"n"})
+                )
+                .unwrap(),
+                json!({"callerSessionId":"worker","note":"n"})
+            );
+        }
         assert_eq!(
             sanitize(
                 &scoped("operator", false),

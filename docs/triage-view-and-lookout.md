@@ -548,9 +548,9 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | Method | Tier | Params | Returns |
 |---|---|---|---|
 | `lookout.status` | view | — | `{name, summaries, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
-| `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*) |
-| `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on) |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}` |
+| `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*). Not for a Peer |
+| `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on). Not for a Peer |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}`. Not for a Peer (it carries the user's memory, and events' `by` and `reason`): a Peer's Lookout reads `lookout.ask` |
 | `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only. `kind` is `fact`, `preference`, `decision`, `promise` or `watch` |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
@@ -747,9 +747,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - Each Peer credential gets at most 20 tells an hour.
 
   Text from a Peer is labelled as Peer data and fenced in the delivered
-  message. `lookout.tell` is a Peer's only way into the Lookout. "The
-  Lookout's conversations" are the current one, any a reset replaced
-  (resumed or not), and any row marked `lookout`. A Peer (a federated
+  message. `lookout.tell` is a Peer's only way into the Lookout (and
+  `lookout.ask` its only read of it). "The Lookout's conversations" are
+  the current one, any a reset replaced (resumed or not), and any session
+  launched as a Lookout (its launch record's `lookout` mark, read from the
+  record and from the row as the hub lists it). A Peer (a federated
   caller) may not act on one of them with any `sessions.*` method that is
   not a read: not `sessions.sendMessage`, not the message queue
   (`queueAdd`, a `queueUpdate` rewriting the user's queued text,
@@ -759,7 +761,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   close; a `sessions.*` method added later is refused there too unless it
   is added to the reads. Nor may it resume one (`launch.spawn
   {resumeSessionId}`, whose message would be the Lookout's unlabelled
-  first turn) or fork one (`launch.fork`). Each is refused at the bus
+  first turn) or fork one (`launch.fork`), nor arm a threshold watch
+  (`fleet.notifyWhen`) that would notify one, named as `notifySessionId`
+  or, without it, as the watched session's parent (the notification is a
+  message into the Lookout, and the watched session's label is the
+  Peer's to choose). Each is refused at the bus
   before its handler runs, pointing at `lookout.tell`
   (`sessions::peer_lookout`); `sessions.sendMessage` and the spawn
   coordinator check again where they act (the spawn coordinator by the
@@ -769,7 +775,18 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   `references`, `recent`, `history`, `search`, `kept`, `orphans`,
   `forDirectory`): the `sessions.*` feed already reaches a Peer. The
   user's own calls, an agent's and the hub's own delivery of a tell are
-  untouched, and so is a Peer's call on any other session. A credential
+  untouched, and so is a Peer's call on any other session. A Peer may
+  not run the Lookout itself either: `lookout.open` (which could reset it
+  onto a Provider or model of the Peer's choosing), `lookout.close` and
+  `lookout.briefing` (the user's preferences, promises and recap or recent
+  requests, and events with `by` and `reason`) refuse a federated caller,
+  pointing at `lookout.ask` and `lookout.tell`. `lookout.status` stays
+  public. The Lookout-caller-only methods (`note`, `recall`, `forget`,
+  `triage`, `catchUp`, `resume`, `jobWrite`, `jobRemove`) and the skills
+  (`skills`, `skillWrite`, `skillRemove`) already refuse a Peer, and
+  `fleet.reportProgress`, like the Lookout's tools, keeps the reporting
+  session only from an identity that may assert one, so a Peer (even on
+  an operator or the host credential) cannot report as a worker here. A credential
   the owner bound to a link (`peerLink`) is that Peer's however it
   connects: it is federated even without `peer=1`. And federation is one hop at the
   bus: a federated caller's qualified call (`hub:<peer>/<method>`, any

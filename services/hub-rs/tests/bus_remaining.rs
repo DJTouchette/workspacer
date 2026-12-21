@@ -511,10 +511,13 @@ async fn plugin_ambient_calls_keep_paths_but_host_events_and_foreign_provider_na
     .await;
     assert_eq!(receive(&mut plugin).await["event"]["data"], 7);
     // Actual routing sees a scope-derived attribution; the payload is not proof.
+    // Only an identity that may assert a session (the hub's own, the facade's
+    // delegated one) names the reporting worker: an operator credential
+    // reports as no one's.
     for (token, claimed) in [
         ("bus-fixture-view", false),
         ("plugin-fixture", false),
-        ("bus-fixture-operator", true),
+        ("bus-fixture-operator", false),
         ("bus-fixture-owner", true),
     ] {
         let (mut caller, _) = connect(address, token, false).await;

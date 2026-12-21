@@ -26,7 +26,10 @@
 //! state lock, and on close and shutdown), `lookout-notes.json` and
 //! `lookout-memory.json`.
 //!
-//! Who may do what: `lookout.status` and `lookout.briefing` are view reads.
+//! Who may do what: `lookout.status` is a view read, open to anyone
+//! (a Peer's included); `lookout.briefing` is a view read for this hub's own
+//! clients, and `lookout.open` and `.close` theirs too: a Peer hub is
+//! refused all three.
 //! `lookout.note`, `.recall`, `.forget`, `.triage`, `.catchUp` and
 //! `.resume` answer only the current Lookout session, named by the
 //! `callerSessionId` the MCP facade stamps from the session credential (the
@@ -3318,6 +3321,20 @@ impl LookoutObserver for Lookout {
     }
 }
 
+/// `lookout.open`, `.close` and `.briefing` are the user's: a Peer hub
+/// may not close this hub's Lookout, reset it onto a Provider or model of
+/// its choosing, or read its briefing (which carries the user's memory:
+/// preferences, promises, the recap or recent requests). A Peer's Lookout
+/// asks with `lookout.ask` and writes with `lookout.tell`.
+fn not_a_peer(caller: &Caller, method: &str) -> Result<()> {
+    if caller.federated {
+        bail!(
+            "{method}: a Peer hub may not reach this hub's Lookout; use lookout.ask (ask_peer_lookout) or lookout.tell (tell_peer_lookout)"
+        );
+    }
+    Ok(())
+}
+
 /// Registers `lookout.*` (Fleet), with a data directory.
 pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     let Some(lookout) = services.lookout.clone() else {
@@ -3355,18 +3372,31 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             let lookout = status.clone();
             async move { Ok(lookout.status()) }
         })
-        .typed(methods::LOOKOUT_BRIEFING, move |_, params: Briefing| {
-            let lookout = briefing.clone();
-            async move { Ok(lookout.briefing(&params)) }
-        })
-        .typed(methods::LOOKOUT_OPEN, move |_, params: Open| {
+        // The user's: never a Peer's (see [`not_a_peer`]).
+        .typed(
+            methods::LOOKOUT_BRIEFING,
+            move |caller: Caller, params: Briefing| {
+                let lookout = briefing.clone();
+                async move {
+                    not_a_peer(&caller, methods::LOOKOUT_BRIEFING)?;
+                    Ok(lookout.briefing(&params))
+                }
+            },
+        )
+        .typed(methods::LOOKOUT_OPEN, move |caller: Caller, params: Open| {
             let lookout = open.clone();
             let coordinator = coordinator.clone();
-            async move { lookout.open_session(coordinator, params).await }
+            async move {
+                not_a_peer(&caller, methods::LOOKOUT_OPEN)?;
+                lookout.open_session(coordinator, params).await
+            }
         })
-        .handler(methods::LOOKOUT_CLOSE, move |_, _| {
+        .handler(methods::LOOKOUT_CLOSE, move |caller: Caller, _| {
             let lookout = close.clone();
-            async move { lookout.close().await }
+            async move {
+                not_a_peer(&caller, methods::LOOKOUT_CLOSE)?;
+                lookout.close().await
+            }
         })
         .handler(methods::LOOKOUT_NOTE, move |caller: Caller, params: Value| {
             let lookout = note.clone();

@@ -786,7 +786,13 @@ impl Sessions {
             methods::SESSIONS_SEND_MESSAGE,
             id,
             lookout.as_deref(),
-            || crate::services::sessions::peer_lookout::marked(&self.rows, id),
+            || {
+                crate::services::sessions::peer_lookout::Reader {
+                    lookup: snapshots::local_lookup(self.rows.clone(), self.enrichers.clone()),
+                    lifecycle: self.lifecycle.clone(),
+                }
+                .marked(id)
+            },
         )?;
         // Validated in `params`; absent (or null) is a plain steer.
         let delivery = params

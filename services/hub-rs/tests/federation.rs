@@ -108,6 +108,19 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             .to_string()
             .contains("requires a configured execution service")
     );
+    // The link reaches the worker hub as a Peer (the host credential,
+    // federated): it may not name the reporting session there, so it cannot
+    // report progress as one of that hub's workers.
+    assert_eq!(
+        owner
+            .call(
+                "hub:worker/fleet.reportProgress",
+                json!({"callerSessionId":"worker-1","message":"progress"}),
+            )
+            .await
+            .unwrap(),
+        json!({"message":"progress"})
+    );
     // Federation is one hop: a Peer hub (a federated identity, even an
     // operator) may not have this hub call another on its behalf, so it can
     // neither spend this hub's tell budget there nor pass on an ask.

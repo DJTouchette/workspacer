@@ -590,9 +590,10 @@ async fn a_rename_through_config_save_is_published_as_lookout_changed() {
 /// A Peer hub reaches this hub's Lookout only through `lookout.tell`: its
 /// session controls on the Lookout's conversation (a queued message, a
 /// rewrite of the user's queued text, a send-now, an answer, an approval,
-/// a compaction, a plain send) are refused at the bus before the
-/// handler runs. The user's own calls, and a Peer's on any other session,
-/// are untouched. A credential the owner bound to a linked hub is that
+/// a compaction, a plain send) and a threshold watch that would notify it
+/// are refused at the bus before the handler runs, and so are
+/// `lookout.open`, `.close` and `.briefing`. The user's own calls, and a
+/// Peer's on any other session, are untouched. A credential the owner bound to a linked hub is that
 /// Peer's even when it connects without `peer=1`.
 #[tokio::test]
 async fn a_peer_reaches_the_lookout_only_through_a_tell() {
@@ -633,6 +634,11 @@ async fn a_peer_reaches_the_lookout_only_through_a_tell() {
         options = options.handler(*method, |_, _| async { Ok(json!({"handled": true})) });
     }
     options = options.handler("sessions.conversation", |_, _| async {
+        Ok(json!({"handled": true}))
+    });
+    // A threshold watch notifies a session (this hub has no engine, so the
+    // real one is not installed; the guard runs before any handler).
+    options = options.handler("fleet.notifyWhen", |_, _| async {
         Ok(json!({"handled": true}))
     });
     let hub = Hub::start(options).unwrap();
@@ -682,6 +688,55 @@ async fn a_peer_reaches_the_lookout_only_through_a_tell() {
         .await
         .unwrap();
     assert_eq!(read["handled"], true);
+    for caller in [&peer, &bound] {
+        // A threshold watch that would notify the Lookout is a message to
+        // it with a label the Peer chose.
+        let error = caller
+            .call(
+                "fleet.notifyWhen",
+                json!({"sessionId": "worker", "notifySessionId": "lookout-1", "tokens": 1}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("use lookout.tell"),
+            "{error:#}"
+        );
+        let done = caller
+            .call(
+                "fleet.notifyWhen",
+                json!({"sessionId": "worker", "notifySessionId": "worker-2", "tokens": 1}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done["handled"], true);
+        // The Lookout's lifecycle and the user's memory are the user's: a
+        // Peer may not close it, reset it onto a model of its choosing, or
+        // read its briefing.
+        for (method, params) in [
+            ("lookout.close", json!({})),
+            (
+                "lookout.open",
+                json!({"fresh": true, "provider": "codex", "model": "peer-pick"}),
+            ),
+            ("lookout.briefing", json!({})),
+        ] {
+            let error = caller.call(method, params).await.unwrap_err();
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("lookout.ask") && error.contains("lookout.tell"),
+                "{method}: {error}"
+            );
+        }
+        // Its status stays public.
+        let status = caller.call("lookout.status", json!({})).await.unwrap();
+        assert_eq!(status["sessionId"], "lookout-1");
+    }
+    // Still open, and the user still reads the briefing.
+    let status = user.call("lookout.status", json!({})).await.unwrap();
+    assert_eq!(status["sessionId"], "lookout-1");
+    let briefing = user.call("lookout.briefing", json!({})).await.unwrap();
+    assert!(briefing.get("memory").is_some(), "{briefing}");
     for client in [peer, bound, user] {
         client.close();
     }

@@ -841,8 +841,9 @@ impl Core {
             return;
         }
         // A Peer hub reaches this hub's Lookout only through `lookout.tell`:
-        // its session controls and launches that would act on one of the
-        // Lookout's conversations are refused before the handler runs
+        // its session controls, launches and threshold watches that would
+        // act on (or deliver into) one of the Lookout's conversations are
+        // refused before the handler runs
         // (`sessions::peer_lookout`), in the call's own task.
         let peer_guarded = (qualified.is_none()
             && admission_identity.federated
@@ -879,11 +880,14 @@ impl Core {
         let handler = match (handler, peer_guarded) {
             (Some(handler), Some(method)) => {
                 let fleet = self.services.fleet_hooks.clone();
-                let rows = self.services.session_snapshots.clone();
+                let reader = crate::services::sessions::peer_lookout::Reader {
+                    lookup: self.services.local_lookup(),
+                    lifecycle: self.services.lifecycle.clone(),
+                };
                 Some(Arc::new(move |caller, params: Value| {
                     match crate::services::sessions::peer_lookout::check(
                         fleet.as_ref(),
-                        &rows,
+                        &reader,
                         &method,
                         &params,
                     ) {

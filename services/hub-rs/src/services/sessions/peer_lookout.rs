@@ -8,20 +8,28 @@
 //! `sessions.queueSendNow`), an answer, an approval, a compaction with
 //! instructions, a rewind, a revert, a restore, terminal input, a model or
 //! permission change, a close, ... (any `sessions.*` method that is not a
-//! read, [`PEER_READS`]), and a launch that resumes (`launch.spawn
+//! read, [`PEER_READS`]), a launch that resumes (`launch.spawn
 //! {resumeSessionId}`) or forks (`launch.fork {sessionId}`) one of its
-//! conversations. The broker applies [`check`] to every unqualified call a
-//! federated caller makes, before the handler runs; `sessions.sendMessage`
-//! and the spawn coordinator check again where they act.
+//! conversations, and a threshold watch (`fleet.notifyWhen`) whose
+//! notification would be delivered into one. The broker applies [`check`]
+//! to every unqualified call a federated caller makes, before the handler
+//! runs; `sessions.sendMessage` and the spawn coordinator check again where
+//! they act. (`lookout.open`, `.close` and `.briefing` refuse a Peer in
+//! their own handlers.)
 //!
 //! "The Lookout's conversations": the current one, any a reset replaced
-//! (resumed or not), and any row marked `lookout`.
+//! (resumed or not), and any session whose launch record is marked
+//! `lookout` (read from the record itself, and from the row as the hub
+//! lists it, with the lifecycle's metadata: the engine's raw row never
+//! carries the mark).
 use super::{
     fleet_hooks::{FleetHooks, LookoutObserver},
-    row::Rows,
+    snapshots::RowLookup,
 };
+use crate::services::launch::agent_lifecycle::Lifecycle;
 use anyhow::{Result, anyhow};
 use serde_json::Value;
+use std::sync::Arc;
 use workspacer_kernel::methods;
 
 /// Session methods a Peer may still call on a Lookout conversation: they
@@ -49,34 +57,69 @@ pub(crate) const PEER_READS: [&str; 17] = [
 
 /// Whether a federated caller's `method` is held to [`check`].
 pub(crate) fn guards(method: &str) -> bool {
-    matches!(method, methods::LAUNCH_SPAWN | methods::LAUNCH_FORK)
-        || (method.starts_with("sessions.") && !PEER_READS.contains(&method))
+    matches!(
+        method,
+        methods::LAUNCH_SPAWN | methods::LAUNCH_FORK | methods::FLEET_NOTIFY_WHEN
+    ) || (method.starts_with("sessions.") && !PEER_READS.contains(&method))
 }
 
-/// The session ids a guarded `method` would act on.
-fn targets<'a>(method: &str, params: &'a Value) -> Vec<&'a str> {
+/// How the guard reads a session: its row as the hub lists it (the
+/// engine's row with every context's host metadata, `lookup`), and its
+/// launch record (`lifecycle`), which outlives the row.
+#[derive(Clone)]
+pub(crate) struct Reader {
+    pub(crate) lookup: RowLookup,
+    pub(crate) lifecycle: Option<Arc<Lifecycle>>,
+}
+
+impl Reader {
+    /// Whether the session was launched as a Lookout: its launch record's
+    /// mark, or the listed row's (the lifecycle enricher copies it there).
+    pub(crate) fn marked(&self, id: &str) -> bool {
+        self.lifecycle
+            .as_ref()
+            .and_then(|lifecycle| lifecycle.record(id))
+            .is_some_and(|record| record.metadata["lookout"] == true)
+            || (self.lookup)(id).is_some_and(|row| row["lookout"] == true)
+    }
+
+    /// The session's parent, as the hub lists it.
+    fn parent(&self, id: &str) -> Option<String> {
+        (self.lookup)(id).and_then(|row| row["parentSessionId"].as_str().map(str::to_owned))
+    }
+}
+
+/// The session ids a guarded `method` would act on, or deliver into.
+fn targets(method: &str, params: &Value, reader: &Reader) -> Vec<String> {
     let keys: &[&str] = match method {
         methods::LAUNCH_SPAWN => &["resumeSessionId"],
         methods::LAUNCH_FORK => &["sessionId"],
+        methods::FLEET_NOTIFY_WHEN => &["sessionId", "notifySessionId"],
         _ => &["sessionId", "fromSessionId", "toSessionId", "sessionIds"],
     };
     let mut ids = Vec::new();
     for key in keys {
         match params.get(*key) {
-            Some(Value::String(id)) => ids.push(id.as_str()),
-            Some(Value::Array(list)) => ids.extend(list.iter().filter_map(Value::as_str)),
+            Some(Value::String(id)) => ids.push(id.clone()),
+            Some(Value::Array(list)) => {
+                ids.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
             _ => {}
         }
     }
+    // A watch with no `notifySessionId` notifies the watched session's
+    // parent (`fleet::thresholds`): that is where its message goes.
+    if method == methods::FLEET_NOTIFY_WHEN
+        && params["notifySessionId"]
+            .as_str()
+            .is_none_or(|id| id.trim().is_empty())
+        && let Some(parent) = params["sessionId"]
+            .as_str()
+            .and_then(|id| reader.parent(id.trim()))
+    {
+        ids.push(parent);
+    }
     ids
-}
-
-/// Whether the session's row says it is a Lookout.
-pub(crate) fn marked(rows: &Rows, id: &str) -> bool {
-    rows.read()
-        .unwrap()
-        .get(id)
-        .is_some_and(|row| row["lookout"] == true)
 }
 
 /// Refuse a Peer's (`peer`: a federated caller) `method` on `id` when `id`
@@ -112,20 +155,22 @@ pub(crate) fn refusal(method: &str) -> anyhow::Error {
 /// on one of the Lookout's conversations (see the module doc).
 pub(crate) fn check(
     fleet: &dyn FleetHooks,
-    rows: &Rows,
+    reader: &Reader,
     method: &str,
     params: &Value,
 ) -> Result<()> {
     if !guards(method) {
         return Ok(());
     }
-    let targets = targets(method, params);
+    let targets = targets(method, params, reader);
     if targets.is_empty() {
         return Ok(());
     }
     let lookout = fleet.lookout();
-    for id in targets {
-        refuse(true, method, id, lookout.as_deref(), || marked(rows, id))?;
+    for id in &targets {
+        refuse(true, method, id, lookout.as_deref(), || {
+            reader.marked(id.trim())
+        })?;
     }
     Ok(())
 }
@@ -175,14 +220,29 @@ mod tests {
             Some(Arc::new(Conversations))
         }
     }
-    fn rows() -> Rows {
+    /// The hub's listing: a row marked as a Lookout (as the lifecycle
+    /// enricher marks one), a worker, and a worker the Lookout is the
+    /// parent of.
+    fn rows() -> Reader {
         let mut rows = super::super::row::SessionRows::new();
         rows.insert(
             "marked".into(),
             json!({"sessionId":"marked","lookout":true}),
         );
         rows.insert("worker".into(), json!({"sessionId":"worker"}));
-        Arc::new(RwLock::new(rows))
+        rows.insert(
+            "lookouts-child".into(),
+            json!({"sessionId":"lookouts-child","parentSessionId":"lookout-now"}),
+        );
+        rows.insert(
+            "workers-child".into(),
+            json!({"sessionId":"workers-child","parentSessionId":"worker"}),
+        );
+        let rows = Arc::new(RwLock::new(rows));
+        Reader {
+            lookup: Arc::new(move |id| rows.read().unwrap().get(id).cloned()),
+            lifecycle: None,
+        }
     }
 
     #[test]
@@ -311,5 +371,184 @@ mod tests {
         // Any other session is the Peer's to message, as before.
         assert!(refuse(true, "m", "worker", Some(lookout), plain).is_ok());
         assert!(refuse(true, "m", "lookout-now", None, plain).is_ok());
+    }
+    #[test]
+    fn a_peer_may_not_have_a_threshold_watch_notify_the_lookout() {
+        let rows = rows();
+        let notify = methods::FLEET_NOTIFY_WHEN;
+        for watcher in ["lookout-now", "lookout-before", "marked"] {
+            // Named as the one to notify, or as the watched session.
+            let error = check(
+                &Hooks,
+                &rows,
+                notify,
+                &json!({"sessionId":"worker","notifySessionId": watcher,"tokens":1}),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("lookout.tell"), "{error}");
+            assert!(
+                check(
+                    &Hooks,
+                    &rows,
+                    notify,
+                    &json!({"sessionId": watcher,"tokens":1})
+                )
+                .is_err()
+            );
+        }
+        // No `notifySessionId`: the watched session's parent is notified,
+        // and that parent is the Lookout.
+        assert!(
+            check(
+                &Hooks,
+                &rows,
+                notify,
+                &json!({"sessionId":"lookouts-child","tokens":1})
+            )
+            .is_err()
+        );
+        assert!(
+            check(
+                &Hooks,
+                &rows,
+                notify,
+                &json!({"sessionId":"lookouts-child","notifySessionId":"","tokens":1})
+            )
+            .is_err()
+        );
+        // Any other watch is the Peer's to arm.
+        for params in [
+            json!({"sessionId":"workers-child","tokens":1}),
+            json!({"sessionId":"lookouts-child","notifySessionId":"worker","tokens":1}),
+            json!({"sessionId":"worker","notifySessionId":"workers-child","tokens":1}),
+        ] {
+            assert!(check(&Hooks, &rows, notify, &params).is_ok(), "{params}");
+        }
+    }
+
+    /// The real mark: the launch record the spawn plan writes (`lookout:
+    /// true` in its metadata), which the engine's raw row never carries.
+    /// A session no longer recorded as the Lookout's (a record lost, a hub
+    /// that never opened one) is still refused, row listed or not.
+    #[test]
+    fn a_session_launched_as_a_lookout_is_one_by_its_launch_record() {
+        use crate::services::launch::{
+            agent_lifecycle::{LaunchEngine, LaunchPreparation, Operation},
+            spawn_plan::Plan,
+        };
+        struct NoProcess;
+        impl LaunchEngine for NoProcess {
+            fn spawn<'a>(&'a self, _: &'a Plan) -> Operation<'a, Value> {
+                Box::pin(async { anyhow::bail!("fixture must not launch a process") })
+            }
+            fn stop<'a>(&'a self, _: &'a str) -> Operation<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        impl LaunchPreparation for NoProcess {
+            fn prepare<'a>(&'a self, _: &'a mut Plan, _: &'a str) -> Operation<'a, ()> {
+                Box::pin(async { anyhow::bail!("fixture must not prepare a process") })
+            }
+            fn revoke<'a>(&'a self, _: &'a str, _: &'a str) -> Operation<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launch.json");
+        let record = |metadata: Value| {
+            json!({"generation":"g","provider":"claude","cwd":dir.path(),"phase":"running",
+                "revocationPending":false,"receipt":{},"metadata":metadata})
+        };
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "listed": record(json!({"lookout": true})),
+                "unlisted": record(json!({"lookout": true})),
+                "child": record(json!({"parentSessionId": "listed"})),
+                "worker": record(json!({})),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let lifecycle = Lifecycle::open(path, Arc::new(NoProcess), Arc::new(NoProcess)).unwrap();
+        // The engine's rows: no mark on any of them.
+        let mut rows = super::super::row::SessionRows::new();
+        for id in ["listed", "child", "worker"] {
+            rows.insert(id.into(), json!({"sessionId": id, "session_id": id}));
+        }
+        let rows = Arc::new(RwLock::new(rows));
+        let mut enrichers = super::super::snapshots::SnapshotEnrichers::default();
+        enrichers.register(lifecycle.clone());
+        let reader = Reader {
+            lookup: super::super::snapshots::local_lookup(rows.clone(), enrichers),
+            lifecycle: Some(lifecycle.clone()),
+        };
+        /// No Lookout recorded at all.
+        struct NoLookout;
+        impl FleetHooks for NoLookout {
+            fn task_history(&self) -> Option<Arc<dyn TaskHistory>> {
+                None
+            }
+            fn wakes(&self) -> Option<Arc<dyn WakeObserver>> {
+                None
+            }
+            fn lineage(&self) -> Option<Arc<dyn ManagerLineage>> {
+                None
+            }
+            fn workflow_artifacts(&self) -> Option<Arc<dyn WorkflowRows>> {
+                None
+            }
+            fn sender_header(&self, _: &str, _: &str) -> String {
+                String::new()
+            }
+            fn lookout(&self) -> Option<Arc<dyn LookoutObserver>> {
+                None
+            }
+        }
+        for id in ["listed", "unlisted"] {
+            assert!(reader.marked(id), "{id}");
+            for (method, params) in [
+                (methods::SESSIONS_SEND_MESSAGE, json!({"sessionId": id})),
+                (methods::SESSIONS_QUEUE_ADD, json!({"sessionId": id})),
+                (methods::LAUNCH_FORK, json!({"sessionId": id})),
+                (methods::LAUNCH_SPAWN, json!({"resumeSessionId": id})),
+                (
+                    methods::FLEET_NOTIFY_WHEN,
+                    json!({"sessionId":"worker","notifySessionId": id}),
+                ),
+            ] {
+                let error = check(&NoLookout, &reader, method, &params).unwrap_err();
+                assert!(error.to_string().contains("lookout.tell"), "{method} {id}");
+            }
+        }
+        // The parent a watch defaults to is read from the launch record too.
+        assert!(
+            check(
+                &NoLookout,
+                &reader,
+                methods::FLEET_NOTIFY_WHEN,
+                &json!({"sessionId":"child"})
+            )
+            .is_err()
+        );
+        assert!(!reader.marked("worker"));
+        assert!(
+            check(
+                &NoLookout,
+                &reader,
+                methods::SESSIONS_SEND_MESSAGE,
+                &json!({"sessionId":"worker"})
+            )
+            .is_ok()
+        );
+        // The raw row alone would not have said so.
+        assert!(
+            rows.read()
+                .unwrap()
+                .get("listed")
+                .unwrap()
+                .get("lookout")
+                .is_none()
+        );
     }
 }
