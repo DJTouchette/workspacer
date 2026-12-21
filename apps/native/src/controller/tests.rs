@@ -421,6 +421,49 @@ mod republish_tests {
         assert!(ctl.take_urgent(), "a launch's receipt, failed or not");
     }
 
+    /// A switch back to a conversation shown from its held rows publishes
+    /// them at once, and the read behind them too when it lands: the frame
+    /// tick, restarted by the switch's own publish, would hold that read
+    /// back a whole interval. Reads after it still wait for the tick.
+    #[tokio::test]
+    async fn the_read_behind_held_rows_publishes_without_the_frame_tick() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        for id in ["a", "b"] {
+            ctl.event(data(
+                "sessions.snapshot",
+                json!({"sessionId":id,"mode":"input","transport":"stream"}),
+            ))
+            .await;
+        }
+        let read = |ctl: &ControllerLoop, seq: u64, text: &str| {
+            Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(
+                    json!({"seq":seq,"first_seq":1,"items":[{"kind":"assistant_text","text":text}]}),
+                ),
+            )
+        };
+        for id in ["a", "b"] {
+            ctl.handle_command(Command::Select(id.into())).await;
+            let first = read(&ctl, 1, id);
+            ctl.complete(first).await;
+            assert!(ctl.take_urgent());
+        }
+        ctl.handle_command(Command::Select("a".into())).await;
+        assert!(!ctl.view.conversation.loading, "a's held rows show");
+        assert!(ctl.take_urgent(), "at once");
+        let fresh = read(&ctl, 2, "a, since");
+        ctl.complete(fresh).await;
+        assert_eq!(ctl.view.conversation.transcript.rows[0].text, "a, since");
+        assert!(ctl.take_urgent(), "and so does the read behind them");
+        ctl.conversation_pending = true;
+        let again = read(&ctl, 3, "a, later");
+        ctl.complete(again).await;
+        assert!(ctl.dirty && !ctl.take_urgent(), "a later reconciling read");
+    }
+
     /// The loop itself publishes an urgent change without its frame tick:
     /// with the tick an hour away, the switch still reaches the window.
     #[tokio::test]
@@ -539,6 +582,82 @@ mod republish_tests {
         assert!(!ctl.view.conversation.loading);
         assert_eq!(ctl.view.conversation.transcript.rows.len(), 1);
         assert!(ctl.take_urgent(), "the rows the loader was waiting on");
+    }
+
+    /// The hub's first reading of a session just launched with a message is
+    /// usually "at its prompt", before that message has started a turn. It
+    /// reads Starting, never Idle, until the hub reports it at work or the
+    /// message is echoed; after that, at its prompt is Idle. A launch with
+    /// no message waits on nothing.
+    #[tokio::test]
+    async fn a_launch_waiting_on_its_first_turn_reads_starting_not_idle() {
+        use crate::sessions::display_state::DisplayState;
+        use crate::sessions::state::PendingMessage;
+        let bubble = |number: u64, session: &str| PendingMessage {
+            number,
+            session: session.into(),
+            text: "Fix the flaky test".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: false,
+            doubt: None,
+            unconfirmed: false,
+            taken_at: None,
+        };
+        let shows = |ctl: &ControllerLoop, id: &str| {
+            let roster = ctl.view.sessions.roster.clone();
+            let session = roster.iter().find(|s| s.id.as_str() == id).unwrap();
+            match session.display_state(Default::default()) {
+                DisplayState::Starting => "Starting",
+                DisplayState::Input => "Idle",
+                DisplayState::Responding => "Working",
+                _ => "other",
+            }
+        };
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.view.sessions.pending_messages.push(bubble(1, "a"));
+        let snapshot = |id: &str, mode: &str| {
+            data(
+                "sessions.snapshot",
+                json!({"sessionId":id,"mode":mode,"transport":"stream"}),
+            )
+        };
+        ctl.event(snapshot("a", "input")).await;
+        ctl.event(snapshot("idle", "input")).await;
+        ctl.publish(&updates);
+        assert_eq!(shows(&ctl, "a"), "Starting", "its message has not begun");
+        assert_eq!(shows(&ctl, "idle"), "Idle", "nothing was sent to it");
+
+        ctl.event(snapshot("a", "responding")).await;
+        ctl.publish(&updates);
+        assert_eq!(shows(&ctl, "a"), "Working");
+        ctl.event(snapshot("a", "input")).await;
+        ctl.publish(&updates);
+        assert_eq!(
+            shows(&ctl, "a"),
+            "Idle",
+            "its turn ran, though the echo is not read yet"
+        );
+
+        // Echoed before any reading of it at work: its bubble goes, and the
+        // roster says so without waiting on another snapshot.
+        ctl.view.sessions.pending_messages.push(bubble(2, "b"));
+        ctl.event(snapshot("b", "input")).await;
+        ctl.publish(&updates);
+        assert_eq!(shows(&ctl, "b"), "Starting");
+        ctl.view.sessions.pending_messages.retain(|p| p.number != 2);
+        ctl.publish(&updates);
+        assert_eq!(shows(&ctl, "b"), "Idle");
     }
 
     /// A launch's bubble is retired by the echo of its own message, whatever

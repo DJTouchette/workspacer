@@ -289,14 +289,15 @@ pub(crate) struct ControllerLoop {
     pub(crate) buffered: Vec<Delta>,
     pub(crate) buffered_bytes: usize,
     pub(crate) resync_after_read: bool,
-    /// Where a `ready` that overtook the read in flight said the hub's live
-    /// log stood: (seq, log epoch). That read is enough when it ended at
-    /// exactly that position; anything else reads again.
-    pub(crate) ready_position: Option<(u64, u64)>,
-    /// The log epoch of the read the transcript shown came from (see the
-    /// engine's `LogEpoch`): with the transcript's `seq`, where it stands.
-    /// `None` when that read named none (a replay, an older engine).
-    pub(crate) log_epoch: Option<u64>,
+    /// Where a `ready` that overtook the read in flight said the hub's log
+    /// stood. That read is enough when it names the same; anything else
+    /// reads again.
+    pub(crate) ready_position: Option<crate::conversation::conversation_controller::LogMark>,
+    /// What the read the transcript shown came from named, and for which
+    /// selection (see [`crate::conversation::conversation_controller::ReadMark`]).
+    /// `None` when that read named nothing (an older engine), or the
+    /// transcript shown is no read of this selection's.
+    pub(crate) read_mark: Option<crate::conversation::conversation_controller::ReadMark>,
     /// Transcript reads ask the engine for the end of each long result
     /// (`clip`), until one on this connection answers without saying what
     /// it cut: that hub or engine predates `clip`, and is read whole.
@@ -315,6 +316,12 @@ pub(crate) struct ControllerLoop {
     /// picked, its first rows, a launch's receipt): publish it now instead
     /// of at the next frame tick.
     pub(crate) urgent: bool,
+    /// The first read since the user picked a conversation (or a child's
+    /// transcript) has not landed yet. When it does, it is published at
+    /// once too: a switch shown from held rows is still waiting on it, and
+    /// the frame tick restarted by that switch's publish would hold it back
+    /// a whole interval.
+    pub(crate) switch_read: bool,
     /// How often coalesced changes are published ([`FRAME_INTERVAL`]).
     pub(crate) frame_interval: Duration,
     pub(crate) action_number: u64,
@@ -343,6 +350,14 @@ pub(crate) struct ControllerLoop {
     /// What a composer resume showed ahead of the hub's answer, to take
     /// back if the launch is refused.
     pub(crate) resume_shown: Option<crate::launch::launch_controller::ResumeShown>,
+    /// Launches (by number) whose session the hub has since reported at
+    /// work: a turn under way, a card, or background work. Until then a
+    /// launch's session at its prompt is still starting, not idle (see
+    /// [`Self::session_list`]).
+    pub(crate) launch_turned: BTreeSet<u64>,
+    /// The sessions the roster last published shows as still starting for
+    /// that reason: a change republishes the roster.
+    pub(crate) awaiting_shown: BTreeSet<SessionId>,
     /// The new session shown ahead of its launch's receipt, if any.
     pub(crate) launch_shown: Option<crate::launch::launch_controller::LaunchShown>,
     /// Reads about that session, by slot, settled as still starting: made
@@ -416,7 +431,7 @@ impl ControllerLoop {
             buffered_bytes: 0,
             resync_after_read: false,
             ready_position: None,
-            log_epoch: None,
+            read_mark: None,
             clip_results: true,
             conversation_clipped: false,
             older_clipped: false,
@@ -425,6 +440,7 @@ impl ControllerLoop {
             dirty: false,
             fleet_dirty: false,
             urgent: false,
+            switch_read: false,
             frame_interval: FRAME_INTERVAL,
             action_number: 0,
             groups_watch: false,
@@ -437,6 +453,8 @@ impl ControllerLoop {
             request_aborts: BTreeMap::new(),
             created_rows: Vec::new(),
             resume_shown: None,
+            launch_turned: BTreeSet::new(),
+            awaiting_shown: BTreeSet::new(),
             launch_shown: None,
             starting_reads: BTreeMap::new(),
             after_write: BTreeMap::new(),
@@ -685,12 +703,19 @@ impl ControllerLoop {
 
     /// Sends the latest view, replacing it even when no window is open.
     pub(crate) fn publish(&mut self, updates: &tokio::sync::watch::Sender<Arc<View>>) {
+        // Bubbles first: an echo that retires a launch's bubble ends its
+        // session's starting overlay in this same roster.
+        self.reconcile_messages();
+        self.rename_aliases();
+        let awaiting = self.awaiting_sessions();
+        if awaiting != self.awaiting_shown {
+            self.awaiting_shown = awaiting;
+            self.fleet_dirty = true;
+        }
         if self.fleet_dirty {
             self.view.sessions.roster = self.session_list();
             self.fleet_dirty = false;
         }
-        self.reconcile_messages();
-        self.rename_aliases();
         updates.send_replace(Arc::new(self.view.clone()));
         self.dirty = false;
     }
@@ -894,7 +919,7 @@ impl ControllerLoop {
         self.selection += 1;
         if !keep {
             // Another transcript: the read below says which log it is.
-            self.log_epoch = None;
+            self.read_mark = None;
         }
         self.ready_position = None;
         self.view.sessions.selected = id;
@@ -951,8 +976,10 @@ impl ControllerLoop {
         self.subscribe().await;
         self.fetch_conversation();
         self.dirty = true;
-        // The user picked this: show the switch (and any rows held) now.
+        // The user picked this: show the switch (and any rows held) now,
+        // and the read it waits on the moment it lands.
         self.urgent = true;
+        self.switch_read = true;
     }
 
     /// What a settled request asks of the loop beyond its context's slice.

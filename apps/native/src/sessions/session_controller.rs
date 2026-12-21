@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use crate::controller::*;
 use crate::kernel::{Provider, SessionId};
 use crate::launch::Permission;
+use crate::sessions::display_state::DisplayState;
 use crate::sessions::session::Session;
 use crate::sessions::state::{ActionReceipt, PendingMessage};
 use crate::wire::dto::decode::Ack;
@@ -156,9 +157,41 @@ impl ControllerLoop {
         let session = self.sessions.entry(id.into()).or_default();
         let before = session.clone();
         crate::wire::dto::merge_session_row(session, data);
+        let at_work = matches!(
+            session.display_state(Default::default()),
+            DisplayState::Responding
+                | DisplayState::Approval
+                | DisplayState::Question
+                | DisplayState::Background
+        );
         if *session != before {
             self.fleet_dirty = true;
         }
+        if at_work {
+            let pending = &self.view.sessions.pending_messages;
+            for message in pending.iter().filter(|p| p.launch && p.session == id) {
+                self.launch_turned.insert(message.number);
+            }
+            // Only launches still waiting on their echo are remembered.
+            self.launch_turned
+                .retain(|number| pending.iter().any(|p| p.launch && p.number == *number));
+        }
+    }
+
+    /// Whether `session` is a launch's (or a resume's) that this client
+    /// sent with a first message, still waiting on its first turn: its
+    /// bubble is not echoed yet, and the hub has not reported the session
+    /// at work since. The hub's first reading of it is usually "at its
+    /// prompt", before the message it was launched with has started a
+    /// turn; that reads Starting here, never Idle.
+    pub(crate) fn awaiting_first_turn(&self, session: &Session) -> bool {
+        session.display_state(Default::default()) == DisplayState::Input
+            && self.view.sessions.pending_messages.iter().any(|p| {
+                p.launch
+                    && !p.unconfirmed
+                    && p.session == session.id
+                    && !self.launch_turned.contains(&p.number)
+            })
     }
 
     /// Fold a launch receipt's projection in as a row.
@@ -373,12 +406,30 @@ impl ControllerLoop {
         self.dirty = true;
     }
 
+    /// The sessions [`Self::awaiting_first_turn`] holds at Starting now.
+    pub(crate) fn awaiting_sessions(&self) -> std::collections::BTreeSet<SessionId> {
+        self.view
+            .sessions
+            .pending_messages
+            .iter()
+            .filter(|p| p.launch)
+            .filter_map(|p| self.sessions.get(&p.session))
+            .filter(|s| self.awaiting_first_turn(s))
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
     pub(crate) fn session_list(&self) -> Arc<Vec<Session>> {
         Arc::new(
             self.sessions
                 .values()
                 .filter(|s| !self.is_shell(s.id.as_str()))
-                .cloned()
+                .map(|s| {
+                    let mut s = s.clone();
+                    // Shown as the hub's own starting mark would be.
+                    s.starting_flag |= self.awaiting_first_turn(&s);
+                    s
+                })
                 .collect(),
         )
     }

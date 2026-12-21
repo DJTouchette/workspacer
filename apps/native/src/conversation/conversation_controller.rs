@@ -40,7 +40,54 @@ pub(crate) fn trim_held<K>(held: &mut std::collections::VecDeque<(K, Held)>, cou
     }
 }
 
+/// What a conversation read or a `ready` names about where the hub's log
+/// stood (see the hub's `live_streams` module doc). Two name the same
+/// reading only when they are equal: the same `seq` in the same live-log
+/// `epoch`, or, with no live log on either side, the same `idle_epoch`.
+/// A read that named an epoch never matches a ready that did not, nor the
+/// other way round, and one that names neither matches nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogMark {
+    Live { seq: u64, epoch: u64 },
+    Idle(u64),
+}
+
+impl LogMark {
+    pub(crate) fn of(value: &Value) -> Option<Self> {
+        match value.get("epoch").and_then(Value::as_u64) {
+            Some(epoch) => Some(Self::Live {
+                seq: value.get("seq").and_then(Value::as_u64)?,
+                epoch,
+            }),
+            None => value
+                .get("idle_epoch")
+                .and_then(Value::as_u64)
+                .map(Self::Idle),
+        }
+    }
+}
+
+/// The read the transcript shown was folded from: what it named, the
+/// selection it was read for, and the transcript's revision just after.
+/// A ready is judged against this, never a read of another selection (a
+/// held transcript shown on a switch back) or another window (a child's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadMark {
+    mark: LogMark,
+    selection: u64,
+    revision: u64,
+}
+
 impl ControllerLoop {
+    /// Record the read just folded into the transcript shown.
+    fn mark_read(&mut self, mark: Option<LogMark>) {
+        self.read_mark = mark.map(|mark| ReadMark {
+            mark,
+            selection: self.selection,
+            revision: self.view.conversation.transcript.revision,
+        });
+    }
+
     pub(crate) fn child_running(&self) -> bool {
         let Some(target) = &self.view.sessions.child else {
             return false;
@@ -134,6 +181,7 @@ impl ControllerLoop {
         }
         self.dirty = true;
         self.urgent = true;
+        self.switch_read = true;
     }
 
     /// Keep the settled transcript being left by a switch. One still
@@ -226,17 +274,34 @@ impl ControllerLoop {
         }));
     }
 
-    /// Whether the transcript shown already stands where a `ready` says the
-    /// hub's live log stood: settled, the same log epoch and the same
-    /// sequence. Only then is the read after `ready` skipped.
-    fn stands_at(&self, stood: Option<(u64, u64)>) -> bool {
+    /// Whether the transcript shown now already stands where a `ready` says
+    /// the hub's log stood, so the read after `ready` is skipped: settled,
+    /// folded from a read of this very selection, and
+    ///
+    /// - with a live log on both sides, in the same epoch, at the same
+    ///   sequence (deltas folded on since move it, as they move the log);
+    /// - with none on either, read from what the ready names, and untouched
+    ///   since.
+    fn stands_at(&self, stood: Option<LogMark>) -> bool {
         let conversation = &self.view.conversation;
-        stood.is_some_and(|(seq, epoch)| {
-            !conversation.loading
-                && self.view.sessions.child.is_none()
-                && self.log_epoch == Some(epoch)
-                && conversation.transcript.seq == Some(seq)
-        })
+        let (Some(stood), Some(read)) = (stood, self.read_mark) else {
+            return false;
+        };
+        if conversation.loading
+            || self.view.sessions.child.is_some()
+            || read.selection != self.selection
+        {
+            return false;
+        }
+        match (read.mark, stood) {
+            (LogMark::Live { epoch: read, .. }, LogMark::Live { seq, epoch }) => {
+                read == epoch && conversation.transcript.seq == Some(seq)
+            }
+            (LogMark::Idle(read_idle), LogMark::Idle(idle)) => {
+                read_idle == idle && conversation.transcript.revision == read.revision
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn fetch_conversation(&mut self) {
@@ -304,12 +369,8 @@ impl ControllerLoop {
         } else {
             0
         };
-        // Where a `ready` says the live log stood. Both or nothing: a
-        // sequence means something only inside its log epoch.
-        let stood = data
-            .get("seq")
-            .and_then(Value::as_u64)
-            .zip(data.get("epoch").and_then(Value::as_u64));
+        // Where a `ready` says the log stood, when it says.
+        let stood = LogMark::of(&data);
         if let Ok(delta) = serde_json::from_value::<Delta>(data) {
             if delta.ready {
                 self.push_ready = true;
@@ -317,8 +378,8 @@ impl ControllerLoop {
                 // provider's demand/SSE path. Reseed after ready so
                 // updates between the first read and readiness are
                 // observed even when there is no subsequent delta. One
-                // exception: the log stood exactly where the read ends (or
-                // ended), in the same epoch, so there is no such update.
+                // exception: the ready names exactly what the read ends (or
+                // ended) at (see [`LogMark`]), so there is no such update.
                 if self.conversation_pending {
                     match stood {
                         // Judged when the read lands.
@@ -426,7 +487,8 @@ impl ControllerLoop {
     pub(crate) fn child_read(&mut self, result: Result<Value>) -> bool {
         self.child_pending = false;
         let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
-        self.urgent |= was_loading;
+        // The read a switch waits on, a loader's or the one behind held rows.
+        self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
         let Some(target) = self.view.sessions.child.clone() else {
             return false;
         };
@@ -460,7 +522,7 @@ impl ControllerLoop {
                     .snapshot_for_transport(snapshot, false);
                 self.transcript_epoch = self.epoch;
                 // A sub-agent's transcript is no reading of the session's log.
-                self.log_epoch = None;
+                self.read_mark = None;
                 if self
                     .view
                     .shell
@@ -534,12 +596,8 @@ impl ControllerLoop {
         }
         let was_loading = std::mem::replace(&mut self.view.conversation.loading, false);
         self.view.conversation.loading_older = false;
-        // Where this read says the log stands, when it names an epoch.
-        let read_at = result.as_ref().ok().and_then(|v| {
-            v.get("seq")
-                .and_then(Value::as_u64)
-                .zip(v.get("epoch").and_then(Value::as_u64))
-        });
+        // Where this read says the log stands, when it says.
+        let read_at = result.as_ref().ok().and_then(LogMark::of);
         // A `ready` overtook this read. Unless the read ended exactly where
         // that `ready` said the log stood, something may sit between them.
         if self
@@ -581,7 +639,7 @@ impl ControllerLoop {
                             streaming,
                         );
                         self.transcript_epoch = self.epoch;
-                        self.log_epoch = read_at.map(|(_, epoch)| epoch);
+                        self.mark_read(read_at);
                         if self
                             .view
                             .shell
@@ -591,6 +649,7 @@ impl ControllerLoop {
                             self.view.shell.notice.clear();
                         }
                         self.urgent = true;
+                        self.switch_read = false;
                         self.fetch_conversation();
                         return true;
                     }
@@ -606,9 +665,10 @@ impl ControllerLoop {
                     self.dirty = true;
                     return false;
                 }
-                // The read a loading conversation was waiting on: its rows
-                // go out now, not at the next frame tick.
-                self.urgent |= was_loading;
+                // The read a loading conversation was waiting on, or the
+                // one a switch shown from held rows was: its rows go out
+                // now, not at the next frame tick.
+                self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
                 let streaming = self.streaming();
                 let transcript = &mut self.view.conversation.transcript;
                 match since {
@@ -624,7 +684,6 @@ impl ControllerLoop {
                     None => transcript.snapshot_page(snapshot, window_first_seq, streaming),
                 }
                 self.transcript_epoch = self.epoch;
-                self.log_epoch = read_at.map(|(_, epoch)| epoch);
                 if self
                     .view
                     .shell
@@ -640,13 +699,16 @@ impl ControllerLoop {
                         break;
                     }
                 }
+                // After the held deltas: an idle reading is the transcript
+                // as the read left it, and any delta since moves it on.
+                self.mark_read(read_at);
                 if gap {
                     self.fetch_conversation();
                 }
             }
             Err(e) => {
-                // So does the error a loader was waiting on.
-                self.urgent |= was_loading;
+                // So does the error a loader (or a switch) was waiting on.
+                self.urgent |= was_loading | std::mem::take(&mut self.switch_read);
                 self.push_ready = false;
                 self.view.shell.notice = format!("Conversation unavailable: {e}");
             }

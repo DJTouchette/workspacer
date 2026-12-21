@@ -1414,6 +1414,75 @@ async fn a_ready_elsewhere_or_without_an_epoch_still_reads_again() {
     view(&controller, |v| v.conversation.transcript.seq == Some(7)).await;
 }
 
+/// A read with no live log that replayed a file names what it served
+/// (`idle_epoch`), as a ready with no live log names what a read would
+/// serve. The same name on both, with no epoch on either, needs no second
+/// read, whichever came first; another name, or an epoch on one side only,
+/// reads again.
+#[tokio::test]
+async fn a_ready_naming_the_replay_already_read_needs_no_second_read() {
+    let idle = |idle: u64, seq: u64, text: &str| {
+        let mut reply = snapshot(seq, text);
+        reply["idle_epoch"] = json!(idle);
+        reply
+    };
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    fleet.result(json!([session("a")])).await;
+    let first = hub.frame("call", Some("sessions.conversation")).await;
+    first.result(idle(41, 3, "replayed")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(3)).await;
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":41}),
+        )
+        .await;
+    no_conversation_read(&mut hub).await;
+
+    // The file changed since: another name.
+    first
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":42}),
+        )
+        .await;
+    let reread = hub.frame("call", Some("sessions.conversation")).await;
+    // A ready overtakes it, naming what it then serves.
+    reread
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":0,"idle_epoch":42}),
+        )
+        .await;
+    reread.result(idle(42, 4, "replayed again")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(4)).await;
+    no_conversation_read(&mut hub).await;
+
+    // A live log began: a ready with an epoch never matches a replay.
+    reread
+        .event(
+            "sessions.conversation.a",
+            json!({"ready":true,"seq":4,"epoch":12}),
+        )
+        .await;
+    let live = hub.frame("call", Some("sessions.conversation")).await;
+    live.result(snapshot_in(12, 4, "live")).await;
+    view(&controller, |v| {
+        v.conversation.transcript.rows[0].text == "live"
+    })
+    .await;
+    // Nor does a ready naming only a replay match a read of a live log.
+    live.event(
+        "sessions.conversation.a",
+        json!({"ready":true,"seq":0,"idle_epoch":42}),
+    )
+    .await;
+    let again = hub.frame("call", Some("sessions.conversation")).await;
+    again.result(idle(42, 4, "replayed again")).await;
+}
+
 #[tokio::test]
 async fn a_reset_processed_after_a_completed_snapshot_cannot_overwrite_it() {
     let mut hub = Hub::new().await;

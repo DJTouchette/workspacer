@@ -45,6 +45,13 @@ pub struct Item {
     /// arrived fits the row budget. Never on the wire.
     #[serde(skip)]
     pub cut: bool,
+    /// The engine's identity for this item: the live log's epoch and the
+    /// sequence the item was first pushed at, which fragments folded into
+    /// it later never move (a read's `item_ids`; a delta's own sequences).
+    /// Unique within one epoch only. `None` from an older hub, or a read
+    /// with no live log. Never on the wire.
+    #[serde(skip)]
+    pub origin: Option<(u64, u64)>,
     #[serde(default, rename = "async")]
     pub is_async: bool,
     /// A driver notice on an `assistant_text` item: the daemon speaking, not
@@ -240,7 +247,19 @@ impl ConversationSnapshot {
                 .map(|index| index as usize)
                 .collect()
         });
+        // Each item's identity, by position, in the live log's epoch.
+        let ids: Option<(u64, Vec<u64>)> = value.get("epoch").and_then(Value::as_u64).zip(
+            value
+                .get("item_ids")
+                .and_then(Value::as_array)
+                .map(|ids| ids.iter().filter_map(Value::as_u64).collect::<Vec<_>>()),
+        );
         let mut snapshot: Self = serde_json::from_value(value)?;
+        if let Some((epoch, ids)) = ids.filter(|(_, ids)| ids.len() == snapshot.items.len()) {
+            for (item, id) in snapshot.items.iter_mut().zip(ids) {
+                item.origin = Some((epoch, id));
+            }
+        }
         for index in cut.iter().flatten() {
             if let Some(item) = snapshot.items.get_mut(*index) {
                 item.cut = true;
@@ -262,6 +281,24 @@ pub struct Delta {
     pub ready: bool,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// The live log's epoch `seq` counts in, when the hub says.
+    #[serde(default)]
+    pub epoch: Option<u64>,
+}
+
+impl Delta {
+    /// Name each item by its own sequence in the delta's epoch: an item
+    /// first pushed in this delta has the engine's identity for it (see
+    /// [`Item::origin`]); a fragment folds into a row that keeps its own.
+    fn stamp_origins(&mut self) {
+        let Some(epoch) = self.epoch else { return };
+        let Some(before) = self.seq.checked_sub(self.items.len() as u64) else {
+            return;
+        };
+        for (n, item) in self.items.iter_mut().enumerate() {
+            item.origin = Some((epoch, before + 1 + n as u64));
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -282,6 +319,10 @@ pub struct Row {
     pub item_id: String,
     /// A `You` row's provider uuid (see [`Item::uuid`]); empty when unknown.
     pub uuid: String,
+    /// The engine's identity of the item this row began as (see
+    /// [`Item::origin`]): what a reseed keeps the row's key by, however
+    /// the items folded into it were coalesced in between.
+    pub origin: Option<(u64, u64)>,
 }
 
 impl Row {
@@ -355,6 +396,7 @@ pub fn buffer_delta(buffer: &mut Vec<Delta>, delta: Delta) -> usize {
         && !last.ready
         && !delta.reset
         && !delta.ready
+        && delta.epoch == last.epoch
         && delta.seq.checked_sub(delta.items.len() as u64) == Some(last.seq)
     {
         last.seq = delta.seq;
@@ -401,9 +443,17 @@ impl Transcript {
     pub fn snapshot_for_transport(&mut self, snapshot: ConversationSnapshot, streaming: bool) {
         let previous_order = self.rows.clone();
         let mut previous = std::collections::HashMap::<String, VecDeque<Arc<Row>>>::new();
+        // Rows the engine named: kept by that name first.
+        let mut named = std::collections::HashMap::<(u64, u64), Arc<Row>>::new();
         for row in self.rows.drain(..) {
+            if let Some(origin) = row.origin {
+                named.insert(origin, row.clone());
+            }
             previous.entry(row.identity()).or_default().push_back(row);
         }
+        let epochs: std::collections::HashSet<u64> =
+            named.keys().map(|(epoch, _)| *epoch).collect();
+        let mut kept = std::collections::HashSet::<u64>::new();
         self.bytes = 0;
         self.omitted = snapshot.first_seq > 1;
         self.trimmed = false;
@@ -414,28 +464,20 @@ impl Transcript {
             self.push(item, streaming);
         }
         for (ix, row) in self.rows.iter_mut().enumerate() {
-            let old = previous
-                .get_mut(&row.identity())
-                .and_then(VecDeque::pop_front)
-                .or_else(|| {
-                    // A timestamp-free streamed reply may grow on reseed. Keep
-                    // its key only when it remains at the same position and the
-                    // old row has not already been reused by an exact match.
-                    let old = previous_order.get(ix)?;
-                    if row.role != old.role
-                        || row.tool.is_some()
-                        || old.tool.is_some()
-                        || !row.text.starts_with(&old.text)
-                    {
-                        return None;
-                    }
-                    let candidates = previous.get_mut(&old.identity())?;
-                    if candidates.front()?.key != old.key {
-                        return None;
-                    }
-                    candidates.pop_front()
-                });
+            // Named in an epoch the old rows were named in: only that name
+            // matches. Coalescing on either side (a reply's fragments, a
+            // result folded into its call) changes the content a row is
+            // otherwise matched by, never its name.
+            let by_name = row
+                .origin
+                .filter(|(epoch, _)| epochs.contains(epoch))
+                .map(|origin| named.get(&origin).filter(|old| !kept.contains(&old.key)));
+            let old = match by_name {
+                Some(old) => old.cloned(),
+                None => Self::match_unnamed(&mut previous, &previous_order, &kept, row, ix),
+            };
             if let Some(old) = old {
+                kept.insert(old.key);
                 Arc::make_mut(row).key = old.key;
                 if **row == *old {
                     *row = old;
@@ -444,6 +486,46 @@ impl Transcript {
         }
         self.seq = Some(snapshot.seq);
         self.revision += 1;
+    }
+
+    /// The old row a new one with no usable name takes the key of: the
+    /// next of the same identity not already kept, or a streamed reply
+    /// that grew in place.
+    fn match_unnamed(
+        previous: &mut std::collections::HashMap<String, VecDeque<Arc<Row>>>,
+        previous_order: &VecDeque<Arc<Row>>,
+        kept: &std::collections::HashSet<u64>,
+        row: &Row,
+        ix: usize,
+    ) -> Option<Arc<Row>> {
+        let candidates = previous.get_mut(&row.identity());
+        if let Some(candidates) = candidates {
+            while let Some(old) = candidates.pop_front() {
+                if !kept.contains(&old.key) {
+                    return Some(old);
+                }
+            }
+        }
+        // A timestamp-free streamed reply may grow on reseed. Keep its key
+        // only when it remains at the same position and the old row has not
+        // already been reused by an exact match.
+        let old = previous_order.get(ix)?;
+        if row.role != old.role
+            || row.tool.is_some()
+            || old.tool.is_some()
+            || !row.text.starts_with(&old.text)
+            || kept.contains(&old.key)
+        {
+            return None;
+        }
+        let candidates = previous.get_mut(&old.identity())?;
+        while candidates.front().is_some_and(|c| kept.contains(&c.key)) {
+            candidates.pop_front();
+        }
+        if candidates.front()?.key != old.key {
+            return None;
+        }
+        candidates.pop_front()
     }
 
     /// A limited read: `window_first_seq` is the daemon's sequence for the
@@ -608,10 +690,11 @@ impl Transcript {
         true
     }
 
-    pub fn delta(&mut self, delta: Delta, streaming: bool) -> Fold {
+    pub fn delta(&mut self, mut delta: Delta, streaming: bool) -> Fold {
         if delta.ready {
             return Fold::Unchanged;
         }
+        delta.stamp_origins();
         if delta.reset {
             self.snapshot_for_transport(
                 ConversationSnapshot {
@@ -657,6 +740,7 @@ impl Transcript {
 
     fn push(&mut self, item: Item, streaming: bool) {
         let cut = item.cut;
+        let origin = item.origin;
         let timestamp_ms = item
             .timestamp
             .as_deref()
@@ -844,6 +928,7 @@ impl Transcript {
                 questions,
                 item_id,
                 uuid,
+                origin,
             };
             self.bytes += row.bytes();
             self.rows.push_back(Arc::new(row));
@@ -1854,5 +1939,100 @@ mod tests {
         );
         assert_eq!(t.rows.len(), 4);
         assert_eq!(t.rows[2].uuid, "u-2");
+    }
+
+    /// A read's `item_ids` name each item by the sequence it was first
+    /// pushed at, in its log's epoch, and a delta's items are named by
+    /// their own sequences. A reseed keeps each row's key by that name,
+    /// though the window moved and fragments were coalesced in between, so
+    /// no row is remounted; what the content heuristic alone would lose.
+    #[test]
+    fn rows_keep_their_keys_by_the_engines_item_ids_across_coalescing() {
+        let reply = |seq: u64, items: Value, ids: Value, epoch: Option<u64>| {
+            let mut reply = json!({"seq":seq,"first_seq":1,"items":items,"item_ids":ids});
+            if let Some(epoch) = epoch {
+                reply["epoch"] = json!(epoch);
+            }
+            ConversationSnapshot::from_reply(reply).unwrap().0
+        };
+        let mut t = Transcript::default();
+        // A timestamp-free reply first (1), then a question (2), then a
+        // reply streamed as fragments (3 and 4), not coalesced here.
+        t.snapshot(reply(
+            2,
+            json!([{"kind":"assistant_text","text":"earlier"},
+                   {"kind":"user_message","text":"q"}]),
+            json!([1, 2]),
+            Some(7),
+        ));
+        assert_eq!(t.rows[1].origin, Some((7, 2)));
+        for (seq, text) in [(3, "a"), (4, "b")] {
+            let mut fragment = delta(seq, text);
+            fragment.epoch = Some(7);
+            assert_eq!(t.delta(fragment, false), Fold::Changed);
+        }
+        assert_eq!(t.rows.len(), 4);
+        assert_eq!(t.rows[2].origin, Some((7, 3)));
+        let (question, reply_key) = (t.rows[1].key, t.rows[2].key);
+        // A narrower read: the engine folded 4 into 3, and the window no
+        // longer starts at 1, so the reply is no longer where it was.
+        t.snapshot(reply(
+            4,
+            json!([{"kind":"user_message","text":"q"},
+                   {"kind":"assistant_text","text":"ab"}]),
+            json!([2, 3]),
+            Some(7),
+        ));
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[0].key, question);
+        assert_eq!((t.rows[1].text.as_str(), t.rows[1].key), ("ab", reply_key));
+
+        // A rebuilt log numbers from 1 again: its names say nothing of the
+        // old epoch's rows, and the content match decides as before.
+        t.snapshot(reply(
+            4,
+            json!([{"kind":"user_message","text":"other"},
+                   {"kind":"assistant_text","text":"ab"}]),
+            json!([2, 3]),
+            Some(8),
+        ));
+        assert_ne!(t.rows[0].key, question, "another item, another row");
+        assert_eq!(t.rows[1].key, reply_key, "the same reply, by its content");
+
+        // An older hub names nothing: matching falls back to content.
+        let mut old = Transcript::default();
+        old.snapshot(reply(
+            1,
+            json!([{"kind":"user_message","text":"q"}]),
+            json!([]),
+            Some(7),
+        ));
+        assert_eq!(
+            old.rows[0].origin, None,
+            "ids that do not line up are not used"
+        );
+        let key = old.rows[0].key;
+        old.snapshot(reply(
+            1,
+            json!([{"kind":"user_message","text":"q"}]),
+            json!([1]),
+            None,
+        ));
+        assert_eq!(old.rows[0].origin, None, "no epoch, no name");
+        assert_eq!(old.rows[0].key, key);
+    }
+
+    /// Held deltas of another epoch are not merged into one: their items
+    /// are named in their own epochs.
+    #[test]
+    fn held_deltas_merge_only_within_one_epoch() {
+        let mut held = Vec::new();
+        let in_epoch = |seq, epoch| Delta {
+            epoch: Some(epoch),
+            ..delta(seq, "x")
+        };
+        assert_eq!(buffer_delta(&mut held, in_epoch(1, 7)), 1);
+        assert_eq!(buffer_delta(&mut held, in_epoch(2, 7)), 1);
+        assert_eq!(buffer_delta(&mut held, in_epoch(3, 8)), 2);
     }
 }
