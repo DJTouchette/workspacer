@@ -1,5 +1,5 @@
 {
-  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used, and limit-aware routing (the routing service, its preferences, the spawn ceilings and their tests), which was removed. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason.",
+  "description": "Evidence paths services/hub-rs/migration.json still cites that were deleted on purpose: the Electron app's TypeScript guards and fixtures (apps/desktop), the generator and contract fixture that existed only for them, and the hub's link to a separately run claudemon (serve --external-claudemon), which only the Electron app's hub-only launch used, and limit-aware routing (the routing service, its preferences, the spawn ceilings and their tests), which was removed. The ledger keeps naming them as history. scripts/hub-migration.py accepts exactly these (record, path) pairs as missing: any other missing evidence file, or a pair here that a record no longer cites, fails the check. A record left with no live replacement or test evidence must be status retired with a reason. Also the Fly deployment (deploy/fly and the hub's Fly machine-power driver, machine_power/fly.rs), replaced by server mode and a Railway profile.",
   "pairs": {
     "services/hub/cmd/brain/agent_collaboration_skills.go": [
       "apps/desktop/src/main/services/agentSkillPlugins.test.ts"
@@ -169,6 +169,15 @@
     ],
     "services/hub/cmd/brain/workerfailure_test.go": [
       "apps/desktop/src/main/shared/workerFailure.test.ts"
+    ],
+    "services/hub/cmd/hub/launchintegration.go": [
+      "deploy/fly/combined/web-capability-contract.test.cjs"
+    ],
+    "services/hub/cmd/hub/machinepower.go": [
+      "services/hub-rs/src/services/topology/machine_power/fly.rs"
+    ],
+    "services/hub/cmd/hub/machinepower_test.go": [
+      "services/hub-rs/src/services/topology/machine_power/fly.rs"
     ],
     "services/hub/cmd/hub/main.go": [
       "apps/desktop/src/main/services/hubDaemon.slowstart.test.ts"
@@ -546,6 +555,12 @@
     "services/hub/internal/federation/spawnsanitizer_test.go": [
       "services/hub-rs/src/runtime/federation_routing_tests.rs"
     ],
+    "services/hub/internal/flyapi/flyapi.go": [
+      "services/hub-rs/src/services/topology/machine_power/fly.rs"
+    ],
+    "services/hub/internal/flyapi/flyapi_test.go": [
+      "services/hub-rs/src/services/topology/machine_power/fly.rs"
+    ],
     "services/hub/internal/integration/spine_test.go": [
       "services/hub-rs/src/services/sessions/external_claudemon.rs"
     ],
@@ -559,6 +574,9 @@
     ],
     "services/hub/internal/modelselection/modelselection.go": [
       "apps/desktop/src/main/shared/modelContextWindowsContract.test.ts"
+    ],
+    "services/hub/internal/nodes/deployid_test.go": [
+      "deploy/fly/rust/test-launch.sh"
     ],
     "services/hub/internal/routing/alternatives.go": [
       "services/hub-rs/src/services/usage/routing.rs",

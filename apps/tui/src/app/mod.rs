@@ -501,9 +501,6 @@ impl App {
         self.hub_of(sid).is_some()
     }
 
-    /// Gate an action on a tombstoned session: returns true (and toasts) when
-    /// the session's hub is offline, so callers bail before dispatching a call
-    /// that can only time out.
     /// Gate an action on a launch still being answered: the daemon may not
     /// know the id yet, or may confirm it under another. Toasts and returns
     /// true so the caller sends nothing.
@@ -519,11 +516,6 @@ impl App {
         true
     }
 
-    /// Quit, unless that would lose what the user meant to send: failed
-    /// launches still listed, unsent drafts, a message held for a launch, or
-    /// what is in the composer. Then the first request says what would be
-    /// lost, and only a second one in a row quits. (Nothing of it is kept
-    /// across a restart, so it is asked rather than persisted.)
     /// Retire the optimistic echo of a message to `session_id` whose send
     /// failed: it is only ever drawn in that session's chat.
     fn drop_echo_for(&mut self, session_id: &str) {
@@ -541,6 +533,11 @@ impl App {
         }
     }
 
+    /// Quit, unless that would lose what the user meant to send: failed
+    /// launches still listed, unsent drafts, a message held for a launch, or
+    /// what is in the composer. Then the first request says what would be
+    /// lost, and only a second one in a row quits. (Nothing of it is kept
+    /// across a restart, so it is asked rather than persisted.)
     pub(super) fn request_quit(&mut self) {
         let failed = self
             .launches
@@ -599,7 +596,22 @@ impl App {
         self.blocked_by_launch(sid) || self.blocked_by_offline_hub(sid)
     }
 
+    /// Gate an action on a session: returns true (and toasts why) when the
+    /// session is a linked machine's Lookout (read-only here), or a tombstone
+    /// whose hub is offline, so callers bail before dispatching a call that
+    /// can only be refused or time out.
     pub(super) fn blocked_by_offline_hub(&mut self, sid: &str) -> bool {
+        // A linked machine's Lookout is only read here: its hub refuses
+        // every control from another hub.
+        if let Some(notice) = self
+            .all_agents
+            .iter()
+            .find(|a| a.session_id == sid)
+            .and_then(crate::types::Agent::read_only_notice)
+        {
+            self.set_toast(notice);
+            return true;
+        }
         let offline = self
             .all_agents
             .iter()

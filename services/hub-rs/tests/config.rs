@@ -947,15 +947,21 @@ fn the_assistants_folder_and_idle_reset_are_validated() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
     let config = Config::open(path.clone());
+    // An absolute folder on this platform: `/srv/juno` has no drive on Windows.
+    let juno = if cfg!(windows) {
+        r"C:\srv\juno"
+    } else {
+        "/srv/juno"
+    };
     let saved = config
         .save(
-            json!({"agents":{"lookout":{"cwd":"  /srv/juno  ","freshAfterIdleHours":24}}}),
+            json!({"agents":{"lookout":{"cwd":format!("  {juno}  "),"freshAfterIdleHours":24}}}),
             false,
         )
         .unwrap();
-    assert_eq!(saved["agents"]["lookout"]["cwd"], "/srv/juno");
+    assert_eq!(saved["agents"]["lookout"]["cwd"], juno);
     assert_eq!(saved["agents"]["lookout"]["freshAfterIdleHours"], 24);
-    assert_eq!(lookout_cwd(&saved).as_deref(), Some("/srv/juno"));
+    assert_eq!(lookout_cwd(&saved).as_deref(), Some(juno));
     assert_eq!(lookout_fresh_after_idle_hours(&saved), 24);
     // Off is a value of its own, and `~` paths are kept as typed.
     let saved = config

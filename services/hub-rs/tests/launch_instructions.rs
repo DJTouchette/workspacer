@@ -304,15 +304,18 @@ fn every_provider_and_role_gets_the_users_skills() {
         assert!(plugin.join(".claude-plugin/plugin.json").is_file());
         assert!(plugin.join("skills/release-notes/SKILL.md").is_file());
         // Reading either skill folder never asks: one Read rule per plugin.
+        // (A rule needs a `/`-rooted path, so a Windows session gets none and
+        // asks instead.)
         let role_plugin = std::path::PathBuf::from(&claude.args[1]);
-        assert_eq!(
-            claude.read_rules,
+        let expected: Vec<String> = if cfg!(windows) {
+            vec![]
+        } else {
             vec![
                 format!("Read(/{}/**)", role_plugin.display()),
                 format!("Read(/{}/**)", plugin.display()),
-            ],
-            "{role:?}"
-        );
+            ]
+        };
+        assert_eq!(claude.read_rules, expected, "{role:?}");
         assert!(
             claude
                 .instruction
@@ -331,7 +334,7 @@ fn every_provider_and_role_gets_the_users_skills() {
             assert!(
                 pointer.instruction.contains(&format!(
                     "read {} (Draft the release notes from merged work)",
-                    quoted(&plugin.join("skills/release-notes/SKILL.md"))
+                    quoted(&plugin.join("skills").join("release-notes").join("SKILL.md"))
                 )),
                 "{provider} {role:?}: {}",
                 pointer.instruction

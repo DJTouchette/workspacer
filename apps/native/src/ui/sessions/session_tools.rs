@@ -293,7 +293,8 @@ impl Workspace {
         let Some(session) = self.selected_session() else {
             return Vec::new();
         };
-        if !usable_uuid(&row.uuid) || !self.view.shell.connected {
+        // A linked machine's assistant is only read here.
+        if !usable_uuid(&row.uuid) || !self.view.shell.connected || session.read_only_here() {
             return Vec::new();
         }
         let mut actions = Vec::new();

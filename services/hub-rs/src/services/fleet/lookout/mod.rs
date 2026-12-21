@@ -26,7 +26,10 @@
 //! state lock, and on close and shutdown), `lookout-notes.json` and
 //! `lookout-memory.json`.
 //!
-//! Who may do what: `lookout.status` and `lookout.briefing` are view reads.
+//! Who may do what: `lookout.status` is a view read, open to anyone
+//! (a Peer's included); `lookout.briefing` is a view read for this hub's own
+//! clients, and `lookout.open` and `.close` theirs too: a Peer hub is
+//! refused all three.
 //! `lookout.note`, `.recall`, `.forget`, `.triage`, `.catchUp` and
 //! `.resume` answer only the current Lookout session, named by the
 //! `callerSessionId` the MCP facade stamps from the session credential (the
@@ -988,6 +991,28 @@ pub(crate) fn labelled_tell(sender: &Sender, depth: i64, text: &str) -> String {
     )
 }
 
+/// The conversation a reset is replacing, set in `Lookout::retiring` for
+/// as long as this lives: cleared however the reset ends, so what is
+/// delivered to that conversation afterwards dates the user's activity
+/// again.
+struct Retiring<'a>(&'a Mutex<Option<String>>);
+
+impl<'a> Retiring<'a> {
+    fn set(slot: &'a Mutex<Option<String>>, previous: Option<&Record>) -> Self {
+        *slot.lock().unwrap() = previous.map(|r| r.session_id.clone());
+        Self(slot)
+    }
+}
+
+impl Drop for Retiring<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
 pub struct Lookout {
     me: Weak<Lookout>,
     dir: Option<PathBuf>,
@@ -1024,7 +1049,10 @@ pub struct Lookout {
     /// Where the Lookout is launched and ended (tests); else the
     /// coordinator.
     launcher_override: OnceLock<Arc<dyn fresh::Launcher>>,
-    /// What the hub keeps of the user across conversations.
+    /// What the hub keeps of the user across conversations. Held with
+    /// `notes` only after it: the lock order is `notes`, then `memory`,
+    /// and neither is taken while `state` is held (nor `state` under
+    /// either), so no two paths wait on each other.
     memory: Mutex<memory::Memory>,
     /// A running recap is being written.
     recapping: AtomicBool,
@@ -1041,6 +1069,7 @@ pub struct Lookout {
     /// The Lookout's own triage changes this hour.
     triage_budget: Mutex<Window>,
     state: Mutex<State>,
+    /// Taken before `memory` when both are held (see `memory`).
     notes: Mutex<Notes>,
     tells: Mutex<Tells>,
     summary_budget: Mutex<Window>,
@@ -1856,7 +1885,12 @@ impl Lookout {
                 };
             }
         }
-        if let Some(name) = record.and_then(|record| hub_name(&record.label)) {
+        // Only a dedicated credential's label names a hub: a session's,
+        // pairing's or role credential's label is the hub's own wording.
+        if let Some(name) = record
+            .filter(crate::auth::Record::is_dedicated)
+            .and_then(|record| hub_name(&record.label))
+        {
             // A label is the owner's free text, never proof of which hub
             // holds the credential: one that names a link is not used.
             if has_link(&name) {
@@ -2544,16 +2578,32 @@ impl Lookout {
     /// captured notes, see [`memory`]) in the background, so a failed launch
     /// leaves it as it was. Answers `{sessionId, started, fresh?}`, `fresh`
     /// saying why it was reset.
+    ///
+    /// The open runs as a task of its own, so a caller that gives up (the
+    /// call's budget ran out, its connection went) never cuts a launch
+    /// short: the new conversation is recorded, or ended when it cannot
+    /// be, either way.
     pub async fn open_session(
         &self,
         coordinator: Option<Arc<SpawnCoordinator>>,
         params: Open,
     ) -> Result<Value> {
-        let _opening = self.opening.lock().await;
-        self.open_locked(coordinator, params).await
+        let Some(me) = self.me.upgrade() else {
+            let _opening = self.opening.lock().await;
+            return self.open_locked(coordinator, params).await;
+        };
+        tokio::spawn(async move {
+            let _opening = me.opening.lock().await;
+            me.open_locked(coordinator, params).await
+        })
+        .await
+        .map_err(|error| anyhow!("lookout.open: {error}"))?
     }
 
-    /// [`Lookout::open_session`] under its lock (held by the caller).
+    /// [`Lookout::open_session`] under its lock (held by the caller). Run
+    /// it where the caller cannot be dropped halfway (a task of its own):
+    /// a launch cut short between its start and its record would leave a
+    /// second Lookout nobody ends.
     pub(crate) async fn open_locked(
         &self,
         coordinator: Option<Arc<SpawnCoordinator>>,
@@ -2648,7 +2698,7 @@ impl Lookout {
         // Messages already going into the old conversation finish first;
         // new ones wait for the new conversation.
         let replacing = self.conversation.write().await;
-        *self.retiring.lock().unwrap() = previous.as_ref().map(|r| r.session_id.clone());
+        let retiring = Retiring::set(&self.retiring, previous.as_ref());
         let launched = launcher
             .spawn(spawn)
             .await
@@ -2664,7 +2714,7 @@ impl Lookout {
             Ok(session) => session,
             Err(error) => {
                 // Nothing changed: the old conversation goes on.
-                *self.retiring.lock().unwrap() = None;
+                drop(retiring);
                 return Err(error);
             }
         };
@@ -2687,7 +2737,7 @@ impl Lookout {
             opening: true,
             ..Record::default()
         });
-        *self.retiring.lock().unwrap() = None;
+        drop(retiring);
         if let Err(error) = recorded {
             // The new one is not the Lookout: end it, keep the old one.
             launcher.end(&session).await;
@@ -3065,6 +3115,11 @@ impl LookoutObserver for Lookout {
         let _ = self.retained.set(rows);
     }
 
+    fn is_conversation(&self, id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.is_recorded(id) || state.lookouts.contains(id)
+    }
+
     fn learn(&self, row: &Value) {
         let Some(id) = row_id(row) else { return };
         let mut state = self.state.lock().unwrap();
@@ -3254,16 +3309,30 @@ impl LookoutObserver for Lookout {
         self.exchanged(target);
     }
 
-    fn route_user_message(&self, target: &str) -> BoxFuture<'static, LookoutRoute> {
+    fn route_user_message(&self, target: &str) -> BoxFuture<'static, Result<LookoutRoute>> {
         let me = self.me.upgrade();
         let target = target.to_owned();
         Box::pin(async move {
             match me {
                 Some(me) => me.route(&target).await,
-                None => LookoutRoute::default(),
+                None => Ok(LookoutRoute::default()),
             }
         })
     }
+}
+
+/// `lookout.open`, `.close` and `.briefing` are the user's: a Peer hub
+/// may not close this hub's Lookout, reset it onto a Provider or model of
+/// its choosing, or read its briefing (which carries the user's memory:
+/// preferences, promises, the recap or recent requests). A Peer's Lookout
+/// asks with `lookout.ask` and writes with `lookout.tell`.
+fn not_a_peer(caller: &Caller, method: &str) -> Result<()> {
+    if caller.federated {
+        bail!(
+            "{method}: this hub's assistant can't be controlled from another hub (a Peer hub may not reach this hub's Lookout); talk to it on this machine, or have your assistant use lookout.ask (ask_peer_lookout) or lookout.tell (tell_peer_lookout)"
+        );
+    }
+    Ok(())
 }
 
 /// Registers `lookout.*` (Fleet), with a data directory.
@@ -3303,18 +3372,31 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
             let lookout = status.clone();
             async move { Ok(lookout.status()) }
         })
-        .typed(methods::LOOKOUT_BRIEFING, move |_, params: Briefing| {
-            let lookout = briefing.clone();
-            async move { Ok(lookout.briefing(&params)) }
-        })
-        .typed(methods::LOOKOUT_OPEN, move |_, params: Open| {
+        // The user's: never a Peer's (see [`not_a_peer`]).
+        .typed(
+            methods::LOOKOUT_BRIEFING,
+            move |caller: Caller, params: Briefing| {
+                let lookout = briefing.clone();
+                async move {
+                    not_a_peer(&caller, methods::LOOKOUT_BRIEFING)?;
+                    Ok(lookout.briefing(&params))
+                }
+            },
+        )
+        .typed(methods::LOOKOUT_OPEN, move |caller: Caller, params: Open| {
             let lookout = open.clone();
             let coordinator = coordinator.clone();
-            async move { lookout.open_session(coordinator, params).await }
+            async move {
+                not_a_peer(&caller, methods::LOOKOUT_OPEN)?;
+                lookout.open_session(coordinator, params).await
+            }
         })
-        .handler(methods::LOOKOUT_CLOSE, move |_, _| {
+        .handler(methods::LOOKOUT_CLOSE, move |caller: Caller, _| {
             let lookout = close.clone();
-            async move { lookout.close().await }
+            async move {
+                not_a_peer(&caller, methods::LOOKOUT_CLOSE)?;
+                lookout.close().await
+            }
         })
         .handler(methods::LOOKOUT_NOTE, move |caller: Caller, params: Value| {
             let lookout = note.clone();

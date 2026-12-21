@@ -85,6 +85,21 @@ pub(crate) fn remote_runs_here(request: &ContextRequest) -> Option<Refusal> {
     };
     crate::topology::federation::host_of(session).map(|_| refusal)
 }
+/// The session a request would change, when it is one of that session's
+/// controls (not a read): refused for a linked machine's Lookout, which its
+/// hub only lets this app read ([`crate::sessions::session::Session::read_only_here`]).
+pub(crate) fn session_write(request: &ContextRequest) -> Option<&str> {
+    match request {
+        ContextRequest::Sessions(
+            SessionsRequest::ForgetSession { session }
+            | SessionsRequest::EndSession { session }
+            | SessionsRequest::RewindFiles { session, .. }
+            | SessionsRequest::RestoreCheckpoint { session, .. }
+            | SessionsRequest::TaskStop { session, .. },
+        ) => Some(session),
+        _ => None,
+    }
+}
 /// How often a changed view is published to the UI (20 a second): each
 /// publish clones the view and re-renders the window.
 pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(50);
@@ -325,6 +340,10 @@ pub(crate) struct ControllerLoop {
     /// How often coalesced changes are published ([`FRAME_INTERVAL`]).
     pub(crate) frame_interval: Duration,
     pub(crate) action_number: u64,
+    /// The session whose failed send wrote `shell.notice`, if one did: a
+    /// later send to it that goes through clears that warning, while a
+    /// notice another action wrote stays.
+    pub(crate) send_notice: Option<SessionId>,
     /// Projects have been read: `projectGroups.changed` is subscribed.
     pub(crate) groups_watch: bool,
     /// The Hosts view is open: `hosts.*` and `queue.*` are subscribed.
@@ -466,6 +485,7 @@ impl ControllerLoop {
             switch_read: false,
             frame_interval: FRAME_INTERVAL,
             action_number: 0,
+            send_notice: None,
             groups_watch: false,
             hosts_watch: false,
             catalog_number: 0,
@@ -887,6 +907,18 @@ impl ControllerLoop {
                     &Value::Null,
                     Some(crate::topology::federation::REMOTE_ONLY_THERE.into()),
                 );
+            }
+            self.dirty = true;
+            return;
+        }
+        if let Some(notice) = session_write(&request)
+            .and_then(|id| self.sessions.get(id))
+            .and_then(crate::sessions::session::Session::read_only_notice)
+        {
+            self.action_number += 1;
+            let number = self.action_number;
+            if let Some(slot) = self.view.slot_mut(key) {
+                slot.finish(number, request, &Value::Null, Some(notice));
             }
             self.dirty = true;
             return;

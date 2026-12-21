@@ -22,7 +22,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use workspacer_kernel::ProjectPath;
+use workspacer_kernel::{ProjectPath, methods};
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -254,6 +254,18 @@ impl SpawnCoordinator {
     /// caller can name one.
     pub async fn fork_for(self: &Arc<Self>, caller: crate::Caller, params: Value) -> Result<Value> {
         let (spawn, fork) = self.fork_plan(&params)?;
+        // A Peer may not carry the Lookout's conversation into a session
+        // it can then steer (see `sessions::peer_lookout`).
+        if caller.federated
+            && self
+                .lifecycle
+                .record(&fork.session)
+                .is_some_and(|source| source.metadata["lookout"] == true)
+        {
+            return Err(crate::services::sessions::peer_lookout::refusal(
+                methods::LAUNCH_FORK,
+            ));
+        }
         self.spawn_admitted(spawn, Some(caller), None, Some(fork), Role::User)
             .await
     }
@@ -733,6 +745,15 @@ impl SpawnCoordinator {
                 .is_some_and(|prior| prior.metadata["lookout"] == true);
         if rejoin && lookout {
             bail!("an assistant's own session is not picked back up as a thread");
+        }
+        // A Peer hub reaches this hub's Lookout only through `lookout.tell`:
+        // resuming one of its conversations would make the Peer's message
+        // the Lookout's unlabelled first turn. The broker refused this
+        // already (`sessions::peer_lookout`); the launch record says it here.
+        if lookout && role == Role::User && caller.as_ref().is_some_and(|caller| caller.federated) {
+            return Err(crate::services::sessions::peer_lookout::refusal(
+                methods::LAUNCH_SPAWN,
+            ));
         }
         // Only a plain resume is pre-warmed: nothing that admits, reserves
         // or creates anything before the launch, and never the assistant.

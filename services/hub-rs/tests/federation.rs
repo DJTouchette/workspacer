@@ -13,6 +13,17 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
     let dir = tempfile::tempdir().unwrap();
     let tokens = dir.path().join("tokens.json");
     let view = auth::mint(&tokens, Scope::View, "viewer").unwrap();
+    let linked = auth::mint(&tokens, Scope::Operator, "linked peer").unwrap();
+    let bound = auth::mint_bound(
+        &tokens,
+        Scope::Operator,
+        "bound peer",
+        Some(auth::PeerLink {
+            name: "worker".into(),
+            credential: "b".repeat(64),
+        }),
+    )
+    .unwrap();
     let mut remote_options = Options::default()
         .handler("config.get", |caller, _| async move {
             Ok(json!({"host":caller.authenticated_host}))
@@ -96,6 +107,73 @@ async fn router_checks_both_scopes_and_sanitizes_before_the_remote_hop() {
             .unwrap_err()
             .to_string()
             .contains("requires a configured execution service")
+    );
+    // The link reaches the worker hub as a Peer (the host credential,
+    // federated): it may not name the reporting session there, so it cannot
+    // report progress as one of that hub's workers.
+    assert_eq!(
+        owner
+            .call(
+                "hub:worker/fleet.reportProgress",
+                json!({"callerSessionId":"worker-1","message":"progress"}),
+            )
+            .await
+            .unwrap(),
+        json!({"message":"progress"})
+    );
+    // Federation is one hop: a Peer hub (a federated identity, even an
+    // operator) may not have this hub call another on its behalf, so it can
+    // neither spend this hub's tell budget there nor pass on an ask.
+    let peer = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated(linked.token.clone(), true)
+            .await
+            .unwrap(),
+    );
+    for (method, params) in [
+        ("hub:worker/lookout.tell", json!({"text":"hi","depth":0})),
+        ("hub:worker/lookout.ask", json!({"question":"hi"})),
+        ("hub:worker/config.get", json!({})),
+    ] {
+        let error = peer.call(method, params).await.unwrap_err().to_string();
+        assert!(
+            error.contains("may not relay federated calls"),
+            "{method}: {error}"
+        );
+    }
+    // Its own (unqualified) calls are untouched.
+    assert!(peer.call("federation.peers", json!({})).await.is_ok());
+    // A credential the owner bound to a link is that Peer's however it
+    // connects: leaving out `peer=1` does not make it a local client.
+    let bound = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated(bound.token, false)
+            .await
+            .unwrap(),
+    );
+    let error = bound
+        .call("hub:worker/config.get", json!({}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("may not relay federated calls"), "{error}");
+    // The same (unbound) operator credential, connected locally, still
+    // forwards: only a binding makes a credential a Peer's on its own.
+    let operator = Client::from_connection(
+        local
+            .handle()
+            .connect_authenticated(linked.token, false)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        operator
+            .call("hub:worker/config.get", json!({}))
+            .await
+            .unwrap()["host"],
+        false
     );
     assert!(
         owner

@@ -11,7 +11,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::timeout,
+};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 use wks_native::wire::bus::{Client, Config, DETACHED, Event, WAKING};
 use workspacer_kernel::HUB_PROTOCOL;
@@ -87,11 +91,25 @@ async fn a_502_while_the_host_cold_starts_reads_as_waking() {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let _ = stream
-                .write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                )
-                .await;
+            tokio::spawn(async move {
+                // Read the upgrade request first, as a real proxy does:
+                // closing with it unread makes Windows reset the connection
+                // before the client sees the 502.
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+            });
         }
     });
     let (_client, events) =

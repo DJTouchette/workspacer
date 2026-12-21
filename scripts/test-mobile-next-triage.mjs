@@ -19,6 +19,7 @@
 //   - the user's skills (`lookout.skills`) listed where the token may, and
 //     deleted only from an operator token
 //   - the Status view renders exactly what it rendered without triage
+//   - a linked machine's Lookout is read-only: no control is sent to it
 process.env.TZ = 'UTC';
 import path from 'node:path';
 import { mock } from 'node:test';
@@ -34,6 +35,7 @@ mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOW });
 const calls = [];
 const replies = new Map();     // method -> (params) => result (throw = error)
 const reply = (method, fn) => replies.set(method, fn);
+const SILENT = Symbol('no answer');  // a reply that never comes
 let socket = null;
 let helloMethods = [];
 let helloScope = 'triage';
@@ -56,7 +58,11 @@ class FakeSocket {
     calls.push({ method: f.method, params: f.params });
     const fn = replies.get(f.method);
     let out;
-    try { out = { op: 'result', id: f.id, result: fn ? fn(f.params) : null }; }
+    try {
+      const result = fn ? fn(f.params) : null;
+      if (result === SILENT) return;
+      out = { op: 'result', id: f.id, result };
+    }
     catch (e) { out = { op: 'error', id: f.id, error: e.message }; }
     setTimeout(() => this.frame(out), 0);
   }
@@ -643,7 +649,122 @@ const skillNarrow = await S.removeSkill('triage-bugs');
 check('skills: a narrower token reads but never deletes', S.canReadSkills() === true && S.canRemoveSkills() === false
   && /cannot delete/.test(skillNarrow) && callsOf('lookout.skillRemove').length === n);
 
+// ── A linked machine's Lookout is read-only here ───────────────────────
+// Its hub refuses every control over the link (it cannot tell the user from
+// that machine's agents): nothing is sent, and the notice says why. The same
+// machine's other sessions, and this hub's own Lookout row, keep controls.
+{
+  let roShown = null;
+  const roEl = { classList: { remove() {} }, setAttribute() {}, set innerHTML(html) { roShown = html; } };
+  const before = document.getElementById;
+  document.getElementById = (id) => (id === 'notice' ? roEl : null);
+  event('sessions.snapshot', { sessionId: 'peerlook', label: 'Iris', mode: 'idle', lookout: true,
+    pendingApproval: { toolName: 'Bash', toolInput: { command: 'ls' } } }, 'laptop');
+  event('sessions.snapshot', { sessionId: 'peerwork', label: 'Worker', mode: 'idle' }, 'laptop');
+  await settle(10);
+  const look = S.sessions.get('peerlook');
+  check('read-only: a linked machine\'s Lookout is', !!look && S.readOnlyLookout(look), JSON.stringify(look));
+  check('read-only: the notice names it and its machine',
+    S.readOnlyLine(look) === 'Iris on laptop is read-only here. Talk to it on that machine, or ask your assistant to tell it.', S.readOnlyLine(look));
+  check('read-only: unnamed, it is "The assistant"', S.readOnlyLine({ hub: 'laptop', lookout: true }).startsWith('The assistant on laptop '));
+  check('read-only: not the same machine\'s other session', !S.readOnlyLookout(S.sessions.get('peerwork')));
+  check('read-only: not this hub\'s own Lookout row', !S.readOnlyLookout({ sessionId: 'lk', lookout: true }));
+  const sentBefore = calls.length;
+  const results = await Promise.all([
+    act.send('peerlook', 'hi'), act.approve('peerlook', 'yes'), act.answer('peerlook', ['1'], ['A']),
+    act.interrupt('peerlook'), act.endSession('peerlook'), act.setModel('peerlook', 'opus'),
+    act.setEffort('peerlook', 'high'), act.setAccess('peerlook', 'yolo'), settle(50),
+  ]);
+  const peerCalls = calls.slice(sentBefore).filter((c) => c.method.startsWith('hub:laptop/'));
+  check('read-only: no control reaches it', peerCalls.length === 0, JSON.stringify(peerCalls));
+  check('read-only: sends and decisions report not sent', results[0] === false && results[1] === false && results[2] === false);
+  check('read-only: the notice says why', /Iris on laptop is read-only here/.test(roShown || ''), String(roShown));
+  // A control on the same machine's other session goes out over the link.
+  reply('hub:laptop/sessions.signal', () => ({ ok: true }));
+  await Promise.all([act.interrupt('peerwork'), settle(50)]);
+  check('read-only: the same machine\'s other session takes controls',
+    calls.slice(sentBefore).some((c) => c.method === 'hub:laptop/sessions.signal' && c.params.sessionId === 'peerwork'));
+
+  // The chat header's model chip: no picker (its hub refuses the switch),
+  // the notice instead, and no model list is asked for.
+  const island = await import(pathToFileURL(path.join(JS, 'views/island.js')).href);
+  roShown = null;
+  const pickerBefore = calls.length;
+  await Promise.all([island.openModelPicker(look), settle(20)]);
+  check('read-only: the model chip opens no picker',
+    !calls.slice(pickerBefore).some((c) => /launch\.models$/.test(c.method)) && /Iris on laptop is read-only here/.test(roShown || ''),
+    String(roShown));
+
+  // The background tasks sheet: a running task's log opens, but "Stop task"
+  // is not offered on a linked machine's Lookout (still is on its other
+  // session).
+  const tasksView = await import(pathToFileURL(path.join(JS, 'views/tasks.js')).href);
+  const running = [{ id: 'bg1', taskType: 'local_bash', status: 'running', description: 'build', hasOutput: true, startedAt: t(1) }];
+  event('sessions.snapshot', { sessionId: 'peerlook', label: 'Iris', mode: 'idle', lookout: true, background_task_list: running }, 'laptop');
+  event('sessions.snapshot', { sessionId: 'peerwork', label: 'Worker', mode: 'idle', background_task_list: running }, 'laptop');
+  await settle(10);
+  reply('hub:laptop/sessions.taskOutput', () => ({ text: 'ok', offset: 0, next_offset: 2, size: 2, done: false, running: true }));
+  const stopOffered = async (id) => {
+    let html = '';
+    let click = null;
+    const sheetEl = {
+      isConnected: true,
+      set innerHTML(v) { html = v; }, get innerHTML() { return html; },
+      querySelector: () => null, querySelectorAll: () => [],
+      addEventListener: (type, fn) => { if (type === 'click') click = fn; },
+    };
+    const overlay = {
+      hidden: true, classList: { add() {}, remove() {} }, set innerHTML(v) {},
+      querySelector: (q) => (q === '.sheet' ? sheetEl : {}),
+    };
+    document.getElementById = (el) => (el === 'overlay' ? overlay : el === 'notice' ? roEl : null);
+    tasksView.openTasks(S.sessions.get(id), { go() {} });
+    const row = { dataset: { task: 'bg1', shows: '1', agent: '' }, hasAttribute: () => false };
+    await click({ target: { closest: () => row }, stopPropagation() {} });
+    await settle(20);
+    sheetEl.isConnected = false;
+    return { shown: /data-log/.test(html), stop: /data-stop=/.test(html) };
+  };
+  // A token that may stop tasks (this token's own list would hide it).
+  const { bus } = await import(pathToFileURL(path.join(JS, 'bus.js')).href);
+  const heldMethods = bus.scope.methods;
+  bus.scope.methods = [];
+  const lookTasks = await stopOffered('peerlook');
+  const workTasks = await stopOffered('peerwork');
+  bus.scope.methods = heldMethods;
+  check('read-only: the tasks sheet offers no "Stop task"', lookTasks.shown && !lookTasks.stop, JSON.stringify(lookTasks));
+  check('read-only: the same machine\'s other session can stop a task', workTasks.shown && workTasks.stop, JSON.stringify(workTasks));
+  document.getElementById = before;
+}
+
+// ── Last (it moves the clock on by minutes) ────────────────────────────
+// A send that starts the assistant's fresh conversation can take as long
+// as a launch: waited for past the usual 15 s, and a send with no answer in
+// the end may have gone through, so it never reads "Not sent".
+let shown = null;
+const noticeEl = { classList: { remove() {} }, setAttribute() {}, set innerHTML(html) { shown = html; } };
+const findEl = document.getElementById;
+document.getElementById = (id) => (id === 'notice' ? noticeEl : null);
+reply('sessions.sendMessage', () => SILENT);
+let answered = 'waiting';
+const slow = act.send('lk', 'start afresh').then((r) => { answered = r; });
+await settle(16000);
+check('a send is still waited for past the usual budget', answered === 'waiting' && shown === null, String(answered));
+mock.timers.tick(425000);
+await slow;
+check('a send with no answer resolves false', answered === false, String(answered));
+check('a send with no answer says it may have gone through', /may have been sent/.test(shown || '') && !/Not sent/.test(shown || ''), String(shown));
+reply('sessions.sendMessage', () => { throw new Error('call timed out; outcome is unknown, do not automatically retry'); });
+shown = null;
+await Promise.all([act.send('lk', 'stalled'), settle(200)]);
+check('the hub\'s own timeout is not "Not sent" either', /may have been sent/.test(shown || '') && !/Not sent/.test(shown || ''), String(shown));
+reply('sessions.sendMessage', () => { throw new Error('session is gone'); });
+shown = null;
+await Promise.all([act.send('lk', 'refused'), settle(200)]);
+check('a refused send says it was not sent', /Not sent: session is gone/.test(shown || ''), String(shown));
+document.getElementById = findEl;
+
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording`);
 process.exit(0);

@@ -3,7 +3,7 @@
 use crate::{
     Handle,
     client::{Client, DisconnectReason},
-    protocol::{Event, matches, provider_timeout},
+    protocol::{CALL_BUDGET, Event, forwarded_timeout, matches},
 };
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -464,7 +464,7 @@ impl Shared {
 }
 
 pub fn forwarding_budget(method: &str) -> Duration {
-    provider_timeout(method, Duration::from_secs(30)) - Duration::from_secs(5)
+    forwarded_timeout(method, CALL_BUDGET) - Duration::from_secs(5)
 }
 
 fn forward_event(peer: &str, mut event: Event) -> Option<Event> {
@@ -757,6 +757,11 @@ mod tests {
         );
         assert_eq!(
             forwarding_budget("sessions.snapshots"),
+            Duration::from_secs(25)
+        );
+        // A Peer's send never starts this hub's Lookout conversation.
+        assert_eq!(
+            forwarding_budget("sessions.sendMessage"),
             Duration::from_secs(25)
         );
     }

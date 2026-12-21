@@ -12,7 +12,10 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
-        if self.blocked_by_launch(&sid) {
+        // A launch still being answered, a linked machine's Lookout (its
+        // hub refuses the switch) or an offline hub's session: say so
+        // instead of a picker that cannot apply.
+        if self.blocked(&sid) {
             return;
         }
         let remote = self.is_remote_session(&sid);
@@ -178,6 +181,9 @@ impl App {
         effort: Option<String>,
         model: String,
     ) {
+        if self.blocked_by_offline_hub(&sid) {
+            return;
+        }
         let drv = self.driver_for(&sid);
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();

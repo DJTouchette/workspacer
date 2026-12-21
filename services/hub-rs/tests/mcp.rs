@@ -240,7 +240,15 @@ async fn explicit_guest_policy_is_live_scoped_and_never_fallback_for_bad_credent
         )
         .await,
     );
-    assert_eq!(progress["callerSessionId"], "");
+    // An untokened guest names no session: the bus drops the claim of any
+    // identity that may not assert one.
+    assert!(
+        progress["callerSessionId"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty(),
+        "{progress}"
+    );
     assert_eq!(progress["host"], false);
     let forged=result(optional_rpc(&http,&address,None,json!({"name":"report_progress","arguments":{"note":"fixture","callerSessionId":"forged"}})).await).await;
     assert_eq!(forged["result"]["isError"], true);

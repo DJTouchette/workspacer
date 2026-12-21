@@ -2992,4 +2992,56 @@ mod federation_tests {
         );
         assert_eq!(ctl.shells[&key].id, None);
     }
+
+    /// A linked machine's Lookout refuses every control from here (its hub
+    /// cannot tell the user from that machine's agents): nothing is sent,
+    /// and the receipt says why. A peer's other sessions, and reads, go.
+    #[tokio::test]
+    async fn a_linked_machines_lookout_is_only_read_here() {
+        let mut ctl = controller_loop();
+        ctl.view.shell.connected = true;
+        ctl.event(stamped(
+            "laptop",
+            json!({"sessionId":"look","label":"Juno","mode":"input","lookout":true}),
+        ))
+        .await;
+        ctl.event(stamped(
+            "laptop",
+            json!({"sessionId":"w1","label":"Worker","mode":"input"}),
+        ))
+        .await;
+        let look = qualify("laptop", "look");
+        assert!(ctl.sessions[&look].read_only_here());
+        ctl.view.sessions.selected = Some(look.clone());
+        for action in [
+            crate::sessions::controls::Action::Send("hi".into()),
+            crate::sessions::controls::Action::Stop,
+            crate::sessions::controls::Action::Rename("x".into()),
+        ] {
+            ctl.act(look.clone(), action);
+            let receipt = ctl.view.sessions.receipt.as_ref().unwrap();
+            assert_eq!(receipt.session, look);
+            assert_eq!(
+                receipt.error.as_deref(),
+                Some(
+                    "Juno on laptop is read-only here. Talk to it on that machine, or ask your assistant to tell it."
+                )
+            );
+        }
+        assert!(ctl.in_flight.is_empty(), "nothing was sent");
+        assert!(ctl.view.sessions.pending_messages.is_empty());
+        ctl.request(SessionsRequest::EndSession {
+            session: look.to_string(),
+        });
+        assert!(ctl.in_flight.is_empty(), "nothing was sent");
+        let ended = ctl.view.status("session-end").unwrap();
+        assert!(ended.error.unwrap().contains("read-only here"));
+
+        // The same machine's other session takes controls.
+        let worker = qualify("laptop", "w1");
+        assert!(!ctl.sessions[&worker].read_only_here());
+        ctl.view.sessions.selected = Some(worker.clone());
+        ctl.act(worker, crate::sessions::controls::Action::Stop);
+        assert_eq!(ctl.in_flight.len(), 1, "the stop was sent");
+    }
 }

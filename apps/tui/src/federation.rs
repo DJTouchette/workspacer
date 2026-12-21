@@ -179,6 +179,8 @@ fn fold_row(prev: &Agent, mut next: Agent) -> Agent {
         .or(prev.resolved_context_window);
     next.last_event = next.last_event.or_else(|| prev.last_event.clone());
     next.tool_calls = next.tool_calls.max(prev.tool_calls);
+    // The Lookout mark is the launch's: a state-only row omits it.
+    next.lookout = next.lookout || prev.lookout;
     next
 }
 
@@ -212,6 +214,8 @@ struct SnapshotHead {
     sparse: Option<bool>,
     #[serde(default, deserialize_with = "lenient")]
     starting: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    lookout: Option<bool>,
 }
 
 /// Build a TUI [`Agent`] from one hub snapshot row (an `sessions.snapshot` event
@@ -336,6 +340,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         // Per row on purpose (not folded by presence): the hub sends the flag
         // only while the row is Starting, so a later row without it ends it.
         starting: head.starting == Some(true),
+        lookout: head.lookout == Some(true),
         paused: false,
     })
 }

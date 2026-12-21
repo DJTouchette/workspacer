@@ -40,6 +40,13 @@ export const offlineHubs = new Map();  // peer hub name -> last-seen ts
 export const hubOf = (s) => (s && s.hub) || '';
 export const hubDown = (s) => { const h = hubOf(s); return !!h && offlineHubs.has(h); };
 export const hubGone = (id) => { const h = sessionHub.get(id); return !!h && offlineHubs.has(h); };
+/** A linked machine's assistant (its Lookout's row, `lookout: true`) is
+ *  read-only here: its hub refuses every control that arrives over the link,
+ *  since the link cannot tell you from that machine's agents. Reading works. */
+export const readOnlyLookout = (s) => !!hubOf(s) && !!s && s.lookout === true;
+/** Why `s` is read-only here (see readOnlyLookout). */
+export const readOnlyLine = (s) =>
+  `${(s && String(s.label || '').trim()) || 'The assistant'} on ${hubOf(s)} is read-only here. Talk to it on that machine, or ask your assistant to tell it.`;
 /** The bus applies the tier check to the BARE method either way. */
 export const qualify = (id, method) => { const h = sessionHub.get(id); return h ? `hub:${h}/${method}` : method; };
 export let peers = [];

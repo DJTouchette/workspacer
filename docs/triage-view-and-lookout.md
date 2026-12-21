@@ -263,7 +263,24 @@ limit start one fresh conversation. A message delivered to a
 conversation while it is being replaced does not date the user's
 activity. The digest and the memory blocks go before the message as on
 any first message. Entries the old conversation had already queued are
-not moved. The send waits only for the launch, never for a model.
+not moved. The send waits only for the launch, never for a model, but
+that can take as long as a launch: the hub allows `sessions.sendMessage`
+420 s (as `lookout.open`) so such a send is delivered rather than cut,
+and native, `/m` and `/remote` wait that long for its answer. Only the
+route may take that long, and at most 390 s of it (past that the message
+is refused as not sent; a reset the route started still finishes). The
+caller waits for the rest of every send, the delivery above all, at most
+30 s more (`call timed out; outcome is unknown, …`; when the route sent
+the message to a fresh conversation, the error names it: `…; it went to
+the assistant's fresh conversation <id>`), but the delivery
+itself is never cut: it runs to its end, an idle-stopped target's resume
+and the Lookout's record of what it was shown included, and holds the
+conversation until it is done, so a reset never ends the conversation a
+message is still going into. A delivery wedged past 180 s lets the
+conversation go (and still runs on). A Peer's forwarded send never
+reaches the Lookout and keeps the 30 s budget, as does an agent's send
+through the MCP facade. If routing itself fails, the message is refused, not delivered
+to the conversation it named.
 
 ### Memory
 
@@ -539,9 +556,9 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
 | Method | Tier | Params | Returns |
 |---|---|---|---|
 | `lookout.status` | view | — | `{name, summaries, sessionId?, state, provider?, model?, lastTurnAt?, unread, counts:{needsYou, working}}` |
-| `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*) |
-| `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on) |
-| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}` |
+| `lookout.open` | operator | `{provider?, model?, fresh?}` | `{sessionId, started, fresh?}`: resumes the recorded Lookout, or spawns one; `fresh: true` ends the recorded conversation and starts a new one, and `fresh` in the answer says why one was started (`asked`, `idle` or `folder`; see *Fresh conversations*). Not for a Peer |
+| `lookout.close` | operator | — | `{closed}`: ends it (lineage summaries go on). Not for a Peer |
+| `lookout.briefing` | view | `{sinceSeq?, limit?}` | `{seq, events:[…], lineages:[…], summaries:{rootId:{text, at, members, seq}}, truncated, fleet:[…], fleetTruncated, summariesOn, memory:{style:[…], open:[…], recap?, recentRequests?}}`. Not for a Peer (it carries the user's memory, and events' `by` and `reason`): a Peer's Lookout reads `lookout.ask` |
 | `lookout.recall` | operator | `{topic?, project?}` | `{notes:[…], conflicts:[…], truncated}`; Lookout caller only |
 | `lookout.note` | operator | `{kind, key?, text, supersedes?}` | `{note}`; Lookout caller only. `kind` is `fact`, `preference`, `decision`, `promise` or `watch` |
 | `lookout.forget` | operator | `{id? , bySession?, byProvider?}` | `{forgotten}`; Lookout caller only |
@@ -738,7 +755,86 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   - Each Peer credential gets at most 20 tells an hour.
 
   Text from a Peer is labelled as Peer data and fenced in the delivered
-  message.
+  message. `lookout.tell` is a Peer's only way into the Lookout (and
+  `lookout.ask` its only read of it). "The Lookout's conversations" are
+  the current one, any a reset replaced (resumed or not), and any session
+  launched as a Lookout (its launch record's `lookout` mark, read from the
+  record and from the row as the hub lists it). A Peer (a federated
+  caller) may not act on one of them with any `sessions.*` method that is
+  not a read: not `sessions.sendMessage`, not the message queue
+  (`queueAdd`, a `queueUpdate` rewriting the user's queued text,
+  `queueSendNow`, nor reordering or clearing it), not `answer`, `approve`,
+  `gate`, `compact`, `rewindFiles`, `revert`, `restoreCheckpoint`,
+  terminal input, a model, effort or permission change, a rename or a
+  close; a `sessions.*` method added later is refused there too unless it
+  is added to the reads. Nor may it resume one (`launch.spawn
+  {resumeSessionId}`, whose message would be the Lookout's unlabelled
+  first turn) or fork one (`launch.fork`), nor arm a threshold watch
+  (`fleet.notifyWhen`) that would notify one, named as `notifySessionId`
+  or, without it, as the watched session's parent (the notification is a
+  message into the Lookout, and the watched session's label is the
+  Peer's to choose), nor have one write an agent-authored handoff brief
+  (`launch.handoffAgentBrief`, which sends it a hub-written turn). The
+  digest briefs (`launch.handoffBrief`, `launch.handoffSummaryBrief`)
+  stay open: they only read the conversation, as the reads below do, and
+  write a brief file; nothing is sent to it. Each is refused at the bus
+  before its handler runs, pointing at `lookout.tell`
+  (`sessions::peer_lookout`); `sessions.sendMessage` and the spawn
+  coordinator check again where they act (the spawn coordinator by the
+  launch record's `lookout` mark). The reads stay open (`snapshot`,
+  `snapshots`, `conversation`, `transcript`, `subagentConversation`,
+  `taskOutput`, `checkpoints`, `turnDiff`, `mcpStatus`, `pullRequest`,
+  `references`, `recent`, `history`, `search`, `kept`, `orphans`,
+  `forDirectory`): the `sessions.*` feed already reaches a Peer. The
+  user's own calls, an agent's and the hub's own delivery of a tell are
+  untouched, and so is a Peer's call on any other session. A Peer may
+  not run the Lookout itself either: `lookout.open` (which could reset it
+  onto a Provider or model of the Peer's choosing), `lookout.close` and
+  `lookout.briefing` (the user's preferences, promises and recap or recent
+  requests, and events with `by` and `reason`) refuse a federated caller,
+  pointing at `lookout.ask` and `lookout.tell`. `lookout.status` stays
+  public. The Lookout-caller-only methods (`note`, `recall`, `forget`,
+  `triage`, `catchUp`, `resume`, `jobWrite`, `jobRemove`) and the skills
+  (`skills`, `skillWrite`, `skillRemove`) already refuse a Peer, and
+  `fleet.reportProgress`, like the Lookout's tools, keeps the reporting
+  session only from an identity that may assert one, so a Peer (even on
+  an operator or the host credential) cannot report as a worker here. A credential
+  the owner bound to a link (`peerLink`) is that Peer's however it
+  connects: it is federated even without `peer=1`. And federation is one hop at the
+  bus: a federated caller's qualified call (`hub:<peer>/<method>`, any
+  method) is refused (`a peer hub may not relay federated calls`), so a
+  Peer cannot have this hub tell or ask a third hub as itself, spend this
+  hub's tell budget there, or choose the depth.
+
+  **A linked machine's Lookout is read-only in the user's clients**
+  (decision). The user's own clients reach a linked machine's session as
+  `hub:<peer>/sessions.*`, which arrives at that hub federated, from the
+  link's credential: the link cannot tell the user from the Peer's agents,
+  so the refusals above apply to the user too. Rather than offer controls
+  that fail, every client treats a row that is both on a linked machine and
+  marked `lookout` as read-only: native, the TUI, `/m` and `/m-next` show
+  the conversation and what it waits on, hide or refuse the composer,
+  approval and question answers, interrupt and stop, model, effort and
+  access changes, rename, the queue and the rest of its writes, and say
+  "{name} on {machine} is read-only here. Talk to it on that machine, or
+  ask your assistant to tell it." (`/remote` lists only this hub's
+  sessions.) To reach it, the user talks to it on its own machine, or asks
+  their own assistant, which uses `tell_peer_lookout`. A client that still
+  offers the controls (an older build) gets the hub's refusal, which starts
+  in plain words: "this hub's assistant can't be controlled from another
+  hub; talk to it on this machine, or have your assistant use
+  lookout.tell (tell_peer_lookout)". The hub lists every recorded Lookout
+  conversation (the current one and any a reset replaced) with `lookout:
+  true`, even one whose launch record lacks the mark, so the clients'
+  read-only test matches what the hub refuses.
+
+  **A Peer may read the Lookout's conversation** (by design): the reads
+  above stay open to a federated caller, so a Peer can read its transcript
+  and conversation, including whatever the Lookout put in it (memory blocks
+  it was given or quoted, recaps, the user's own words). Only
+  `lookout.briefing`, which carries the memory directly, is closed to a
+  Peer. Link only hubs whose holders may read the assistant's
+  conversation.
 - **Lookout triage.** `lookout.triage` (tool `triage_lineage`) lets the
   Lookout pin, unpin, set aside (Later), mark Done or restore a lineage for
   the user. The caller must be the current Lookout, named by the stamped
@@ -1039,6 +1135,25 @@ Lookout (hub side):
   asserts nothing, since the Lookout's id is public in `lookout.status`.
   The digest is prefixed only to messages with neither `fromSessionId` nor
   `callerSessionId`, so it reaches the user's own messages only.
+- `fromSessionId` on `sessions.sendMessage` is not stripped from any caller:
+  it is the sender a worker declares for itself (one on a Peer hub names
+  its session there), so it is a label, not proof. A Peer can still name a local session in it when messaging an
+  ordinary session; it cannot reach the Lookout that way (refused above).
+- Whether a caller is a Peer is the connection's `peer=1` flag, except
+  for a credential bound to a link, which is always a Peer's. An unbound
+  credential minted for a Peer, or this hub's host credential given to a
+  linked hub, cannot be told apart from a local client when its holder
+  leaves out `peer=1`: it then acts as the user would, Lookout included.
+  Bind every credential a Peer holds (`workspacer token bind-peer`). The
+  other way round, any credential that says `peer=1` may call
+  `lookout.tell`; only a bound credential or a linked peer is named as a
+  hub, and an owner's label names one only on a dedicated credential.
+- Deferred: a session a Peer launches here (`launch.spawn` from a
+  federated caller) is a local session like any other, so its messages to
+  the Lookout (`send_message`, `fromSessionId`, a `[fleet]` report) are
+  labelled as an agent's, not fenced as Peer data, and not held to the
+  tell's depth and hourly limits. A Peer can reach the Lookout this way
+  without `lookout.tell`'s label and limits.
 - `lookout.changed` is not published for a change in `counts.working`
   alone more than once per 10 s, and not at all while no Lookout is
   recorded; `lookout.status` is always current.

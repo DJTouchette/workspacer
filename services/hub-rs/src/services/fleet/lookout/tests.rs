@@ -2328,6 +2328,8 @@ fn every_session_ever_the_lookout_is_remembered_across_restarts() {
             .unwrap();
     }
     assert!(lookout.was_lookout("lookout-0") && lookout.was_lookout("lookout-1"));
+    // Each is a conversation a Peer may not message, the current one too.
+    assert!(lookout.is_conversation("lookout-0") && lookout.is_conversation("lookout-1"));
     // Closed, then the hub restarts: still remembered.
     lookout.clear().unwrap();
     drop(lookout);
@@ -2336,6 +2338,7 @@ fn every_session_ever_the_lookout_is_remembered_across_restarts() {
     assert!(reopened.was_lookout("lookout-0"), "lost an earlier Lookout");
     assert!(reopened.was_lookout("lookout-1"));
     assert!(!reopened.was_lookout("doc"));
+    assert!(reopened.is_conversation("lookout-0") && !reopened.is_conversation("doc"));
 }
 
 #[tokio::test]
@@ -3413,6 +3416,8 @@ struct FakeLauncher {
     gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// A new launch fails.
     fail: std::sync::atomic::AtomicBool,
+    /// A new launch panics (the task running it fails).
+    panic: std::sync::atomic::AtomicBool,
 }
 
 impl fresh::Launcher for FakeLauncher {
@@ -3432,6 +3437,9 @@ impl fresh::Launcher for FakeLauncher {
             }
             if self.fail.load(Ordering::SeqCst) {
                 anyhow::bail!("no provider can run the assistant");
+            }
+            if self.panic.load(Ordering::SeqCst) {
+                panic!("the launch panicked");
             }
             let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
             Ok(json!({"sessionId": format!("juno-{n}")}))
@@ -3503,7 +3511,7 @@ impl Juno {
 
     /// Where a user's message to `target` goes (the hold dropped at once).
     async fn redirect(&self, target: &str) -> Option<String> {
-        self.lookout.route(target).await.target
+        self.lookout.route(target).await.unwrap().target
     }
 
     /// A manual reset, its background wrap-up awaited.
@@ -3600,10 +3608,12 @@ async fn the_assistant_never_starts_in_the_fleet_root_or_default_folder() {
         j.lookout.recorded().unwrap().cwd.as_deref(),
         Some(j.default_folder().as_str())
     );
-    // A bad override falls back to the default too.
+    // A bad override falls back to the default too. (An absolute path on
+    // every platform: `/no/such/folder` is not absolute on Windows.)
+    let missing = project.path().join("no").join("such").join("folder");
     j.config
         .save(
-            json!({"agents": {"lookout": {"cwd": "/no/such/folder"}}}),
+            json!({"agents": {"lookout": {"cwd": missing.to_string_lossy()}}}),
             false,
         )
         .unwrap();
@@ -4044,7 +4054,7 @@ async fn a_reset_waits_for_a_message_going_in_and_a_message_during_it_goes_to_th
     j.open(false).await;
     let first = j.current();
     // A message is on its way into the current conversation.
-    let route = j.lookout.route(&first).await;
+    let route = j.lookout.route(&first).await.unwrap();
     assert_eq!(route.target, None);
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *j.launcher.gate.lock().unwrap() = Some(gate.clone());
@@ -4177,6 +4187,188 @@ async fn a_failed_launch_leaves_the_old_conversation_as_it_was() {
     assert!(refused.to_string().contains("Pi"), "{refused}");
     assert_eq!(j.current(), first);
     assert!(j.launcher.ended.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_capture_and_a_fresh_conversations_opening_never_wait_on_each_other() {
+    let j = juno(json!({}));
+    j.open(false).await;
+    let first = j.current();
+    j.source
+        .conversations
+        .lock()
+        .unwrap()
+        .insert(first.clone(), mixed_conversation());
+    j.say("I prefer short answers, and my token is glpat-abcdefghijklmnopqrstu");
+    j.note("preference", "reply-length", "Long answers are fine");
+    let exchanges = j.lookout.snapshot(&first).await.unwrap();
+    // The opening (or a briefing) holds the notes, as it does on its way to
+    // the memory, while the reset's capture starts in the background.
+    let notes = j.lookout.notes.lock().unwrap();
+    let capture = {
+        let lookout = j.lookout.clone();
+        let first = first.clone();
+        tokio::spawn(async move {
+            lookout.capture_at_reset(&first, "claude", exchanges).await;
+        })
+    };
+    // The capture runs on a worker meanwhile; this thread only waits. It
+    // has passed its budget and taken the one summary permit: past that,
+    // the first lock it takes is the notes (held here).
+    let parked = (0..500).any(|_| {
+        if j.lookout.summarizing.available_permits() == 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        false
+    });
+    assert!(parked, "the capture never started");
+    // Time for it to reach the lock (and, were the order still memory then
+    // notes, to take the memory on its way).
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !capture.is_finished(),
+        "the capture did not wait for the notes"
+    );
+    // It waits for the notes holding nothing: the memory stays free for
+    // the opening to take next, every time it is looked at.
+    for _ in 0..20 {
+        assert!(
+            j.lookout.memory.try_lock().is_ok(),
+            "the capture held the memory while it waited for the notes"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!capture.is_finished());
+    drop(notes);
+    tokio::time::timeout(Duration::from_secs(5), capture)
+        .await
+        .expect("the capture finished")
+        .unwrap();
+    // Both, many times over at once: never stuck.
+    let opening = {
+        let lookout = j.lookout.clone();
+        let first = first.clone();
+        std::thread::spawn(move || {
+            for _ in 0..500 {
+                let _ = lookout.opening_text(&first);
+                let _ = lookout.memory_briefing();
+            }
+        })
+    };
+    let captures = {
+        let lookout = j.lookout.clone();
+        tokio::spawn(async move {
+            for _ in 0..20 {
+                let exchanges = lookout.snapshot(&first).await.unwrap();
+                lookout.capture_at_reset(&first, "claude", exchanges).await;
+            }
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(10), captures)
+        .await
+        .expect("the captures never waited on the opening")
+        .unwrap();
+    let done = tokio::task::spawn_blocking(move || opening.join());
+    tokio::time::timeout(Duration::from_secs(10), done)
+        .await
+        .expect("the opening never waited on a capture")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_send_given_up_on_while_it_starts_a_fresh_conversation_still_finishes_the_reset() {
+    let j = juno(json!({"agents": {"lookout": {"freshAfterIdleHours": 4}}}));
+    j.open(false).await;
+    let first = j.current();
+    j.say("hello");
+    j.set_last_user_at(now_ms() - 5 * HOUR);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *j.launcher.gate.lock().unwrap() = Some(gate.clone());
+    // The send's budget runs out while the fresh conversation launches.
+    let cut = tokio::time::timeout(Duration::from_millis(50), j.lookout.route(&first)).await;
+    assert!(cut.is_err());
+    assert_eq!(j.launcher.spawns.lock().unwrap().len(), 2);
+    assert_eq!(
+        j.lookout.retiring.lock().unwrap().as_deref(),
+        Some(first.as_str())
+    );
+    // The launch goes on without it, and is recorded.
+    gate.add_permits(1);
+    eventually(|| j.lookout.session_id().as_deref() != Some(first.as_str())).await;
+    let second = j.current();
+    assert_eq!(second, "juno-2");
+    eventually(|| j.lookout.retiring.lock().unwrap().is_none()).await;
+    assert_eq!(*j.lookout.retiring.lock().unwrap(), None);
+    // The abandoned route let go of the conversation it took for the send
+    // nobody waits for: a later reset is not stuck behind it.
+    eventually(|| j.lookout.conversation.try_write().is_ok()).await;
+    assert!(j.lookout.conversation.try_write().is_ok());
+    j.lookout.wrapped_up().await;
+    assert_eq!(
+        *j.launcher.ended.lock().unwrap(),
+        std::slice::from_ref(&first)
+    );
+    // The user writes again: no second reset, and the message dates their
+    // activity in the new conversation.
+    let route = j.lookout.route(&first).await.unwrap();
+    assert_eq!(route.target.as_deref(), Some(second.as_str()));
+    let delivery = j.lookout.user_message(&second, "again").unwrap();
+    j.lookout.delivered(&second, delivery.seq, "again");
+    drop(route);
+    let record = j.lookout.recorded().unwrap();
+    assert!(record.last_user_at.is_some_and(|at| now_ms() - at < HOUR));
+    assert_eq!(j.redirect(&second).await, None);
+    assert_eq!(j.launcher.spawns.lock().unwrap().len(), 2);
+    assert_eq!(j.current(), second);
+}
+
+#[tokio::test]
+async fn a_route_that_fails_sends_nothing_rather_than_guess_where() {
+    let j = juno(json!({"agents": {"lookout": {"freshAfterIdleHours": 4}}}));
+    j.open(false).await;
+    let first = j.current();
+    j.say("hello");
+    j.set_last_user_at(now_ms() - 5 * HOUR);
+    // The route's task fails while it starts the fresh conversation: the
+    // conversation named may be the one being ended, so the send is
+    // refused, not delivered there.
+    j.launcher.panic.store(true, Ordering::SeqCst);
+    let refused = j.lookout.route(&first).await.err().expect("refused");
+    assert!(refused.to_string().contains("not sent"), "{refused}");
+    // Nothing is left held or half done: the next message starts the
+    // fresh conversation and goes there.
+    j.launcher.panic.store(false, Ordering::SeqCst);
+    assert_eq!(*j.lookout.retiring.lock().unwrap(), None);
+    assert!(j.lookout.conversation.try_write().is_ok());
+    let second = j.redirect(&first).await.expect("redirected");
+    assert_ne!(second, first);
+    assert_eq!(j.current(), second);
+}
+
+#[tokio::test]
+async fn an_open_given_up_on_mid_launch_still_records_the_new_conversation() {
+    let j = juno(json!({}));
+    j.open(false).await;
+    let first = j.current();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *j.launcher.gate.lock().unwrap() = Some(gate.clone());
+    let cut = tokio::time::timeout(Duration::from_millis(50), j.open(true)).await;
+    assert!(cut.is_err());
+    gate.add_permits(1);
+    eventually(|| j.lookout.session_id().as_deref() == Some("juno-2")).await;
+    assert_eq!(j.current(), "juno-2");
+    eventually(|| j.lookout.retiring.lock().unwrap().is_none()).await;
+    assert_eq!(*j.lookout.retiring.lock().unwrap(), None);
+    j.lookout.wrapped_up().await;
+    assert_eq!(
+        *j.launcher.ended.lock().unwrap(),
+        std::slice::from_ref(&first)
+    );
+    // The next open keeps it: one launch for the reset, no more.
+    assert_eq!(j.open(false).await["started"], false);
+    assert_eq!(j.launcher.spawns.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

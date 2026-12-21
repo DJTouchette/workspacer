@@ -166,6 +166,7 @@ impl EmbeddedBackend {
                         let mut view = (**views.borrow()).clone();
                         view.shell.connected = false;
                         view.shell.busy = false;
+                        view.sessions.sending.clear();
                         view.launch.creating = false;
                         view.shell.notice = message.clone();
                         views.send_replace(Arc::new(view));

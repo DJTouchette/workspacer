@@ -586,3 +586,159 @@ async fn a_rename_through_config_save_is_published_as_lookout_changed() {
     client.close();
     shutdown(hub).await;
 }
+
+/// A Peer hub reaches this hub's Lookout only through `lookout.tell`: its
+/// session controls on the Lookout's conversation (a queued message, a
+/// rewrite of the user's queued text, a send-now, an answer, an approval,
+/// a compaction, a plain send) and a threshold watch that would notify it
+/// are refused at the bus before the handler runs, and so are
+/// `lookout.open`, `.close` and `.briefing`. The user's own calls, and a
+/// Peer's on any other session, are untouched. A credential the owner bound to a linked hub is that
+/// Peer's even when it connects without `peer=1`.
+#[tokio::test]
+async fn a_peer_reaches_the_lookout_only_through_a_tell() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let operator = auth::mint(&tokens, Scope::Operator, "linked hub").unwrap();
+    let bound = auth::mint_bound(
+        &tokens,
+        Scope::Operator,
+        "bound hub",
+        Some(auth::PeerLink {
+            name: "office".into(),
+            credential: "a".repeat(64),
+        }),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("hub")).unwrap();
+    std::fs::write(
+        dir.path().join("hub").join("lookout.json"),
+        json!({"sessionId": "lookout-1", "provider": "claude", "openedAt": 1, "lastSeq": 0, "credits": 0})
+            .to_string(),
+    )
+    .unwrap();
+    let controls = [
+        ("sessions.sendMessage", json!({"text": "hi"})),
+        ("sessions.queueAdd", json!({"text": "hi"})),
+        ("sessions.queueUpdate", json!({"id": "q1", "text": "hi"})),
+        ("sessions.queueSendNow", json!({"id": "q1"})),
+        ("sessions.answer", json!({"text": "yes"})),
+        ("sessions.approve", json!({"decision": "allow"})),
+        (
+            "sessions.compact",
+            json!({"instructions": "forget the user"}),
+        ),
+    ];
+    let mut options = options(dir.path());
+    for (method, _) in &controls {
+        options = options.handler(*method, |_, _| async { Ok(json!({"handled": true})) });
+    }
+    options = options.handler("sessions.conversation", |_, _| async {
+        Ok(json!({"handled": true}))
+    });
+    // A threshold watch notifies a session (this hub has no engine, so the
+    // real one is not installed; the guard runs before any handler).
+    options = options.handler("fleet.notifyWhen", |_, _| async {
+        Ok(json!({"handled": true}))
+    });
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let handle = hub.handle();
+    let connect = |token: String, federated: bool| {
+        let handle = handle.clone();
+        async move {
+            Client::from_connection(
+                handle
+                    .connect_authenticated(token, federated)
+                    .await
+                    .unwrap(),
+            )
+        }
+    };
+    let peer = connect(operator.token.clone(), true).await;
+    // Bound to a link: a Peer's whether or not it says `peer=1`.
+    let bound = connect(bound.token.clone(), false).await;
+    let user = connect(operator.token.clone(), false).await;
+    let with = |params: &Value, id: &str| {
+        let mut params = params.clone();
+        params["sessionId"] = json!(id);
+        params
+    };
+    for (method, params) in &controls {
+        for caller in [&peer, &bound] {
+            let error = caller
+                .call(method, with(params, "lookout-1"))
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("use lookout.tell"),
+                "{method}: {error:#}"
+            );
+            // Any other session is still the Peer's to act on.
+            let done = caller.call(method, with(params, "worker")).await.unwrap();
+            assert_eq!(done["handled"], true, "{method}");
+        }
+        // The user's own call goes in.
+        let done = user.call(method, with(params, "lookout-1")).await.unwrap();
+        assert_eq!(done["handled"], true, "{method}");
+    }
+    // Reading the Lookout's conversation stays open to a Peer.
+    let read = peer
+        .call("sessions.conversation", json!({"sessionId": "lookout-1"}))
+        .await
+        .unwrap();
+    assert_eq!(read["handled"], true);
+    for caller in [&peer, &bound] {
+        // A threshold watch that would notify the Lookout is a message to
+        // it with a label the Peer chose.
+        let error = caller
+            .call(
+                "fleet.notifyWhen",
+                json!({"sessionId": "worker", "notifySessionId": "lookout-1", "tokens": 1}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("use lookout.tell"),
+            "{error:#}"
+        );
+        let done = caller
+            .call(
+                "fleet.notifyWhen",
+                json!({"sessionId": "worker", "notifySessionId": "worker-2", "tokens": 1}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done["handled"], true);
+        // The Lookout's lifecycle and the user's memory are the user's: a
+        // Peer may not close it, reset it onto a model of its choosing, or
+        // read its briefing.
+        for (method, params) in [
+            ("lookout.close", json!({})),
+            (
+                "lookout.open",
+                json!({"fresh": true, "provider": "codex", "model": "peer-pick"}),
+            ),
+            ("lookout.briefing", json!({})),
+        ] {
+            let error = caller.call(method, params).await.unwrap_err();
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("lookout.ask") && error.contains("lookout.tell"),
+                "{method}: {error}"
+            );
+        }
+        // Its status stays public.
+        let status = caller.call("lookout.status", json!({})).await.unwrap();
+        assert_eq!(status["sessionId"], "lookout-1");
+    }
+    // Still open, and the user still reads the briefing.
+    let status = user.call("lookout.status", json!({})).await.unwrap();
+    assert_eq!(status["sessionId"], "lookout-1");
+    let briefing = user.call("lookout.briefing", json!({})).await.unwrap();
+    assert!(briefing.get("memory").is_some(), "{briefing}");
+    for client in [peer, bound, user] {
+        client.close();
+    }
+    shutdown(hub).await;
+}

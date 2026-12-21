@@ -3,7 +3,7 @@
 // you (question / approval), the paused + cache-cold note, and the composer.
 import { bus, can, call, offlineLabel } from '../bus.js';
 import {
-  sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, titleOf, modelOf,
+  sessions, status, isLive, isWorking, isPaused, canResume, hubDown, hubOf, offlineHubs, readOnlyLookout, readOnlyLine, titleOf, modelOf,
   providerOf, permissionOf, context, gaugeTone, coldCache, LARGE_CONTEXT, turnsOf, convOf, watchConversation,
   resolved, questionSig, runningTasks, isArchived, drafts, loadOlder, restingLeft,
 } from '../store.js';
@@ -258,7 +258,7 @@ export function mount(root, ctx, sessionId) {
     const model = modelName(modelOf(s)) || (providerOf(s) === 'codex' ? 'Codex' : 'Claude');
     const dot = isWorking(s) ? 'busy' : st.tone;
     island.innerHTML = `<span class="dot t-${dot}"></span><span class="tt">${esc(titleOf(s))}</span>` +
-      `<button class="mchip ${providerOf(s) === 'claude' ? '' : 'other'}" data-model aria-label="Model ${esc(model)}">${mark(providerOf(s), 's12')}${esc(model.split(' ').slice(0, 2).join(' '))}${act.canSwitch() && isLive(s) ? ic('chevron-down', 's12') : ''}</button>` +
+      `<button class="mchip ${providerOf(s) === 'claude' ? '' : 'other'}" data-model aria-label="Model ${esc(model)}">${mark(providerOf(s), 's12')}${esc(model.split(' ').slice(0, 2).join(' '))}${act.canSwitch() && isLive(s) && !readOnlyLookout(s) ? ic('chevron-down', 's12') : ''}</button>` +
       (c ? `<span class="gauge" aria-label="Context ${Math.round(c.pct)}%"><i style="width:${Math.min(100, c.pct)}%;background:var(--wks-${gaugeTone(c.pct)})"></i></span>` : '');
     const n = runningTasks(s);
     $('[data-right]').innerHTML = n
@@ -330,6 +330,13 @@ export function mount(root, ctx, sessionId) {
   }, { passive: true });
 
   function cardsHtml(s) {
+    // A linked machine's assistant: read here, controlled only there. What
+    // it waits on is named; the controls are not offered.
+    if (readOnlyLookout(s)) {
+      const waits = s.pendingApproval ? `It is waiting for approval of ${s.pendingApproval.toolName || 'a tool'}.`
+        : s.pendingQuestions && s.pendingQuestions.length ? 'It is waiting for an answer.' : '';
+      return `<div class="note" data-readonly>${ic('info', 's16 muted')}<div><div class="nt">Read-only here</div><div class="nb">${esc(readOnlyLine(s))}${waits ? ' ' + esc(waits) : ''}</div></div></div>`;
+    }
     if (hubDown(s)) {
       return `<div class="note">${ic('wifi-off', 's16 muted')}<div><div class="nt">${esc(hubOf(s))} is offline</div><div class="nb">Last seen ${esc(ago(Date.now() - (offlineHubs.get(hubOf(s)) || Date.now())))}. This session is read-only until its hub reconnects.</div></div></div>`;
     }
@@ -425,11 +432,14 @@ export function mount(root, ctx, sessionId) {
     const typing = document.activeElement && document.activeElement.matches('[data-qtext]');
     if (cards !== lastCards && !typing) { $('[data-cards]').innerHTML = cards; lastCards = cards; }
     const live = isLive(s), working = isWorking(s), resumable = !live && canResume(s);
-    const readOnly = hubDown(s) || (!live && !resumable) || !can(resumable ? 'launch.spawn' : 'sessions.sendMessage');
+    const lookoutHere = readOnlyLookout(s);
+    $('[data-composer]').hidden = lookoutHere;
+    const readOnly = lookoutHere || hubDown(s) || (!live && !resumable) || !can(resumable ? 'launch.spawn' : 'sessions.sendMessage');
     input.disabled = readOnly;
     input.placeholder = hubDown(s) ? 'Hub offline' : !live && !resumable ? 'This session has ended' : resumable ? 'Send a message to resume…' : working ? 'Add to the queue…' : 'Ask anything, or describe a task…';
     const hasText = !!input.value.trim() || attach.some((a) => a.path);
-    $('[data-send]').innerHTML = working && !hasText
+    $('[data-send]').innerHTML = lookoutHere ? ''
+      : working && !hasText
       ? `<button class="send stop" data-stop aria-label="Stop">${ic('square', 's14')}</button>`
       : `<button class="send${hasText && !sending && !readOnly ? '' : ' off'}" data-send aria-label="${resumable ? 'Resume and send' : 'Send'}"${hasText && !sending && !readOnly ? '' : ' disabled'}>${sending ? spinner() : ic('arrow-up', 's18')}</button>`;
     // status line

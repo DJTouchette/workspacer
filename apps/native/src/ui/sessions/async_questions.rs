@@ -50,20 +50,19 @@ impl Workspace {
     /// A finished reply marks its card answered (or shows why it failed).
     pub(in crate::ui) fn sync_async_questions(&mut self, next: &View) {
         let ui = &mut self.async_questions;
-        let Some(receipt) = next
-            .sessions
-            .receipt
-            .as_ref()
-            .filter(|r| r.number > self.last_receipt)
-        else {
+        let fresh = &self.receipts.fresh;
+        if fresh.is_empty() {
             return;
-        };
+        }
         let Some((key, text, answers)) = ui.submitting.clone() else {
             return;
         };
-        let ours = matches!(&receipt.action, Action::Send(sent) if *sent == text)
-            && key.starts_with(&format!("{}\0", receipt.session));
-        if ours {
+        // The reply's own receipt, wherever it settled among this read's.
+        let ours = fresh.iter().find(|receipt| {
+            matches!(&receipt.action, Action::Send(sent) if *sent == text)
+                && key.starts_with(&format!("{}\0", receipt.session))
+        });
+        if let Some(receipt) = ours {
             ui.submitting = None;
             match &receipt.error {
                 None => {
@@ -76,8 +75,16 @@ impl Workspace {
                     ui.errors.insert(key, error.clone());
                 }
             }
-        } else if !next.shell.busy {
-            // Another control won admission first; allow an explicit retry.
+        } else if !next.shell.busy
+            && !next
+                .sessions
+                .sending
+                .iter()
+                .any(|(_, session)| key.starts_with(&format!("{session}\0")))
+        {
+            // Another control won admission first (this answer is a send:
+            // it waits on nothing but a send to its own session); allow an
+            // explicit retry.
             ui.submitting = None;
         }
     }
@@ -242,7 +249,7 @@ impl Workspace {
 
     fn async_enabled(&self) -> bool {
         self.view.shell.connected
-            && !self.view.shell.busy
+            && !self.composer_held()
             && self.view.sessions.child.is_none()
             && self.async_questions.submitting.is_none()
             && self.selected_session().is_some_and(|s| !s.stopped())

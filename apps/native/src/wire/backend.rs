@@ -14,6 +14,25 @@ use std::{
     time::Duration,
 };
 
+/// How long [`Backend::call`] waits for an answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(90);
+
+/// How long [`Backend::call`] waits for a call the hub allows as long as a
+/// launch (420 s), with a little over for the answer to arrive.
+/// `lookout.open` is a launch, and the user's message to the assistant
+/// may first start its fresh conversation (or wait for one being started):
+/// given up on sooner, that still finishes, but the app says "outcome
+/// unknown" and never learns where the message went. Every other send is
+/// answered by the hub within its usual 30 s.
+const LAUNCH_ANSWER_WITHIN: Duration = Duration::from_secs(425);
+
+fn answer_within(method: &str) -> Duration {
+    match method {
+        methods::SESSIONS_SEND_MESSAGE | methods::LOOKOUT_OPEN => LAUNCH_ANSWER_WITHIN,
+        _ => ANSWER_WITHIN,
+    }
+}
+
 #[derive(Clone)]
 pub struct Backend {
     hub: HubClient,
@@ -230,7 +249,7 @@ impl Backend {
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let value = self
             .hub
-            .call_with_timeout(method, params, Duration::from_secs(90))
+            .call_with_timeout(method, params, answer_within(method))
             .await?;
         anyhow::ensure!(
             value.get("ok") != Some(&Value::Bool(false)),
@@ -709,5 +728,27 @@ mod tests {
             timed("perf.test.embedded", async { anyhow::bail!("refused") }).await;
         assert!(failed.is_err(), "the call's own result is passed through");
         assert_eq!(crate::shell::perf::held_calls("perf.test.embedded"), 2);
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+
+    #[test]
+    fn a_send_waits_as_long_as_the_hub_may_take_to_start_the_assistant_afresh() {
+        for method in [methods::SESSIONS_SEND_MESSAGE, methods::LOOKOUT_OPEN] {
+            assert!(answer_within(method) > Duration::from_secs(420), "{method}");
+            #[cfg(feature = "rust-hub")]
+            assert!(
+                answer_within(method)
+                    > workspacer_hub::protocol::provider_timeout(
+                        method,
+                        workspacer_hub::protocol::CALL_BUDGET
+                    ),
+                "{method}"
+            );
+        }
+        assert_eq!(answer_within(methods::HOSTS_RESOURCES), ANSWER_WITHIN);
     }
 }

@@ -205,6 +205,13 @@ const TOPICS = ['sessions.snapshot', 'workflow.*', 'hub.peer.*', 'node.state_cha
   'sessionTriage.changed', 'lookout.changed'];
 const isOpen = (sock) => !!sock && sock.readyState === WebSocket.OPEN;
 
+/** How long a `sessions.sendMessage` is waited for. The user's message to
+ *  the assistant may first start its fresh conversation (a launch: the hub
+ *  allows the method 420 s); given up on sooner, the message still goes
+ *  out but the phone never learns where. Every other send is answered
+ *  well within the usual budget. */
+export const SEND_ANSWER_MS = 425000;
+
 export function call(method, params, timeoutMs) {
   return new Promise((resolve, reject) => {
     if (bus.machinePaused || !isOpen(ws)) return reject(new Error('offline'));

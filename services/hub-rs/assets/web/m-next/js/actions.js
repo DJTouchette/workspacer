@@ -1,15 +1,22 @@
 // Everything the phone asks a session to do. Each call is hub-qualified for a
 // federated session and refused locally when that hub's link is down. Results
 // come back as a notice; the snapshot that follows is the real confirmation.
-import { call, can, bus } from './bus.js';
+import { call, can, bus, SEND_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
-  sessions, qualify, hubGone, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
+  sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
   permissionOf, isPaused, restoreOnSend,
 } from './store.js';
 import { errText, shortModel } from './util.js';
 
-const offline = (id) => { if (hubGone(id)) { notice('That hub is offline', 'warning'); return true; } return false; };
+/** Refuse (and say why) a control the session's hub cannot take: its link
+ *  is down, or it is a linked machine's assistant, which is read-only here. */
+const offline = (id) => {
+  const s = sessions.get(id);
+  if (readOnlyLookout(s)) { notice(readOnlyLine(s), 'warning'); return true; }
+  if (hubGone(id)) { notice('That hub is offline', 'warning'); return true; }
+  return false;
+};
 
 export async function approve(id, decision) {
   if (offline(id)) return false;
@@ -64,12 +71,24 @@ export async function endSession(id) {
 export async function send(id, text) {
   if (offline(id)) return false;
   try {
-    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text });
+    const sent = await call(qualify(id, 'sessions.sendMessage'), { sessionId: id, text }, SEND_ANSWER_MS);
     const moved = redirectedTo(id, sent);
     broughtBack(moved || id);
     return moved || true;
-  } catch (e) { notice('Not sent: ' + errText(e), 'error'); return false; }
+  } catch (e) {
+    if (sendUnknown(e)) notice(SEND_UNKNOWN, 'warning');
+    else notice('Not sent: ' + errText(e), 'error');
+    return false;
+  }
 }
+/** Whether a failed send may still have gone through: no answer in time,
+ *  the phone's wait or the hub's own ("call timed out; outcome is
+ *  unknown"). Never "Not sent" then. */
+export function sendUnknown(e) {
+  const text = errText(e);
+  return text === 'timeout' || /outcome is unknown/i.test(text);
+}
+export const SEND_UNKNOWN = 'No answer in time: the message may have been sent. Check the conversation before sending it again.';
 /** The session a send went to instead of `id`, from its reply; '' if none. */
 export function redirectedTo(id, sent) {
   const to = sent && sent.redirected === true && typeof sent.sessionId === 'string' ? sent.sessionId : '';
@@ -113,8 +132,12 @@ export async function resumeWith(id, text) {
   try {
     const r = await call(qualify(id, 'launch.spawn'), params, 60000);
     if (text && !(r && r.messageQueued) && r && r.sessionId) {
-      try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }); }
-      catch (e) { notice('Resumed, but the message was not sent: ' + errText(e), 'warning'); }
+      try { await call(qualify(r.sessionId, 'sessions.sendMessage'), { sessionId: r.sessionId, text }, SEND_ANSWER_MS); }
+      catch (e) {
+        notice(sendUnknown(e)
+          ? 'Resumed, but no answer to the message in time: check the conversation before sending it again.'
+          : 'Resumed, but the message was not sent: ' + errText(e), 'warning');
+      }
     }
     if (text) broughtBack(id);
     notice(isPaused(s) ? 'Picking up where it left off' : 'Resumed', 'success');
@@ -132,6 +155,7 @@ function switchFailed(e) {
   notice('Not changed: ' + m, 'error');
 }
 export async function setModel(id, model, identity, contextWindow) {
+  if (offline(id)) return;
   const params = { sessionId: id, model };
   if (identity) params.modelIdentity = identity;
   if (contextWindow != null) params.contextWindow = contextWindow;
@@ -144,6 +168,7 @@ export async function setModel(id, model, identity, contextWindow) {
   } catch (e) { switchFailed(e); }
 }
 export async function setEffort(id, effort) {
+  if (offline(id)) return;
   const s = sessions.get(id);
   try {
     const r = providerOf(s) === 'claude'
@@ -154,6 +179,7 @@ export async function setEffort(id, effort) {
   } catch (e) { switchFailed(e); }
 }
 export async function setAccess(id, mode) {
+  if (offline(id)) return;
   try {
     const r = await call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode });
     if (r && r.ok === false) { notice(r.error || 'Access change refused', 'error'); return; }
@@ -295,6 +321,7 @@ export async function taskOutput(sessionId, taskId, offset) {
   return r;
 }
 export async function stopTask(sessionId, taskId) {
+  if (offline(sessionId)) return false;
   try { await call(qualify(sessionId, 'sessions.taskStop'), { sessionId, taskId }); notice('Stop requested'); return true; }
   catch (e) { notice('Could not stop the task: ' + errText(e), 'error'); return false; }
 }

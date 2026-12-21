@@ -164,6 +164,8 @@ pub(in crate::ui) struct Facts {
     pub demo: bool,
     /// On a linked machine: its folder and archive are not this computer's.
     pub remote: bool,
+    /// A linked machine's Lookout: read here, never controlled.
+    pub read_only: bool,
     pub working: bool,
     pub stopped: bool,
     pub resumable: bool,
@@ -286,6 +288,7 @@ pub(in crate::ui) fn menu_layer(
 pub(in crate::ui) fn items(f: Facts) -> Vec<Item> {
     let live = f.connected && !f.demo;
     let mut rows = vec![Item::Open];
+    let live = live && !f.read_only;
     if live {
         rows.push(Item::Rename);
     }
@@ -389,6 +392,7 @@ impl Workspace {
             connected: self.view.shell.connected,
             demo: self.demo,
             remote,
+            read_only: session.read_only_here(),
             working: session.working(),
             stopped: session.stopped(),
             resumable: session.provider.resumable(),
@@ -659,6 +663,21 @@ mod tests {
             assert!(!rows.contains(&local), "{local:?}");
         }
         assert!(rows.contains(&Item::CopyFolder));
+    }
+
+    #[test]
+    fn a_linked_machines_lookout_offers_no_controls() {
+        let rows = items(Facts {
+            remote: true,
+            read_only: true,
+            working: true,
+            ..live()
+        });
+        for control in [Item::Rename, Item::Stop, Item::Resume, Item::Archive] {
+            assert!(!rows.contains(&control), "{control:?}");
+        }
+        assert!(rows.contains(&Item::Open));
+        assert!(rows.contains(&Item::CopyId));
     }
 
     #[test]

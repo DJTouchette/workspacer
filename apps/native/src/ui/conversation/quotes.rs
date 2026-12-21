@@ -227,7 +227,7 @@ impl Workspace {
     /// The draft's quotes above its text: each a card that can be removed.
     pub(in crate::ui) fn render_draft_quotes(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let busy = self.view.shell.busy;
+        let busy = self.composer_held();
         div()
             .flex()
             .flex_col()

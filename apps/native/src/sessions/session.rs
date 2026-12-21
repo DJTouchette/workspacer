@@ -372,6 +372,19 @@ impl Session {
         })
     }
 
+    /// A linked machine's Lookout: its hub refuses every control sent over
+    /// the link, so this app only reads it.
+    pub fn read_only_here(&self) -> bool {
+        crate::topology::federation::read_only_lookout(self.id.as_str(), self.lookout)
+    }
+
+    /// Why this session is read-only here ([`Self::read_only_here`]).
+    pub fn read_only_notice(&self) -> Option<String> {
+        let host = crate::topology::federation::host_of(self.id.as_str())?;
+        self.read_only_here()
+            .then(|| crate::topology::federation::lookout_read_only(&self.label, host))
+    }
+
     /// Mid-turn with nothing pending: the mode says it is producing a turn
     /// and no card waits on a person.
     pub fn working(&self) -> bool {

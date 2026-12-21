@@ -146,7 +146,7 @@ impl Workspace {
                 .navigation_selected
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
-            && !self.view.shell.busy
+            && !self.composer_held()
             // A launch shown ahead of its receipt has no agent to take a
             // message yet.
             && !self.view.launching_selected()
@@ -155,8 +155,10 @@ impl Workspace {
             // A stopped one takes a message unless it has nothing to resume:
             // it resumes it, or the hub routes or refuses it.
             && selected.as_ref().is_some_and(|s| {
-                !s.stopped() && self.resuming.as_deref() != Some(s.id.as_str())
-                    || s.stopped() && !self.nothing_to_resume(s) && self.resuming.is_none()
+                // A linked machine's assistant is only read here.
+                !s.read_only_here()
+                    && (!s.stopped() && self.resuming.as_deref() != Some(s.id.as_str())
+                        || s.stopped() && !self.nothing_to_resume(s) && self.resuming.is_none())
             });
         let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
@@ -166,8 +168,11 @@ impl Workspace {
             working,
         };
         // Decided before anything is laid out against the dock's height.
+        // A linked machine's read-only assistant shows its notice in the
+        // composer's place, with no status tab.
         self.frame_notch_room = if selected.is_some()
             && self.view.sessions.child.is_none()
+            && selected.as_ref().is_none_or(|s| !s.read_only_here())
             && self.composer_activity(layout).live
         {
             px(notch_height(compact) - if compact { 4. } else { 8. })
@@ -525,6 +530,11 @@ impl Workspace {
         let p = self.palette();
         let compact = layout.compact;
         let composer_docked = selected.is_some() && self.view.sessions.child.is_none();
+        // A linked machine's assistant: its controls are refused over the
+        // link, so the composer gives way to why.
+        let read_only = selected
+            .filter(|_| composer_docked)
+            .and_then(Session::read_only_notice);
         // Gutters and the gap above the composer stay inside this clip, so
         // card shadows keep their room.
         let cards = chrome::chat_column()
@@ -563,8 +573,21 @@ impl Workspace {
             // Room for the status tab on the composer's top edge, while it shows.
             .pt(self.frame_notch_room)
             .pb(px(if compact { 8. } else { 16. }))
-            .when(composer_docked, |d| {
+            .when(composer_docked && read_only.is_none(), |d| {
                 d.child(self.render_composer(layout, window, cx))
+            })
+            .when_some(read_only, |d, notice| {
+                d.child(
+                    chrome::card(p)
+                        .debug_selector(|| "read-only-notice".into())
+                        .occlude()
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .rounded(px(p.composer_radius))
+                        .shadow(chrome::floating_shadow(p))
+                        .child(chrome::notice_line(notice, chrome::Tone::Info, p)),
+                )
             })
             // After the composer, so this frame's `/` menu measure (inside
             // it) has landed when this one runs: the layer height and the
@@ -1160,7 +1183,7 @@ impl Workspace {
         // Mid-turn the send steers the running turn; Queue holds the draft
         // for the turn's end and Send now has the agent read it at once.
         let steering = self.composer_busy();
-        let send_label = if self.view.shell.busy {
+        let send_label = if self.composer_held() {
             "Sending…"
         } else {
             "Send message"
@@ -1292,7 +1315,7 @@ impl Workspace {
             .child(
                 Input::new(&self.composer)
                     .appearance(false)
-                    .disabled(self.view.shell.busy),
+                    .disabled(self.composer_held()),
             )
             .child(
                 div()
@@ -1421,13 +1444,13 @@ impl Workspace {
         let animate = (!self.view.shell.connected && self.connection_copy().animated)
             || starting
             || self.view.conversation.loading
-            || self.view.shell.busy
+            || self.composer_held()
             || layout.working;
         let live = if !self.view.shell.connected {
             Some(self.connection_copy().label.to_owned())
         } else if self.view.conversation.loading {
             Some("Loading conversation…".to_owned())
-        } else if self.view.shell.busy {
+        } else if self.composer_held() {
             Some("Sending…".to_owned())
         } else if starting {
             Some("Starting…".to_owned())

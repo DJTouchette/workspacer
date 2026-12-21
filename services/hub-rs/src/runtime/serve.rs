@@ -396,13 +396,16 @@ pub(super) async fn run(
                     if core.peers.len() >= MAX_CONNECTIONS { let _ = reply.send(Err(anyhow!("too many connections"))); continue; }
                     let mut identity = match mode{ConnectMode::Delegated(identity,_)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
                     let mut credential = None;
-                    if let Some((token, federated)) = credentials {
+                    if let Some((token, mut federated)) = credentials {
                         if let Some((plugin_id, provides)) = core.plugins.get(&token) {
                             identity.kind = Kind::Plugin { id:plugin_id.clone(), provides:provides.clone() };
                             credential = Some(token.clone());
                         } else if !crate::auth::credential_eq(&core.options.token,&token) || token.is_empty() {
                             let record = core.options.scoped_tokens.as_ref().and_then(|path| Store { path: path.clone() }.lookup(&token));
-                            match record { Some(record) => { identity.kind = Kind::Scoped(record); credential = Some(token.clone()); },
+                            // A credential the owner bound to a linked hub is that Peer's
+                            // whichever way it connects: leaving out `peer=1` does not make
+                            // its holder a local client.
+                            match record { Some(record) => { federated |= record.peer_link().is_some(); identity.kind = Kind::Scoped(record); credential = Some(token.clone()); },
                                 None => { let _ = reply.send(Err(anyhow!("unauthorized"))); continue; } }
                         }
                         identity.token_id = crate::auth::fingerprint(&token); identity.federated = federated;

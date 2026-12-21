@@ -224,28 +224,41 @@ async fn done_many_and_restore_many_are_one_change_each() {
         asking,
     ];
     // The observer subscribes after `ready()`: publish until triage knows
-    // the rows.
-    let first = tokio::time::timeout(Duration::from_secs(5), async {
+    // the rows. The probe names only the last row, whose lineage waits on the
+    // user, so it is always skipped and never changes the document: once it
+    // is skipped as `needsYou` (not `unknown`), every row before it is known
+    // too. (Probing with the real ids could apply a partial set when the
+    // observer has learned only some of them, as it did on Windows.)
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             for row in &rows {
                 handle.publish_wait(snapshot(row.clone())).await.unwrap();
             }
-            let doc = client
+            let probe = client
                 .call(
                     "sessionTriage.doneMany",
-                    json!({"sessionIds":["a-w","b","asks","nobody"],"ifVersion":0}),
+                    json!({"sessionIds":["asks-w"],"ifVersion":0}),
                 )
                 .await
                 .unwrap();
-            if doc["applied"] == json!(["a", "b"]) {
-                return doc;
+            assert_eq!(probe["version"], 0, "{probe}");
+            assert_eq!(probe["applied"], json!([]), "{probe}");
+            if probe["skipped"][0]["reason"] == "needsYou" {
+                return;
             }
-            assert_eq!(doc["version"], 0, "{doc}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("triage learned the rows");
+    let first = client
+        .call(
+            "sessionTriage.doneMany",
+            json!({"sessionIds":["a-w","b","asks","nobody"],"ifVersion":0}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first["applied"], json!(["a", "b"]), "{first}");
     assert_eq!(first["version"], 1);
     assert!(first["done"]["a"].is_object() && first["done"]["b"].is_object());
     let skipped: Vec<(&str, &str)> = first["skipped"]

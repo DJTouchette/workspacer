@@ -424,10 +424,7 @@ impl Core {
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
-            self.cancel_pending(
-                id,
-                Some("call timed out; outcome is unknown, do not automatically retry"),
-            );
+            self.cancel_pending(id, Some(crate::protocol::CALL_TIMED_OUT));
         }
     }
     // Cancellation revokes pending admission/proofs, not an already accepted
@@ -738,6 +735,17 @@ impl Core {
             );
             return;
         }
+        // Federation is one hop. A Peer hub's call forwarded on this hub's own
+        // link would reach the next hub as this hub: it would spend our
+        // `lookout.tell` budget there, choose its own depth, pass on an ask
+        // that must never travel, and borrow our operator authority.
+        if qualified.is_some() && self.peers[&caller].identity.federated {
+            self.send(
+                caller,
+                Frame::error(frame.id, "a peer hub may not relay federated calls"),
+            );
+            return;
+        }
         if !self.peers[&caller].identity.may_call(bare)
             && !(qualified.is_none()
                 && self.peers[&caller]
@@ -847,6 +855,15 @@ impl Core {
             );
             return;
         }
+        // A Peer hub reaches this hub's Lookout only through `lookout.tell`:
+        // its session controls, launches and threshold watches that would
+        // act on (or deliver into) one of the Lookout's conversations are
+        // refused before the handler runs
+        // (`sessions::peer_lookout`), in the call's own task.
+        let peer_guarded = (qualified.is_none()
+            && admission_identity.federated
+            && crate::services::sessions::peer_lookout::guards(bare))
+        .then(|| bare.to_owned());
         let handler: Option<Handler> = if paired_spawn {
             let paired = self.remote.paired.clone().unwrap();
             Some(Arc::new(move |caller, params| {
@@ -874,6 +891,27 @@ impl Core {
             }))
         } else {
             self.registrar.get(&frame.method).cloned()
+        };
+        let handler = match (handler, peer_guarded) {
+            (Some(handler), Some(method)) => {
+                let fleet = self.services.fleet_hooks.clone();
+                let reader = crate::services::sessions::peer_lookout::Reader {
+                    lookup: self.services.local_lookup(),
+                    lifecycle: self.services.lifecycle.clone(),
+                };
+                Some(Arc::new(move |caller, params: Value| {
+                    match crate::services::sessions::peer_lookout::check(
+                        fleet.as_ref(),
+                        &reader,
+                        &method,
+                        &params,
+                    ) {
+                        Ok(()) => handler(caller, params),
+                        Err(error) => Box::pin(async move { Err(error) }),
+                    }
+                }) as Handler)
+            }
+            (handler, _) => handler,
         };
         let provider = if handler.is_some() {
             None

@@ -599,6 +599,7 @@
   /* ── composer ─────────────────────────────────────────────────────────── */
   #composer { flex:none; border-top:1px solid var(--line); background:#0e1113; display:none; }
   #composer.show { display:block; }
+  .ro-note { font-size:12.5px; line-height:1.4; color:var(--muted); padding:6px 2px; }
   #askDock { border-bottom:1px solid var(--amber-strip-line); background:var(--amber-dock);
     padding:13px 14px; display:flex; flex-direction:column; gap:10px; }
   #askDock:empty { display:none; }
@@ -918,6 +919,18 @@
   const offlineHubs = new Map();   // peer hub name -> last-seen ts (link down)
   const hubOf = (s) => (s && s.hub) || '';
   const hubDown = (s) => { const h = hubOf(s); return !!h && offlineHubs.has(h); };
+  // A linked machine's assistant (its Lookout's row, `lookout: true`) is
+  // read-only here: its hub refuses every control that arrives over the link,
+  // since the link cannot tell you from that machine's agents. Reading works.
+  const readOnlyLookout = (s) => !!hubOf(s) && !!s && s.lookout === true;
+  const readOnlyLine = (s) => `${(s && String(s.label || '').trim()) || 'The assistant'} on ${hubOf(s)} is read-only here. Talk to it on that machine, or ask your assistant to tell it.`;
+  /** True (and says why) when `id` is a linked machine's Lookout. */
+  const refuseReadOnly = (id) => {
+    const s = sessions.get(id);
+    if (!readOnlyLookout(s)) return false;
+    toast(readOnlyLine(s));
+    return true;
+  };
   const hubGone = (id) => { const h = sessionHub.get(id); return !!h && offlineHubs.has(h); };
   /** hub:<peer>/<method> for a remote session, the bare method for a local one.
    *  The bus applies the tier check to the BARE method either way, so a token
@@ -1169,6 +1182,12 @@
     });
   }
   const errText = (e) => String((e && e.message) || e || 'failed').replace(/^Error:\s*/, '');
+  // A message to the assistant may first start its fresh conversation (a
+  // launch: the hub allows sessions.sendMessage 420 s): waited for that long.
+  const SEND_ANSWER_MS = 425000;
+  // No answer in time (ours, or the hub's "outcome is unknown"): the
+  // message may have gone through.
+  const sendUnknown = (e) => errText(e) === 'timeout' || /outcome is unknown/i.test(errText(e));
   function wsURL() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${location.host}/bus`;
@@ -2831,6 +2850,14 @@
   }
   function askStripHtml(s, ask) {
     const sid = esc(s.sessionId);
+    // A linked machine's assistant: show what it waits on, not controls.
+    if (readOnlyLookout(s)) {
+      return `<div class="strip">
+        <div class="ask">${esc(ask.text)}</div>
+        <div class="ro-note" data-readonly>${esc(readOnlyLine(s))}</div>
+        <div class="acts"><button class="neutral" data-open="${sid}">›</button></div>
+      </div>`;
+    }
     if (ask.kind === 'approval') {
       return `<div class="strip">
         <div class="ask">${esc(ask.text)}</div>
@@ -2937,7 +2964,10 @@
     const k = KIND_META[it.kind];
     const sig = esc(it.sig), sid = esc(it.agentId);
     let body = '';
-    if (it.kind === 'approval') {
+    if (it.kind === 'approval' && readOnlyLookout(s)) {
+      body = `<div class="txt">Approve <b style="font-family:var(--mono)">${esc(it.title)}</b>?</div>
+        <div class="ro-note" data-readonly>${esc(readOnlyLine(s))}</div>`;
+    } else if (it.kind === 'approval') {
       body = `<div class="txt">Approve <b style="font-family:var(--mono)">${esc(it.title)}</b>?</div>
         ${it.detail ? `<div class="code">${esc(it.detail)}</div>` : ''}
         <div class="acts">
@@ -2945,6 +2975,12 @@
           <button class="deny" data-approve="${sid}" data-d="no">Deny</button>
         </div>
         <div class="acts"><button class="deny" data-approve="${sid}" data-d="always" style="height:40px;font-size:13px">Always allow ${esc(it.title)}</button></div>`;
+    } else if ((it.kind === 'question' || (it.kind === 'stuck' && it.questions)) && readOnlyLookout(s)) {
+      // A linked machine's Lookout: its hub refuses an answer from here, so
+      // show the questions and the notice instead of options that fail.
+      const asked = (it.questions || []).map((q) => `<div class="txt">${esc(q.question)}</div>`).join('');
+      body = (asked || `<div class="txt">${esc(it.title || '')}</div>`)
+        + `<div class="ro-note" data-readonly>${esc(readOnlyLine(s))}</div>`;
     } else if (it.kind === 'question' || (it.kind === 'stuck' && it.questions)) {
       // A stale pendingQuestions item is 'stuck' too (see attentionFor), and
       // shares this question-shaped body — but the stall-detection 'stuck'
@@ -3115,7 +3151,7 @@
       ? `Resting · next check in ${rest < 60000 ? Math.ceil(rest / 1000) + 's' : Math.round(rest / 60000) + 'm'}`
       : act.length ? act[0].text : 'In flight…';
     return `<div class="streaming"><span class="ring"></span><span class="lbl">${esc(label)}</span>
-      <span class="grow"></span><button data-cancel>Cancel</button></div>`;
+      <span class="grow"></span>${readOnlyLookout(s) ? '' : '<button data-cancel>Cancel</button>'}</div>`;
   }
 
   // ══ fleet wakes ═══════════════════════════════════════════════════════════
@@ -3697,6 +3733,18 @@
 
   // ══ composer ══════════════════════════════════════════════════════════════
   function renderComposer(s) {
+    // A linked machine's assistant: nothing here can reach it, so the ask
+    // dock says why instead of offering answers, and the box takes no text.
+    const readOnly = readOnlyLookout(s);
+    msgEl.readOnly = readOnly;
+    if (readOnly) {
+      askDock.innerHTML = `<div class="ro-note" data-readonly>${esc(readOnlyLine(s))}</div>`;
+      chipsEl.innerHTML = '';
+      sendBtn.disabled = true;
+      msgEl.value = '';
+      msgEl.placeholder = 'Read-only here';
+      return;
+    }
     // A tombstoned session's composer is read-only: the ask dock and the
     // launch-setting chips vanish with the send button, because every one of
     // them is a call over a link that is down.
@@ -3894,13 +3942,14 @@
     // the settings ran through picking an agent first.
     const rows = [];
     if (s) {
-      if (can('files.upload')) rows.push({ label: 'Attach photo', run: () => fileEl.click() });
-      if (isWorking(s)) rows.push({ label: 'Interrupt this turn', run: () => interrupt(s.sessionId) });
+      const ro = readOnlyLookout(s);
+      if (!ro && can('files.upload')) rows.push({ label: 'Attach photo', run: () => fileEl.click() });
+      if (!ro && isWorking(s)) rows.push({ label: 'Interrupt this turn', run: () => interrupt(s.sessionId) });
       // SIGTERM, not SIGKILL: ends the process (Stopped, resumable later) rather
       // than just cancelling the in-flight turn like Interrupt does above — kept
       // one level down in this sheet, with its own confirm, so a mis-tap on the
       // small screen can't reach it the way a composer button could.
-      if (isLive(s)) rows.push({ label: 'Stop this session', danger: true, run: () => stopSession(s.sessionId) });
+      if (!ro && isLive(s)) rows.push({ label: 'Stop this session', danger: true, run: () => stopSession(s.sessionId) });
       rows.push({ label: 'Open inspector', run: () => { S.seg = 'flows'; go('flows'); } });
       // Visibility only: the session keeps running and keeps its conversation.
       if (can('sessionArchive.set') && archiveReady) {
@@ -4577,12 +4626,14 @@
 
   // ══ actions ═══════════════════════════════════════════════════════════════
   function approve(id, decision) {
+    if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
     call(qualify(id, 'sessions.approve'), { sessionId: id, decision })
       .then(() => toast(decision === 'no' ? 'Denied' : decision === 'always' ? 'Always allowed' : 'Approved'))
       .catch((e) => toast('Failed: ' + errText(e)));
   }
   function submitAnswers(id) {
+    if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
     const s = sessions.get(id);
     const questions = (s && s.pendingQuestions) || [];
@@ -4606,6 +4657,7 @@
       .catch((e) => toast('Failed: ' + errText(e)));
   }
   function declineQuestion(id) {
+    if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
     const s = sessions.get(id);
     const questions = (s && s.pendingQuestions) || [];
@@ -4616,22 +4668,26 @@
     afterData();
   }
   function interrupt(id) {
+    if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
     call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGINT' })
       .then(() => toast('Interrupted')).catch((e) => toast('Failed: ' + errText(e)));
   }
   function stopSession(id) {
+    if (refuseReadOnly(id)) return;
     if (hubGone(id)) { toast('Hub offline'); return; }
     if (!window.confirm('Stop this session? Unlike Interrupt, this ends the process (SIGTERM) — the current turn is lost. The session becomes Stopped and can be resumed later.')) return;
     call(qualify(id, 'sessions.signal'), { sessionId: id, signal: 'SIGTERM' })
       .then(() => toast('Stopped')).catch((e) => toast('Failed: ' + errText(e)));
   }
   function setPermissionMode(id, mode) {
+    if (refuseReadOnly(id)) return;
     call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode })
       .then((r) => toast(r && r.ok === false ? (r.error || 'Could not switch mode') : 'Mode: ' + mode))
       .catch((e) => toast('Failed: ' + noteSwitchFailure(e)));
   }
   function setModel(id, model, effort, modelIdentity, contextWindow) {
+    if (refuseReadOnly(id)) return;
     const params = { sessionId: id };
     if (model) params.model = model;
     if (modelIdentity) params.modelIdentity = modelIdentity;
@@ -4651,6 +4707,7 @@
       .catch((e) => toast('Failed: ' + noteSwitchFailure(e)));
   }
   function setEffort(id, effort) {
+    if (refuseReadOnly(id)) return;
     call(qualify(id, 'sessions.setEffort'), { sessionId: id, effort })
       .then((r) => toast(r && r.ok === false
         ? (r.error || 'Could not switch effort')
@@ -4732,6 +4789,7 @@
   }
 
   async function attachFiles(files) {
+    if (refuseReadOnly(S.sessionId)) return;
     for (const file of files) {
       if (!file || !/^image\//.test(file.type || '')) continue;
       const id = 'a' + (++attachSeq);
@@ -4762,11 +4820,14 @@
     const prefix = ready.map((a) => `[Image: ${a.path}]`).join(' ');
     const text = prefix ? prefix + (typed ? ' ' + typed : '') : typed;
     if (!text) return;
+    if (refuseReadOnly(S.sessionId)) return;
     if (hubGone(S.sessionId)) { toast('Hub offline'); return; }
     sendBtn.disabled = true;
-    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text })
+    call(qualify(S.sessionId, 'sessions.sendMessage'), { sessionId: S.sessionId, text }, SEND_ANSWER_MS)
       .then(() => { msgEl.value = ''; S.attach = []; renderAttach(); autosize(); })
-      .catch((e) => toast('Send failed: ' + errText(e)))
+      .catch((e) => toast(sendUnknown(e)
+        ? 'No answer in time: it may have been sent. Check the conversation before sending it again.'
+        : 'Send failed: ' + errText(e)))
       .finally(() => { sendBtn.disabled = false; });
   }
   function autosize() { msgEl.style.height = 'auto'; msgEl.style.height = Math.min(msgEl.scrollHeight, 120) + 'px'; }

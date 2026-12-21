@@ -273,7 +273,11 @@ fn an_agent_is_driven_replayed_and_stopped() {
     second.send(&ToShim::Stop { grace_ms: 2000 });
     second.exit();
     assert!(wait_until(Duration::from_secs(10), || !shim.dir.exists()));
-    assert!(!alive(shim.info.shim_pid));
+    // The shim removes its folder just before it exits, and on macOS an
+    // exited process still answers kill(0) until it is reaped: wait for it.
+    assert!(wait_until(Duration::from_secs(10), || !alive(
+        shim.info.shim_pid
+    )));
 }
 
 #[test]

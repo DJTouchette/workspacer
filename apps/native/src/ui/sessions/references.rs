@@ -454,7 +454,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
-        let busy = self.view.shell.busy;
+        let busy = self.composer_held();
         div()
             .debug_selector(|| "composer-refs".into())
             .flex()
