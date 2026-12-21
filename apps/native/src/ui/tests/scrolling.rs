@@ -899,3 +899,81 @@ fn the_empty_pending_section_adds_no_gap(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// A docked first message taller than the dock's cards may be is clipped
+/// by their cap: the dock shrinks by only what of it showed when it leaves,
+/// and the transcript's tail space is laid out for that at once, not for
+/// its whole height (which would drop the tail space below the composer
+/// and jump back a frame later).
+#[gpui::test]
+fn a_clipped_docked_message_leaves_only_its_shown_room(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let mut view = state("a");
+    let text = (0..200)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    view.sessions
+        .pending_messages
+        .push(wks_native::controller::PendingMessage {
+            number: 1,
+            session: "a".into(),
+            text: text.clone(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: false,
+            doubt: None,
+            unconfirmed: false,
+            taken_at: None,
+            shown_at: std::time::Instant::now(),
+        });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, _| {
+        assert!(
+            this.dock_pending_room > this.dock_pending_visible() + px(1.),
+            "the message is clipped"
+        );
+    });
+    view.sessions.pending_messages.clear();
+    view.conversation.transcript.snapshot(ConversationSnapshot {
+        seq: 1,
+        first_seq: 1,
+        items: vec![Item {
+            kind: "user_message".into(),
+            text,
+            ..Default::default()
+        }],
+    });
+    let first = visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.view = Arc::new(view.clone());
+            let _ = this.render_conversation(false, false, window, cx);
+            this.dock_height()
+        })
+    });
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(view.clone()), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let (settled, measured) = workspace.read_with(&visual, |this, _| {
+        (this.dock_height(), this.composer_dock_bounds.size.height)
+    });
+    assert_eq!(settled, measured);
+    assert!(settled > px(0.));
+    assert_eq!(first, settled, "the tail space never moves");
+}

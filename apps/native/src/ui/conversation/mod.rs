@@ -180,7 +180,7 @@ impl Workspace {
             px(0.)
         };
         self.frame_pending_room = if self.docks_pending() {
-            self.dock_pending_room
+            self.dock_pending_visible()
         } else {
             px(0.)
         };
@@ -283,9 +283,17 @@ impl Workspace {
     /// the frame that moves it, not a frame later.
     pub(in crate::ui) fn dock_height(&self) -> gpui::Pixels {
         (self.composer_dock_bounds.size.height - self.dock_notch_room + self.frame_notch_room
-            - self.dock_pending_room
+            - self.dock_pending_visible()
             + self.frame_pending_room)
             .max(px(0.))
+    }
+
+    /// How much the dock shrinks when the docked messages leave it, as last
+    /// measured: their room, less what of the cards' content the height
+    /// cap clips (that much is scrolled away, not in the dock's height, and
+    /// the cards left behind still fill the cap up to it).
+    pub(in crate::ui) fn dock_pending_visible(&self) -> gpui::Pixels {
+        (self.dock_pending_room - self.dock_cards_scroll.max_offset().height).max(px(0.))
     }
 
     /// Whether the session's tools float in the rail rather than the title.
@@ -543,6 +551,7 @@ impl Workspace {
             .flex_shrink_0()
             .max_h(self.dock_cards_budget(selected, compact, window))
             .overflow_y_scroll()
+            .track_scroll(&self.dock_cards_scroll)
             .pt(px(if compact { 8. } else { 12. }))
             .pb(px(match (composer_docked, compact) {
                 (false, _) => 0.,

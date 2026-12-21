@@ -791,6 +791,9 @@ pub struct Workspace {
     /// the dock until the transcript has rows and then follow them.
     dock_pending_room: gpui::Pixels,
     frame_pending_room: gpui::Pixels,
+    /// The dock's cards region, whose scroll range is how much of its
+    /// content (the pending section included) its height cap clips.
+    dock_cards_scroll: gpui::ScrollHandle,
     /// The dock's composer layer, measured: the cards above it get the rest
     /// of the dock's share of the window.
     composer_layer_height: gpui::Pixels,
@@ -1267,6 +1270,7 @@ impl Workspace {
             frame_notch_room: Default::default(),
             dock_pending_room: Default::default(),
             frame_pending_room: Default::default(),
+            dock_cards_scroll: gpui::ScrollHandle::new(),
             composer_layer_height: Default::default(),
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),
