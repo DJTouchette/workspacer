@@ -136,6 +136,7 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
         doubt: None,
         unconfirmed: false,
         taken_at: None,
+        shown_at: std::time::Instant::now(),
     };
     use super::super::conversation::transcript::pending_status;
     assert_eq!(
@@ -768,6 +769,7 @@ fn an_unconfirmed_launch_message_does_not_make_the_composer_busy(cx: &mut TestAp
             doubt: None,
             unconfirmed,
             taken_at: None,
+            shown_at: std::time::Instant::now(),
         }];
         next
     };

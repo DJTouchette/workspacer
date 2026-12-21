@@ -391,6 +391,7 @@ impl ControllerLoop {
                 doubt: None,
                 unconfirmed: false,
                 taken_at: None,
+                shown_at: std::time::Instant::now(),
             });
         }
     }
@@ -630,6 +631,7 @@ impl ControllerLoop {
                     doubt: None,
                     unconfirmed: false,
                     taken_at: None,
+                    shown_at: std::time::Instant::now(),
                 });
         }
         self.resume_shown = Some(ResumeShown {
@@ -683,6 +685,7 @@ impl ControllerLoop {
                         doubt: None,
                         unconfirmed: false,
                         taken_at: Some(std::time::Instant::now()),
+                        shown_at: std::time::Instant::now(),
                     });
                 }
             }

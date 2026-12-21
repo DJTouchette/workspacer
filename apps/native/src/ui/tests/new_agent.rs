@@ -3052,6 +3052,7 @@ fn a_starting_thread_shows_its_message_not_the_empty_thread_invitation(cx: &mut 
                 doubt: None,
                 unconfirmed: false,
                 taken_at: None,
+                shown_at: std::time::Instant::now(),
             });
         view
     };

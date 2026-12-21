@@ -214,17 +214,18 @@ impl ControllerLoop {
     /// at work since. The hub's first reading of it is usually "at its
     /// prompt", before the message it was launched with has started a
     /// turn; that reads Starting here, never Idle.
-    /// Held only [`FIRST_TURN_WITHIN`] after the hub took the launch: a
-    /// provider that never reports itself at work, or a turn this client
-    /// never heard of, must not read Starting (and sort under Working) for
-    /// good.
+    /// Held only [`FIRST_TURN_WITHIN`] after the hub took the launch, or,
+    /// for a bubble the hub never took (a receipt that never came), after
+    /// it was shown: a provider that never reports itself at work, or a
+    /// turn this client never heard of, must not read Starting (and sort
+    /// under Working) for good.
     pub(crate) fn awaiting_first_turn(&self, session: &Session) -> bool {
         session.display_state(Default::default()) == DisplayState::Input
             && self.view.sessions.pending_messages.iter().any(|p| {
                 p.launch
                     && !p.unconfirmed
                     && p.session == session.id
-                    && p.taken_at.is_none_or(|at| at.elapsed() < FIRST_TURN_WITHIN)
+                    && p.taken_at.unwrap_or(p.shown_at).elapsed() < FIRST_TURN_WITHIN
                     && !self.launch_turned.contains(&p.number)
             })
     }
@@ -425,6 +426,7 @@ impl ControllerLoop {
                     doubt: None,
                     unconfirmed: false,
                     taken_at: None,
+                    shown_at: std::time::Instant::now(),
                 });
             }
             self.view.shell.busy = true;

@@ -182,6 +182,7 @@ fn sending_from_a_paused_session_resumes_it_with_the_message(cx: &mut TestAppCon
                 doubt: None,
                 unconfirmed: false,
                 taken_at: None,
+                shown_at: std::time::Instant::now(),
             });
         view
     };

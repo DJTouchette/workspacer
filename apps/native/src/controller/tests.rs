@@ -814,6 +814,7 @@ mod republish_tests {
             doubt: None,
             unconfirmed: false,
             taken_at: None,
+            shown_at: std::time::Instant::now(),
         };
         let shows = |ctl: &ControllerLoop, id: &str| {
             let roster = ctl.view.sessions.roster.clone();
@@ -899,6 +900,7 @@ mod republish_tests {
             doubt: None,
             unconfirmed: false,
             taken_at: Some(std::time::Instant::now()),
+            shown_at: std::time::Instant::now(),
         }
     }
 
@@ -957,6 +959,40 @@ mod republish_tests {
             1,
             "the bubble itself still waits for its echo"
         );
+    }
+
+    /// A bubble the hub never took (its receipt never came) holds Starting
+    /// only [`FIRST_TURN_WITHIN`] from when it was shown, not for good.
+    #[tokio::test]
+    async fn the_starting_overlay_of_a_bubble_never_taken_ends_by_time() {
+        use crate::sessions::session_controller::FIRST_TURN_WITHIN;
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let mut untaken = first_turn_bubble(1, "a");
+        (untaken.accepted, untaken.taken_at) = (false, None);
+        ctl.view.sessions.pending_messages.push(untaken);
+        ctl.event(data("sessions.snapshot", row("a", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting");
+        ctl.maintain();
+        assert!(!ctl.dirty, "nothing changed yet");
+
+        let long_ago = std::time::Instant::now()
+            .checked_sub(FIRST_TURN_WITHIN + Duration::from_secs(1))
+            .unwrap();
+        ctl.view.sessions.pending_messages[0].shown_at = long_ago;
+        ctl.maintain();
+        assert!(ctl.dirty, "the overlay ended: republish");
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Idle");
+
+        // Taken since: the hub's taking starts the bound again.
+        ctl.view.sessions.pending_messages[0].taken_at = Some(std::time::Instant::now());
+        ctl.maintain();
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting");
     }
 
     /// A stop ends the overlay: a stopped session reads Ended, never
@@ -1162,6 +1198,7 @@ mod republish_tests {
             doubt: None,
             unconfirmed: false,
             taken_at: None,
+            shown_at: std::time::Instant::now(),
         };
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
@@ -2010,6 +2047,7 @@ mod republish_tests {
             doubt: Some(0),
             unconfirmed: true,
             taken_at: None,
+            shown_at: std::time::Instant::now(),
         };
         ctl.view.sessions.pending_messages = (1..=MAX_UNCONFIRMED as u64 + 3).map(bubble).collect();
         ctl.complete(Completion::Fleet(epoch, Ok(json!([])))).await;

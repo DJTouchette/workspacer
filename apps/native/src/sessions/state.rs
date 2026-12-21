@@ -509,6 +509,10 @@ pub struct PendingMessage {
     /// A launch's message: when the hub took the launch. Doubt turns into
     /// "not confirmed" only once [`UNCONFIRMED_AFTER`] has passed since.
     pub taken_at: Option<std::time::Instant>,
+    /// When the bubble was shown. A launch's message the hub never took
+    /// holds its session at Starting only `FIRST_TURN_WITHIN` from here
+    /// (see `ControllerLoop::awaiting_first_turn`).
+    pub shown_at: std::time::Instant,
 }
 
 /// How long after the hub took a launch its session may still read
