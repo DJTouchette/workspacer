@@ -231,6 +231,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.mark_no_conversation(session);
+        self.restore_resume_draft(session, draft, window, cx);
+        cx.notify();
+    }
+
+    /// The provider found no conversation to resume `session`: it reads
+    /// Ended from here on, and the notice says why.
+    pub(in crate::ui) fn mark_no_conversation(&mut self, session: &str) {
         if self.extras.no_resume.len() < MAX_NO_RESUME {
             self.extras.no_resume.insert(session.to_owned());
         }
@@ -238,8 +246,6 @@ impl Workspace {
             self.extras.resume_open = None;
         }
         self.extras.notice = NO_CONVERSATION_FOUND.into();
-        self.restore_resume_draft(session, draft, window, cx);
-        cx.notify();
     }
 
     /// A resume the hub took ([`Self::resume_with`]) is settled by what its

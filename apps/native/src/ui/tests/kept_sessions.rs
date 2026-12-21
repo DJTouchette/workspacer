@@ -625,6 +625,72 @@ fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAp
     }
 }
 
+/// A resume from Session details › Resume session… (the form) is watched
+/// like the composer's: the provider's "No conversation found" under its
+/// prompt marks the session Ended and says why, even though the engine had
+/// it Responding first, and the prompt comes back to its composer.
+#[gpui::test]
+fn a_form_resume_with_no_conversation_reads_ended(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let view = fleet(vec![session("a", "stopped")], "a");
+    show(&workspace, &mut visual, view.clone());
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            let a = this.view.sessions.roster[0].clone();
+            this.resume_session(&a, window, cx);
+            this.prompt
+                .update(cx, |input, cx| input.set_value("carry on", window, cx));
+            this.create(window, cx);
+        })
+    });
+    visual.run_until_parked();
+    let (_, creates) = sent(&mut commands);
+    let [request] = &creates[..] else {
+        panic!("resumed from the form: {creates:?}")
+    };
+    assert_eq!(request.resume_session_id.as_deref(), Some("a"));
+    let mut next = view.clone();
+    next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+        number: 1,
+        session: Some("a".into()),
+        error: None,
+        unsent_message: None,
+    });
+    next.sessions.roster = Arc::new(vec![session("a", "responding")]);
+    push_rows(&mut next, &[("You", "carry on")]);
+    show(&workspace, &mut visual, next.clone());
+    workspace.read_with(&visual, |this, _| {
+        assert!(
+            this.extras.resumed_draft.is_some(),
+            "at work proves nothing"
+        );
+    });
+    next.sessions.roster = Arc::new(vec![session("a", "stopped")]);
+    push_rows(
+        &mut next,
+        &[(
+            "Assistant",
+            "⚠️ Error: No conversation found with session ID: a\n",
+        )],
+    );
+    show(&workspace, &mut visual, next);
+    workspace.read_with(&visual, |this, cx| {
+        let a = &this.view.sessions.roster[0];
+        assert!(this.nothing_to_resume(a));
+        assert_eq!(
+            this.extras.notice,
+            crate::ui::sessions::kept::NO_CONVERSATION_FOUND
+        );
+        let kept = if this.view.is_selected("a") && !this.new_session {
+            this.composer.read(cx).value().to_string()
+        } else {
+            this.drafts.get("a").cloned().unwrap_or_default()
+        };
+        assert!(kept.contains("carry on"), "prompt kept: {kept:?}");
+    });
+}
+
 /// A resume that took is settled by its first reply under the resumed
 /// message: the draft held for a refusal is let go, and nothing comes back.
 #[gpui::test]

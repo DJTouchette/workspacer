@@ -1622,6 +1622,22 @@ impl Workspace {
                             });
                     }
                 }
+            } else if self.spawn_pending
+                && let Some(echo) = self.extras.resume_echo.take()
+            {
+                // A resume from the form (Session details › Resume session…):
+                // settled the same way, its message the form's prompt. A
+                // refused one leaves the prompt on the form.
+                match &receipt.error {
+                    Some(error) if kept::says_no_conversation(error) => {
+                        self.mark_no_conversation(&echo.session);
+                    }
+                    Some(_) => {}
+                    None if receipt.unsent_message.is_none() && !echo.draft.is_empty() => {
+                        self.extras.resumed_draft = Some(echo);
+                    }
+                    None => {}
+                }
             }
             // Receipts reach every window on the connection. Only the window
             // whose own launch is pending records recency, and any receipt
@@ -2647,11 +2663,24 @@ impl Workspace {
             return;
         }
         let cwd = request.cwd.clone();
+        // A resume from here is watched like the composer's: its prompt is
+        // the message whose echo settles it (`watch_resumed`).
+        let echo = request.resume_session_id.as_deref().map(|id| {
+            let shown = (self.view.is_selected(id)
+                && self.view.sessions.child.is_none()
+                && !self.view.conversation.loading)
+                .then_some(&self.view.conversation.transcript.rows);
+            kept::ResumedDraft {
+                draft: request.message.clone(),
+                ..kept::ResumedDraft::sent(id, request.message.clone(), shown)
+            }
+        });
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
         {
             Ok(()) => {
+                self.extras.resume_echo = echo;
                 self.spawn_pending = true;
                 self.launched_cwd = cwd;
                 self.spawn_wait.begin();
