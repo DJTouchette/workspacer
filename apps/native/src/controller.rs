@@ -355,6 +355,14 @@ pub(crate) struct ControllerLoop {
     /// launch's session at its prompt is still starting, not idle (see
     /// [`Self::session_list`]).
     pub(crate) launch_turned: BTreeSet<u64>,
+    /// Launch messages the transcript has echoed before their session was
+    /// seen at its first turn: the bubble is gone, but the session it
+    /// started still reads Starting until that turn (see
+    /// [`Self::awaiting_first_turn`]).
+    /// The echo is the hub's copy of the message, written as the turn is
+    /// handed to the agent; the reading of it at work can reach this loop
+    /// after it (events and replies arrive on separate queues).
+    pub(crate) echoed_launches: Vec<crate::sessions::state::PendingMessage>,
     /// What each launch's session (by launch number) had spent when first
     /// seen up after the hub took it: usage that has grown since is a turn
     /// run, even when no reading of it at work ever arrived (a lagging
@@ -469,6 +477,7 @@ impl ControllerLoop {
             created_rows: Vec::new(),
             resume_shown: None,
             launch_turned: BTreeSet::new(),
+            echoed_launches: Vec::new(),
             launch_baseline: BTreeMap::new(),
             launch_taken: BTreeMap::new(),
             seen_at_work: BTreeSet::new(),

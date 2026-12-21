@@ -43,6 +43,9 @@ pub(crate) struct LaunchTaken {
     pub at_ms: i64,
 }
 
+/// Bound on launches remembered as echoed but not yet seen at a turn.
+const MAX_ECHOED_LAUNCHES: usize = 32;
+
 /// Transcript roles the agent writes: a reply, a tool call, its thinking.
 const AGENT_ROLES: [&str; 3] = ["Assistant", "Tool", "Thinking"];
 
@@ -56,13 +59,15 @@ impl ControllerLoop {
     /// so the session's first "at its prompt" reading still reads Starting.
     pub(crate) fn note_first_turns(&mut self) {
         let pending = &self.view.sessions.pending_messages;
+        let echoed = &self.echoed_launches;
+        let launches = || pending.iter().filter(|p| p.launch).chain(echoed);
         self.launch_taken
-            .retain(|number, _| pending.iter().any(|p| p.launch && p.number == *number));
+            .retain(|number, _| launches().any(|p| p.number == *number));
         let shown = (!self.view.conversation.loading && self.view.sessions.child.is_none())
             .then_some(self.view.sessions.selected.as_ref())
             .flatten();
         let rows = &self.view.conversation.transcript.rows;
-        for p in pending.iter().filter(|p| p.launch) {
+        for p in launches() {
             let Some(taken) = self.launch_taken.get(&p.number) else {
                 continue;
             };
@@ -86,6 +91,14 @@ impl ControllerLoop {
     }
 
     pub(crate) fn reconcile_messages(&mut self) {
+        // An echoed launch holds its session at Starting only until its
+        // first turn, for as long as a bubble would, and while it runs.
+        let (sessions, turned) = (&self.sessions, &self.launch_turned);
+        self.echoed_launches.retain(|p| {
+            !turned.contains(&p.number)
+                && p.taken_at.unwrap_or(p.shown_at).elapsed() < FIRST_TURN_WITHIN
+                && sessions.get(&p.session).is_some_and(|s| !s.stopped())
+        });
         // A launch's message that the hub took is echoed by the agent it
         // started. Once that session has stopped no echo is coming (the
         // agent died first, or the row was closed): the bubble goes rather
@@ -133,6 +146,7 @@ impl ControllerLoop {
             .collect();
         let mut consumed_through: Option<usize> = None;
         let mut send_echoed = false;
+        let mut echoed_launches = Vec::new();
         self.view.sessions.pending_messages.retain_mut(|pending| {
             if selected.as_ref() != Some(&pending.session) {
                 return true;
@@ -151,6 +165,9 @@ impl ControllerLoop {
             }) {
                 consumed_through = Some(ix);
                 send_echoed |= !pending.launch;
+                if pending.launch && !pending.unconfirmed {
+                    echoed_launches.push(pending.clone());
+                }
                 false
             } else {
                 // Retain the consumed boundary across frames. Otherwise a second
@@ -161,6 +178,14 @@ impl ControllerLoop {
                 true
             }
         });
+        // The bubble is gone; its session still waits on its first turn.
+        for echoed in echoed_launches {
+            if !self.launch_turned.contains(&echoed.number)
+                && self.echoed_launches.len() < MAX_ECHOED_LAUNCHES
+            {
+                self.echoed_launches.push(echoed);
+            }
+        }
         // Messages are echoed in the order they were sent: once a later
         // send's echo is here, a launch message still waiting was never
         // recorded and will not be.
@@ -239,10 +264,12 @@ impl ControllerLoop {
             return;
         }
         let pending = &self.view.sessions.pending_messages;
+        let echoed = &self.echoed_launches;
+        let launches = || pending.iter().filter(|p| p.launch).chain(echoed);
         // What it had spent while still stopped, read just before this row
         // brought it up: the resume's baseline (see below).
         let stopped_mark = before.stopped().then(|| before.turn_mark());
-        for message in pending.iter().filter(|p| p.launch && p.session == id) {
+        for message in launches().filter(|p| p.session == id) {
             // At work, or (read after the turn was done) spent more than it
             // had: a new session nothing, a resumed one what it had before
             // the resume (its last row while stopped), or failing that what
@@ -266,7 +293,7 @@ impl ControllerLoop {
             }
         }
         // Only launches still waiting on their echo are remembered.
-        let waiting = |number: &u64| pending.iter().any(|p| p.launch && p.number == *number);
+        let waiting = |number: &u64| launches().any(|p| p.number == *number);
         self.launch_turned.retain(waiting);
         self.launch_baseline.retain(|number, _| waiting(number));
     }
@@ -284,9 +311,8 @@ impl ControllerLoop {
     /// under Working) for good.
     pub(crate) fn awaiting_first_turn(&self, session: &Session) -> bool {
         session.display_state(Default::default()) == DisplayState::Input
-            && self.view.sessions.pending_messages.iter().any(|p| {
-                p.launch
-                    && !p.unconfirmed
+            && self.launches().any(|p| {
+                !p.unconfirmed
                     && p.session == session.id
                     && p.taken_at.unwrap_or(p.shown_at).elapsed() < FIRST_TURN_WITHIN
                     && !self.launch_turned.contains(&p.number)
@@ -506,13 +532,20 @@ impl ControllerLoop {
         self.dirty = true;
     }
 
-    /// The sessions [`Self::awaiting_first_turn`] holds at Starting now.
-    pub(crate) fn awaiting_sessions(&self) -> std::collections::BTreeSet<SessionId> {
+    /// Launch messages still waiting on their session's first turn: the
+    /// bubbles shown, and those the transcript has echoed already.
+    fn launches(&self) -> impl Iterator<Item = &PendingMessage> {
         self.view
             .sessions
             .pending_messages
             .iter()
             .filter(|p| p.launch)
+            .chain(&self.echoed_launches)
+    }
+
+    /// The sessions [`Self::awaiting_first_turn`] holds at Starting now.
+    pub(crate) fn awaiting_sessions(&self) -> std::collections::BTreeSet<SessionId> {
+        self.launches()
             .filter_map(|p| self.sessions.get(&p.session))
             .filter(|s| self.awaiting_first_turn(s))
             .map(|s| s.id.clone())

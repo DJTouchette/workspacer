@@ -856,6 +856,8 @@ mod republish_tests {
         // Echoed before any reading of it at work: the read that echoes it
         // retires its bubble in the very publish that lands it (bubbles are
         // reconciled before the roster is built), with no other snapshot.
+        // The echo is the hub handing the turn over, not the turn: the
+        // session still reads Starting until it is seen at work.
         ctl.view.sessions.pending_messages.push(bubble(2, "b"));
         ctl.event(snapshot("b", "input")).await;
         ctl.handle_command(Command::Select("b".into())).await;
@@ -878,7 +880,11 @@ mod republish_tests {
         assert!(waiting(&ctl), "not yet reconciled");
         ctl.publish(&updates);
         assert!(!waiting(&ctl), "echoed");
-        assert_eq!(shows(&ctl, "b"), "Idle", "in the same publish");
+        assert_eq!(shows(&ctl, "b"), "Starting", "no Idle before its turn");
+        ctl.event(snapshot("b", "responding")).await;
+        ctl.event(snapshot("b", "input")).await;
+        ctl.publish(&updates);
+        assert_eq!(shows(&ctl, "b"), "Idle", "its turn ran");
     }
 
     fn first_turn_bubble(number: u64, session: &str) -> crate::sessions::state::PendingMessage {
@@ -1292,6 +1298,133 @@ mod republish_tests {
             .await;
         ctl.publish(&updates);
         assert_eq!(shown_state(&ctl, "quiet"), "Starting");
+    }
+
+    /// The hub writes a launch's message into the transcript as it hands
+    /// the turn to the agent, so the echo can reach this loop before the
+    /// reading of the session at work does (events and replies arrive on
+    /// separate queues): seen in the app as a new thread's row painted Idle,
+    /// under Inactive, for 40-100 ms between Starting and Working. The echo
+    /// retires the bubble, never the Starting it held: the session reads
+    /// Starting until its first turn is seen, then Working, then Idle once
+    /// that turn is over. The same for a resume.
+    #[tokio::test]
+    async fn a_launch_echoed_before_its_first_turn_still_reads_starting() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let echo = |ctl: &mut ControllerLoop| {
+            ctl.conversation_pending = true;
+            Completion::Conversation(
+                ctl.epoch,
+                ctl.selection,
+                Ok(
+                    json!({"seq":1,"first_seq":1,"items":[{"kind":"user_message","text":"carry on"}]}),
+                ),
+            )
+        };
+        // A new thread: the hub's first reading (at its prompt), the
+        // receipt, then the echo, all before the reading at work.
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let id = ctl.view.launch.shown.clone().expect("shown early");
+        let id = id.as_str();
+        ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+            .await;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":id,"messageQueued":true})),
+        ))
+        .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, id), "Starting");
+        let echoed = echo(&mut ctl);
+        ctl.complete(echoed).await;
+        ctl.publish(&updates);
+        assert!(
+            ctl.view.sessions.pending_messages.is_empty(),
+            "the echo retired the bubble"
+        );
+        assert_eq!(shown_state(&ctl, id), "Starting", "no Idle flash");
+        ctl.event(data("sessions.snapshot", row(id, "responding", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, id), "Working");
+        ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, id), "Idle", "its turn is over");
+        assert!(ctl.echoed_launches.is_empty(), "nothing left waiting");
+
+        // A resume of the conversation on screen.
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.conversation_pending = true;
+        let empty = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":0,"first_seq":0,"items":[]})),
+        );
+        ctl.complete(empty).await;
+        ctl.handle_command(Command::Create(launch(Some("a")))).await;
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(Some("a")),
+            None,
+            Ok(json!({"sessionId":"a","messageQueued":true})),
+        ))
+        .await;
+        ctl.event(data("sessions.snapshot", row("a", "input", json!({}))))
+            .await;
+        let echoed = echo(&mut ctl);
+        ctl.complete(echoed).await;
+        ctl.publish(&updates);
+        assert!(ctl.view.sessions.pending_messages.is_empty());
+        assert_eq!(shown_state(&ctl, "a"), "Starting", "no Idle flash");
+        ctl.event(data("sessions.snapshot", row("a", "responding", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Working");
+    }
+
+    /// An echoed launch whose session stops holds nothing: it reads Ended.
+    #[tokio::test]
+    async fn an_echoed_launch_whose_session_stops_waits_on_nothing() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.handle_command(Command::Create(launch(None))).await;
+        let number = ctl.action_number;
+        let id = ctl.view.launch.shown.clone().expect("shown early");
+        let id = id.as_str();
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(None),
+            None,
+            Ok(json!({"sessionId":id,"messageQueued":true})),
+        ))
+        .await;
+        ctl.event(data("sessions.snapshot", row(id, "input", json!({}))))
+            .await;
+        ctl.conversation_pending = true;
+        let echoed = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":1,"first_seq":1,"items":[{"kind":"user_message","text":"carry on"}]})),
+        );
+        ctl.complete(echoed).await;
+        ctl.publish(&updates);
+        assert_eq!(ctl.echoed_launches.len(), 1);
+        ctl.event(data("sessions.snapshot", row(id, "stopped", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert!(ctl.echoed_launches.is_empty());
+        assert_eq!(shown_state(&ctl, id), "Ended");
     }
 
     /// A launch's bubble is retired by the echo of its own message, whatever
