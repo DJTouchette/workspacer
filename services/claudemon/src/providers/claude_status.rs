@@ -133,8 +133,14 @@ impl ClaudeStatus {
     ) -> bool {
         let now = now_ms();
         match frame_status(value, protocol) {
-            Some(StatusFrame::Receipt { uuid, state }) => {
-                store.update_provider_status(session_id, |s| s.record_receipt(&uuid, &state, now));
+            Some(StatusFrame::Receipt {
+                uuid,
+                state,
+                mid_turn,
+            }) => {
+                store.update_provider_status(session_id, |s| {
+                    s.record_receipt(&uuid, &state, now, mid_turn)
+                });
             }
             Some(StatusFrame::Init { servers, fast_mode }) => {
                 store.update_provider_status(session_id, |s| {
@@ -299,6 +305,7 @@ enum StatusFrame {
     },
     FastMode {
         state: String,
+        mid_turn: bool,
         reason: Option<String>,
     },
     /// A main-thread `result`, with its `fast_mode_state` if it carried one.
@@ -352,6 +359,7 @@ fn frame_status(value: &Value, protocol: &CliProtocol) -> Option<StatusFrame> {
             "init" if value.get("parent_tool_use_id").is_none_or(Value::is_null) => {
                 Some(StatusFrame::Init {
                     servers: value.get("mcp_servers").map(mcp_servers_from),
+                mid_turn: protocol.sent_mid_turn(uuid),
                     fast_mode: fast_mode_of(value),
                 })
             }
@@ -503,11 +511,7 @@ pub(super) fn hook_events_args(version: Option<(u32, u32, u32)>, argv: &[String]
 /// The status a fresh driver life starts from: nothing from a previous life's
 /// hooks is still running.
 pub(super) fn reset(store: &SessionStore, session_id: &str) {
-    store.update_provider_status(session_id, |s: &mut ProviderStatus| {
-        let had = !s.active_hooks.is_empty();
-        s.end();
-        had
-    });
+    store.update_provider_status(session_id, |s: &mut ProviderStatus| s.end());
 }
 
 #[cfg(test)]
@@ -519,7 +523,7 @@ mod tests {
         let caps: Vec<Value> = caps.iter().map(|c| json!(c)).collect();
         protocol.observe_init(&json!({ "claude_code_version": "2.1.299", "capabilities": caps }));
         for uuid in sent {
-            protocol.remember_sent((*uuid).to_owned());
+            protocol.remember_sent((*uuid).to_owned(), false);
         }
         protocol
     }
@@ -532,7 +536,8 @@ mod tests {
             frame_status(&frame("u1", "started"), &protocol),
             Some(StatusFrame::Receipt {
                 uuid: "u1".into(),
-                state: "started".into()
+                state: "started".into(),
+                mid_turn: false,
             })
         );
         assert_eq!(frame_status(&frame("cli-own", "queued"), &protocol), None);

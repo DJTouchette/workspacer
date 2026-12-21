@@ -591,7 +591,7 @@ mod tests {
             .store
             .register_managed("sess-1", "/tmp/proj", "claude");
         state.store.update_provider_status("sess-1", |s| {
-            s.record_receipt("u1", "started", 5);
+            s.record_receipt("u1", "started", 5, false);
             s.set_fast_mode("off", Some("free"));
             s.hook_started(crate::session::provider_status::ActiveHook {
                 id: "h".into(),

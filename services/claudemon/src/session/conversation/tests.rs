@@ -59,6 +59,7 @@ fn pushed_user_messages_lose_the_recorded_launch_preamble() {
     let user = |text: String| ConversationItem::UserMessage {
         text,
         uuid: None,
+        receipt_uuid: None,
         timestamp: None,
     };
     conv.push(
@@ -188,6 +189,7 @@ fn a_replayed_log_answers_like_a_store_holding_the_same_items() {
                 format!("ask {n}")
             },
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         })
         .collect();
@@ -486,6 +488,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
             .map(|_| ConversationItem::UserMessage {
                 text: "task".into(),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             })
             .collect(),
@@ -1521,6 +1524,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
         vec![ConversationItem::UserMessage {
             text: "next question".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }],
     );
@@ -1596,6 +1600,7 @@ fn window_returns_the_newest_items_and_marks_older_ones() {
             vec![ConversationItem::UserMessage {
                 text: format!("m{i}"),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             }],
         );
@@ -1647,6 +1652,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
         vec![ConversationItem::UserMessage {
             text: "go".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }],
     );
@@ -1706,6 +1712,7 @@ fn a_reset_clears_the_item_sequences_with_the_items() {
             vec![ConversationItem::UserMessage {
                 text: format!("m{i}"),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             }],
         );
@@ -1721,6 +1728,7 @@ fn a_reset_clears_the_item_sequences_with_the_items() {
         vec![ConversationItem::UserMessage {
             text: "after".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }],
     );
@@ -1747,6 +1755,7 @@ fn user_with(uuid: &str, text: &str) -> ConversationItem {
     ConversationItem::UserMessage {
         text: text.into(),
         uuid: Some(uuid.into()),
+        receipt_uuid: None,
         timestamp: None,
     }
 }
@@ -1777,6 +1786,7 @@ fn history_item_wire_shapes() {
         serde_json::to_value(ConversationItem::UserMessage {
             text: "hi".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         })
         .unwrap(),

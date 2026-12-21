@@ -708,6 +708,7 @@ pub fn replay_subagent_in(brain: &Path, agent_id: &str) -> Result<ChildReplay> {
                         items.push(ConversationItem::UserMessage {
                             text,
                             uuid: None,
+                            receipt_uuid: None,
                             timestamp: ts,
                         });
                     }

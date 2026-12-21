@@ -86,6 +86,10 @@ pub enum ConversationItem {
         /// unknown, so older clients never see the field.
         #[serde(skip_serializing_if = "Option::is_none")]
         uuid: Option<String>,
+        /// The uuid its delivery receipts name it by, when `uuid` cannot
+        /// (a message steered into a running turn).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt_uuid: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },

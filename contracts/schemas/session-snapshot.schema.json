@@ -346,7 +346,11 @@
       "properties": {
         "uuid": { "type": "string" },
         "state": { "type": "string" },
-        "at": { "type": "integer" }
+        "at": { "type": "integer" },
+        "mid_turn": {
+          "type": "boolean",
+          "description": "Sent into a turn already running, so the agent holds it while queued. Absent when it was not."
+        }
       }
     },
     "mcpServer": {

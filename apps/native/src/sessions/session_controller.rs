@@ -893,7 +893,7 @@ impl ControllerLoop {
                             .rows
                             .iter()
                             .rev()
-                            .find(|r| r.role == "You" && r.uuid == uuid)
+                            .find(|r| r.role == "You" && r.receipt_uuid() == uuid)
                             .map(|r| r.text.clone())
                             .or_else(|| {
                                 self.view

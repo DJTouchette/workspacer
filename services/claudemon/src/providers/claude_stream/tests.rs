@@ -1391,7 +1391,9 @@ done
 
 /// A message sent while a turn runs (a steer) is echoed WITHOUT a uuid:
 /// the CLI files it under its own, so nothing can rewind or fork at it.
-/// A message that starts a turn keeps the uuid it was sent with.
+/// A message that starts a turn keeps the uuid it was sent with. The steer
+/// names its receipts instead, and only its receipt says the agent holds it
+/// behind the turn: the CLI queues the one that starts a turn just the same.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_steered_message_carries_no_uuid() {
@@ -1452,12 +1454,19 @@ done
             .unwrap_or_default()
             .into_iter()
             .filter_map(|i| match i {
-                ConversationItem::UserMessage { text, uuid, .. } => Some((text, uuid)),
+                ConversationItem::UserMessage {
+                    text,
+                    uuid,
+                    receipt_uuid,
+                    ..
+                } => Some((text, uuid, receipt_uuid)),
                 _ => None,
             })
             .collect::<Vec<_>>()
     };
     store.submit_message(sid, "first".into());
+      u=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+      printf '%s\n' "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$u\",\"state\":\"queued\"}"
     assert!(
         settles(|| store
             .get(sid)
@@ -1473,7 +1482,15 @@ done
         users[0].1.is_some(),
         "a turn-starting message keeps its uuid"
     );
-    assert_eq!(users[1], ("steered".to_string(), None));
+    assert_eq!((users[1].0.as_str(), &users[1].1), ("steered", &None));
+    assert_eq!(users[0].2, None);
+    let receipts = store.get(sid).unwrap().provider_status.message_receipts;
+    let mid_turn = |uuid: &Option<String>| {
+        let mut named = receipts.iter().filter(|r| Some(&r.uuid) == uuid.as_ref());
+        named.next().map(|r| (r.state.as_str(), r.mid_turn))
+    };
+    assert_eq!(mid_turn(&users[0].1), Some(("queued", false)));
+    assert_eq!(mid_turn(&users[1].2), Some(("queued", true)));
     store.terminate_managed(sid);
 }
 

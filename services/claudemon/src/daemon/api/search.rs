@@ -521,6 +521,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "Please fix the Flaky Parser test".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {

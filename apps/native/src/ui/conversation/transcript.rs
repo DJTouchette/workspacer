@@ -722,7 +722,8 @@ impl Workspace {
         let receipt = live_you
             .then(|| {
                 self.selected_session()
-                    .and_then(|s| s.status.receipt_label(&row.uuid))
+                    .and_then(|s| s.status.receipt(row.receipt_uuid()))
+                    .and_then(|r| r.label())
             })
             .flatten();
         let actions = if live_you {

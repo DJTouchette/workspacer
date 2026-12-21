@@ -66,6 +66,9 @@ pub struct Item {
     /// Absent when unknown, and on messages steered into a running turn.
     #[serde(default)]
     pub uuid: String,
+    /// What a steered `user_message`'s delivery receipts name it by.
+    #[serde(default)]
+    pub receipt_uuid: String,
     /// A `compaction` item's trigger (`manual` / `auto`) and token counts.
     #[serde(default)]
     pub trigger: Option<String>,
@@ -314,8 +317,9 @@ pub struct Row {
     pub result_id: String,
     /// A `Questions` row's questions, and the provider item they belong to.
     pub questions: Vec<crate::sessions::questions::AsyncQuestion>,
-    /// A `Questions` row's provider item, the `Thinking` block it folds, or
-    /// a `Switch` row's parts (see [`Switch`]).
+    /// A `Questions` row's provider item, the `Thinking` block it folds, a
+    /// `Switch` row's parts (see [`Switch`]), or a steered `You` row's name
+    /// in the delivery receipts ([`Row::receipt_uuid`]).
     pub item_id: String,
     /// A `You` row's provider uuid (see [`Item::uuid`]); empty when unknown.
     pub uuid: String,
@@ -337,6 +341,17 @@ impl Row {
             && self.questions == other.questions
             && self.item_id == other.item_id
             && self.uuid == other.uuid
+    }
+
+    /// What a `You` row's delivery receipts name it by: the uuid it was
+    /// sent with, which on one steered into a running turn is not a uuid a
+    /// rewind or fork can name.
+    pub fn receipt_uuid(&self) -> &str {
+        if self.item_id.is_empty() {
+            &self.uuid
+        } else {
+            &self.item_id
+        }
     }
 
     pub fn copy_text(&self) -> String {
@@ -804,6 +819,7 @@ impl Transcript {
         } else {
             String::new()
         };
+        let receipt = item.receipt_uuid.clone();
         let switch = (item.kind == "model_switch").then(|| Switch {
             model: item.model.clone().unwrap_or_default(),
             context_window: item.context_window,
@@ -831,6 +847,9 @@ impl Transcript {
         let (questions, item_id) = match role {
             "Questions" => (questions, item_id),
             "Thinking" => (Vec::new(), item_id),
+            "You" if crate::sessions::session_controls::usable_uuid(&receipt) => {
+                (Vec::new(), receipt)
+            }
             "Switch" => (
                 Vec::new(),
                 switch.as_ref().map(Switch::encode).unwrap_or_default(),

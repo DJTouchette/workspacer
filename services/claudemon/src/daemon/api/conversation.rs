@@ -1338,6 +1338,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "task".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
                 ConversationItem::ToolResult {
@@ -1392,6 +1393,7 @@ mod tests {
             vec![ConversationItem::UserMessage {
                 text: "first prompt".into(),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             }],
         );
@@ -1419,6 +1421,7 @@ mod tests {
             vec![ConversationItem::UserMessage {
                 text: "follow-up".into(),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             }],
         );
@@ -1454,6 +1457,7 @@ mod tests {
         let user = |text: &str| ConversationItem::UserMessage {
             text: text.into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         };
         let chunk = |text: &str| ConversationItem::AssistantText {
@@ -1502,6 +1506,7 @@ mod tests {
                 vec![ConversationItem::UserMessage {
                     text: format!("m{i}"),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 }],
             );
@@ -1665,6 +1670,7 @@ mod tests {
                 vec![ConversationItem::UserMessage {
                     text: format!("m{i}"),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 }],
             );
@@ -1715,6 +1721,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "one".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
@@ -1724,6 +1731,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "three".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
             ],

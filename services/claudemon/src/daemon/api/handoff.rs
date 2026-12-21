@@ -92,6 +92,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "add a test".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {

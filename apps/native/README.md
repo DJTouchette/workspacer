@@ -863,9 +863,10 @@ Transcript rendering is described below.
   them. The line under the bubble says how it went: **Sending…**, **Sent · the
   agent reads it at its next step** (steered mid-turn), **Sent now**, or
   **Waiting for this turn to end** only when the daemon itself reports holding
-  it. A steered message is never labelled queued. Failed or uncertain sends
-  preserve the existing draft behavior; acceptance alone does not remove the
-  provisional bubble.
+  it; this line never calls a steered message queued (its receipt may, once
+  its turn in the transcript has one: **Queued by the agent**, below). Failed
+  or uncertain sends preserve the existing draft behavior; acceptance alone
+  does not remove the provisional bubble.
 - **Message queue.** The hub owns each session's queue (`sessions.queue*`;
   every client edits the same one) and sends the head entry when a turn ends,
   never over an open approval or question. While it holds anything, a panel
@@ -1351,9 +1352,11 @@ be expanded, and attachment controls share the composer action row.
   (`sessions.revert`); and **Fork from here**, a new session with the
   conversation before that message (not on a stopped Codex session, which
   needs its live driver to find the fork point; **Fork session** still works). When the agent reports delivery
-  receipts, the bubble also says **Started** or **Completed**, and **Queued by
-  the agent** while the agent holds it behind an earlier message (not while it
-  is only about to start it, as after a resume).
+  receipts (Claude over the stream transport), the bubble also says **Started**
+  or **Completed**, and **Queued by the agent** while the CLI holds a message
+  sent straight into its running turn (the send key, or **Send now** until the
+  CLI takes it up). Not one that starts a turn, as a resume's does, nor
+  one of the hub's queue (**Tab**), which goes out when the turn has ended.
 - **Thinking.** The model's shown reasoning is a quiet, collapsed **Thinking**
   line above the reply, opened by a click; it grows in place while it streams
   and is never merged into the reply.

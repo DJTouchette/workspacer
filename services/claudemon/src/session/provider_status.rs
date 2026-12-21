@@ -38,6 +38,11 @@ pub struct MessageReceipt {
     pub state: String,
     /// Epoch milliseconds of the latest state.
     pub at: i64,
+    /// It was sent into a turn already running, so while `queued` the agent
+    /// holds it. The CLI queues every message it reads, also one it is only
+    /// about to start; absent, this is one of those.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mid_turn: bool,
 }
 
 impl MessageReceipt {
@@ -105,7 +110,7 @@ pub(crate) fn clip(s: &str) -> String {
 impl ProviderStatus {
     /// Record a receipt; `false` when nothing changed. A uuid keeps one row
     /// (its latest state), moved to the newest end.
-    pub fn record_receipt(&mut self, uuid: &str, state: &str, at: i64) -> bool {
+    pub fn record_receipt(&mut self, uuid: &str, state: &str, at: i64, mid_turn: bool) -> bool {
         if uuid.is_empty() || state.is_empty() {
             return false;
         }
@@ -124,13 +129,14 @@ impl ProviderStatus {
         true
     }
 
+            mid_turn,
     /// Keep receipts useful, not historic: none older than
-    /// [`RECEIPT_MAX_AGE_MS`], at most [`SETTLED_RECEIPTS_KEPT`] settled ones
-    /// (`completed` / `cancelled`; a message still `queued`/`started` is kept),
-    /// and never more than [`RECEIPTS_KEPT`].
+    /// [`RECEIPT_MAX_AGE_MS`] unless the message still waits, at most
+    /// [`SETTLED_RECEIPTS_KEPT`] settled ones (`completed` / `cancelled`), and
+    /// never more than [`RECEIPTS_KEPT`].
     fn prune_receipts(&mut self, now: i64) {
         self.message_receipts
-            .retain(|r| now.saturating_sub(r.at) <= RECEIPT_MAX_AGE_MS);
+            .retain(|r| r.state == "queued" || now.saturating_sub(r.at) <= RECEIPT_MAX_AGE_MS);
         let settled = |r: &MessageReceipt| matches!(r.state.as_str(), "completed" | "cancelled");
         let mut excess = self
             .message_receipts
@@ -237,14 +243,19 @@ impl ProviderStatus {
         }
     }
 
-    /// A session that stopped runs no hook.
-    pub fn end(&mut self) {
+    /// A session that stopped runs no hook and holds no message; says
+    /// whether it did.
+    pub fn end(&mut self) -> bool {
+        let held = |r: &MessageReceipt| r.state == "queued";
+        let had = !self.active_hooks.is_empty() || self.message_receipts.iter().any(held);
         self.active_hooks.clear();
     }
 }
 
 /// An interrupt's receipt: the uuids of OUR messages the CLI listed as
 /// pending when the interrupt landed. `still_queued` ones WILL run after the
+        self.message_receipts.retain(|r| !held(r));
+        had
 /// interrupt (never resend them); `cancelled` ones will not (only with
 /// `cancel_queued`, which Workspacer does not send today). `supported` is
 /// false on a CLI without `interrupt_receipt_v1`, where both lists are empty
@@ -291,13 +302,13 @@ mod tests {
     #[test]
     fn receipts_keep_one_row_per_uuid_newest_last_and_bounded() {
         let mut s = ProviderStatus::default();
-        assert!(s.record_receipt("a", "queued", 1));
+        assert!(s.record_receipt("a", "queued", 1, false));
         assert!(
-            !s.record_receipt("a", "queued", 2),
+            !s.record_receipt("a", "queued", 2, false),
             "same state is no change"
         );
-        assert!(s.record_receipt("b", "queued", 3));
-        assert!(s.record_receipt("a", "started", 4));
+        assert!(s.record_receipt("b", "queued", 3, false));
+        assert!(s.record_receipt("a", "started", 4, false));
         let order: Vec<_> = s
             .message_receipts
             .iter()
@@ -307,15 +318,15 @@ mod tests {
         assert!(s.message_receipts[1].delivered());
         assert!(!s.message_receipts[0].delivered());
         for i in 0..100 {
-            s.record_receipt(&format!("q{i}"), "queued", 10);
+            s.record_receipt(&format!("q{i}"), "queued", 10, false);
         }
         assert_eq!(s.message_receipts.len(), RECEIPTS_KEPT);
         assert_eq!(s.message_receipts.last().unwrap().uuid, "q99");
         // Settled receipts: only the newest ten stay.
         let mut s = ProviderStatus::default();
-        s.record_receipt("live", "started", 0);
+        s.record_receipt("live", "started", 0, false);
         for i in 0..20 {
-            s.record_receipt(&format!("u{i}"), "completed", i);
+            s.record_receipt(&format!("u{i}"), "completed", i, false);
         }
         let settled: Vec<_> = s
             .message_receipts
@@ -329,10 +340,30 @@ mod tests {
             "unsettled survive"
         );
         // …and nothing older than ten minutes.
-        s.record_receipt("late", "queued", RECEIPT_MAX_AGE_MS + 100);
+        s.record_receipt("late", "queued", RECEIPT_MAX_AGE_MS + 100, false);
         assert_eq!(s.message_receipts.len(), 1);
         assert_eq!(s.message_receipts[0].uuid, "late");
-        assert!(!s.record_receipt("", "queued", 0));
+        assert!(!s.record_receipt("", "queued", 0, false));
+    }
+
+    /// However long the turn it waits behind runs, a waiting message keeps
+    /// its receipt and what it was sent into, until its agent is gone.
+    #[test]
+    fn a_message_still_waiting_keeps_its_receipt_past_ten_minutes() {
+        let mut s = ProviderStatus::default();
+        s.record_receipt("running", "started", 0, false);
+        s.record_receipt("waiting", "queued", 1, true);
+        let late = RECEIPT_MAX_AGE_MS * 2;
+        s.record_receipt("next", "queued", late, true);
+        let kept: Vec<_> = s
+            .message_receipts
+            .iter()
+            .map(|r| (r.uuid.as_str(), r.mid_turn))
+            .collect();
+        assert_eq!(kept, [("waiting", true), ("next", true)]);
+        assert!(s.end(), "a stopped agent holds nothing");
+        assert!(s.message_receipts.is_empty());
+        assert!(!s.end());
     }
 
     #[test]

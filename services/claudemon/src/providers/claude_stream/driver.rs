@@ -796,12 +796,15 @@ pub(super) async fn drive(
                     // the echo (when it carries one) and the uuid reported
                     // back to the hub are always this same value.
                     let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                    let steering = matches!(
-                        cur_mode,
-                        SessionMode::Responding | SessionMode::Approval | SessionMode::Question
-                    );
+                    let steering = mid_turn(cur_mode);
                     let echo = slash_command_send_item(&text, &acc)
-                        .unwrap_or(ConversationItem::UserMessage { text: text.clone(), uuid: (!steering).then(|| uuid.clone()), timestamp: None });
+                        .unwrap_or(ConversationItem::UserMessage {
+                            text: text.clone(),
+                            uuid: (!steering).then(|| uuid.clone()),
+                            // It still has receipts, under the uuid sent.
+                            receipt_uuid: steering.then(|| uuid.clone()),
+                            timestamp: None,
+                        });
                     conv.push(&session_id, vec![echo]);
                     // Busy only decides the older-CLI fallback (interrupt, then
                     // send). Every send of ours flips the mode to Responding
@@ -813,10 +816,7 @@ pub(super) async fn drive(
                     // a `now` there is sent plain — the CLI may already have
                     // folded the steer into the finished turn, and nothing on
                     // a pre-2.1.286 wire says which.
-                    let busy = matches!(
-                        cur_mode,
-                        SessionMode::Responding | SessionMode::Approval | SessionMode::Question
-                    );
+                    let busy = steering;
                     let (interrupt_first, mut frame) =
                         user_frame(&text, &uuid, delivery, sender, &totals.protocol, busy);
                     // Attached uploads ride ahead of the text as image blocks.
@@ -834,7 +834,7 @@ pub(super) async fn drive(
                             PendingControl::Interrupt,
                         );
                     }
-                    totals.protocol.remember_sent(uuid);
+                    totals.protocol.remember_sent(uuid, steering);
                     let _ = out_tx.send(frame);
                     first_reply.sent();
                     note_user_send(store, &session_id, &mut cur_mode);
@@ -1137,6 +1137,14 @@ pub(super) fn replay_journal(
     initialized
 }
 
+/// A turn is under way, whether at work or holding a card.
+fn mid_turn(mode: SessionMode) -> bool {
+    matches!(
+        mode,
+        SessionMode::Responding | SessionMode::Approval | SessionMode::Question
+    )
+}
+
 /// One line the previous engine wrote to the CLI (see [`replay_journal`]).
 #[allow(clippy::too_many_arguments)]
 fn replay_sent(
@@ -1153,7 +1161,8 @@ fn replay_sent(
     match value["type"].as_str() {
         Some("user") => {
             if let Some(uuid) = value["uuid"].as_str() {
-                totals.protocol.remember_sent(uuid.to_string());
+                let mid_turn = mid_turn(*cur_mode);
+                totals.protocol.remember_sent(uuid.to_string(), mid_turn);
             }
             note_user_send(store, session_id, cur_mode);
         }
@@ -1441,10 +1450,7 @@ pub(super) fn session_control(
                 }],
             );
             let uuid = uuid::Uuid::new_v4().to_string();
-            let busy = matches!(
-                cur_mode,
-                SessionMode::Responding | SessionMode::Approval | SessionMode::Question
-            );
+            let busy = mid_turn(*cur_mode);
             let (_, frame) = user_frame(
                 &text,
                 &uuid,
@@ -1453,7 +1459,7 @@ pub(super) fn session_control(
                 protocol,
                 busy,
             );
-            protocol.remember_sent(uuid);
+            protocol.remember_sent(uuid, busy);
             let sent = out_tx.send(frame).is_ok();
             note_user_send(store, session_id, cur_mode);
             let _ = reply.send(if sent {

@@ -12,7 +12,7 @@ async fn provider_status_bursts_publish_one_row() {
     store.register_managed("burst", "/tmp", "claude");
     let mut updates = store.subscribe();
     for state in ["queued", "started", "completed"] {
-        assert!(store.update_provider_status("burst", |s| s.record_receipt("u1", state, 1)));
+        assert!(store.update_provider_status("burst", |s| s.record_receipt("u1", state, 1, false)));
     }
     assert_eq!(
         store.get("burst").unwrap().provider_status.message_receipts[0].state,

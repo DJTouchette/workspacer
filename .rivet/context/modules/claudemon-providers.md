@@ -357,7 +357,7 @@ projection copies them in camelCase.
 
 | Claudemon key | Hub key | Shape |
 | --- | --- | --- |
-| `message_receipts` | `messageReceipts` | `[{uuid, state, at}]`, newest last: at most 32, at most 10 settled (`completed`/`cancelled`), none older than 10 minutes. `state` uses the CLI's words: `queued`, `started`, `completed` and `cancelled`. |
+| `message_receipts` | `messageReceipts` | `[{uuid, state, at, mid_turn?}]`, newest last: at most 32, at most 10 settled (`completed`/`cancelled`), none older than 10 minutes but those still `queued`, which go when the session stops. `mid_turn` is true for a message written while a turn was running (the driver's own mode, just before the write): the CLI queues every message it reads, so only those are held. `state` uses the CLI's words: `queued`, `started`, `completed` and `cancelled`. |
 | `mcp_servers` | `mcpServers` | `[{name, status, error?}]`. `status` is `connected`, `failed`, `needs-auth`, `pending` or `disabled`; Codex statuses are mapped onto that set. |
 | `active_hooks` | `activeHooks` | `[{id, name, event, started_at}]` (`startedAt` on the hub). Hooks are removed when they respond, and cleared at turn end (a main-thread `result`, Codex `turn/completed`), on a driver respawn and when the session stops. |
 | `fast_mode` / `fast_mode_disabled_reason` | `fastMode` / `fastModeDisabledReason` | The CLI's own `fast_mode_state` (`on`, `off` or `cooldown`) and its reason. It is never set from what we requested. |
