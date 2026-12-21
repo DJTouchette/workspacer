@@ -264,6 +264,84 @@ fn an_orphaned_shim_stops_its_agent_and_cleans_up() {
         && !shim.socket.exists()));
 }
 
+/// An agent that writes `exit` beside its state when it winds down on its
+/// own (stdin closed, or SIGTERM), as the Claude CLI appends to its
+/// transcript.
+fn graceful_agent(dir: &Path) -> Vec<String> {
+    let mark = dir.join("graceful");
+    vec![
+        "sh".into(),
+        "-c".into(),
+        format!(
+            "trap 'echo term >> {m}; exit 0' TERM; read line; echo eof >> {m}",
+            m = mark.display()
+        ),
+    ]
+}
+
+#[test]
+fn an_unadopted_prewarm_is_killed_outright_when_its_engine_goes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let shim = start(60, &agent);
+    std::fs::write(shim.dir.join(workspacer_shim::PREWARM_FILE), b"").unwrap();
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    // The engine goes away (a crash): nothing is sent, the connection drops.
+    drop(client);
+    assert!(wait_until(Duration::from_secs(5), || !alive(
+        shim.child_pid
+    )));
+    assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()
+        && !shim.socket.exists()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !tmp.path().join("graceful").exists(),
+        "killed, never wound down"
+    );
+}
+
+#[test]
+fn an_adopted_prewarm_outlives_its_engine_like_any_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let shim = start(60, &agent);
+    let marker = shim.dir.join(workspacer_shim::PREWARM_FILE);
+    std::fs::write(&marker, b"").unwrap();
+    let mut client = Client::connect(&shim.socket, 0);
+    client.replay();
+    // Adopted: the engine removes the mark.
+    std::fs::remove_file(&marker).unwrap();
+    drop(client);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        alive(shim.child_pid),
+        "an adopted agent survives its engine"
+    );
+    let mut second = Client::connect(&shim.socket, 0);
+    second.replay();
+    second.send(&ToShim::Stop { grace_ms: 2000 });
+    assert!(matches!(second.next(), Some(FromShim::Exited { .. })));
+    assert!(tmp.path().join("graceful").exists(), "wound down as usual");
+}
+
+#[test]
+fn an_unadopted_prewarm_is_killed_at_the_orphan_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = graceful_agent(tmp.path());
+    let agent: Vec<&str> = agent.iter().map(String::as_str).collect();
+    let shim = start(1, &agent);
+    std::fs::write(shim.dir.join(workspacer_shim::PREWARM_FILE), b"").unwrap();
+    assert!(wait_until(Duration::from_secs(10), || !alive(
+        shim.child_pid
+    )));
+    assert!(wait_until(Duration::from_secs(5), || !shim.dir.exists()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!tmp.path().join("graceful").exists());
+}
+
 #[test]
 fn replay_can_resume_from_a_reported_offset() {
     let shim = start(60, &["cat"]);

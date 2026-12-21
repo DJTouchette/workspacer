@@ -20,6 +20,10 @@
 //!   timeout, so a crashed engine that never comes back leaks nothing.
 //! - After the agent is gone and the engine has released it (or the orphan
 //!   timeout passed), the shim deletes its state directory and socket.
+//! - An agent marked as an unadopted pre-warm ([`PREWARM_FILE`] in its state
+//!   directory) is killed outright as soon as its engine goes, and at the
+//!   orphan timeout, rather than wound down: it took no turn, and a CLI
+//!   that exits on its own writes to its session on the way out.
 //! - With `--pty` the agent runs on a terminal the shim allocates (it leads
 //!   a session of its own with that terminal as its controlling tty) instead
 //!   of pipes; its output is the stdout stream, its input stdin.
@@ -43,7 +47,7 @@ mod shim {
 
     use workspacer_shim::{
         decode_bytes, encode_bytes, journal, to_line, FromShim, ShimInfo, Stream, ToShim,
-        JOURNAL_FILE, LOG_FILE, PROTOCOL, SHIM_FILE,
+        JOURNAL_FILE, LOG_FILE, PREWARM_FILE, PROTOCOL, SHIM_FILE,
     };
 
     /// Default when the engine passes no `--orphan-secs`.
@@ -400,7 +404,9 @@ mod shim {
                         shared.orphan
                     ));
                     drop(state);
-                    begin_stop(&shared, ORPHAN_GRACE);
+                    if !kill_unadopted(&shared) {
+                        begin_stop(&shared, ORPHAN_GRACE);
+                    }
                     state = shared.lock();
                     continue;
                 }
@@ -798,8 +804,27 @@ mod shim {
             state.client = None;
             state.detached_since = Instant::now();
             shared.changed.notify_all();
+            drop(state);
+            kill_unadopted(shared);
         }
         result
+    }
+
+    /// An agent still marked as an unadopted pre-warm ([`PREWARM_FILE`]) is
+    /// killed outright and the shim finishes. Returns whether it was one.
+    /// Killed, not wound down: a CLI that exits on its own (stdin closed,
+    /// SIGTERM) writes a record to its session's transcript, and this one
+    /// never took a turn.
+    fn kill_unadopted(shared: &Arc<Shared>) -> bool {
+        if !shared.dir.join(PREWARM_FILE).exists() {
+            return false;
+        }
+        log(format_args!(
+            "an unadopted pre-warm lost its engine; killing the agent"
+        ));
+        sys::kill(shared);
+        begin_stop(shared, Duration::ZERO);
+        true
     }
 
     /// The phase-one reader's file, positioned right after its last record.

@@ -24,6 +24,12 @@
 //! - [`ENGINE_FILE`]: opaque JSON the engine wrote before starting the shim:
 //!   everything it needs to drive the agent again after a restart.
 //! - [`LOG_FILE`]: the shim's own diagnostics.
+//! - [`PREWARM_FILE`]: present while the agent is a pre-warm no engine has
+//!   adopted yet (an empty file the engine writes before starting the shim
+//!   and removes once it adopts the agent). While it is there, losing the
+//!   engine kills the agent outright (SIGKILL, or terminating its job)
+//!   instead of winding it down, at once and again at the orphan timeout: a
+//!   CLI that took no turn must exit without writing to its session.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -35,6 +41,7 @@ pub const JOURNAL_FILE: &str = "journal";
 pub const SHIM_FILE: &str = "shim.json";
 pub const ENGINE_FILE: &str = "engine.json";
 pub const LOG_FILE: &str = "shim.log";
+pub const PREWARM_FILE: &str = "prewarm";
 
 /// Which pipe a journal record or output frame belongs to. A terminal
 /// agent's output (the PTY master) is [`Stream::Stdout`], its input
