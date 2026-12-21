@@ -270,6 +270,12 @@ const LAUNCH_BUSY: &str =
 const RESUME_BUSY: &str =
     "This session is already resuming; send this once it is up. Your message is still here.";
 
+/// A finished turn's seen mark: its session, and the mark's time.
+type SeenMark = (String, i64);
+
+/// How often one finished-turn mark the hub refused is asked again.
+const MAX_SEEN_RETRIES: u32 = 3;
+
 const AWAY_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 type DurationLabelsKey = (RowsSignature, Option<(usize, Option<i64>)>);
@@ -758,6 +764,10 @@ pub struct Workspace {
     /// The finished turn this window last told the hub it saw
     /// (`sessionSeen.mark`): session and its mark's time, sent once.
     seen_sent: Option<(String, i64)>,
+    /// A failed `sessionSeen.mark` already handled (its request number),
+    /// and how often the mark it was for has been asked again
+    /// ([`Self::retry_failed_seen`]).
+    seen_failed: (u64, Option<(SeenMark, u32)>),
     projects_scroll: gpui::UniformListScrollHandle,
     /// Armed while the window is in the background: when it fires, the app
     /// counts as away (see [`AWAY_AFTER`]). Dropping it cancels it.
@@ -1252,6 +1262,7 @@ impl Workspace {
             lookout: Default::default(),
             first_tidy: Default::default(),
             seen_sent: None,
+            seen_failed: (0, None),
             projects_scroll: gpui::UniformListScrollHandle::new(),
             away_timer: None,
             away_sent: false,
@@ -1961,6 +1972,13 @@ impl Workspace {
         self.sync_duration_labels(&view);
         self.sync_projects(&view);
         self.view = view;
+        // A mark sent on a connection that went down may never have reached
+        // the hub: whatever is looked at now is marked again.
+        if reconnected {
+            self.seen_sent = None;
+            self.seen_failed.1 = None;
+        }
+        self.retry_failed_seen();
         // First: a turn of the session looked at is seen before anything
         // below reads what needs you.
         self.mark_viewed_seen(window, cx);
@@ -2101,6 +2119,34 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// The hub refused the finished-turn mark this window sent: it is no
+    /// longer taken as sent, so the turn reads Finished again until
+    /// [`Self::mark_viewed_seen`] asks once more, at most
+    /// [`MAX_SEEN_RETRIES`] times for one mark (a hub that keeps refusing
+    /// is not asked on every update).
+    fn retry_failed_seen(&mut self) {
+        let slot = &self.view.sessions.mark_seen;
+        if slot.failure().is_none() || slot.number == self.seen_failed.0 {
+            return;
+        }
+        self.seen_failed.0 = slot.number;
+        let Some(wks_native::requests::SessionsRequest::MarkSeen { session }) = &slot.request
+        else {
+            return;
+        };
+        let Some(sent) = self.seen_sent.clone().filter(|(id, _)| id == session) else {
+            return;
+        };
+        let tries = match &self.seen_failed.1 {
+            Some((mark, tries)) if *mark == sent => tries + 1,
+            _ => 1,
+        };
+        self.seen_failed.1 = Some((sent, tries));
+        if tries <= MAX_SEEN_RETRIES {
+            self.seen_sent = None;
+        }
     }
 
     /// The open conversation on a focused window is being looked at: clear

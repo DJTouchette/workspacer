@@ -131,6 +131,53 @@ fn the_watched_session_does_not_flash_finished(cx: &mut TestAppContext) {
     });
 }
 
+/// A finished-turn mark the hub refused, or sent on a connection that went
+/// down, is not taken as made: the turn is marked again (a refusal only a
+/// few times, so a hub that keeps refusing is not asked on every update),
+/// and after a reconnect whatever is looked at is marked afresh.
+#[gpui::test]
+fn a_refused_or_lost_seen_mark_is_sent_again(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let show = |view: View, visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+    };
+    visual.update(|window, _| window.activate_window());
+    let mut view = state("a");
+    view.sessions.set_unseen(unseen(1, &["a"]));
+    show(view.clone(), &mut visual);
+    assert_eq!(marks(&mut commands), ["a"]);
+    // Each refusal of it is followed by one more mark, a bounded number
+    // of times.
+    for number in 1..=5 {
+        view.sessions.mark_seen = wks_native::requests::Slot {
+            number,
+            request: Some(SessionsRequest::MarkSeen {
+                session: "a".into(),
+            }),
+            loading: false,
+            value: None,
+            error: Some("sessionSeen.mark: store unavailable".into()),
+        };
+        show(view.clone(), &mut visual);
+        show(view.clone(), &mut visual);
+        let expected: &[&str] = if number <= 3 { &["a"] } else { &[] };
+        assert_eq!(marks(&mut commands), expected, "refusal {number}");
+    }
+    // A reconnect: the mark may never have reached the hub.
+    view.shell.connected = false;
+    show(view.clone(), &mut visual);
+    view.shell.connected = true;
+    show(view.clone(), &mut visual);
+    assert_eq!(
+        marks(&mut commands),
+        ["a"],
+        "marked again after a reconnect"
+    );
+}
+
 /// A session whose own turn ended while agents still do its work reads as
 /// working, not Finished or Idle; a background shell is named without
 /// hiding a finished turn.
