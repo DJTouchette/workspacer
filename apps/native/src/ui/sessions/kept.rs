@@ -285,15 +285,20 @@ impl Workspace {
     /// The session's status label, with an open session that stopped (the
     /// app's or host's closing) reading as paused rather than ended.
     /// The session ended a turn no client of this hub has opened since, and
-    /// is not busy again (a decision or a new turn outranks it).
+    /// is not busy again (a decision or a new turn outranks it). A turn this
+    /// window already asked the hub to mark seen (it is being looked at) is
+    /// seen here at once, not after the hub's round trip: the row does not
+    /// flash Finished in Needs you meanwhile.
     pub(in crate::ui) fn finished_unseen(&self, session: &Session) -> bool {
+        let Some(at) = self.view.sessions.unseen_since(session.id.as_str()) else {
+            return false;
+        };
         !session.busy()
             && !session.starting()
             && self
-                .view
-                .sessions
-                .unseen_since(session.id.as_str())
-                .is_some()
+                .seen_sent
+                .as_ref()
+                .is_none_or(|(id, sent)| id != session.id.as_str() || *sent != at)
     }
 
     pub(in crate::ui) fn status_of<'a>(&self, session: &'a Session, p: Palette) -> (&'a str, u32) {

@@ -1946,6 +1946,9 @@ impl Workspace {
         self.sync_duration_labels(&view);
         self.sync_projects(&view);
         self.view = view;
+        // First: a turn of the session looked at is seen before anything
+        // below reads what needs you.
+        self.mark_viewed_seen(window, cx);
         self.note_conversation_read();
         self.watch_resumed(window, cx);
         self.sync_triage(cx);
@@ -1954,6 +1957,7 @@ impl Workspace {
         self.open_pending_details(window, cx);
         self.sync_earlier(cx);
         self.sync_linked(window, cx);
+        // Again, for a session the steps above opened.
         self.mark_viewed_seen(window, cx);
         self.resume_summary_handoff(window, cx);
         self.lift_child_clears(cx);
