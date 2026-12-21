@@ -174,6 +174,11 @@ impl Status {
             None if full => self.fast_mode_disabled_reason = None,
             None => {}
         }
+        match field(row, &["resumeRefused", "resume_refused"]) {
+            Some(refused) => self.resume_refused = *refused == true,
+            None if full => self.resume_refused = false,
+            None => {}
+        }
         match field(row, &["messageReceipts", "message_receipts"]) {
             Some(receipts) => {
                 self.receipts = receipts
@@ -185,12 +190,12 @@ impl Status {
                             uuid: text(r, &["uuid"])?,
                             state: text(r, &["state"])?,
                             at: r["at"].as_i64(),
+                            mid_turn: r["mid_turn"] == true,
                         })
                     })
                     .take(MAX_RECEIPTS)
                     .collect()
             }
-                            mid_turn: r["mid_turn"] == true,
             None if full => self.receipts.clear(),
             None => {}
         }

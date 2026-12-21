@@ -79,6 +79,7 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("mcp_servers", "mcpServers"),
         ("fast_mode", "fastMode"),
         ("fast_mode_disabled_reason", "fastModeDisabledReason"),
+        ("resume_refused", "resumeRefused"),
     ] {
         if let Some(value) = object.remove(from).filter(|v| !v.is_null()) {
             object.insert(to.into(), value);

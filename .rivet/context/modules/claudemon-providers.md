@@ -384,6 +384,13 @@ Claude stream wire facts, captured live on CLI 2.1.299 (2026-10-14):
   a reply that follows assistant text with a blank line, or the two would fold
   into one word. The reply's `message_uuid` names it for Claude
   stream rows only.
+- A `--resume` of an id the CLI holds no conversation for draws one `result`
+  (`is_error`, `errors: ["No conversation found…"]`, on newer CLIs also
+  `startup_failure_reason: "resume_target_not_found"`) and an exit some 400 ms
+  later. The row carries `resume_refused` from that frame until its next life:
+  its log, with the message and the error, goes when it stops, and the CLI
+  wrote no transcript, so nothing else tells a client its message was lost.
+  The hub marks no unseen turn for it.
 - With `--include-hook-events`, hooks emit `system/hook_started {hook_id,
   hook_name, hook_event}` and later `hook_response {…, exit_code, stdout,
   stderr, outcome: success|error|cancelled}`. The flag is added only when

@@ -342,6 +342,15 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(c);
     }
 
+    // A resume the CLI found no conversation for, after it exited.
+    {
+        let mut s = base("claude_resume_refused", Provider::Claude);
+        s.transport = Transport::Stream;
+        s.mode = SessionMode::Stopped;
+        s.provider_status.resume_refused = true;
+        cases.push(case("claude_resume_refused", s));
+    }
+
     // A prompt-cache picture folded from the transcript only (no live frame),
     // with no reported TTL: estimated.
     {

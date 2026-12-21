@@ -2,7 +2,7 @@
 //! machine: per-message delivery receipts, MCP server health, running hooks
 //! and fast mode. Flattened into [`super::SessionState`], so every field is a
 //! top-level snapshot key (`message_receipts`, `mcp_servers`, `active_hooks`,
-//! `fast_mode`, `fast_mode_disabled_reason`). Runtime facts only: nothing here
+//! `fast_mode`, `fast_mode_disabled_reason`, `resume_refused`). Runtime facts only: nothing here
 //! is consulted by the mode state machine, and each field is omitted while it
 //! carries nothing.
 //!
@@ -94,6 +94,11 @@ pub struct ProviderStatus {
     /// `sdk_opt_in_required`, …); cleared whenever a report carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_mode_disabled_reason: Option<String>,
+    /// The CLI found no conversation to resume: it answers with an error
+    /// instead of a turn and exits, so what it was sent was never read.
+    /// Kept after it stops, until the session's next life.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_refused: bool,
 }
 
 pub(crate) fn clip(s: &str) -> String {
@@ -124,12 +129,12 @@ impl ProviderStatus {
             uuid: clip(uuid),
             state: clip(state),
             at,
+            mid_turn,
         });
         self.prune_receipts(at);
         true
     }
 
-            mid_turn,
     /// Keep receipts useful, not historic: none older than
     /// [`RECEIPT_MAX_AGE_MS`] unless the message still waits, at most
     /// [`SETTLED_RECEIPTS_KEPT`] settled ones (`completed` / `cancelled`), and
@@ -249,13 +254,13 @@ impl ProviderStatus {
         let held = |r: &MessageReceipt| r.state == "queued";
         let had = !self.active_hooks.is_empty() || self.message_receipts.iter().any(held);
         self.active_hooks.clear();
+        self.message_receipts.retain(|r| !held(r));
+        had
     }
 }
 
 /// An interrupt's receipt: the uuids of OUR messages the CLI listed as
 /// pending when the interrupt landed. `still_queued` ones WILL run after the
-        self.message_receipts.retain(|r| !held(r));
-        had
 /// interrupt (never resend them); `cancelled` ones will not (only with
 /// `cancel_queued`, which Workspacer does not send today). `supported` is
 /// false on a CLI without `interrupt_receipt_v1`, where both lists are empty

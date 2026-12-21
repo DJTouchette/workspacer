@@ -105,7 +105,7 @@ pub struct SessionSnapshot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_selection: Option<&'a ModelSelection>,
     /// `message_receipts`, `mcp_servers`, `active_hooks`, `fast_mode`,
-    /// `fast_mode_disabled_reason` as top-level keys.
+    /// `fast_mode_disabled_reason`, `resume_refused` as top-level keys.
     #[serde(flatten)]
     pub provider_status: &'a ProviderStatus,
     /// The window `usage.context_limit` resolved to, from the same owner
