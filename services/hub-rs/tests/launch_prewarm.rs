@@ -543,11 +543,11 @@ async fn retiring_a_prewarm_names_its_own_token_not_the_session() {
     assert_eq!(fake.discarded_tokens.lock().unwrap().last(), Some(&second));
 }
 
-/// Each client holds its own: one window's cancel or next pre-warm never
-/// takes another window's. Any client's launch adopts it, and the hub holds
+/// Each client (bus connection) holds its own: one client's cancel or next
+/// pre-warm never takes another client's. Any client's launch adopts it, and the hub holds
 /// at most `MAX_PREWARMS`, the oldest going first.
 #[tokio::test]
-async fn windows_hold_their_own_prewarms_up_to_the_cap() {
+async fn clients_hold_their_own_prewarms_up_to_the_cap() {
     use workspacer_hub::services::launch::agent_lifecycle::{MAX_PREWARMS, PREWARM_TTL};
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(Fake::default());
@@ -561,11 +561,11 @@ async fn windows_hold_their_own_prewarms_up_to_the_cap() {
         .await
         .unwrap();
     assert_eq!(service.prewarmed_sessions(), ["a", "b"]);
-    // Window 2 looks elsewhere: only its own goes.
+    // Client 2 looks elsewhere: only its own goes.
     assert!(!service.discard_prewarm_by(2, Some("a")).await);
     assert!(service.discard_prewarm_by(2, None).await);
     assert_eq!(service.prewarmed_sessions(), ["a"]);
-    // Window 1's next pre-warm replaces its own only.
+    // Client 1's next pre-warm replaces its own only.
     service
         .prewarm_by(2, resume_of("b", dir.path(), json!({})), PREWARM_TTL)
         .await
@@ -575,7 +575,7 @@ async fn windows_hold_their_own_prewarms_up_to_the_cap() {
         .await
         .unwrap();
     assert_eq!(service.prewarmed_sessions(), ["b", "c"]);
-    // A pre-warm of a session another window holds takes it over: one CLI
+    // A pre-warm of a session another client holds takes it over: one CLI
     // per session.
     service
         .prewarm_by(3, resume_of("b", dir.path(), json!({})), PREWARM_TTL)

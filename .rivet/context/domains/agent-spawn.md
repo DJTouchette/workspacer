@@ -138,11 +138,21 @@ session to resume, or focusing its composer, asks the hub to start the
   a launch is out. The resume sends the same `resume_request` with its text,
   so its parameters match.
 - **Hub** (`services/hub-rs/src/services/launch/agent_lifecycle/prewarm.rs`):
-  one per client (the caller's bus `connection_id`): a client's next
-  pre-warm replaces only its own, and its `cancel` discards only its own, so
-  two windows never cancel each other. One per session (a pre-warm of a
-  session another client holds takes it over), and at most `MAX_PREWARMS`
-  (3) in all, the oldest going first. Any client's launch adopts it.
+  one per client, a client being a hub bus connection (the caller's
+  `connection_id`): a client's next pre-warm replaces only its own, and its
+  `cancel` discards only its own. That separates app instances, TUI and
+  remote clients, not windows: the native app has one bus connection per
+  process, shared by all its windows. A provider relay forwards each
+  upstream caller's calls on a local connection of its own (closed when
+  that caller disconnects, or after 60 s without a call). A connection's
+  pre-warms are discarded when it closes (the broker's `disconnect` calls
+  `Lifecycle::discard_prewarms_of`), so a relayed pre-warm lasts at most
+  about 60 s past its client's last relayed call. A reconnected client has
+  a new id: a `cancel` naming a session, from a client holding no pre-warm
+  at all, takes any client's pre-warm of that session. One per session (a
+  pre-warm of a session another client holds takes it over), and at most
+  `MAX_PREWARMS` (3) in all, the oldest going first. Any client's launch
+  adopts it.
   Refused (`launch-in-flight`) while a launch holds the operations lock, and
   refused for a live or Preparing/Running record. It prepares the plan
   (credential, MCP config) under a fresh generation but writes no journal
@@ -163,29 +173,46 @@ session to resume, or focusing its composer, asks the hub to start the
   `WarmSlot`, up to `MAX_WARM` (4) entries, one per session, keyed by
   token. `/sessions/prewarm` starts the CLI under an agent shim exactly as a
   cold resume would, with its shim record's transport `stream+prewarm`
-  (`agent_shim::PREWARM_SUFFIX`) and the shim's `PREWARM_FILE` mark. It
-  holds the worktree admission a launch in that directory takes for as long
-  as it is held (`reason: "worktree-busy"` when it cannot), so worktree
-  cleanup cannot reap a directory a CLI with no row is running in. The
-  spawn carrying the hub's `warm` token claims it, and `spawn_session`
-  adopts it if the `SpawnConfig` fingerprint matches and the process is
-  still alive; adoption rewrites the shim record to the session's
-  (`stream`) and removes the mark, so the adopted session survives engine
-  and app-update restarts like any launch. Otherwise it boots cold. A
+  (`agent_shim::PREWARM_SUFFIX`) and the shim's `PREWARM_FILE` mark; a shim
+  whose `shim.json` lacks `prewarm: true` (one that predates the mark) is
+  killed and the pre-warm refused (`reason: "old-shim"`). It takes the
+  worktree admission a launch in that directory takes
+  (`reason: "worktree-busy"` while maintenance holds it), and releases it
+  as soon as the pre-warm is listed in `GET /sessions/prewarm/held`
+  (`[{session_id, cwd}]`), as a launch releases it once its row is
+  registered. Worktree cleanup reads that list under its maintenance lease
+  beside the session rows: artifact cleanup treats each `cwd` as a live
+  session's (`load_worktree_cleanup_state`; a daemon without the route,
+  404, has none), and dispatch cleanup (`remote_dispatch/readiness.rs`)
+  refuses a worktree one runs in. So a held pre-warm never blocks
+  `worktrees.create_reserved`, dispatch or artifact cleanup, and cleanup
+  never reaps a directory a pre-warmed CLI runs in. The spawn carrying the
+  hub's `warm` token claims it, and `spawn_session` adopts it if the
+  `SpawnConfig` fingerprint matches and the process is still alive;
+  adoption rewrites the shim record to the session's (`stream`) and removes
+  the mark, so the adopted session survives engine and app-update restarts
+  like any launch. If either step fails, the pre-warmed CLI is killed and
+  the spawn boots cold. Otherwise too it boots cold. A
   message arriving while the CLI is still starting waits for it. A
   spawn-managed refused before its claim (any early 4xx) discards the
   pre-warm its token names (`WarmClaim`). `/sessions/prewarm/discard`
   takes `session_id` and `token`; a token that matches nothing held is
   remembered (last 16), so that pre-warm is refused (`cancelled`) if it
   arrives after its discard. Engine backstop: `WARM_TTL` (10 min).
-- **Never wound down.** Every end the engine controls (discard, expiry,
-  replacement, a dropped slot, `shutdown_children`, detaching or not) kills
-  the CLI outright (`AgentProcess::kill`: SIGKILL to the group, or
-  `Signal{9}` then `Stop` to its shim). When the engine dies instead: its
-  shim sees the connection drop and, finding `PREWARM_FILE`, kills the
-  agent at once (and again at the orphan timeout); the next engine's
-  `reattach_shims` kills any `stream+prewarm` shim it finds instead of
-  reattaching it. A CLI that could not be put under a shim is tied to the
+- **Never wound down.** Every end the engine controls of an unclaimed
+  pre-warm (discard, expiry, replacement, a dropped slot,
+  `shutdown_children`, detaching or not) kills the CLI outright
+  (`AgentProcess::kill`: SIGKILL to the group, or `Signal{9}` then `Stop` to
+  its shim). A claimed one is its spawn's: discard and expiry no longer
+  apply; adopted, it ends as any session does; not adopted (another
+  configuration, its CLI gone, adoption failing, its spawn failing) it is
+  killed outright too. When the engine dies instead: its shim sees the
+  connection drop and, finding `PREWARM_FILE`, kills the agent at once; an
+  engine that died before it ever connected is covered by the shim's
+  pre-warm window (`--prewarm-secs`, default 60 s, capped by the orphan
+  timeout); and the next engine's `reattach_shims`
+  (`agent_shim::discover_killing_prewarms`) kills any `stream+prewarm`
+  shim it finds instead of reattaching it. A CLI that could not be put under a shim is tied to the
   engine by the OS on Linux (`PR_SET_PDEATHSIG` SIGKILL) and Windows
   (kill-on-close job); on macOS it is not, so there the pre-warm is refused
   (`reason: "unshimmed"`). Residual: on macOS, the shim process itself
