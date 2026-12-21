@@ -135,12 +135,29 @@ impl ControllerLoop {
 
     pub(crate) fn reconcile_messages(&mut self) {
         // An echoed launch holds its session at Starting only until its
-        // first turn, for as long as a bubble would, and while it runs.
+        // first turn, for as long as a bubble would, and until its session
+        // stops by the bubble's own rule below (it carries the bubble's
+        // attribution): the hub's roster can still say "stopped" after it
+        // took a resume, and the echo can land before that row comes up,
+        // or (a new thread) before any row at all, which only the time
+        // bound ends.
         let (sessions, turned) = (&self.sessions, &self.launch_turned);
-        self.echoed_launches.retain(|p| {
-            !turned.contains(&p.number)
-                && p.taken_at.unwrap_or(p.shown_at).elapsed() < FIRST_TURN_WITHIN
-                && sessions.get(&p.session).is_some_and(|s| !s.stopped())
+        let landed = self.fleet_landed;
+        self.echoed_launches.retain_mut(|p| {
+            if turned.contains(&p.number)
+                || p.taken_at.unwrap_or(p.shown_at).elapsed() >= FIRST_TURN_WITHIN
+            {
+                return false;
+            }
+            let current = p.after_roster.is_none_or(|begun| landed > begun);
+            match sessions.get(&p.session) {
+                None => true,
+                Some(row) if row.stopped() => !(p.up || (current && !p.resumed)),
+                Some(row) => {
+                    p.up |= !row.starting();
+                    true
+                }
+            }
         });
         // A launch's message that the hub took is echoed by the agent it
         // started. Once that session has stopped no echo is coming (the

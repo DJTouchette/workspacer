@@ -1588,6 +1588,76 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, id), "Ended");
     }
 
+    /// The echo of a resume's message can land while the hub's roster still
+    /// says the session is stopped (it refreshes the row behind its
+    /// answer), and a new thread's before any row of it: the echoed launch
+    /// keeps the bubble's attribution and its rule, so it still holds
+    /// Starting once the row comes up, never an Idle flash; a missing row
+    /// is held only by the time bound.
+    #[tokio::test]
+    async fn an_echo_landing_before_the_row_comes_up_still_holds_starting() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.conversation_pending = true;
+        let empty = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":0,"first_seq":0,"items":[]})),
+        );
+        ctl.complete(empty).await;
+        ctl.handle_command(Command::Create(launch(Some("a")))).await;
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(Some("a")),
+            None,
+            Ok(json!({"sessionId":"a","messageQueued":true})),
+        ))
+        .await;
+        // The roster still reads it stopped when the echo lands.
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.conversation_pending = true;
+        let echoed = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":1,"first_seq":1,"items":[{"kind":"user_message","text":"carry on"}]})),
+        );
+        ctl.complete(echoed).await;
+        ctl.publish(&updates);
+        assert!(ctl.view.sessions.pending_messages.is_empty(), "echoed");
+        assert_eq!(ctl.echoed_launches.len(), 1, "still waiting on its turn");
+        // And says so again after the echo: the row from before the resume.
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.publish(&updates);
+        assert_eq!(ctl.echoed_launches.len(), 1, "not this launch's stop");
+        ctl.event(data("sessions.snapshot", row("a", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "a"), "Starting", "no Idle flash");
+
+        // Up, then stopped: that stop is this launch's, and ends the hold.
+        ctl.event(data("sessions.snapshot", stopped_row("a"))).await;
+        ctl.publish(&updates);
+        assert!(ctl.echoed_launches.is_empty());
+        assert_eq!(shown_state(&ctl, "a"), "Ended");
+
+        // A row missing altogether holds it, for no longer than the bound.
+        let mut waiting = first_turn_bubble(9, "nowhere");
+        waiting.after_roster = Some(ctl.fleet_reads);
+        ctl.echoed_launches.push(waiting);
+        ctl.reconcile_messages();
+        assert_eq!(ctl.echoed_launches.len(), 1, "no row says nothing yet");
+        ctl.echoed_launches[0].taken_at = std::time::Instant::now()
+            .checked_sub(crate::sessions::session_controller::FIRST_TURN_WITHIN)
+            .map(Some)
+            .unwrap();
+        ctl.reconcile_messages();
+        assert!(ctl.echoed_launches.is_empty(), "bounded by time");
+    }
+
     /// A launch's bubble is retired by the echo of its own message, whatever
     /// the hub made of the text, and never by the echo of a message sent
     /// after it. Once that later echo is here the launch's message was not
