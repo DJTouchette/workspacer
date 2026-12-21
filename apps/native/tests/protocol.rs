@@ -2535,8 +2535,20 @@ async fn recent_session_can_be_read_without_launching_and_resume_is_explicit() {
             action: Action::Send("new work".into()),
         })
         .unwrap();
+    // The hub, not this client, says the session has ended.
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    assert_eq!(send.value["params"]["sessionId"], "ended");
+    send.send
+        .send(Message::Text(
+            json!({"op":"error","id":send.value["id"],"error":ENDED_REFUSAL,"code":"ended"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
     let rejected = view(&controller, |v| v.sessions.receipt.is_some()).await;
-    assert!(rejected.sessions.receipt.as_ref().unwrap().error.is_some());
+    let receipt = rejected.sessions.receipt.as_ref().unwrap();
+    assert!(receipt.error.is_some());
+    assert_eq!(receipt.refusal.as_deref(), Some("ended"));
     let mut resume = launch_request();
     resume.resume_session_id = Some("ended".into());
     controller.command(Command::Create(resume)).unwrap();
