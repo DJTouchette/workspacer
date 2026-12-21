@@ -1569,40 +1569,11 @@ impl Workspace {
 
     pub(in crate::ui) fn render_pending(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let mut body = div()
-            .w_full()
-            .max_w(px(CHAT_WIDTH))
-            .mx_auto()
-            .flex()
-            .flex_col()
-            .gap_2();
-        // With a transcript they follow its last message; before the first
-        // echo of a new conversation they wait here, in a section that is
-        // always there (so the gaps around it never change) and measured:
-        // the frame that moves them into the transcript lays its tail space
-        // out against the dock without them (see `dock_height`).
-        let docked = if self.docks_pending() {
-            self.render_pending_messages(window, cx)
-        } else {
-            Vec::new()
-        };
-        body = body.child(
-            div()
-                .relative()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(docked)
-                .child(chrome::measure(
-                    cx.entity().downgrade(),
-                    |this: &mut Self, bounds, _| {
-                        let changed = this.dock_pending_room != bounds.size.height;
-                        this.dock_pending_room = bounds.size.height;
-                        changed
-                    },
-                )),
-        );
+        // The previews after the docked messages, in their own column: the
+        // docked section is always there, and a gap from it would space
+        // them off by a gap whether or not it held anything.
+        let mut previews = div().w_full().flex().flex_col().gap_2();
+        let mut previewing = false;
         let card = &self.view.workspace.card_diff;
         if let Some(state) = card
             .status()
@@ -1610,11 +1581,15 @@ impl Workspace {
             && let WorkspaceRequest::CardDiff { session, .. } = state.request
             && self.view.is_selected(session)
         {
-            body = body.child(self.close_preview("card-diff", state.number, cx));
+            previewing = true;
+            previews = previews.child(
+                self.close_preview("card-diff", state.number, cx)
+                    .debug_selector(|| "close-card-diff".into()),
+            );
             if let Some(error) = state.error {
-                body = body.child(div().text_color(rgb(p.warning)).child(error.to_owned()));
+                previews = previews.child(div().text_color(rgb(p.warning)).child(error.to_owned()));
             } else if state.loading {
-                body = body.child("Loading diff…");
+                previews = previews.child("Loading diff…");
             } else {
                 let texts = card.value.as_deref();
                 let before = texts.map_or("", |t| t.before.as_str());
@@ -1624,10 +1599,48 @@ impl Workspace {
                     .map(|l| format!("-{l}\n"))
                     .chain(after.lines().map(|l| format!("+{l}\n")))
                     .collect::<String>();
-                body = body.child(self.diff_lines("response-card-diff", &diff, window, cx));
+                previews = previews.child(self.diff_lines("response-card-diff", &diff, window, cx));
             }
         }
-        body
+        // With a transcript they follow its last message; before the first
+        // echo of a new conversation they wait here, in a section that is
+        // always there (so the gaps around it never change) and measured:
+        // the frame that moves them into the transcript lays its tail space
+        // out against the dock without them (see `dock_height`). The gap
+        // under them, when previews follow, is inside what it measures, so
+        // it goes with them.
+        let docked = if self.docks_pending() {
+            self.render_pending_messages(window, cx)
+        } else {
+            Vec::new()
+        };
+        let spaced = previewing && !docked.is_empty();
+        div()
+            .w_full()
+            .max_w(px(CHAT_WIDTH))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .debug_selector(|| "dock-pending".into())
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(spaced, |d| d.pb_2())
+                    .children(docked)
+                    .child(chrome::measure(
+                        cx.entity().downgrade(),
+                        |this: &mut Self, bounds, _| {
+                            let changed = this.dock_pending_room != bounds.size.height;
+                            this.dock_pending_room = bounds.size.height;
+                            changed
+                        },
+                    )),
+            )
+            .when(previewing, |d| d.child(previews))
     }
 }
 

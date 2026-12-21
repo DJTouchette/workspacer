@@ -838,3 +838,64 @@ fn a_new_threads_first_message_does_not_move_when_its_rows_come(cx: &mut TestApp
         assert_eq!(settled, measured);
     }
 }
+
+/// The dock's always-present pending section adds no gap of its own: a
+/// diff preview below it sits where the dock's cards start when nothing is
+/// docked, and one gap below the docked messages (inside their measured
+/// room, so it leaves with them) when something is.
+#[gpui::test]
+fn the_empty_pending_section_adds_no_gap(cx: &mut TestAppContext) {
+    for docked in [false, true] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        let mut view = state("a");
+        let diff = &mut view.workspace.card_diff;
+        diff.number = 1;
+        diff.loading = true;
+        diff.request = Some(wks_native::requests::WorkspaceRequest::CardDiff {
+            session: "a".into(),
+            path: "src/lib.rs".into(),
+        });
+        if docked {
+            view.sessions
+                .pending_messages
+                .push(wks_native::controller::PendingMessage {
+                    number: 1,
+                    session: "a".into(),
+                    text: "First".into(),
+                    steered: false,
+                    now: false,
+                    queued: false,
+                    accepted: true,
+                    uuid: None,
+                    before: None,
+                    launch: true,
+                    up: false,
+                    after_roster: None,
+                    listed: false,
+                    resumed: false,
+                    doubt: None,
+                    unconfirmed: false,
+                    taken_at: None,
+                    shown_at: std::time::Instant::now(),
+                });
+        }
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
+        });
+        visual.run_until_parked();
+        let section = visual.debug_bounds("dock-pending").unwrap();
+        let close = visual.debug_bounds("close-card-diff").unwrap();
+        assert_eq!(
+            close.top(),
+            section.bottom(),
+            "docked={docked}: nothing between the section and the preview"
+        );
+        let room = workspace.read_with(&visual, |this, _| this.dock_pending_room);
+        assert_eq!(room, section.size.height);
+        if docked {
+            assert!(room > px(8.), "the bubble and the gap under it");
+        } else {
+            assert_eq!(room, px(0.));
+        }
+    }
+}
