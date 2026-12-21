@@ -167,14 +167,35 @@ impl Backend {
         let engine = self.engine.as_mut().expect("engine owner present");
         engine.ready().await?;
         stage("engine");
-        // PTY Claude launches carry their hooks per launch; this only strips
-        // the entries an earlier version merged into Claude's settings file.
-        // It and hub startup do not depend on each other.
-        let hooks = options.claude_hook_settings.clone().map(|path| async move {
-            if let Err(error) = claudemon::daemon::init::strip_legacy_global_at(path).await {
-                eprintln!("legacy hook cleanup failed: {error:#}; continuing");
+        // Normal Claude sessions use no hooks and terminal ones carry theirs
+        // per launch; this only strips the entries an earlier version merged
+        // into Claude's settings files, the default one's and each configured
+        // profile's. It and hub startup do not depend on each other.
+        let hooks = options.claude_hook_settings.clone().map(|path| {
+            let mut files = vec![path];
+            if let (Some(config), Some(home)) = (&options.config_dir, &options.home_dir) {
+                files.extend(crate::services::accounts::profiles::claude_settings_files(
+                    config, home,
+                ));
             }
-            stage("hooks");
+            async move {
+                let strip = async {
+                    for file in files {
+                        if let Err(error) =
+                            claudemon::daemon::init::strip_legacy_global_at(file).await
+                        {
+                            eprintln!("legacy hook cleanup failed: {error:#}; continuing");
+                        }
+                    }
+                };
+                // A settings file on a dead network mount must not hold up
+                // the start.
+                let limit = std::time::Duration::from_secs(10);
+                if tokio::time::timeout(limit, strip).await.is_err() {
+                    eprintln!("legacy hook cleanup timed out; continuing");
+                }
+                stage("hooks");
+            }
         });
         options.engine = Some(engine.client());
         let chores_engine = engine.client();

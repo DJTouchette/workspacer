@@ -1,5 +1,15 @@
-//! `claudemon init` — merges claudemon's hook configuration into the user's
-//! `~/.claude/settings.json` atomically and idempotently.
+//! Claude Code's hooks, as claudemon uses them.
+//!
+//! Normal (stream) sessions use none. A terminal (PTY) session gets ours for
+//! that launch alone, through `--settings` ([`launch_settings`]); the user's
+//! own settings files are never given any. What an earlier version or
+//! `claudemon init` left in them is stripped at host startup
+//! ([`strip_legacy_at`]), or by `claudemon init --remove`.
+//!
+//! `claudemon init` without `--remove` still merges the hooks into the user's
+//! `~/.claude/settings.json`, for a standalone daemon. It is deprecated.
+//! Global hooks fire for every Claude process on the machine, stream sessions
+//! included, and on Windows each one starts Git Bash plus curl.
 //!
 //! The hook schema Claude Code expects per event is:
 //!
@@ -15,12 +25,6 @@
 //!
 //! We identify our own entries by a tagged command string so re-running
 //! `init` doesn't append duplicates.
-//!
-//! Workspacer itself no longer writes the global file: a PTY Claude launch gets
-//! our hooks per launch through `--settings` ([`launch_settings`]), and the
-//! host strips entries an earlier version left behind ([`strip_legacy_at`]).
-//! Global hooks fired for every Claude process on the machine, stream sessions
-//! included, and on Windows each one started Git Bash plus curl.
 
 use std::collections::HashMap;
 use std::fs;
@@ -193,19 +197,36 @@ pub fn strip_legacy_at(path: &Path) -> Result<bool> {
     {
         return Ok(false);
     }
-    let text =
-        fs::read_to_string(&target).with_context(|| format!("reading {}", target.display()))?;
-    if !text.contains(TAG) && !text.contains(STATUS_TAG) {
+    strip_file(&target)
+}
+
+/// Remove the entries tagged as ours from the settings file at `target` (a
+/// resolved path), handing a wrapped statusLine back. Everything else in it
+/// stays, a file with nothing of ours or that does not parse is not written,
+/// and none is ever created. Whether anything was removed.
+fn strip_file(target: &Path) -> Result<bool> {
+    let Some(stripped) = stripped_text(target)? else {
         return Ok(false);
+    };
+    write_atomic(target, &stripped).with_context(|| format!("rewriting {}", target.display()))?;
+    Ok(true)
+}
+
+/// What [`strip_file`] would write; `None` when there is nothing to remove.
+fn stripped_text(target: &Path) -> Result<Option<String>> {
+    let text =
+        fs::read_to_string(target).with_context(|| format!("reading {}", target.display()))?;
+    if !text.contains(TAG) && !text.contains(STATUS_TAG) {
+        return Ok(None);
     }
     let doc =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", target.display()))?;
     let (stripped, removed) = strip_our_entries(doc);
-    if removed {
-        write_atomic(&target, &(serde_json::to_string_pretty(&stripped)? + "\n"))
-            .with_context(|| format!("rewriting {}", target.display()))?;
-    }
-    Ok(removed)
+    Ok(if removed {
+        Some(serde_json::to_string_pretty(&stripped)? + "\n")
+    } else {
+        None
+    })
 }
 
 /// [`strip_legacy_at`] for the file a child with `env` reads, logging rather
@@ -221,13 +242,7 @@ pub fn strip_legacy_for(env: &HashMap<String, String>) {
     }
 }
 
-/// Host startup: strip the legacy entries from `~/.claude/settings.json`.
-pub async fn strip_legacy_global() -> Result<bool> {
-    let path = settings_path()?;
-    tokio::task::spawn_blocking(move || strip_legacy_at(&path)).await?
-}
-
-/// [`strip_legacy_global`] for an embedded host that names the file itself.
+/// Host startup: strip the legacy entries from one Claude settings file.
 pub async fn strip_legacy_global_at(path: PathBuf) -> Result<bool> {
     anyhow::ensure!(path.is_absolute(), "hook settings path must be absolute");
     tokio::task::spawn_blocking(move || strip_legacy_at(&path)).await?
@@ -356,13 +371,61 @@ pub fn launch_settings(
     Ok(path)
 }
 
+/// What `claudemon init` says before it writes the user's settings file.
+const INIT_DEPRECATED: &str = "\
+warning: `claudemon init` is deprecated and will be removed in a later release.
+  Workspacer does not need Claude Code hooks in your settings file. Its normal
+  sessions use no hooks, and a terminal-mode session gets them for that launch
+  only. The entries written here fire for every Claude process on this machine,
+  and Workspacer removes them the next time it starts.
+  To remove them now, run `claudemon init --remove`.";
+
 /// `claudemon init`: merge our hooks into `~/.claude/settings.json` for a
-/// standalone daemon. Workspacer hosts never call this (see the module docs).
+/// standalone daemon. Deprecated; Workspacer hosts never call this (see the
+/// module docs).
 pub async fn run_with_port(dry_run: bool, hook_port: u16) -> Result<()> {
+    eprintln!("{INIT_DEPRECATED}");
     merge_settings_at(settings_path()?, dry_run, hook_port, true)
 }
 
+/// `claudemon init --remove`: take our entries back out of the user's settings
+/// file, and out of `CLAUDE_CONFIG_DIR`'s when that is set. Adds nothing.
+pub fn run_remove(dry_run: bool) -> Result<()> {
+    let mut paths = vec![settings_path()?];
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        paths.push(PathBuf::from(dir).join("settings.json"));
+    }
+    let mut done = Vec::new();
+    for path in paths {
+        let target = match fs::canonicalize(&path) {
+            Ok(target) => target,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                println!("{} does not exist", path.display());
+                continue;
+            }
+            Err(err) => return Err(err).with_context(|| format!("resolving {}", path.display())),
+        };
+        if done.contains(&target) {
+            continue;
+        }
+        let found = if dry_run {
+            stripped_text(&target)?.is_some()
+        } else {
+            strip_file(&target)?
+        };
+        match (found, dry_run) {
+            (false, _) => println!("{} has no claudemon entries", path.display()),
+            (true, true) => println!("would remove claudemon entries from {}", path.display()),
+            (true, false) => println!("removed claudemon entries from {}", path.display()),
+        }
+        done.push(target);
+    }
+    Ok(())
+}
+
 fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool) -> Result<()> {
+    // Written through a symlink, not over it.
+    let path = fs::canonicalize(&path).unwrap_or(path);
     let existing = match fs::read_to_string(&path) {
         Ok(text) if text.trim().is_empty() => Value::Object(Default::default()),
         Ok(text) => {
@@ -405,19 +468,7 @@ fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool)
         return Ok(());
     }
 
-    // Atomic write: tmpfile in the same dir, then rename.
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let tmp = path.with_extension("json.claudemon.tmp");
-    {
-        let mut f =
-            fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(formatted.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, &path)
-        .with_context(|| format!("renaming {} → {}", tmp.display(), path.display()))?;
+    write_atomic(&path, &formatted)?;
 
     if report && !changed_events.is_empty() {
         println!(
@@ -447,6 +498,8 @@ fn merge_settings_at(path: PathBuf, dry_run: bool, hook_port: u16, report: bool)
 /// (the only mutation, and a purely subtractive cleanup of our own tag).
 pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> Result<()> {
     let global = settings_path()?;
+    // Written through a symlink, not over it.
+    let global = fs::canonicalize(&global).unwrap_or(global);
 
     // Read the user's existing statusLine command (if any) so we can wrap it —
     // read-only; we never write their global file's statusLine.
@@ -506,6 +559,7 @@ pub async fn run_overlay(dry_run: bool, hook_port: u16, overlay_path: &Path) -> 
 
 /// Atomic write: tmpfile in the same dir, fsync, then rename over the target.
 /// The tmp name is unique so two launches writing the same file cannot race.
+/// A file that is replaced keeps its permissions (settings may hold secrets).
 fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(parent) = path.parent() {
@@ -519,18 +573,23 @@ fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     {
         let mut f =
             fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        if let Ok(replaced) = fs::metadata(path) {
+            f.set_permissions(replaced.permissions())?;
+        }
         f.write_all(contents.as_bytes())?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("renaming {} → {}", tmp.display(), path.display()))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err)
+            .with_context(|| format!("renaming {} → {}", tmp.display(), path.display()));
+    }
     Ok(())
 }
 
-/// Remove claudemon's own tagged hook groups and statusLine from a settings doc,
-/// leaving every user-authored entry intact. Returns the pruned doc and whether
-/// anything was removed. Used by the overlay path to prevent double-firing hooks
-/// when a prior `claudemon init` had written into the global file.
+/// Remove claudemon's own tagged hooks and statusLine from a settings doc,
+/// leaving every user-authored entry intact, one that shares a group with ours
+/// included. Returns the pruned doc and whether anything was removed.
 fn strip_our_entries(mut doc: Value) -> (Value, bool) {
     let Some(obj) = doc.as_object_mut() else {
         return (doc, false);
@@ -561,7 +620,7 @@ fn strip_our_entries(mut doc: Value) -> (Value, bool) {
         removed = true;
     }
 
-    // Drop our hook groups per event, pruning now-empty event arrays.
+    // Drop our hooks per event, pruning the groups and events that empties.
     if let Some(hooks) = obj.get_mut("hooks").and_then(Value::as_object_mut) {
         let mut empty_events = Vec::new();
         for (event, arr) in hooks.iter_mut() {
@@ -569,23 +628,21 @@ fn strip_our_entries(mut doc: Value) -> (Value, bool) {
                 continue;
             };
             let before = arr.len();
-            arr.retain(|group| {
-                let ours = group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .is_some_and(|inner| {
-                        inner.iter().any(|h| {
-                            h.get("command")
-                                .and_then(Value::as_str)
-                                .is_some_and(|c| c.contains(TAG))
-                        })
-                    });
-                !ours
+            arr.retain_mut(|group| {
+                let Some(inner) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                let hooks = inner.len();
+                inner.retain(|hook| {
+                    !hook
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| command.contains(TAG))
+                });
+                removed |= inner.len() != hooks;
+                inner.len() == hooks || !inner.is_empty()
             });
-            if arr.len() != before {
-                removed = true;
-            }
-            if arr.is_empty() {
+            if arr.is_empty() && before > 0 {
                 empty_events.push(event.clone());
             }
         }
@@ -1097,5 +1154,76 @@ mod tests {
         assert_eq!(after, json!({"hooks": {}, "theme": "x"}));
         // Once per file per process.
         assert!(!strip_legacy_at(&primary).unwrap());
+    }
+
+    /// It is the user's file: a hook of theirs in a group with ours stays, a
+    /// statusLine we wrapped comes back, and its permissions do not change.
+    #[test]
+    fn stripping_keeps_a_users_hook_beside_ours_and_the_files_permissions() {
+        let dir = scratch();
+        let path = dir.as_path().join("settings.json");
+        let theirs = json!({"type": "command", "command": "echo mine"});
+        let mut doc = json!({"hooks": {
+            "Stop": [{"matcher": "", "hooks": [
+                theirs, {"type": "command", "command": hook_command(7890)}]}],
+            "PreToolUse": [{"hooks": [{"type": "command", "command": hook_command(7890)}]}],
+            "Notification": [],
+        }, "statusLine": {"type": "command", "command": "mine.sh", "padding": 2}});
+        merge_status_line(&mut doc, 7890);
+        fs::write(&path, doc.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(strip_legacy_at(&path).unwrap());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            json!({
+                "hooks": {"Stop": [{"matcher": "", "hooks": [theirs]}], "Notification": []},
+                "statusLine": {"type": "command", "command": "mine.sh", "padding": 2},
+            })
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let left: Vec<_> = fs::read_dir(dir.as_path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temp file is left: {left:?}");
+    }
+
+    /// Nothing to do means nothing written: no file, no folder, not even the
+    /// same bytes again. One that does not parse is left as it is.
+    #[test]
+    fn stripping_writes_nothing_when_nothing_is_ours_or_the_file_is_malformed() {
+        let dir = scratch();
+        let absent = dir.as_path().join("profile/settings.json");
+        assert!(!strip_legacy_at(&absent).unwrap());
+        assert!(!dir.as_path().join("profile").exists());
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(9999);
+        let case = |name: &str, text: &str| {
+            let path = dir.as_path().join(name);
+            fs::write(&path, text).unwrap();
+            fs::File::options()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+            let before = fs::metadata(&path).unwrap().modified().unwrap();
+            let result = strip_legacy_at(&path);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "{name}");
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+            result
+        };
+        let clean = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}"#;
+        assert!(!case("clean.json", clean).unwrap());
+        // The tag outside a hook or a statusLine is not an entry of ours.
+        let mentioned = format!(r#"{{"note":"{TAG}"}}"#);
+        assert!(!case("mentioned.json", &mentioned).unwrap());
+        assert!(case("malformed.json", &format!("{{ {TAG}")).is_err());
     }
 }
