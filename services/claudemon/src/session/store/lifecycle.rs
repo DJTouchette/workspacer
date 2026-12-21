@@ -816,6 +816,27 @@ impl SessionStore {
         self.stop_quiet_sessions(max_idle, false)
     }
 
+    /// End a session its idle shutdown stopped: nothing runs any more, but
+    /// until now its next message would resume it. Published, so every client
+    /// reads it Ended. Whether there was such a session in memory.
+    pub fn end_idle_stopped(&self, session_id: &str) -> bool {
+        let state = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return false;
+            };
+            if entry.stop_reason.take().is_none() {
+                return false;
+            }
+            entry.clone()
+        };
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: session_id.to_owned(),
+            event: "Managed".to_string(),
+            state,
+        });
+        true
+    }
+
     /// A session parked on the user: a permission prompt or a question, with
     /// no background work or subagent still running behind it.
     fn waiting_stoppable(state: &SessionState) -> bool {

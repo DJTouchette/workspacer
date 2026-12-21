@@ -106,11 +106,21 @@ drives, so stream and managed sessions are persisted too. The recorder writes on
 mode changes and at most every 30s otherwise, creates rows only for sessions
 seen in an agent mode (terminal shells stay out), and re-sweeps after broadcast
 lag. Extra nullable columns (`provider, transport, title, first_prompt,
-user_prompt_count, transcript_copy, ended_at`) were added without bumping
+user_prompt_count, transcript_copy, ended_at, stop_reason`) were added without bumping
 `user_version`, so the v8 rollback promise still holds. An index on
 `(last_event_at, id)` serves `GET /history`, which pages newest-first with a
 `"<last_event_at>:<id>"` cursor. `GET /sessions/:id` answers an evicted id from
 its history row.
+
+`stop_reason` is the live row's (`"idle"` for an idle shutdown), so an evicted
+row still says whether its next message resumes it. It is written with a stop
+and cleared by a resume or an end, and holds only for the engine run that
+stopped the session: `Db::forget_stop_reasons` clears all of them at start, and
+hydration restores none. A row from before the column, or stopped by an earlier
+run, reads `null`, which the hub treats as not idle-stopped (the user's own
+message still resumes it as paused by the closing app).
+`POST /sessions/:id/signal` with SIGTERM or SIGKILL on an idle-stopped session,
+in memory or not, clears it: that session has ended.
 
 Transcript copies live in `<db dir>/transcripts/<provider>/<id>.<ext>` (Claude
 and Codex). They are taken on stop and every 5 minutes while resident if size

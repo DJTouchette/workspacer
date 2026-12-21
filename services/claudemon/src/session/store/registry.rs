@@ -226,7 +226,8 @@ impl SessionStore {
     /// re-create the state row from the session id regardless of whether it's
     /// resident — the conversation is re-derived from Claude's on-disk transcript
     /// (`--resume <id>`) or the codex rollout sidecar. Its SQLite row is
-    /// untouched here, so a daemon restart also rehydrates it via
+    /// untouched here (it keeps an idle shutdown's `stop_reason`, so a hub can
+    /// still resume the session on its next message), so a daemon restart also rehydrates it via
     /// `load_recent_sessions`. Only live and recently-stopped sessions are kept.
     pub fn evict_stale_stopped(&self) -> usize {
         self.evict_stale_stopped_at(OffsetDateTime::now_utc().unix_timestamp())
@@ -234,7 +235,7 @@ impl SessionStore {
 
     /// [`evict_stale_stopped`](Self::evict_stale_stopped) with an injected clock,
     /// so tests can force the archive threshold without waiting a real week.
-    pub(super) fn evict_stale_stopped_at(&self, now_unix: i64) -> usize {
+    pub(crate) fn evict_stale_stopped_at(&self, now_unix: i64) -> usize {
         let mut removed = std::collections::HashSet::new();
         self.states.retain(|id, st| {
             let archived = st.is_archived(now_unix);
