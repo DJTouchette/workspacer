@@ -472,7 +472,7 @@ impl Core {
                     result: Some(value),
                     ..Frame::op("result")
                 },
-                Err(error) => Frame::error(p.correlation, error.to_string()),
+                Err(error) => Frame::failure(p.correlation, &error),
             };
             self.send(p.caller, frame);
         }
@@ -566,7 +566,7 @@ impl Core {
                         .is_some_and(|p| p.provider == Some(id))
                 {
                     let result = if frame.op == "error" {
-                        Err(anyhow!(frame.error))
+                        Err(frame.failed())
                     } else {
                         Ok(frame.result.unwrap_or(Value::Null))
                     };

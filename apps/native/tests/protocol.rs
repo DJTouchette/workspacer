@@ -1067,6 +1067,11 @@ async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
         receipt.error.as_deref().unwrap().contains("has ended"),
         "{receipt:?}"
     );
+    assert_eq!(
+        receipt.refusal.as_deref(),
+        Some(workspacer_kernel::refusal::ENDED),
+        "the hub's typed refusal, not its words, is what resumes it"
+    );
     assert!(refused.shell.notice.contains("has ended"), "said");
     assert!(
         refused.sessions.pending_messages.is_empty(),

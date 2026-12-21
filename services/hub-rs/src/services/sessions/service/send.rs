@@ -10,7 +10,7 @@ use claudemon::{
     session::{Delivery, MessageSender},
 };
 use serde_json::{Value, json};
-use workspacer_kernel::methods;
+use workspacer_kernel::{Refusal, methods};
 
 /// How long after resuming an idle-stopped session a message that raced the
 /// resume keeps retrying definite refusals while the new driver comes up.
@@ -253,8 +253,15 @@ impl Sessions {
             };
             return match result {
                 TrackedSend::Accepted(wire) => MessageOutcome::Delivered(wire),
-                TrackedSend::Rejected(reason) => {
-                    MessageOutcome::Rejected(anyhow!("message delivery rejected: {reason}"))
+                TrackedSend::Rejected(status, reason) => {
+                    let error = anyhow!("message delivery rejected: {reason}");
+                    MessageOutcome::Rejected(match refusal(status, &reason) {
+                        Some(refusal) => anyhow::Error::new(Refusal {
+                            code: refusal.into(),
+                            message: error.to_string(),
+                        }),
+                        None => error,
+                    })
                 }
                 TrackedSend::Uncertain(reason) => MessageOutcome::Uncertain(anyhow!(
                     "message delivery outcome is unknown; do not retry automatically: {reason}"
@@ -282,18 +289,71 @@ impl Sessions {
                 }
                 MessageOutcome::Delivered(wire)
             }
-            Err(error) if error.downcast_ref::<CommandRejected>().is_some() => {
-                MessageOutcome::Rejected(error)
-            }
-            Err(error) => MessageOutcome::Uncertain(error),
+            Err(error) => match error.downcast_ref::<CommandRejected>() {
+                Some(rejected) => match refusal(rejected.status, &rejected.message) {
+                    // Typed for the caller, in the engine's own words.
+                    Some(code) => {
+                        let message = error.to_string();
+                        MessageOutcome::Rejected(error.context(Refusal {
+                            code: code.into(),
+                            message,
+                        }))
+                    }
+                    None => MessageOutcome::Rejected(error),
+                },
+                None => MessageOutcome::Uncertain(error),
+            },
         }
+    }
+}
+
+/// The typed refusal ([`workspacer_kernel::refusal`]) of the engine's answer
+/// to a message, by its HTTP status: `/message` refuses a stopped session,
+/// and only that, with 409, and one whose driver has already gone (the
+/// moments between a stop and its row reading stopped) with 410: both
+/// `ended`. A session it no longer holds at all (a stopped one it let go
+/// after a week) is a 404 "session not found" (`gone`), apart from a 404 for
+/// a terminal session with no wrapper. A client resumes a plain stopped
+/// session on either; it never reads the wording.
+pub(super) fn refusal(status: u16, message: &str) -> Option<&'static str> {
+    match status {
+        409 | 410 => Some(workspacer_kernel::refusal::ENDED),
+        404 if message.contains("session not found") => Some(workspacer_kernel::refusal::GONE),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::confined_images;
+    use super::{confined_images, refusal};
     use serde_json::json;
+    use workspacer_kernel::refusal::{ENDED, GONE};
+
+    /// The engine's refusals of a message, typed by status: 409 is its
+    /// refusal of a stopped session, 404 "session not found" of one it no
+    /// longer holds; any other answer stays untyped.
+    #[test]
+    fn engine_refusals_are_typed_by_status() {
+        let stopped = r#"daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","mode":"stopped"}"#;
+        assert_eq!(refusal(409, stopped), Some(ENDED));
+        assert_eq!(
+            refusal(410, "daemon returned 410 Gone: wrapper disconnected"),
+            Some(ENDED)
+        );
+        assert_eq!(
+            refusal(404, "daemon returned 404 Not Found: session not found"),
+            Some(GONE)
+        );
+        assert_eq!(
+            refusal(
+                404,
+                "daemon returned 404 Not Found: no wrapper attached to that session"
+            ),
+            None
+        );
+        assert_eq!(refusal(503, "session input queue is full"), None);
+        assert_eq!(refusal(422, "bad image"), None);
+    }
 
     #[test]
     fn images_must_name_this_hosts_uploads() {

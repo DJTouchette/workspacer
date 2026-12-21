@@ -132,6 +132,7 @@ fn a_sent_message_attaches_the_tickets_picked_into_it(cx: &mut TestAppContext) {
                 session: "a".into(),
                 action: Action::Send("Work on PROJ-7, see #12".into()),
                 error: None,
+                refusal: None,
             });
             this.update_view(Arc::new(acknowledged), window, cx);
         })

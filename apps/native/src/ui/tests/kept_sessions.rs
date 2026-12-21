@@ -445,6 +445,7 @@ fn refused(view: &View, number: u64, session: &str, text: &str, error: &str) -> 
         session: session.into(),
         action: Action::Send(text.into()),
         error: Some(error.into()),
+        refusal: None,
     });
     view
 }
@@ -519,6 +520,62 @@ fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
         assert_eq!(this.composer.read(cx).value(), "", "now its bubble");
         assert_eq!(this.resume_draft.as_deref(), Some("one more thing"));
     });
+}
+
+/// The hub types its refusal (`refusal` on the receipt), and that code, not
+/// the wording, decides: a session the engine no longer holds at all
+/// (`gone`: it let a week-old stopped session go, and answers "session not
+/// found") resumes from here like an ended one (`ended`, whatever its
+/// words, such as a driver already gone); a code for anything else never
+/// does, even worded like an ended session's refusal.
+#[gpui::test]
+fn a_typed_refusal_decides_the_resume_not_its_words(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let cases = [
+        (
+            "gone",
+            "message delivery rejected: daemon returned 404 Not Found: session not found",
+            true,
+        ),
+        (
+            "ended",
+            "message delivery rejected: daemon returned 410 Gone: wrapper disconnected",
+            true,
+        ),
+        ("busy", ENDED, false),
+    ];
+    for (number, (code, error, resumes)) in (1..).zip(cases) {
+        let id = format!("s{number}");
+        let mut view = fleet(vec![session(&id, "stopped")], &id);
+        view.sessions.set_open(Some(open_set(&[&id], &[&id])));
+        read_conversation(&mut view, &["Done."]);
+        show(&workspace, &mut visual, view.clone());
+        send_text(&workspace, &mut visual, "carry on");
+        let (acts, _) = sent(&mut commands);
+        assert_eq!(acts, ["carry on"], "{code}: sent to the hub");
+        let mut refused = refused(&view, number, &id, "carry on", error);
+        refused.sessions.receipt.as_mut().unwrap().refusal = Some(code.into());
+        show(&workspace, &mut visual, refused);
+        let (_, creates) = sent(&mut commands);
+        if resumes {
+            let [request] = &creates[..] else {
+                panic!("{code}: resumed from here: {creates:?}")
+            };
+            assert_eq!(request.resume_session_id.as_deref(), Some(id.as_str()));
+            assert_eq!(request.message, "carry on");
+        } else {
+            assert!(creates.is_empty(), "{code}: not resumed from here");
+        }
+        // The next case starts clean: no resume out, an empty composer.
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.resuming = None;
+                this.resume_draft = None;
+                this.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx))
+            })
+        });
+    }
 }
 
 /// The hub routes a Lookout conversation's messages and a manager's: a

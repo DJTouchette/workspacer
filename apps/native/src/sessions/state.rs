@@ -500,6 +500,10 @@ pub struct ActionReceipt {
     pub session: SessionId,
     pub action: Action,
     pub error: Option<String>,
+    /// The code of a refusal the hub typed ([`crate::kernel::refusal`]):
+    /// what was refused, to act on rather than the wording. `None` for an
+    /// untyped error (and from a hub older than the codes) or none at all.
+    pub refusal: Option<String>,
 }
 
 #[derive(Clone, Debug)]

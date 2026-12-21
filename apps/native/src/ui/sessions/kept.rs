@@ -17,9 +17,27 @@ pub(in crate::ui) const NOTHING_TO_RESUME: &str =
     "Ended before its first message: nothing to resume. Start a new session instead.";
 
 /// The engine's own words for a message refused because its session has
-/// ended (claudemon's `/message` conflict). The hub passes them through
-/// whole; only this refusal is followed by a resume from here.
+/// ended (claudemon's `/message` conflict), read only from a hub that types
+/// no refusals ([`resumable_refusal`]).
 const ENDED_REFUSAL: &str = "has ended and cannot accept chat input";
+
+/// Whether a send's receipt says its session has ended (`ended`) or is no
+/// longer held at all (`gone`: the engine let a long-stopped session go), as
+/// the hub types its refusal: only these are followed by a resume from
+/// here. A hub that types none (older than the codes) is read by the
+/// engine's words for the first.
+pub(in crate::ui) fn resumable_refusal(
+    receipt: &wks_native::sessions::state::ActionReceipt,
+) -> bool {
+    use wks_native::kernel::refusal::{ENDED, GONE};
+    match receipt.refusal.as_deref() {
+        Some(code) => code == ENDED || code == GONE,
+        None => receipt
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains(ENDED_REFUSAL)),
+    }
+}
 
 /// Bound on the sessions remembered as having nothing to resume.
 const MAX_NO_CONVERSATION: usize = 4096;
@@ -270,11 +288,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !receipt
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains(ENDED_REFUSAL))
-        {
+        if !resumable_refusal(receipt) {
             return false;
         }
         // Text alone: a message with images was not resumable from here

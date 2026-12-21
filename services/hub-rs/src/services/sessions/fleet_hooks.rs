@@ -185,8 +185,8 @@ pub(crate) trait ManagerLineage: Send + Sync {
 pub(crate) enum TrackedSend {
     /// Accepted (or durably held): the `sessions.sendMessage` wire result.
     Accepted(Value),
-    /// Definitely not delivered.
-    Rejected(String),
+    /// Definitely not delivered: the engine's HTTP status and its words.
+    Rejected(u16, String),
     /// May have been delivered; never replayed automatically.
     Uncertain(String),
 }

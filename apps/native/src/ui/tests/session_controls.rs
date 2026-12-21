@@ -621,6 +621,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
         error: Some("Request refused".into()),
+        refusal: None,
     });
     show(&workspace, &mut visual, refused);
     assert!(cx.opened_url().is_none());
@@ -633,6 +634,7 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
         error: None,
+        refusal: None,
     });
     show(&workspace, &mut visual, accepted);
     assert_eq!(
@@ -670,6 +672,7 @@ fn a_look_alike_agent_question_is_never_an_mcp_elicitation(cx: &mut TestAppConte
             session: "a".into(),
             action: Action::Answers(vec!["Open".into()], Some("q-1".into())),
             error: None,
+            refusal: None,
         });
         view
     };

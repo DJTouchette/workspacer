@@ -324,6 +324,7 @@ fn answer(
         session: view.sessions.selected.clone().unwrap(),
         action,
         error: error.map(str::to_owned),
+        refusal: None,
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
@@ -683,6 +684,7 @@ fn a_refused_effort_switch_is_a_notice_and_the_chip_keeps_its_value(cx: &mut Tes
         session: "a".into(),
         action: Action::SetEffort("high".into()),
         error: Some(next.shell.notice.clone()),
+        refusal: None,
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

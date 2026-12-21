@@ -137,6 +137,11 @@ pub struct Frame {
     pub result: Option<Value>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// An `error` frame's stable, machine-readable refusal code, when the
+    /// failure is a [`workspacer_kernel::Refusal`] (see
+    /// [`workspacer_kernel::refusal`]); absent otherwise and from older hubs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub scope: String,
 }
@@ -156,6 +161,32 @@ impl Frame {
             id: id.into(),
             error: error.into(),
             ..Self::op("error")
+        }
+    }
+    /// The `error` frame of a call that failed with `error`: its words, and
+    /// the code of the [`workspacer_kernel::Refusal`] it carries, if any.
+    pub fn failure(id: impl Into<String>, error: &anyhow::Error) -> Self {
+        Self {
+            code: error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<workspacer_kernel::Refusal>())
+                .map(|refusal| refusal.code.clone())
+                .unwrap_or_default(),
+            ..Self::error(id, error.to_string())
+        }
+    }
+    /// What an `error` frame says as the caller's error: a
+    /// [`workspacer_kernel::Refusal`] when it names a code, so the code
+    /// survives each hop (a Peer hub's answer forwarded here, then on to
+    /// this hub's caller); its words otherwise.
+    pub fn failed(&self) -> anyhow::Error {
+        if self.code.is_empty() {
+            anyhow::anyhow!(self.error.clone())
+        } else {
+            anyhow::Error::new(workspacer_kernel::Refusal {
+                code: self.code.clone(),
+                message: self.error.clone(),
+            })
         }
     }
 }
@@ -257,4 +288,39 @@ pub(crate) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .expect("UTC time formats as RFC3339")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frame;
+    use workspacer_kernel::{Refusal, refusal};
+
+    /// A refusal's code rides its `error` frame beside its words, and comes
+    /// back out as the same typed refusal on the far side of each hop; a
+    /// plain failure carries no code, and its frame reads as before.
+    #[test]
+    fn a_refusals_code_survives_its_error_frame() {
+        let refused = anyhow::Error::new(Refusal {
+            code: refusal::ENDED.into(),
+            message: "session has ended".into(),
+        })
+        .context("message delivery rejected");
+        let frame = Frame::failure("7", &refused);
+        assert_eq!(frame.code, refusal::ENDED);
+        assert_eq!(frame.error, "message delivery rejected");
+        let wire = serde_json::to_value(&frame).unwrap();
+        assert_eq!(wire["code"], refusal::ENDED);
+        let back = Frame::decode(wire.to_string().as_bytes()).unwrap().failed();
+        assert_eq!(back.to_string(), "message delivery rejected");
+        assert_eq!(
+            Refusal::of(back.as_ref()).map(|r| r.code.as_str()),
+            Some(refusal::ENDED)
+        );
+
+        let plain = Frame::failure("8", &anyhow::anyhow!("no provider for x"));
+        assert!(plain.code.is_empty());
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("code").is_none(), "{wire}");
+        assert!(Refusal::of(plain.failed().as_ref()).is_none());
+    }
 }

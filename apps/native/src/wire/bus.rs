@@ -270,7 +270,16 @@ async fn send_json(socket: &mut (impl SinkExt<Message> + Unpin), frame: Value) -
 fn call_result(frame: &Value) -> Result<Value> {
     if frame["op"] == "error" {
         let error = frame["error"].as_str().unwrap_or("Hub rejected request");
-        return Err(anyhow!(error.to_owned()));
+        // A refusal the hub typed keeps its code (`Refusal::of` finds it).
+        return Err(
+            match frame["code"].as_str().filter(|code| !code.is_empty()) {
+                Some(code) => anyhow::Error::new(crate::kernel::Refusal {
+                    code: code.to_owned(),
+                    message: error.to_owned(),
+                }),
+                None => anyhow!(error.to_owned()),
+            },
+        );
     }
     if frame["result"]["ok"] == false {
         let error = frame["result"]["error"]

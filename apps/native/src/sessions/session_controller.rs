@@ -602,6 +602,7 @@ impl ControllerLoop {
             session,
             action,
             error: Some(error),
+            refusal: None,
         });
         self.dirty = true;
     }
@@ -882,8 +883,12 @@ impl ControllerLoop {
         let as_markers = reply.as_ref().is_some_and(|r| r.images_as_markers);
         let error = result
             .and_then(|v| Ack::parse(&v).check("Request refused"))
-            .err()
-            .map(|e| e.to_string());
+            .err();
+        let refusal = error
+            .as_ref()
+            .and_then(|e| crate::kernel::Refusal::of(e.as_ref()))
+            .map(|r| r.code.clone());
+        let error = error.map(|e| e.to_string());
         if error.is_some() {
             self.view
                 .sessions
@@ -1004,6 +1009,7 @@ impl ControllerLoop {
             session,
             action,
             error,
+            refusal,
         });
         self.fetch_fleet();
         self.fetch_conversation();
