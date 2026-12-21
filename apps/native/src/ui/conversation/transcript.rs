@@ -1554,6 +1554,19 @@ impl Workspace {
         unechoed_bubble(content, "Starting…", self.palette())
     }
 
+    /// Whether this frame draws unechoed sends in the dock: a conversation
+    /// with no rows yet (a thread just started), not a child's.
+    pub(in crate::ui) fn docks_pending(&self) -> bool {
+        self.view.conversation.transcript.rows.is_empty()
+            && self.view.sessions.child.is_none()
+            && self
+                .view
+                .sessions
+                .pending_messages
+                .iter()
+                .any(|p| Some(&p.session) == self.view.sessions.selected.as_ref())
+    }
+
     pub(in crate::ui) fn render_pending(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let mut body = div()
@@ -1564,10 +1577,32 @@ impl Workspace {
             .flex_col()
             .gap_2();
         // With a transcript they follow its last message; before the first
-        // echo of a new conversation they wait here.
-        if self.view.conversation.transcript.rows.is_empty() {
-            body = body.children(self.render_pending_messages(window, cx));
-        }
+        // echo of a new conversation they wait here, in a section that is
+        // always there (so the gaps around it never change) and measured:
+        // the frame that moves them into the transcript lays its tail space
+        // out against the dock without them (see `dock_height`).
+        let docked = if self.docks_pending() {
+            self.render_pending_messages(window, cx)
+        } else {
+            Vec::new()
+        };
+        body = body.child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(docked)
+                .child(chrome::measure(
+                    cx.entity().downgrade(),
+                    |this: &mut Self, bounds, _| {
+                        let changed = this.dock_pending_room != bounds.size.height;
+                        this.dock_pending_room = bounds.size.height;
+                        changed
+                    },
+                )),
+        );
         let card = &self.view.workspace.card_diff;
         if let Some(state) = card
             .status()

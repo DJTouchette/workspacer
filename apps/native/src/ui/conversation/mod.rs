@@ -174,6 +174,11 @@ impl Workspace {
         } else {
             px(0.)
         };
+        self.frame_pending_room = if self.docks_pending() {
+            self.dock_pending_room
+        } else {
+            px(0.)
+        };
         let entity = cx.entity().downgrade();
         let transcript = list(self.list.clone(), move |ix, window, cx| {
             entity
@@ -270,9 +275,13 @@ impl Workspace {
     /// conversation loading, a turn running); taken from the lagging
     /// measure alone, the transcript's tail space stayed one frame behind
     /// it, and the messages jumped by its height a frame after they first
-    /// painted on opening a conversation.
+    /// painted on opening a conversation. A new thread's first message
+    /// leaves the dock for the transcript the same way: its room goes in
+    /// the frame that moves it, not a frame later.
     pub(in crate::ui) fn dock_height(&self) -> gpui::Pixels {
-        (self.composer_dock_bounds.size.height - self.dock_notch_room + self.frame_notch_room)
+        (self.composer_dock_bounds.size.height - self.dock_notch_room + self.frame_notch_room
+            - self.dock_pending_room
+            + self.frame_pending_room)
             .max(px(0.))
     }
 

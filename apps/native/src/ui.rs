@@ -741,6 +741,10 @@ pub struct Workspace {
     /// [`Self::dock_height`].
     dock_notch_room: gpui::Pixels,
     frame_notch_room: gpui::Pixels,
+    /// The same for a new thread's unechoed first messages, which wait in
+    /// the dock until the transcript has rows and then follow them.
+    dock_pending_room: gpui::Pixels,
+    frame_pending_room: gpui::Pixels,
     /// The dock's composer layer, measured: the cards above it get the rest
     /// of the dock's share of the window.
     composer_layer_height: gpui::Pixels,
@@ -1213,6 +1217,8 @@ impl Workspace {
             composer_dock_bounds: Default::default(),
             dock_notch_room: Default::default(),
             frame_notch_room: Default::default(),
+            dock_pending_room: Default::default(),
+            frame_pending_room: Default::default(),
             composer_layer_height: Default::default(),
             composer_layer_menu: Default::default(),
             title_base_width: Default::default(),

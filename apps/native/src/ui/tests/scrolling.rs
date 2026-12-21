@@ -679,3 +679,88 @@ fn a_send_on_a_long_thread_lands_its_bubble_in_view(cx: &mut TestAppContext) {
     send(&mut visual, 2);
     in_view(&mut visual);
 }
+
+/// A new thread's first message waits in the dock until the hub's first
+/// rows come, then belongs to the transcript. The frame that moves it lays
+/// the transcript's tail space out against the dock without it, so the
+/// message is placed once and does not drop by its own height a frame later.
+#[gpui::test]
+fn a_new_threads_first_message_does_not_move_when_its_rows_come(cx: &mut TestAppContext) {
+    for echoed in [true, false] {
+        let (workspace, mut visual, _commands, _updates) = fixture(cx);
+        let mut view = state("a");
+        view.sessions
+            .pending_messages
+            .push(wks_native::controller::PendingMessage {
+                number: 1,
+                session: "a".into(),
+                text: "Write a long first message\nover\nseveral\nlines".into(),
+                steered: false,
+                now: false,
+                queued: false,
+                accepted: true,
+                uuid: None,
+                before: None,
+                launch: true,
+                up: false,
+                after_roster: None,
+                listed: false,
+                resumed: false,
+                doubt: None,
+                unconfirmed: false,
+                taken_at: None,
+                shown_at: std::time::Instant::now(),
+            });
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(view.clone()), window, cx)
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("state-thread-starting").is_some());
+        let docked = workspace.read_with(&visual, |this, _| this.dock_height());
+        let mut items = vec![Item {
+            kind: "user_message".into(),
+            text: "Write a long first message\nover\nseveral\nlines".into(),
+            ..Default::default()
+        }];
+        if echoed {
+            // The echo retires the bubble.
+            view.sessions.pending_messages.clear();
+        } else {
+            // A row before the echo: the bubble follows it in the list.
+            items[0].kind = "assistant_text".into();
+            items[0].text = "Looking at the repository first.".into();
+        }
+        view.conversation.transcript.snapshot(ConversationSnapshot {
+            seq: 1,
+            first_seq: 1,
+            items,
+        });
+        let first = visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.view = Arc::new(view.clone());
+                let _ = this.render_conversation(false, false, window, cx);
+                this.dock_height()
+            })
+        });
+        assert!(
+            first < docked,
+            "echoed={echoed}: the bubble's room is gone at once"
+        );
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.update_view(Arc::new(view.clone()), window, cx)
+            })
+        });
+        visual.run_until_parked();
+        let (settled, measured) = workspace.read_with(&visual, |this, _| {
+            (this.dock_height(), this.composer_dock_bounds.size.height)
+        });
+        assert_eq!(
+            first, settled,
+            "echoed={echoed}: the tail space never moves"
+        );
+        assert_eq!(settled, measured);
+    }
+}
