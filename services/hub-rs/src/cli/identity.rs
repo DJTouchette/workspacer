@@ -31,6 +31,14 @@ pub fn config_directory() -> Result<PathBuf> {
         ".config/workspacer"
     }))
 }
+/// Files that say nothing about whether this directory ever had an identity:
+/// its own lock, and the configuration a person (or an installer, or an
+/// Electron 0.170.0 sharing the folder) may write before the first start.
+/// Every start that minted an identity also wrote files the guard does
+/// count (`hub-port`, `tokens.json`, `vapid.json`, ...), so a restored
+/// install without its token still refuses.
+const IDENTITY_NEUTRAL: &[&str] = &[".remote-token.lock", "config.yaml", "config.yaml.lock"];
+
 pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<String> {
     load_or_create_host_token_after(
         directory,
@@ -58,16 +66,27 @@ pub fn load_or_create_host_token_after(
     // Preserve the CLI's read-error refusal; the diagnostic helper itself
     // follows legacy Suspected's missing/unreadable-root -> false contract.
     std::fs::read_dir(directory)?;
-    let previous = crate::state_loss::suspected_before(
+    let evidence = crate::state_loss::evidence_before(
         Some(before),
         directory,
         std::ffi::OsStr::new("remote-token"),
-        &[std::ffi::OsStr::new(".remote-token.lock")],
+        &IDENTITY_NEUTRAL
+            .iter()
+            .map(std::ffi::OsStr::new)
+            .collect::<Vec<_>>(),
     );
-    if previous && !allow_new {
+    if !evidence.is_empty() && !allow_new {
         bail!(
-            "STATE LOSS: remote-token is missing but this configuration directory contains existing state; restore the pairing credential, supply --token, or explicitly use --allow-new-token"
+            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. Restore remote-token from a backup and start again, supply --token, or start over with a new identity (everything paired must pair again) with --allow-new-token or WORKSPACER_ALLOW_NEW_TOKEN=1",
+            directory.display(),
+            crate::state_loss::describe(&evidence),
         )
+    }
+    if !evidence.is_empty() {
+        eprintln!(
+            "STATE LOSS: remote-token was missing beside existing state in {}; minting a new identity as explicitly allowed. Everything paired with the old one must pair again.",
+            directory.display()
+        );
     }
     use base64::Engine;
     use rand::RngCore;

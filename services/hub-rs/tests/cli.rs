@@ -159,7 +159,7 @@ fn host_identity_first_run_empty_directories_state_loss_and_concurrent_creation(
         token,
         load_or_create_host_token(root.path(), false).unwrap()
     );
-    std::fs::write(root.path().join("config.yaml"), "{}").unwrap();
+    std::fs::write(root.path().join("tokens.json"), "[]").unwrap();
     std::fs::remove_file(root.path().join("remote-token")).unwrap();
     assert!(
         load_or_create_host_token(root.path(), false)
@@ -196,6 +196,49 @@ fn host_identity_judges_state_loss_by_the_directory_before_this_start() {
     let before = Snapshot::take(root.path());
     let error = load_or_create_host_token_after(root.path(), false, &before).unwrap_err();
     assert!(error.to_string().contains("STATE LOSS"), "{error:#}");
+}
+
+/// A configuration written before the first start (by hand, an installer, a
+/// provisioning script or an Electron 0.170.0 sharing the folder) is no
+/// evidence that an identity ever existed: the first start mints one. Any
+/// file a start that had an identity leaves behind still refuses, and the
+/// refusal names what it found and the ways forward.
+#[test]
+fn a_preseeded_config_alone_is_not_a_lost_identity() {
+    use workspacer_hub::state_loss::Snapshot;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "claude:\n  defaultModel: haiku\n",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("config.yaml.lock"), "").unwrap();
+    let before = Snapshot::take(root.path());
+    let token = load_or_create_host_token_after(root.path(), false, &before).unwrap();
+    assert!(!token.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("remote-token"))
+            .unwrap()
+            .trim(),
+        token
+    );
+    // The same folder later restored without its token: refused.
+    for evidence in ["tokens.json", "hub-port", "vapid.json", "peers.json"] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("config.yaml"), "{}").unwrap();
+        std::fs::write(root.path().join(evidence), "[]").unwrap();
+        let before = Snapshot::take(root.path());
+        let error = load_or_create_host_token_after(root.path(), false, &before)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("STATE LOSS"), "{error}");
+        assert!(error.contains(evidence), "names the evidence: {error}");
+        assert!(!error.contains("config.yaml"), "{error}");
+        assert!(error.contains("--allow-new-token"), "{error}");
+        assert!(error.contains("WORKSPACER_ALLOW_NEW_TOKEN=1"), "{error}");
+        assert!(!root.path().join("remote-token").exists());
+        load_or_create_host_token_after(root.path(), true, &before).unwrap();
+    }
 }
 #[tokio::test]
 async fn token_commands_redact_lists_and_reject_session_facade_authority() {
