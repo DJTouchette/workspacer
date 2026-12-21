@@ -18,7 +18,7 @@ use std::{
 use workspacer_kernel::ProjectPath;
 
 mod prewarm;
-pub use prewarm::{MAX_PREWARMS, Owner as PrewarmOwner, PREWARM_TTL};
+pub use prewarm::{MAX_CLOSED, MAX_PREWARMS, Owner as PrewarmOwner, PREWARM_TTL};
 
 fn has_label(metadata: &Value) -> bool {
     metadata["label"]

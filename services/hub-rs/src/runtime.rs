@@ -742,5 +742,8 @@ mod quiescence_activity_tests;
 mod conversation_overflow_tests;
 
 #[cfg(test)]
+mod prewarm_disconnect_tests;
+
+#[cfg(test)]
 #[path = "runtime/bus_audit_tests.rs"]
 mod bus_audit_tests;

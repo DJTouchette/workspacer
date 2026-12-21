@@ -309,9 +309,10 @@ impl Core {
         };
         peer.closed.send_replace(true);
         // A client's pre-warms go with its connection: a reconnect has a new
-        // id, so nothing could name them again until their TTL.
+        // id, so nothing could name them again until their TTL. Recorded
+        // here, synchronously, so one still on its way lands discarded.
         if let Some(lifecycle) = self.services.lifecycle.clone()
-            && lifecycle.holds_prewarm(id)
+            && lifecycle.connection_closed(id)
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             runtime.spawn(async move {

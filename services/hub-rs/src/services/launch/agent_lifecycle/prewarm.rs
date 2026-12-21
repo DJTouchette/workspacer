@@ -19,15 +19,23 @@
 //! pre-warm between them), so keying separates app instances, TUI and
 //! remote clients, and the calls a provider relay forwards (the relay opens
 //! one local connection per upstream caller, and closes it when that caller
-//! disconnects or after 60 s without a call). One per session (a second of
-//! the same session replaces the first, whoever asked: two CLIs never
-//! resume one session), and at most [`MAX_PREWARMS`] in all, the oldest
-//! going first. Any client's launch of the session adopts it.
+//! disconnects or after 60 s without a call, or [`PREWARM_TTL`] after its
+//! last `launch.prewarm`, so a relayed pre-warm is not cut short by the
+//! relay's idle sweep). One per session (a second of the same session
+//! replaces the first, whoever asked: two CLIs never resume one session),
+//! and at most [`MAX_PREWARMS`] in all, the oldest going first. Any
+//! client's launch of the session adopts it.
 //!
 //! A client's pre-warms are discarded when its connection closes
-//! ([`Lifecycle::discard_prewarms_of`]). A client that reconnected has a new
-//! connection id, so a cancel naming a session, from a client holding no
-//! pre-warm at all, takes whichever client's pre-warm of it there is.
+//! ([`Lifecycle::connection_closed`], then
+//! [`Lifecycle::discard_prewarms_of`]). The hub remembers the last
+//! [`MAX_CLOSED`] closed connections: a pre-warm a closed client asked for
+//! that was still on its way (waiting on the engine's inventory, or
+//! starting) is discarded as it lands rather than held for nobody until
+//! its TTL, and a cancel naming a session takes another client's pre-warm
+//! of it only when that client's connection has closed (a client that
+//! reconnected has a new connection id; a live client's pre-warm is never
+//! taken by another's cancel).
 //!
 //! Never while a launch holds the lifecycle, and discarded after
 //! [`PREWARM_TTL`] if nothing adopts it. A cancel that arrives while its
@@ -50,6 +58,10 @@ pub const MAX_PREWARMS: usize = 3;
 
 /// Who asked for a pre-warm: the client's bus connection.
 pub type Owner = u64;
+
+/// How many closed connections the hub remembers (see the module docs).
+/// A pre-warm is on its way for seconds, so this outlasts any of them.
+pub const MAX_CLOSED: usize = 1024;
 
 pub(super) struct Warm {
     owner: Owner,
@@ -78,6 +90,8 @@ pub(super) struct Warms {
     /// Oldest first.
     held: Vec<Warm>,
     pending: Option<Pending>,
+    /// The connections that closed, newest last, at most [`MAX_CLOSED`].
+    closed: std::collections::VecDeque<Owner>,
 }
 
 impl Warms {
@@ -93,6 +107,10 @@ impl Warms {
             }
         }
         taken
+    }
+
+    fn closed(&self, owner: Owner) -> bool {
+        self.closed.contains(&owner)
     }
 }
 
@@ -178,6 +196,10 @@ impl Lifecycle {
         // oldest: retired before the new one starts.
         let replaced = {
             let mut warms = self.warm.lock().unwrap();
+            // The client went while this waited: nobody would hold it.
+            if warms.closed(owner) {
+                return skip("closed");
+            }
             let mut taken = warms.take(|w| w.owner == owner || w.session == session);
             while warms.held.len() >= MAX_PREWARMS {
                 taken.push(warms.held.remove(0));
@@ -255,7 +277,8 @@ impl Lifecycle {
         // Held, unless a cancel came for it meanwhile.
         let cancelled = {
             let mut warms = self.warm.lock().unwrap();
-            let cancelled = warms.pending.take().is_some_and(|p| p.cancelled);
+            let cancelled =
+                warms.pending.take().is_some_and(|p| p.cancelled) || warms.closed(owner);
             if cancelled {
                 Some(warm)
             } else {
@@ -301,27 +324,35 @@ impl Lifecycle {
     /// named). Returns whether there was one. A launch that has already
     /// taken it is not affected.
     pub async fn discard_prewarm(&self, session: Option<&str>) -> bool {
-        self.discard_matching(None, session).await
+        self.discard_matching(|_, _, w_session| session.is_none_or(|s| s == w_session))
+            .await
     }
 
     /// Discard client `owner`'s pre-warm (of `session` only, when one is
-    /// named): the user looked elsewhere. Another client's is left alone,
-    /// except that a cancel naming a session, from a client that holds no
-    /// pre-warm at all, takes any client's pre-warm of that session: a
-    /// client that reconnected has a new connection, so the pre-warm it
-    /// asked for is held under its old one. (The cost: such a cancel also
-    /// takes the pre-warm of that session another client asked for since.)
-    /// One still being prepared or started is discarded as it lands.
-    /// Returns whether there was one.
+    /// named): the user looked elsewhere. A live client's is never taken by
+    /// another's cancel. A cancel naming a session also takes a pre-warm of
+    /// it held for a client whose connection has closed (one that
+    /// reconnected has a new connection, so the pre-warm it asked for is
+    /// under its old one; its close discards it too, so this only covers
+    /// the moments before that lands). One still being prepared or started
+    /// is discarded as it lands. Returns whether there was one.
     pub async fn discard_prewarm_by(&self, owner: Owner, session: Option<&str>) -> bool {
-        if self.discard_matching(Some(owner), session).await {
+        if self
+            .discard_matching(|_, w_owner, w_session| {
+                w_owner == owner && session.is_none_or(|s| s == w_session)
+            })
+            .await
+        {
             return true;
         }
         match session {
-            Some(session) if !self.holds_prewarm(owner) => {
-                self.discard_matching(None, Some(session)).await
+            Some(session) => {
+                self.discard_matching(|warms, w_owner, w_session| {
+                    w_session == session && warms.closed(w_owner)
+                })
+                .await
             }
-            _ => false,
+            None => false,
         }
     }
 
@@ -332,28 +363,49 @@ impl Lifecycle {
             || warms.pending.as_ref().is_some_and(|p| p.owner == owner)
     }
 
+    /// Client `owner`'s connection closed: remember it (see the module
+    /// docs), at once and without awaiting anything, so a pre-warm of it
+    /// still on its way is discarded as it lands. Returns whether it holds
+    /// a pre-warm, or has one starting, for [`Self::discard_prewarms_of`].
+    pub fn connection_closed(&self, owner: Owner) -> bool {
+        let mut warms = self.warm.lock().unwrap();
+        if !warms.closed(owner) {
+            if warms.closed.len() >= MAX_CLOSED {
+                warms.closed.pop_front();
+            }
+            warms.closed.push_back(owner);
+        }
+        warms.held.iter().any(|w| w.owner == owner)
+            || warms.pending.as_ref().is_some_and(|p| p.owner == owner)
+    }
+
     /// Client `owner` disconnected: discard every pre-warm it holds (one
     /// still starting is discarded as it lands). Its next connection has
     /// another id, so nothing it sends could name these again.
     pub async fn discard_prewarms_of(&self, owner: Owner) -> bool {
-        self.discard_matching(Some(owner), None).await
+        self.discard_matching(|_, w_owner, _| w_owner == owner)
+            .await
     }
 
-    async fn discard_matching(&self, owner: Option<Owner>, session: Option<&str>) -> bool {
+    /// Discard the pre-warms `matches` selects (by owner and session), one
+    /// still starting included (discarded as it lands).
+    async fn discard_matching(&self, matches: impl Fn(&Warms, Owner, &str) -> bool) -> bool {
         let (taken, pending) = {
             let mut warms = self.warm.lock().unwrap();
-            let matches = |w_owner: Owner, w_session: &str| {
-                owner.is_none_or(|o| o == w_owner) && session.is_none_or(|s| s == w_session)
-            };
-            let taken = warms.take(|w| matches(w.owner, &w.session));
-            let pending = warms.pending.as_mut().is_some_and(|p| {
-                if matches(p.owner, &p.session) {
-                    p.cancelled = true;
-                    true
-                } else {
-                    false
-                }
-            });
+            let selected: Vec<bool> = warms
+                .held
+                .iter()
+                .map(|w| matches(&warms, w.owner, &w.session))
+                .collect();
+            let mut selected = selected.into_iter();
+            let taken = warms.take(|_| selected.next().unwrap_or(false));
+            let pending = warms
+                .pending
+                .as_ref()
+                .is_some_and(|p| matches(&warms, p.owner, &p.session));
+            if pending && let Some(p) = warms.pending.as_mut() {
+                p.cancelled = true;
+            }
             (taken, pending)
         };
         let found = !taken.is_empty() || pending;
