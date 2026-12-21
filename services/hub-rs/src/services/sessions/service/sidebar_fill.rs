@@ -8,13 +8,14 @@
 //! sidebar session therefore never vanishes because the engine let its
 //! in-memory row go. A 404 means the id is genuinely unknown: not listed.
 //!
-//! The engine's default list also leaves out stopped sessions it counted no
-//! prompt or tool call in, which is every session of an install that runs
-//! without Claude's hooks. The projection is then rightly empty after the
-//! startup seed, and the whole sidebar comes from here. So the first fill is
-//! part of startup: a roster read waits for it ([`Evicted::wait_filled`],
-//! never past [`FIRST_FILL_WAIT`]), and rows found after a read was already
-//! answered are announced ([`Evicted::answered`]).
+//! The engine's default list also leaves out stopped sessions it has proven
+//! were never used, which the sidebar still shows (as Ended). An older
+//! engine left out every session without Claude's hooks, used or not. So a
+//! sidebar can be made wholly of rows from here, and the first fill is part
+//! of startup: a roster read waits for it ([`Evicted::wait_filled`], never
+//! past [`FIRST_FILL_WAIT`]; it is over at once when none is missing), and rows
+//! found after a read was already answered are announced
+//! ([`Evicted::answered`]).
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},

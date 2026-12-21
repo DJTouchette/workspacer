@@ -274,7 +274,11 @@ impl Controls {
     /// `sessions.recent`: the daemon's rows, then older ones from History.
     async fn recent(&self, _: NoParams) -> Result<Value> {
         let mut raw = self
-            .request("GET", "/sessions?include_archived=true".into(), None)
+            .request(
+                "GET",
+                "/sessions?include_archived=true&include_empty=true".into(),
+                None,
+            )
             .await
             .unwrap_or(json!([]));
         // Older sessions come from the permanent history store: claudemon
@@ -301,6 +305,11 @@ impl Controls {
                     })
                     .map(recent_history_row),
             );
+        }
+        // One proven never used is nothing to go back to. Asked for above so
+        // that its history row does not bring it in.
+        if let Some(rows) = raw.as_array_mut() {
+            rows.retain(|row| row["never_written"] != true);
         }
         let name = self.namer();
         let mut rows = recent(&raw, |id, cwd| name(id, cwd));

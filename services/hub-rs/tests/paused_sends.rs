@@ -267,6 +267,20 @@ async fn run(root: PathBuf) {
     })
     .await;
 
+    // One started with no message, never used.
+    let unused = client
+        .call(
+            "launch.spawn",
+            json!({"cwd":project,"provider":"claude","transport":"stream"}),
+        )
+        .await
+        .unwrap();
+    let unused = unused["sessionId"].as_str().unwrap().to_owned();
+    until("the unused one is up", async || {
+        mode(&client, &unused).await == "input"
+    })
+    .await;
+
     // The app closes. A journal from the desktop board has `new` replacing
     // `old`.
     client.close();
@@ -298,6 +312,42 @@ async fn run(root: PathBuf) {
     for id in all {
         assert_eq!(mode(&client, id).await, "stopped");
     }
+    // Every used session is in the restarted engine's own default list (what
+    // the terminal client reads) and among the recent ones, though no hook
+    // ever fired; the unused one is in neither. The sidebar still has it, and
+    // its row says there is nothing to resume without anyone opening it.
+    let api = backend.engine_endpoints().unwrap().api_addr;
+    let engine: Value = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("http://{api}/sessions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let recent = client.call("sessions.recent", json!({})).await.unwrap();
+    for (name, rows) in [("engine", &engine), ("recent", &recent)] {
+        let has = |id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["session_id"] == id || row["sessionId"] == id)
+        };
+        for id in all {
+            assert!(has(id), "{name}: {rows}");
+        }
+        assert!(!has(&unused), "{name}: {rows}");
+    }
+    let rows = client.call("sessions.snapshots", json!({})).await.unwrap();
+    for row in rows.as_array().unwrap() {
+        let never = row["sessionId"] == unused.as_str();
+        assert_eq!(row["neverWritten"] == true, never, "{row}");
+        assert_eq!(row["mode"], "stopped");
+    }
+    assert_eq!(rows.as_array().unwrap().len(), all.len() + 1);
 
     // A client that does not say the user typed it, an agent and the hub's
     // own deliveries wake nothing the user closed.

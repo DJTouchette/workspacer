@@ -80,6 +80,8 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("fast_mode", "fastMode"),
         ("fast_mode_disabled_reason", "fastModeDisabledReason"),
         ("resume_refused", "resumeRefused"),
+        // Stopped and proven never used: nothing to resume.
+        ("never_written", "neverWritten"),
     ] {
         if let Some(value) = object.remove(from).filter(|v| !v.is_null()) {
             object.insert(to.into(), value);

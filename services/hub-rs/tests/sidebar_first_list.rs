@@ -1,15 +1,15 @@
 //! The first `sessions.snapshots` a client reads after a start is the whole
 //! sidebar (docs/session-roster.md, section 5). Every session here is one the
-//! engine's default list leaves out (stopped, no prompt or tool counted, as
-//! all are without Claude's hooks), so all of them come from the sidebar fill
-//! that follows the seed, and there are more than one of its passes reads.
+//! engine's default list leaves out (stopped, and proven never used), so all
+//! of them come from the sidebar fill that follows the seed, and there are
+//! more than one of its passes reads.
 use claudemon::{
     daemon::{
         ServeConfig,
         embedded::{EmbeddedDaemon, Options as EngineOptions},
     },
-    session::HookEvent,
-    store::Db,
+    session::{SessionMode, SessionState},
+    store::{Db, history::HistoryFacts},
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -19,16 +19,17 @@ async fn first_list(dir: &std::path::Path, ids: &[String]) -> (Vec<String>, Dura
     let db_path = dir.join("state.db");
     {
         let db = Db::open(&db_path).unwrap();
-        for id in ids {
-            db.record_event(&HookEvent {
-                event: "SessionStart".into(),
-                session_id: id.clone(),
-                cwd: Some(dir.to_string_lossy().into_owned()),
-                timestamp: None,
-                payload: Default::default(),
+        let rows: Vec<(HistoryFacts, bool)> = ids
+            .iter()
+            .map(|id| {
+                let cwd = dir.to_string_lossy().into_owned();
+                let mut row = SessionState::new(id.clone(), Some(cwd.clone()));
+                row.mode = SessionMode::Stopped;
+                row.config_root = Some(cwd);
+                (HistoryFacts::from_state(&row), true)
             })
-            .unwrap();
-        }
+            .collect();
+        db.record_history(&rows).unwrap();
     }
     std::fs::create_dir_all(dir.join("hub")).unwrap();
     let open: serde_json::Map<String, Value> =
@@ -61,6 +62,9 @@ async fn first_list(dir: &std::path::Path, ids: &[String]) -> (Vec<String>, Dura
     let asked = Instant::now();
     let rows = client.call("sessions.snapshots", json!({})).await.unwrap();
     let took = asked.elapsed();
+    for row in rows.as_array().unwrap() {
+        assert_eq!(row["neverWritten"], true, "{row}");
+    }
     let mut listed: Vec<String> = rows
         .as_array()
         .unwrap()
