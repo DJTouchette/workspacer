@@ -512,7 +512,7 @@ impl Agent {
 
     /// Why this session is read-only here ([`Agent::read_only_here`]).
     pub fn read_only_notice(&self) -> Option<String> {
-        let hub = self.hub.as_ref().filter(|_| self.lookout)?;
+        let hub = self.hub.as_ref().filter(|_| self.read_only_here())?;
         let name = self
             .label
             .as_deref()
