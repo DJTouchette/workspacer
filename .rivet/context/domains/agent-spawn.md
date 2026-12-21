@@ -138,23 +138,59 @@ session to resume, or focusing its composer, asks the hub to start the
   a launch is out. The resume sends the same `resume_request` with its text,
   so its parameters match.
 - **Hub** (`services/hub-rs/src/services/launch/agent_lifecycle/prewarm.rs`):
-  at most one per hub; a new one retires the old. Refused (`launch-in-flight`)
-  while a launch holds the operations lock, and refused for a live or
-  Preparing/Running record. It prepares the plan (credential, MCP config)
-  under a fresh generation but writes no journal record. The launch whose
-  request (without the message) equals the prepared one adopts it: same
-  generation, no second preparation. Any other launch for that session
-  retires it. The idle backstop is `PREWARM_TTL` (5 min). `reconcile` keeps
-  the warm's credential out of the sweep. `close()` discards it. Refused as
+  one per client (the caller's bus `connection_id`): a client's next
+  pre-warm replaces only its own, and its `cancel` discards only its own, so
+  two windows never cancel each other. One per session (a pre-warm of a
+  session another client holds takes it over), and at most `MAX_PREWARMS`
+  (3) in all, the oldest going first. Any client's launch adopts it.
+  Refused (`launch-in-flight`) while a launch holds the operations lock, and
+  refused for a live or Preparing/Running record. It prepares the plan
+  (credential, MCP config) under a fresh generation but writes no journal
+  record. A cancel arriving while it is still preparing or starting is
+  remembered (`Pending.cancelled`) and it is discarded as it lands
+  (`reason: "cancelled"`). The launch whose request (without the message)
+  equals the prepared one adopts it: same generation, no second
+  preparation. Any other launch for that session retires it. A launch that
+  adopted it retires it on every failure: a failed journal commit, and any
+  engine answer short of acceptance (a 4xx is refused before the engine's
+  claim, so the hub discards it by token and revokes). The engine is always
+  told which pre-warm by its token, never by session alone. The idle
+  backstop is `PREWARM_TTL` (5 min). `reconcile` keeps held pre-warms'
+  credentials out of the sweep. `close()` discards them all. Refused as
   `unsupported` for lookout, remote, fork, worktree, template, workflow step,
   launch integration, and a record carrying `remoteOrigin`.
-- **Engine** (`services/claudemon/src/providers/claude_stream/warm.rs`): one
-  `WarmSlot` per engine. `/sessions/prewarm` starts the CLI (unshimmed, so a
-  later engine cannot reattach it). The spawn carrying the hub's `warm` token
-  claims it, and `spawn_session` adopts it if the `SpawnConfig` fingerprint
-  matches and the process is still alive; otherwise it boots cold. A message
-  arriving while the CLI is still starting waits for it. Engine backstop:
-  `WARM_TTL` (10 min).
+- **Engine** (`services/claudemon/src/providers/claude_stream/warm.rs`):
+  `WarmSlot`, up to `MAX_WARM` (4) entries, one per session, keyed by
+  token. `/sessions/prewarm` starts the CLI under an agent shim exactly as a
+  cold resume would, with its shim record's transport `stream+prewarm`
+  (`agent_shim::PREWARM_SUFFIX`) and the shim's `PREWARM_FILE` mark. It
+  holds the worktree admission a launch in that directory takes for as long
+  as it is held (`reason: "worktree-busy"` when it cannot), so worktree
+  cleanup cannot reap a directory a CLI with no row is running in. The
+  spawn carrying the hub's `warm` token claims it, and `spawn_session`
+  adopts it if the `SpawnConfig` fingerprint matches and the process is
+  still alive; adoption rewrites the shim record to the session's
+  (`stream`) and removes the mark, so the adopted session survives engine
+  and app-update restarts like any launch. Otherwise it boots cold. A
+  message arriving while the CLI is still starting waits for it. A
+  spawn-managed refused before its claim (any early 4xx) discards the
+  pre-warm its token names (`WarmClaim`). `/sessions/prewarm/discard`
+  takes `session_id` and `token`; a token that matches nothing held is
+  remembered (last 16), so that pre-warm is refused (`cancelled`) if it
+  arrives after its discard. Engine backstop: `WARM_TTL` (10 min).
+- **Never wound down.** Every end the engine controls (discard, expiry,
+  replacement, a dropped slot, `shutdown_children`, detaching or not) kills
+  the CLI outright (`AgentProcess::kill`: SIGKILL to the group, or
+  `Signal{9}` then `Stop` to its shim). When the engine dies instead: its
+  shim sees the connection drop and, finding `PREWARM_FILE`, kills the
+  agent at once (and again at the orphan timeout); the next engine's
+  `reattach_shims` kills any `stream+prewarm` shim it finds instead of
+  reattaching it. A CLI that could not be put under a shim is tied to the
+  engine by the OS on Linux (`PR_SET_PDEATHSIG` SIGKILL) and Windows
+  (kill-on-close job); on macOS it is not, so there the pre-warm is refused
+  (`reason: "unshimmed"`). Residual: on macOS, the shim process itself
+  crashing closes the CLI's stdin, and the CLI exits cleanly and appends
+  its `cost-state` record.
 - **SessionStart hooks:** a session with one configured (`--settings`, user,
   project, managed or plugin settings; `session_start_hook`) is not
   pre-warmed (`reason: "session-start-hook"`). It is never started with its
@@ -171,7 +207,7 @@ session to resume, or focusing its composer, asks the hub to start the
   Checked against the real CLI (2.1.353): an idle `--resume` CLI writes
   nothing to the transcript. On a clean exit (stdin closed, or SIGTERM) it
   appends a `cost-state` record, even with no turn taken. A pre-warm is
-  therefore discarded with SIGKILL, which writes nothing.
+  therefore always killed (see "Never wound down"), which writes nothing.
 - **Measured savings** (this container, haiku, small session): a cold
   resume took 1.0-1.05 s from spawn to the first stream frame, about 0.3 s
   of it CLI boot to `initialize`. A pre-warmed one took 0.6-0.66 s from the
@@ -181,7 +217,9 @@ session to resume, or focusing its composer, asks the hub to start the
   real CLI), message to reply was 1066-1125 ms cold and 714-906 ms
   pre-warmed over three runs. The pre-warmed CLI's pid served the reply,
   and a discarded pre-warm left the row, unseen mark and transcript as
-  they were.
+  they were. The probe reports `adopted` (the one `--resume` CLI running
+  before the message is the one running after the reply) and compares the
+  transcript file's bytes across a discard (`transcript_file_unchanged`).
 - **Timing (`spawn-timing`):**
   - engine: `prewarm_spawned`, `prewarm_adopted` (`warm_age_ms`),
     `provider_initialized` (`prewarmed=`), and `first_reply` (message sent to
