@@ -28,8 +28,11 @@
 //!   adopted yet (an empty file the engine writes before starting the shim
 //!   and removes once it adopts the agent). While it is there, losing the
 //!   engine kills the agent outright (SIGKILL, or terminating its job)
-//!   instead of winding it down, at once and again at the orphan timeout: a
-//!   CLI that took no turn must exit without writing to its session.
+//!   instead of winding it down: at once when its engine's connection
+//!   drops, and once no engine has been connected for the shim's pre-warm
+//!   window (an engine that died before it ever connected). A CLI that
+//!   took no turn must exit without writing to its session. A shim that
+//!   honours the mark says so in [`ShimInfo::prewarm`].
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
