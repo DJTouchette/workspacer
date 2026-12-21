@@ -1755,6 +1755,115 @@ mod projection_tests {
         Ok(())
     }
 
+    /// A stopped session listed only from the engine's history is still told
+    /// to every client under its new name; one off the sidebar is named
+    /// without a word.
+    #[tokio::test]
+    async fn renaming_a_session_out_of_the_projection_publishes_its_new_name() -> Result<()> {
+        use claudemon::daemon::{
+            ServeConfig,
+            embedded::{EmbeddedDaemon, Options as EngineOptions},
+        };
+        let _single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let mut engine = EmbeddedDaemon::start_with_options(
+            ServeConfig {
+                host: "127.0.0.1".into(),
+                hook_port: 0,
+                api_port: 0,
+                db_path: dir.path().join("state.db"),
+            },
+            EngineOptions {
+                usage_poll_on_boot: Some(false),
+            },
+        )?;
+        engine.ready().await?;
+        let client = engine.client();
+        let hub = crate::Hub::start(Options::default())?;
+        hub.ready().await?;
+        let viewer = crate::client::Client::connect(&hub.handle()).await?;
+        let mut events = viewer.events();
+        viewer.topics(["sessions.snapshot".into()].into()).await?;
+        let record = json!({
+            "generation":"life", "provider":"claude", "cwd":dir.path(),
+            "metadata":{"label":"Old name"}, "phase":"stopped",
+            "revocationPending":false, "receipt":null
+        });
+        let journal = dir.path().join("launches.json");
+        std::fs::write(
+            &journal,
+            serde_json::to_vec(&json!({"evicted":record,"unlisted":record}))?,
+        )?;
+        let lifecycle = crate::services::launch::agent_lifecycle::Lifecycle::open(
+            journal,
+            Arc::new(client.clone()),
+            Arc::new(NoPreparation),
+        )?;
+        let open = Arc::new(crate::services::sessions::session_open::SessionOpen::open(
+            None, None, None, None,
+        ));
+        open.set(json!({"sessionId":"evicted","open":true}))?;
+        let service = Arc::new(Sessions {
+            pull_requests: None,
+            references: None,
+            dismissals: Default::default(),
+            confirmed: Default::default(),
+            tokens: None,
+            config_dir: None,
+            mutations: tokio::sync::Mutex::new(()),
+            engine: client,
+            rows: Default::default(),
+            remote_proxies: Default::default(),
+            roster: crate::services::sessions::roster::Sources {
+                open: Some(open.clone()),
+                ..Default::default()
+            },
+            hub: hub.handle(),
+            lifecycle: Some(lifecycle.clone()),
+            fleet: Arc::new(crate::services::fleet::hooks::SessionHooks::default()),
+            history: None,
+            lineage: None,
+            wakes: None,
+            workflow_artifacts: None,
+            enrichers: {
+                let mut enrichers = snapshots::SnapshotEnrichers::default();
+                enrichers.register(lifecycle);
+                enrichers
+            },
+            titles: None,
+            queue: Default::default(),
+            announced: Default::default(),
+            idle_resumes: Default::default(),
+            evicted: Default::default(),
+        });
+        service
+            .evicted
+            .fill(
+                open.version(),
+                &open.ids(),
+                &Default::default(),
+                |id| async move { Ok(json!({"session_id":id,"mode":"stopped","history":true})) },
+            )
+            .await;
+        for id in ["unlisted", "evicted"] {
+            let params = serde_json::from_value(json!({"sessionId":id,"name":"New name"}))?;
+            let reply = service.clone().rename(params).await?;
+            assert_eq!(reply, json!({"ok":true,"label":"New name"}));
+        }
+        let told = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            .await??
+            .data
+            .unwrap();
+        assert_eq!(told["sessionId"], "evicted");
+        assert_eq!(told["label"], "New name");
+        assert_eq!(told["mode"], "stopped");
+        assert_eq!(service.listed_rows()[0]["label"], "New name");
+        viewer.close();
+        hub.shutdown()?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     /// `pr.create`'s link goes through the same checks as
     /// `sessions.linkPullRequest`.
     #[tokio::test]

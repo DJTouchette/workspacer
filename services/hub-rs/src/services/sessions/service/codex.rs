@@ -8,6 +8,7 @@
 //! it) and, for a live Codex session, also names the Codex thread.
 use super::Sessions;
 use super::handlers::{Target, session};
+use crate::protocol::Event;
 use crate::runtime::params::{lenient, present};
 use crate::services::sessions::row::SessionRow;
 use anyhow::{Result, anyhow, bail};
@@ -245,6 +246,11 @@ impl Sessions {
         let row = self.rows.read().unwrap().get(id).cloned();
         if let Some(row) = row {
             self.publish(row).await?;
+        } else if let Some(row) = self.retained_row(id) {
+            // Listed from history: nothing else would tell its new name.
+            self.hub
+                .publish_wait(Event::new("sessions.snapshot", "brain", row))
+                .await?;
         }
         let mut reply = json!({"ok":true,"label":name});
         match thread {
