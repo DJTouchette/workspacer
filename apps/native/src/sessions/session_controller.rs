@@ -188,15 +188,27 @@ impl ControllerLoop {
             return;
         }
         let pending = &self.view.sessions.pending_messages;
+        // What it had spent while still stopped, read just before this row
+        // brought it up: the resume's baseline (see below).
+        let stopped_mark = before.stopped().then(|| before.turn_mark());
         for message in pending.iter().filter(|p| p.launch && p.session == id) {
             // At work, or (read after the turn was done) spent more than it
-            // had: a new session nothing, a resumed one what it had when
-            // first seen up again.
+            // had: a new session nothing, a resumed one what it had before
+            // the resume (its last row while stopped), or failing that what
+            // it had when first seen up again. Taken from the stopped row,
+            // growth is seen even when the first row up already shows the
+            // turn done, or shows no spend at all; and the row up carrying
+            // only what it had spent before reads no turn (learned, below),
+            // so it still reads Starting, never Idle.
             let fresh = !message.resumed;
             let baseline = self
                 .launch_baseline
                 .entry(message.number)
-                .or_insert(if fresh { Default::default() } else { mark });
+                .or_insert(if fresh {
+                    Default::default()
+                } else {
+                    stopped_mark.unwrap_or(mark)
+                });
             let turned = at_work || baseline.turned(mark, fresh);
             if turned {
                 self.launch_turned.insert(message.number);

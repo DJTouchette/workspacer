@@ -1071,6 +1071,51 @@ mod republish_tests {
         assert_eq!(shown_state(&ctl, "a"), "Idle");
     }
 
+    /// A resumed session's baseline is what it had spent while still
+    /// stopped, before the resume: a first row up that already shows the
+    /// turn done reads Idle, and one that shows no more spent (or no spend
+    /// at all) reads Starting, never Idle, until spend grows past it.
+    #[tokio::test]
+    async fn a_resumes_baseline_is_its_last_row_while_stopped() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let spent = json!({"costUSD":1.5,"tokens":9000});
+        for id in ["late", "quiet"] {
+            ctl.event(data("sessions.snapshot", row(id, "stopped", spent.clone())))
+                .await;
+        }
+        for (number, id) in [(1, "late"), (2, "quiet")] {
+            let mut resumed = first_turn_bubble(number, id);
+            resumed.resumed = true;
+            ctl.view.sessions.pending_messages.push(resumed);
+        }
+        // Its first row up came after its turn was done, the reading of it
+        // at work never arrived.
+        ctl.event(data(
+            "sessions.snapshot",
+            row("late", "input", json!({"costUSD":1.6,"tokens":9800})),
+        ))
+        .await;
+        // Up with no spend reported, then with only what it had before.
+        ctl.event(data("sessions.snapshot", row("quiet", "input", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "late"), "Idle", "spent since the resume");
+        assert_eq!(shown_state(&ctl, "quiet"), "Starting");
+        ctl.event(data("sessions.snapshot", row("quiet", "input", spent)))
+            .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "quiet"), "Starting", "no Idle flash");
+        ctl.event(data(
+            "sessions.snapshot",
+            row("quiet", "input", json!({"costUSD":1.6,"tokens":9500})),
+        ))
+        .await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "quiet"), "Idle", "its turn ran");
+    }
+
     /// A bubble the hub has not taken yet (the launch is still out) holds
     /// its session at Starting too; one the roster no longer confirms holds
     /// nothing.
