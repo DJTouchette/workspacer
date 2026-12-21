@@ -59,7 +59,7 @@ impl Workspace {
             && self.view.sessions.child.is_none()
             && !conversation.loading
             && conversation.transcript.seq.is_some())
-        .then(|| !conversation.transcript.rows.is_empty())
+        .then_some(!conversation.transcript.rows.is_empty())
     }
 
     /// A stopped Claude session whose conversation was read and is empty:
