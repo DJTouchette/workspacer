@@ -1145,6 +1145,7 @@ mod republish_tests {
                 number,
                 LaunchTaken {
                     unseen: Some(now - 60_000),
+                    unseen_loaded: true,
                     at_ms: now,
                 },
             );
@@ -1196,6 +1197,94 @@ mod republish_tests {
             2,
             "the bubbles themselves still wait for their echo"
         );
+    }
+
+    /// A launch the hub took before its marks were read (just after a
+    /// reconnect) recorded no mark for its session, but not "none": a mark
+    /// read afterwards that is older than the launch is the turn it
+    /// resumed from, and holds it at Starting; one set since ends it. The
+    /// launch goes through the receipt, which records what it had then.
+    #[tokio::test]
+    async fn a_mark_read_after_the_launch_counts_only_when_newer_than_it() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        assert!(ctl.view.sessions.unseen_set().is_none(), "marks not read");
+        ctl.event(data("sessions.snapshot", stopped_row("r"))).await;
+        ctl.handle_command(Command::Select("r".into())).await;
+        ctl.conversation_pending = true;
+        let read = Completion::Conversation(
+            ctl.epoch,
+            ctl.selection,
+            Ok(json!({"seq":1,"first_seq":1,"items":[{"kind":"user_message","text":"before"}]})),
+        );
+        ctl.complete(read).await;
+        ctl.handle_command(Command::Create(launch(Some("r")))).await;
+        let number = ctl.action_number;
+        ctl.complete(Completion::Spawn(
+            number,
+            launch(Some("r")),
+            None,
+            Ok(json!({"sessionId":"r","messageQueued":true})),
+        ))
+        .await;
+        let taken = ctl.launch_taken[&number];
+        assert!(!taken.unseen_loaded && taken.unseen.is_none());
+        ctl.event(data("sessions.snapshot", row("r", "input", json!({}))))
+            .await;
+        let seen = |version: i64, at: i64| {
+            data(
+                events::SESSION_SEEN_CHANGED,
+                json!({"version":version,"unseen":{"r":at}}),
+            )
+        };
+        // The marks are read now: the one the resumed turn left.
+        ctl.event(seen(1, taken.at_ms - 60_000)).await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "r"), "Starting", "an older mark");
+        ctl.event(seen(2, taken.at_ms + 1_500)).await;
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, "r"), "Idle", "a turn ended since");
+    }
+
+    /// A linked machine's transcript is stamped by that machine's clock: its
+    /// agent's rows say nothing of when, against this one's, it wrote them.
+    #[tokio::test]
+    async fn a_linked_machines_writing_is_no_turn_by_this_clock() {
+        use crate::conversation::transcript::Row;
+        use crate::sessions::session_controller::LaunchTaken;
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        let id = crate::topology::federation::qualify("peer", "x");
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut resumed = first_turn_bubble(1, id.as_str());
+        resumed.resumed = true;
+        ctl.view.sessions.pending_messages.push(resumed);
+        ctl.launch_taken.insert(
+            1,
+            LaunchTaken {
+                unseen: None,
+                unseen_loaded: true,
+                at_ms: now,
+            },
+        );
+        ctl.upsert(&row(id.as_str(), "input", json!({})));
+        ctl.view.sessions.selected = Some(id.clone());
+        // Its clock runs ahead of this one's: the history it resumed reads
+        // as written after the launch.
+        ctl.view
+            .conversation
+            .transcript
+            .rows
+            .push_back(Arc::new(Row {
+                role: "Assistant".into(),
+                text: "earlier".into(),
+                timestamp_ms: Some(now + 30_000),
+                ..Default::default()
+            }));
+        ctl.publish(&updates);
+        assert_eq!(shown_state(&ctl, id.as_str()), "Starting");
     }
 
     /// A bubble the hub has not taken yet (the launch is still out) holds

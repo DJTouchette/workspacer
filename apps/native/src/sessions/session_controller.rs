@@ -39,9 +39,41 @@ pub(crate) fn at_work(session: &Session) -> bool {
 pub(crate) struct LaunchTaken {
     /// The hub's finished-turn mark for its session then (`sessionSeen`).
     pub unseen: Option<i64>,
+    /// Whether the hub's marks had been read then: `unseen` is `None` for
+    /// "no mark" and for "not read yet" alike (after a reconnect the marks
+    /// are read again), and a mark read later may be older than the launch.
+    pub unseen_loaded: bool,
     /// Wall-clock ms when the hub took it.
     pub at_ms: i64,
 }
+
+impl LaunchTaken {
+    /// What the hub's marks said of the launch's session when it took the
+    /// launch, and when that was.
+    pub(crate) fn now(unseen: Option<&crate::sessions::sets::UnseenSet>, id: &str) -> Self {
+        Self {
+            unseen: unseen.and_then(|set| set.since(id)),
+            unseen_loaded: unseen.is_some(),
+            at_ms: chrono::Utc::now().timestamp_millis(),
+        }
+    }
+
+    /// Whether the hub's finished-turn mark `at` for the session is a turn
+    /// that ended since the launch was taken: a mark other than the one it
+    /// had then, or (the marks were not read then) one set no earlier than
+    /// the launch, give or take the two clocks' difference.
+    fn marks_a_turn(&self, at: i64) -> bool {
+        if self.unseen_loaded {
+            Some(at) != self.unseen
+        } else {
+            at >= self.at_ms - MARK_SLACK_MS
+        }
+    }
+}
+
+/// How much earlier than a launch's own clock a turn mark set by the hub
+/// for it may read (the hub's clock against this one's).
+const MARK_SLACK_MS: i64 = 2_000;
 
 /// Bound on launches remembered as echoed but not yet seen at a turn.
 const MAX_ECHOED_LAUNCHES: usize = 32;
@@ -78,8 +110,10 @@ impl ControllerLoop {
                 .view
                 .sessions
                 .unseen_since(p.session.as_str())
-                .is_some_and(|at| Some(at) != taken.unseen);
+                .is_some_and(|at| taken.marks_a_turn(at));
+            // A linked machine's transcript is stamped by its own clock.
             let written = shown == Some(&p.session)
+                && crate::topology::federation::host_of(p.session.as_str()).is_none()
                 && rows.iter().rev().any(|row| {
                     AGENT_ROLES.contains(&row.role.as_str())
                         && row.timestamp_ms.is_some_and(|at| at >= taken.at_ms)

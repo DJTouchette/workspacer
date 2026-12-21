@@ -662,10 +662,10 @@ impl ControllerLoop {
         match delivered {
             None => pending.retain(|p| !(p.launch && p.number == number)),
             Some((id, text)) => {
-                let taken = crate::sessions::session_controller::LaunchTaken {
-                    unseen: self.view.sessions.unseen_since(id.as_str()),
-                    at_ms: chrono::Utc::now().timestamp_millis(),
-                };
+                let taken = crate::sessions::session_controller::LaunchTaken::now(
+                    self.view.sessions.unseen_set(),
+                    id.as_str(),
+                );
                 self.launch_taken.insert(number, taken);
                 let pending = &mut self.view.sessions.pending_messages;
                 // As in `show_resume`: an earlier launch's bubble for this
