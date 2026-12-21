@@ -1322,9 +1322,12 @@ impl Workspace {
             })
             .children(slash_menu)
             .child(
+                // Only an action holding the app stops typing. A send still
+                // waiting for the hub holds the Send, not the text: what is
+                // typed meanwhile lands, and outlives the send's answer.
                 Input::new(&self.composer)
                     .appearance(false)
-                    .disabled(self.composer_held()),
+                    .disabled(self.view.shell.busy),
             )
             .child(
                 div()

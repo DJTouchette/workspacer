@@ -57,15 +57,10 @@ impl Workspace {
             }
             if receipt.error.is_none() {
                 let sent_draft = self.extras.sent_drafts.remove(receipt.session.as_str());
-                if let Some(sent) = sent_draft.clone() {
-                    if self.view.sessions.selected.as_ref() == Some(&receipt.session) {
-                        if self.composer.read(cx).value().as_ref() == sent {
-                            self.composer
-                                .update(cx, |i, cx| i.set_value("", window, cx));
-                        }
-                    } else if self.drafts.get(receipt.session.as_str()) == Some(&sent) {
-                        self.drafts.remove(receipt.session.as_str());
-                    }
+                // The sent draft leaves the composer; what was typed onto
+                // it while the send waited stays, without the sent part.
+                if let Some(sent) = &sent_draft {
+                    self.drop_sent_draft(receipt.session.as_str(), sent, window, cx);
                 }
                 if let Some(sent) = self
                     .extras

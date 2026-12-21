@@ -760,6 +760,67 @@ fn an_edit_typed_before_the_refusal_stays_in_the_composer(cx: &mut TestAppContex
     }
 }
 
+/// Text typed while a send waits for the hub lands in the composer (the
+/// Send is held, not the typing), and survives the send's refusal and the
+/// resume that follows: once the resume takes, only what was typed stays.
+#[gpui::test]
+fn text_typed_while_a_send_waits_survives_its_refusal(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = fleet(vec![session("b", "stopped")], "b");
+    view.sessions.set_open(Some(open_set(&["b"], &["b"])));
+    read_conversation(&mut view, &["Done."]);
+    show(&workspace, &mut visual, view.clone());
+    send_text(&workspace, &mut visual, "one more thing");
+    let (acts, _) = sent(&mut commands);
+    assert_eq!(acts, ["one more thing"]);
+    let mut waiting = view.clone();
+    waiting.sessions.sending.push((1, "b".into()));
+    show(&workspace, &mut visual, waiting);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            assert!(this.composer_held(), "the send waits");
+            // Typing goes on where it left off: after the draft.
+            this.composer.update(cx, |input, cx| {
+                input.set_cursor_position(
+                    gpui_component::input::Position::new(0, "one more thing".len() as u32),
+                    window,
+                    cx,
+                )
+            });
+        })
+    });
+    visual.simulate_input(" KEEP");
+    visual.run_until_parked();
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value(), "one more thing KEEP");
+    });
+    let refused = refused(&view, 1, "b", "one more thing", ENDED);
+    show(&workspace, &mut visual, refused.clone());
+    let (_, creates) = sent(&mut commands);
+    let [request] = &creates[..] else {
+        panic!("the refusal resumes it: {creates:?}")
+    };
+    assert_eq!(request.message, "one more thing");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value(), "one more thing KEEP");
+    });
+    let mut next = refused;
+    next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+        number: 1,
+        session: Some("b".into()),
+        error: None,
+        unsent_message: None,
+    });
+    show(&workspace, &mut visual, next);
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.composer.read(cx).value(),
+            "KEEP",
+            "only what was typed"
+        );
+    });
+}
+
 /// The hub types its refusal (`refusal` on the receipt), and that code, not
 /// the wording, decides: a session the engine no longer holds at all
 /// (`gone`: it let a week-old stopped session go, and answers "session not

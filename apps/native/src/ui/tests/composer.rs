@@ -1686,3 +1686,38 @@ fn slash_menu_never_squeezes_the_approval_cards_actions(cx: &mut TestAppContext)
     }
     assert!(whole >= 4, "the actions fit in most windows: {whole}");
 }
+
+/// Text typed onto a draft while its send waits for the hub stays once the
+/// send is answered, without the sent message: Enter then sends only what
+/// was added, never the sent message a second time.
+#[gpui::test]
+fn text_typed_onto_a_waiting_send_keeps_only_what_was_added(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("hi", window, cx));
+            this.send(&SendMessage, window, cx);
+            let mut waiting = state("a");
+            waiting.sessions.sending.push((1, "a".into()));
+            this.update_view(Arc::new(waiting.clone()), window, cx);
+            this.composer
+                .update(cx, |input, cx| input.set_value("hi and more", window, cx));
+            let mut answered = waiting;
+            answered.sessions.sending.clear();
+            answered.sessions.push_receipt(ActionReceipt {
+                number: 1,
+                session: "a".into(),
+                action: Action::Send("hi".into()),
+                error: None,
+                refusal: None,
+            });
+            this.update_view(Arc::new(answered), window, cx);
+            assert_eq!(this.composer.read(cx).value().as_ref(), "and more");
+        })
+    });
+    assert!(
+        matches!(commands.try_effect().unwrap(), Command::Act { action: Action::Send(text), .. } if text == "hi")
+    );
+}

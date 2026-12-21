@@ -450,11 +450,10 @@ impl Workspace {
         }
     }
 
-    /// A resume the hub took has sent its draft: an edit of that draft
-    /// still in the composer (typed while the refused send was out, so it
-    /// starts with the draft) keeps only what was added to it, so Enter
-    /// sends that and never the sent message again. Anything else typed is
-    /// left as it is.
+    /// A send or resume the hub took has sent its draft: the composer
+    /// still holding it (unchanged, or with text typed onto it while the
+    /// send was out) keeps only what was added, so Enter sends that and
+    /// never the sent message again. Anything else typed is left as it is.
     pub(in crate::ui) fn drop_sent_draft(
         &mut self,
         session: &str,
