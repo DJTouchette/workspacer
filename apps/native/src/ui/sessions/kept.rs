@@ -314,15 +314,23 @@ impl Workspace {
         else {
             return false;
         };
-        let draft = self.composer.read(cx).value().to_string();
+        // The draft that was sent moves to the bubble. Whatever was typed
+        // since it went (an edit, a next message) is not that draft: it
+        // stays in the composer, and only an unchanged draft is cleared.
+        let typed = self.composer.read(cx).value().to_string();
+        let sent = self.extras.sent_drafts.get(id).cloned();
+        let unchanged = sent.as_ref().is_none_or(|sent| *sent == typed);
+        let draft = sent.unwrap_or(typed);
         self.resume_with(&session, text.clone(), cx);
         if self.resuming.as_deref() != Some(id) {
             return false;
         }
         self.drafts.remove(id);
         self.resume_draft = Some(draft);
-        self.composer
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        if unchanged {
+            self.composer
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         true
     }
 

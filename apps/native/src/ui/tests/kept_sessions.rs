@@ -522,6 +522,47 @@ fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
     });
 }
 
+/// What was typed between a send and its refusal is not the sent draft:
+/// the resume carries the draft that was sent, the later edit stays in the
+/// composer, and a refused resume brings the sent draft back ahead of it.
+#[gpui::test]
+fn an_edit_typed_before_the_refusal_stays_in_the_composer(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut view = fleet(vec![session("b", "stopped")], "b");
+    view.sessions.set_open(Some(open_set(&["b"], &["b"])));
+    read_conversation(&mut view, &["Done."]);
+    show(&workspace, &mut visual, view.clone());
+    send_text(&workspace, &mut visual, "one more thing");
+    let (acts, _) = sent(&mut commands);
+    assert_eq!(acts, ["one more thing"]);
+    // Typed while the send was out.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer.update(cx, |input, cx| {
+                input.set_value("one more thing, and the tests", window, cx)
+            })
+        })
+    });
+    show(
+        &workspace,
+        &mut visual,
+        refused(&view, 1, "b", "one more thing", ENDED),
+    );
+    let (_, creates) = sent(&mut commands);
+    let [request] = &creates[..] else {
+        panic!("the refusal resumes it: {creates:?}")
+    };
+    assert_eq!(request.message, "one more thing", "the draft that was sent");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.composer.read(cx).value(),
+            "one more thing, and the tests",
+            "the edit stays"
+        );
+        assert_eq!(this.resume_draft.as_deref(), Some("one more thing"));
+    });
+}
+
 /// The hub types its refusal (`refusal` on the receipt), and that code, not
 /// the wording, decides: a session the engine no longer holds at all
 /// (`gone`: it let a week-old stopped session go, and answers "session not
