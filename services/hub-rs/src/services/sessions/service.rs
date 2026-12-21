@@ -56,11 +56,9 @@ struct Sessions {
     /// one of these is published once even if it is off the sidebar, so no
     /// client that read it as live keeps a ghost row.
     announced: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    /// Single-flight for resuming idle-stopped sessions on a message (see
-    /// `send::resume_stopped`): two messages racing to one paused session must
-    /// produce one resume, never two lives fighting over its id.
-    /// Held across the resume; maps ids resumed this way to when.
-    idle_resumes: tokio::sync::Mutex<BTreeMap<String, std::time::Instant>>,
+    /// The resumes of stopped sessions messages started (see
+    /// `send::resume_stopped`).
+    idle_resumes: send::Resumes,
     /// Pull request links (see `pull_requests`).
     pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
     /// Tickets, pull requests and links attached to sessions (see `references`).
@@ -864,6 +862,20 @@ impl Sessions {
                     _ => "failed",
                 };
             }
+        }
+        // One paused by the idle shutdown runs nothing, but its next message
+        // would bring it back: closed, it stays so.
+        if !was_live
+            && self.waiting_stopped(id, false).await.is_some()
+            && let Err(error) = self
+                .request(
+                    "POST",
+                    format!("/sessions/{id}/signal"),
+                    Some(json!({"signal":"SIGTERM"})),
+                )
+                .await
+        {
+            eprintln!("closed session {id} could not be ended; a message may resume it: {error:#}");
         }
         if let Some(tokens) = &self.tokens {
             let tokens = tokens.clone();

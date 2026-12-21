@@ -208,6 +208,21 @@ senders that are not native's composer (hub queue, child wakes, jobs) resume it
 too. Claudemon still refuses input before a managed driver registers; the
 resume uses the spawn's first message rather than changing that.
 
+The reason outlives the row's eviction from memory after seven days (it is in
+the history row `GET /sessions/{id}` then answers with), so a session paused
+for longer still resumes, for the same senders. An engine restart forgets it:
+from then on the session counts as paused by the closing app (below).
+`sessions.close` on an idle-stopped session, and a SIGTERM to one, end it: the
+reason goes and no message brings it back. A former Lookout conversation is
+never resumed by a message, whoever sends it.
+
+The resume is single-flight per session (`send::Resumes`) and waits for
+`launch.spawn` as long as the broker allows that launch. `send_budget` adds up
+the steps of a send, each with its own timeout, and the Lookout's hold on its
+conversation (`handlers::delivery_hold_cap`) is derived from it. A new step or a
+longer timeout belongs in those sums. The answer's `redirected` target is the
+session the message was handed to, never a second routing lookup.
+
 A session **paused by the closing app** (open, not marked ended, not seen live
 this run: `SessionOpen::closed_with_app`) resumes the same way only for the
 user's own send with `resumePaused: true`, which native's composer sets. An

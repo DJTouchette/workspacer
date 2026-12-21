@@ -6,15 +6,64 @@ use super::Sessions;
 use crate::services::sessions::fleet_hooks::TrackedSend;
 use anyhow::anyhow;
 use claudemon::{
-    daemon::embedded::CommandRejected,
+    daemon::embedded::{COMMAND_TIMEOUT, CommandRejected},
     session::{Delivery, MessageSender},
 };
 use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use workspacer_kernel::{Refusal, methods};
 
 /// How long after resuming a stopped session a message that raced the
 /// resume keeps retrying definite refusals while the new driver comes up.
-const RESUME_SEND_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
+const RESUME_SEND_WINDOW: Duration = Duration::from_secs(20);
+
+/// What the broker allows the launch that resumes a stopped session.
+fn launch_budget() -> Duration {
+    crate::protocol::provider_timeout(methods::LAUNCH_SPAWN, crate::protocol::CALL_BUDGET)
+}
+
+/// The longest one resume keeps its session's flight: the check that it
+/// waits stopped, the launch, and the sends that follow the launch, the
+/// last of which may start as the window closes.
+fn resume_budget() -> Duration {
+    COMMAND_TIMEOUT + launch_budget() + RESUME_SEND_WINDOW + COMMAND_TIMEOUT
+}
+
+/// The longest [`Sessions::send_message`] takes to learn its outcome: the
+/// send itself, and when that is refused, one resume ahead of its own (it
+/// waits no longer for one) and then its own.
+pub(super) fn send_budget() -> Duration {
+    COMMAND_TIMEOUT + resume_budget() + resume_budget()
+}
+
+/// Single-flight, per session, for resuming a stopped session on a message:
+/// two messages racing to one must produce one resume, never two lives
+/// fighting over its id, while another session's resume goes on beside it.
+/// Each flight is held across its resume and keeps when that was done.
+#[derive(Default)]
+pub(super) struct Resumes(Mutex<BTreeMap<String, Flight>>);
+
+type Flight = Arc<tokio::sync::Mutex<Option<Instant>>>;
+
+impl Resumes {
+    fn flight(&self, id: &str) -> Flight {
+        let mut flights = self.0.lock().unwrap();
+        // One nobody holds or waits for, and no message can still be behind.
+        flights.retain(|_, flight| {
+            Arc::strong_count(flight) > 1 || flight.try_lock().is_ok_and(|at| recent(*at))
+        });
+        flights.entry(id.to_owned()).or_default().clone()
+    }
+}
+
+/// Resumed so recently that its driver may still be coming up.
+fn recent(resumed: Option<Instant>) -> bool {
+    resumed.is_some_and(|at| at.elapsed() < RESUME_SEND_WINDOW)
+}
 
 /// What became of one message send.
 #[derive(Debug)]
@@ -107,17 +156,29 @@ impl Sessions {
         };
         let from = from.filter(|s| !s.is_empty());
         let text = self.attributed(text, from);
+        // The session the message was last handed to. Routing again once it
+        // went through could name a replacement that finished meanwhile.
+        let mut reached = id.to_owned();
         let outcome = self
-            .send_once(id, &text, delivery, from, uuid, images)
+            .send_once(id, &text, delivery, from, uuid, images, &mut reached)
             .await;
         // Only a definite refusal can mean "this session was stopped": an
         // uncertain send may have been delivered and is never replayed.
         let outcome = if matches!(outcome, MessageOutcome::Rejected(_))
             && (images.is_empty() || wake_paused)
         {
-            self.resume_stopped(id, &text, delivery, from, uuid, images, wake_paused)
-                .await
-                .unwrap_or(outcome)
+            self.resume_stopped(
+                id,
+                &text,
+                delivery,
+                from,
+                uuid,
+                images,
+                wake_paused,
+                &mut reached,
+            )
+            .await
+            .unwrap_or(outcome)
         } else {
             outcome
         };
@@ -125,8 +186,8 @@ impl Sessions {
         // client that wrote it, as for a Lookout conversation's.
         match outcome {
             MessageOutcome::Delivered(mut wire) if wake_paused => {
-                if let Some(target) = self.routed(id).filter(|target| target != id) {
-                    wire["sessionId"] = json!(target);
+                if reached != id {
+                    wire["sessionId"] = json!(reached);
                     wire["redirected"] = json!(true);
                 }
                 MessageOutcome::Delivered(wire)
@@ -164,7 +225,7 @@ impl Sessions {
     /// lag a resume by a snapshot) holds `id` stopped by idle shutdown, or,
     /// with `wake_paused`, stopped by the closing app or host. One the user
     /// ended is neither.
-    async fn waiting_stopped(&self, id: &str, wake_paused: bool) -> Option<Value> {
+    pub(super) async fn waiting_stopped(&self, id: &str, wake_paused: bool) -> Option<Value> {
         let row = self
             .request("GET", format!("/sessions/{id}"), None)
             .await
@@ -196,10 +257,12 @@ impl Sessions {
     /// brought back itself. Images cannot ride a launch, so they are sent
     /// once the resumed session takes input, never left behind.
     ///
-    /// Single-flight: a message that waited behind another's resume finds the
-    /// session already live and is sent normally, retrying only definite
-    /// refusals while the resumed driver comes up (claudemon refuses input
-    /// until then rather than queue it).
+    /// Single-flight per session ([`Resumes`]): a message that waited behind
+    /// another's resume finds the session already live and is sent normally,
+    /// retrying only definite refusals while the resumed driver comes up
+    /// (claudemon refuses input until then rather than queue it).
+    ///
+    /// `reached` is set to the session the message was handed to.
     #[allow(clippy::too_many_arguments)]
     async fn resume_stopped(
         &self,
@@ -210,6 +273,7 @@ impl Sessions {
         uuid: Option<&str>,
         images: &[String],
         wake_paused: bool,
+        reached: &mut String,
     ) -> Option<MessageOutcome> {
         // A replaced manager routes elsewhere; never revive its old life.
         let target = self.routed(id)?;
@@ -218,21 +282,25 @@ impl Sessions {
         }
         let id = target.as_str();
         // The user's message to one was routed to the current conversation
-        // already; with none (the Lookout is off) it stays refused.
-        if wake_paused && self.fleet.lookout().is_some_and(|l| l.is_former(id)) {
+        // already; with none (the Lookout is off) it stays refused, as does
+        // anyone else's.
+        if self.fleet.lookout().is_some_and(|l| l.is_former(id)) {
             return None;
         }
-        let mut flight = self.idle_resumes.lock().await;
-        let now = std::time::Instant::now();
-        flight.retain(|_, at| now.duration_since(*at) < RESUME_SEND_WINDOW);
+        let flight = self.idle_resumes.flight(id);
+        let Ok(mut flight) = tokio::time::timeout(resume_budget(), flight.lock()).await else {
+            return Some(MessageOutcome::Rejected(anyhow!(
+                "the paused session is still being resumed for another message; this one was not sent, send it again"
+            )));
+        };
         let Some(row) = self.waiting_stopped(id, wake_paused).await else {
             // Resumed while this message waited (or never stopped so): send
             // into the new life once its driver takes input.
-            if !flight.contains_key(id) {
+            if !recent(*flight) {
                 return None;
             }
             return Some(
-                self.send_into_resumed(id, text, delivery, from, uuid, images)
+                self.send_into_resumed(id, text, delivery, from, uuid, images, reached)
                     .await,
             );
         };
@@ -247,23 +315,32 @@ impl Sessions {
                 params[key] = json!(value);
             }
         }
-        let resumed = async {
+        // Waited for as long as the launch may take: given up on sooner, it
+        // would still run and deliver the message, with nobody to know.
+        *reached = id.to_owned();
+        let launch = async {
             let client = crate::client::Client::connect_service(&self.hub).await?;
-            client.call(methods::LAUNCH_SPAWN, params).await
-        }
-        .await;
+            client
+                .call_with_timeout(methods::LAUNCH_SPAWN, params, launch_budget())
+                .await
+        };
+        let resumed = tokio::time::timeout(launch_budget(), launch)
+            .await
+            .unwrap_or_else(|_| Err(anyhow!(crate::protocol::CALL_TIMED_OUT)));
         Some(match resumed {
             Ok(reply) if reply["messageQueued"] == true => {
-                flight.insert(id.to_owned(), std::time::Instant::now());
+                *flight = Some(Instant::now());
                 tracing::info!(session = %id, "stopped session resumed by a message");
                 MessageOutcome::Delivered(json!({"ok":true,"resumed":true}))
             }
             Ok(_) if !images.is_empty() => {
-                flight.insert(id.to_owned(), std::time::Instant::now());
-                match self
-                    .send_into_resumed(id, text, delivery, from, uuid, images)
-                    .await
-                {
+                *flight = Some(Instant::now());
+                let sent = self
+                    .send_into_resumed(id, text, delivery, from, uuid, images, reached)
+                    .await;
+                // Whoever waited behind this send is not late for it.
+                *flight = Some(Instant::now());
+                match sent {
                     MessageOutcome::Delivered(mut wire) => {
                         wire["resumed"] = json!(true);
                         MessageOutcome::Delivered(wire)
@@ -272,7 +349,7 @@ impl Sessions {
                 }
             }
             Ok(_) => {
-                flight.insert(id.to_owned(), std::time::Instant::now());
+                *flight = Some(Instant::now());
                 MessageOutcome::Rejected(anyhow!(
                     "the paused session was resumed but did not accept the message; send it again"
                 ))
@@ -287,6 +364,7 @@ impl Sessions {
 
     /// Send into a session that was just resumed: definite refusals are
     /// retried while its driver comes up, unless it was ended since.
+    #[allow(clippy::too_many_arguments)]
     async fn send_into_resumed(
         &self,
         id: &str,
@@ -295,10 +373,13 @@ impl Sessions {
         from: Option<&str>,
         uuid: Option<&str>,
         images: &[String],
+        reached: &mut String,
     ) -> MessageOutcome {
         let deadline = tokio::time::Instant::now() + RESUME_SEND_WINDOW;
         loop {
-            let outcome = self.send_once(id, text, delivery, from, uuid, images).await;
+            let outcome = self
+                .send_once(id, text, delivery, from, uuid, images, reached)
+                .await;
             let open = self.roster.open.as_ref();
             if !matches!(outcome, MessageOutcome::Rejected(_))
                 || open.is_some_and(|open| open.marked_ended(id))
@@ -306,11 +387,13 @@ impl Sessions {
             {
                 return outcome;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
-    /// One send attempt, no resume. `text` is already attributed.
+    /// One send attempt, no resume. `text` is already attributed; `reached`
+    /// is set to the session it went to.
+    #[allow(clippy::too_many_arguments)]
     async fn send_once(
         &self,
         id: &str,
@@ -319,6 +402,7 @@ impl Sessions {
         from: Option<&str>,
         uuid: Option<&str>,
         images: &[String],
+        reached: &mut String,
     ) -> MessageOutcome {
         let sender = if from.is_some() {
             MessageSender::Agent
@@ -331,6 +415,7 @@ impl Sessions {
                 Ok(target) => target,
                 Err(error) => return MessageOutcome::Rejected(error),
             };
+            reached.clone_from(&target);
             let result = match lineage
                 .send(&self.engine, &target, text, delivery, sender, uuid, images)
                 .await
