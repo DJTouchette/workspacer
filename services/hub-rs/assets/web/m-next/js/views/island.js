@@ -5,7 +5,7 @@
 import { call, can, isOperator, bus } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
-  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, readOnlyLookout, qualify, drafts,
+  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, readOnlyLookout, readOnlyLine, qualify, drafts,
   refreshConversation, refresh,
   triageView, triageOf, isPinned, canTriage, rootOf, listedPins, pinRoot, unpinRoot, doneRoot, restoreRoot, movePin, untilLabel,
 } from '../store.js';
@@ -155,6 +155,8 @@ export function openMenu(s, { go }) {
 }
 
 export async function openModelPicker(s) {
+  // A linked machine's Lookout: its hub refuses a model switch from here.
+  if (readOnlyLookout(s)) { notice(readOnlyLine(s), 'warning'); return; }
   if (!isLive(s) || !isOperator() || !act.canSwitch()) {
     notice(isLive(s) ? 'This token cannot switch models' : 'Resume the session to change its model', 'warning');
     return;

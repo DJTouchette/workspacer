@@ -2906,6 +2906,12 @@
           <button class="deny" data-approve="${sid}" data-d="no">Deny</button>
         </div>
         <div class="acts"><button class="deny" data-approve="${sid}" data-d="always" style="height:40px;font-size:13px">Always allow ${esc(it.title)}</button></div>`;
+    } else if ((it.kind === 'question' || (it.kind === 'stuck' && it.questions)) && readOnlyLookout(s)) {
+      // A linked machine's Lookout: its hub refuses an answer from here, so
+      // show the questions and the notice instead of options that fail.
+      const asked = (it.questions || []).map((q) => `<div class="txt">${esc(q.question)}</div>`).join('');
+      body = (asked || `<div class="txt">${esc(it.title || '')}</div>`)
+        + `<div class="ro-note" data-readonly>${esc(readOnlyLine(s))}</div>`;
     } else if (it.kind === 'question' || (it.kind === 'stuck' && it.questions)) {
       // A stale pendingQuestions item is 'stuck' too (see attentionFor), and
       // shares this question-shaped body — but the stall-detection 'stuck'

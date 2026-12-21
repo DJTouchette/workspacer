@@ -644,6 +644,12 @@ async fn a_linked_machines_lookout_is_read_only() {
     assert!(!app.insert_mode);
     assert_eq!(app.toast(), Some(notice));
 
+    // So is the model picker: no picker opens, the notice says why.
+    app.toast = None;
+    app.open_model_picker();
+    assert!(app.picker.is_none());
+    assert_eq!(app.toast(), Some(notice));
+
     // A local row carrying the mark is this machine's own Lookout.
     let mut local = agent("mine");
     local.lookout = true;

@@ -10,8 +10,14 @@
 //! permission change, a close, ... (any `sessions.*` method that is not a
 //! read, [`PEER_READS`]), a launch that resumes (`launch.spawn
 //! {resumeSessionId}`) or forks (`launch.fork {sessionId}`) one of its
-//! conversations, and a threshold watch (`fleet.notifyWhen`) whose
-//! notification would be delivered into one. The broker applies [`check`]
+//! conversations, a threshold watch (`fleet.notifyWhen`) whose
+//! notification would be delivered into one, and an agent-written handoff
+//! brief (`launch.handoffAgentBrief`), which sends the session a hub-written
+//! turn asking it to write the brief. (`launch.handoffBrief` and
+//! `launch.handoffSummaryBrief` stay open: they only read the conversation,
+//! as the feed already lets a Peer, and write a brief file under
+//! `~/.workspacer/handoffs/`; nothing is sent to the session or changed in
+//! its state.) The broker applies [`check`]
 //! to every unqualified call a federated caller makes, before the handler
 //! runs; `sessions.sendMessage` and the spawn coordinator check again where
 //! they act. (`lookout.open`, `.close` and `.briefing` refuse a Peer in
@@ -59,7 +65,10 @@ pub(crate) const PEER_READS: [&str; 17] = [
 pub(crate) fn guards(method: &str) -> bool {
     matches!(
         method,
-        methods::LAUNCH_SPAWN | methods::LAUNCH_FORK | methods::FLEET_NOTIFY_WHEN
+        methods::LAUNCH_SPAWN
+            | methods::LAUNCH_FORK
+            | methods::FLEET_NOTIFY_WHEN
+            | methods::LAUNCH_HANDOFF_AGENT_BRIEF
     ) || (method.starts_with("sessions.") && !PEER_READS.contains(&method))
 }
 
@@ -93,7 +102,7 @@ impl Reader {
 fn targets(method: &str, params: &Value, reader: &Reader) -> Vec<String> {
     let keys: &[&str] = match method {
         methods::LAUNCH_SPAWN => &["resumeSessionId"],
-        methods::LAUNCH_FORK => &["sessionId"],
+        methods::LAUNCH_FORK | methods::LAUNCH_HANDOFF_AGENT_BRIEF => &["sessionId"],
         methods::FLEET_NOTIFY_WHEN => &["sessionId", "notifySessionId"],
         _ => &["sessionId", "fromSessionId", "toSessionId", "sessionIds"],
     };
@@ -384,6 +393,49 @@ mod tests {
         assert!(refuse(true, "m", "worker", Some(lookout), plain).is_ok());
         assert!(refuse(true, "m", "lookout-now", None, plain).is_ok());
     }
+    /// An agent-written handoff brief runs a hub-written turn in the
+    /// session: refused on the Lookout's conversations. The digest briefs
+    /// only read the conversation (and write a file), so they stay open.
+    #[test]
+    fn a_peer_may_not_have_the_lookout_write_a_handoff_brief() {
+        let rows = rows();
+        assert!(guards(methods::LAUNCH_HANDOFF_AGENT_BRIEF));
+        assert!(!guards(methods::LAUNCH_HANDOFF_BRIEF));
+        assert!(!guards(methods::LAUNCH_HANDOFF_SUMMARY_BRIEF));
+        for id in ["lookout-now", "lookout-before", "marked", " marked "] {
+            let error = check(
+                &Hooks,
+                &rows,
+                methods::LAUNCH_HANDOFF_AGENT_BRIEF,
+                &json!({"sessionId": id}),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("lookout.tell"), "{id}: {error}");
+        }
+        for id in ["worker", "unknown"] {
+            assert!(
+                check(
+                    &Hooks,
+                    &rows,
+                    methods::LAUNCH_HANDOFF_AGENT_BRIEF,
+                    &json!({"sessionId": id}),
+                )
+                .is_ok(),
+                "{id}"
+            );
+        }
+        // No session named: the handler reports its own error.
+        assert!(
+            check(
+                &Hooks,
+                &rows,
+                methods::LAUNCH_HANDOFF_AGENT_BRIEF,
+                &json!({})
+            )
+            .is_ok()
+        );
+    }
+
     #[test]
     fn a_peer_may_not_have_a_threshold_watch_notify_the_lookout() {
         let rows = rows();

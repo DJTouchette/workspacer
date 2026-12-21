@@ -258,7 +258,7 @@ export function mount(root, ctx, sessionId) {
     const model = modelName(modelOf(s)) || (providerOf(s) === 'codex' ? 'Codex' : 'Claude');
     const dot = isWorking(s) ? 'busy' : st.tone;
     island.innerHTML = `<span class="dot t-${dot}"></span><span class="tt">${esc(titleOf(s))}</span>` +
-      `<button class="mchip ${providerOf(s) === 'claude' ? '' : 'other'}" data-model aria-label="Model ${esc(model)}">${mark(providerOf(s), 's12')}${esc(model.split(' ').slice(0, 2).join(' '))}${act.canSwitch() && isLive(s) ? ic('chevron-down', 's12') : ''}</button>` +
+      `<button class="mchip ${providerOf(s) === 'claude' ? '' : 'other'}" data-model aria-label="Model ${esc(model)}">${mark(providerOf(s), 's12')}${esc(model.split(' ').slice(0, 2).join(' '))}${act.canSwitch() && isLive(s) && !readOnlyLookout(s) ? ic('chevron-down', 's12') : ''}</button>` +
       (c ? `<span class="gauge" aria-label="Context ${Math.round(c.pct)}%"><i style="width:${Math.min(100, c.pct)}%;background:var(--wks-${gaugeTone(c.pct)})"></i></span>` : '');
     const n = runningTasks(s);
     $('[data-right]').innerHTML = n

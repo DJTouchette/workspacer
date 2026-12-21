@@ -12,6 +12,11 @@ impl App {
             self.set_toast("no agent selected");
             return;
         };
+        // A linked machine's Lookout (its hub refuses the switch) or an
+        // offline hub's session: say so instead of a picker that cannot apply.
+        if self.blocked_by_offline_hub(&sid) {
+            return;
+        }
         let remote = self.is_remote_session(&sid);
         let provider = self.provider_for(&sid);
         let managed = !provider.is_claude();

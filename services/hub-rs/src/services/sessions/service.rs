@@ -457,6 +457,7 @@ impl Sessions {
     fn enrich(&self, row: Value) -> Value {
         let row = self.confirmed.enrich(row);
         let row = self.enrichers.apply(row);
+        let row = mark_lookout(self.fleet.as_ref(), row);
         let row = if row.get("label").is_none() {
             let names = self
                 .config_dir
@@ -948,6 +949,104 @@ impl Sessions {
         let mut rows: Vec<Value> = rows.into_iter().map(|row| self.enrich(row)).collect();
         rows.extend(self.remote_proxies.read().unwrap().values().cloned());
         Value::Array(rows)
+    }
+}
+
+/// A recorded Lookout conversation (the current one, or one a reset
+/// replaced) is listed with `lookout: true` even when its launch record
+/// lacks the mark (an older launch, a record lost), so the user's clients on
+/// a linked machine show it read-only, as this hub refuses their controls on
+/// it (`peer_lookout`). Takes only the Lookout's own lock, and callers never
+/// hold a row lock while enriching (they clone rows out first).
+fn mark_lookout(fleet: &dyn FleetHooks, mut row: Value) -> Value {
+    if row["lookout"] == true {
+        return row;
+    }
+    let view = SessionRow::new(&row);
+    if view.is_remote() {
+        return row;
+    }
+    let id = view.id_str().to_owned();
+    if !id.is_empty()
+        && fleet
+            .lookout()
+            .is_some_and(|lookout| lookout.is_conversation(&id))
+        && let Some(map) = row.as_object_mut()
+    {
+        map.insert("lookout".into(), Value::Bool(true));
+    }
+    row
+}
+#[cfg(test)]
+mod lookout_mark_tests {
+    use super::*;
+    use crate::services::sessions::fleet_hooks::{LookoutDelivery, LookoutObserver};
+
+    /// A Lookout whose current conversation is `now` and whose replaced one
+    /// is `before`; it counts how often it is asked.
+    struct Conversations(std::sync::atomic::AtomicUsize);
+    impl LookoutObserver for Conversations {
+        fn observe(&self, _: &Value, _: &str) {}
+        fn learn(&self, _: &Value) {}
+        fn triaged(&self, _: &str, _: &str, _: &str, _: bool, _: Option<&str>, _: Option<&str>) {}
+        fn forget(&self, _: &[String]) {}
+        fn user_message(&self, _: &str, _: &str) -> Option<LookoutDelivery> {
+            None
+        }
+        fn delivered(&self, _: &str, _: i64, _: &str) {}
+        fn is_conversation(&self, id: &str) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            matches!(id, "now" | "before")
+        }
+    }
+    struct Hooks(Option<Arc<Conversations>>);
+    impl FleetHooks for Hooks {
+        fn task_history(&self) -> Option<Arc<dyn TaskHistory>> {
+            None
+        }
+        fn wakes(&self) -> Option<Arc<dyn WakeObserver>> {
+            None
+        }
+        fn lineage(&self) -> Option<Arc<dyn ManagerLineage>> {
+            None
+        }
+        fn workflow_artifacts(&self) -> Option<Arc<dyn WorkflowRows>> {
+            None
+        }
+        fn sender_header(&self, _: &str, _: &str) -> String {
+            String::new()
+        }
+        fn lookout(&self) -> Option<Arc<dyn LookoutObserver>> {
+            self.0
+                .clone()
+                .map(|lookout| lookout as Arc<dyn LookoutObserver>)
+        }
+    }
+
+    /// A recorded Lookout conversation is listed as one even when its
+    /// launch record carried no mark, so a linked machine's clients show it
+    /// read-only; any other row is left as it was.
+    #[test]
+    fn a_recorded_lookout_conversation_is_listed_as_one() {
+        let lookout = Arc::new(Conversations(Default::default()));
+        let hooks = Hooks(Some(lookout.clone()));
+        for id in ["now", "before"] {
+            let row = mark_lookout(&hooks, json!({"sessionId": id, "session_id": id}));
+            assert_eq!(row["lookout"], true, "{id}");
+        }
+        let worker = mark_lookout(&hooks, json!({"sessionId":"worker","session_id":"worker"}));
+        assert!(worker.get("lookout").is_none());
+        // Already marked (by its launch record): left alone, not asked.
+        let asked = lookout.0.load(std::sync::atomic::Ordering::Relaxed);
+        let marked = mark_lookout(&hooks, json!({"sessionId":"x","lookout":true}));
+        assert_eq!(marked["lookout"], true);
+        assert_eq!(lookout.0.load(std::sync::atomic::Ordering::Relaxed), asked);
+        // Another hub's row (its own hub marks its own Lookout).
+        let remote = mark_lookout(&hooks, json!({"sessionId":"now","hub":"desk"}));
+        assert!(remote.get("lookout").is_none());
+        // No Lookout on this hub: nothing is marked.
+        let row = mark_lookout(&Hooks(None), json!({"sessionId":"now"}));
+        assert!(row.get("lookout").is_none());
     }
 }
 

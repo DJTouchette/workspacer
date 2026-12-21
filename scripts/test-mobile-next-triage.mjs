@@ -684,6 +684,56 @@ check('skills: a narrower token reads but never deletes', S.canReadSkills() === 
   await Promise.all([act.interrupt('peerwork'), settle(50)]);
   check('read-only: the same machine\'s other session takes controls',
     calls.slice(sentBefore).some((c) => c.method === 'hub:laptop/sessions.signal' && c.params.sessionId === 'peerwork'));
+
+  // The chat header's model chip: no picker (its hub refuses the switch),
+  // the notice instead, and no model list is asked for.
+  const island = await import(pathToFileURL(path.join(JS, 'views/island.js')).href);
+  roShown = null;
+  const pickerBefore = calls.length;
+  await Promise.all([island.openModelPicker(look), settle(20)]);
+  check('read-only: the model chip opens no picker',
+    !calls.slice(pickerBefore).some((c) => /launch\.models$/.test(c.method)) && /Iris on laptop is read-only here/.test(roShown || ''),
+    String(roShown));
+
+  // The background tasks sheet: a running task's log opens, but "Stop task"
+  // is not offered on a linked machine's Lookout (still is on its other
+  // session).
+  const tasksView = await import(pathToFileURL(path.join(JS, 'views/tasks.js')).href);
+  const running = [{ id: 'bg1', taskType: 'local_bash', status: 'running', description: 'build', hasOutput: true, startedAt: t(1) }];
+  event('sessions.snapshot', { sessionId: 'peerlook', label: 'Iris', mode: 'idle', lookout: true, background_task_list: running }, 'laptop');
+  event('sessions.snapshot', { sessionId: 'peerwork', label: 'Worker', mode: 'idle', background_task_list: running }, 'laptop');
+  await settle(10);
+  reply('hub:laptop/sessions.taskOutput', () => ({ text: 'ok', offset: 0, next_offset: 2, size: 2, done: false, running: true }));
+  const stopOffered = async (id) => {
+    let html = '';
+    let click = null;
+    const sheetEl = {
+      isConnected: true,
+      set innerHTML(v) { html = v; }, get innerHTML() { return html; },
+      querySelector: () => null, querySelectorAll: () => [],
+      addEventListener: (type, fn) => { if (type === 'click') click = fn; },
+    };
+    const overlay = {
+      hidden: true, classList: { add() {}, remove() {} }, set innerHTML(v) {},
+      querySelector: (q) => (q === '.sheet' ? sheetEl : {}),
+    };
+    document.getElementById = (el) => (el === 'overlay' ? overlay : el === 'notice' ? roEl : null);
+    tasksView.openTasks(S.sessions.get(id), { go() {} });
+    const row = { dataset: { task: 'bg1', shows: '1', agent: '' }, hasAttribute: () => false };
+    await click({ target: { closest: () => row }, stopPropagation() {} });
+    await settle(20);
+    sheetEl.isConnected = false;
+    return { shown: /data-log/.test(html), stop: /data-stop=/.test(html) };
+  };
+  // A token that may stop tasks (this token's own list would hide it).
+  const { bus } = await import(pathToFileURL(path.join(JS, 'bus.js')).href);
+  const heldMethods = bus.scope.methods;
+  bus.scope.methods = [];
+  const lookTasks = await stopOffered('peerlook');
+  const workTasks = await stopOffered('peerwork');
+  bus.scope.methods = heldMethods;
+  check('read-only: the tasks sheet offers no "Stop task"', lookTasks.shown && !lookTasks.stop, JSON.stringify(lookTasks));
+  check('read-only: the same machine\'s other session can stop a task', workTasks.shown && workTasks.stop, JSON.stringify(workTasks));
   document.getElementById = before;
 }
 
@@ -716,5 +766,5 @@ document.getElementById = findEl;
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only, a slow send's wait and wording`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only (model chip, tasks sheet), a slow send's wait and wording`);
 process.exit(0);

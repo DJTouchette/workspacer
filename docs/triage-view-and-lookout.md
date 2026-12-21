@@ -773,7 +773,11 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   (`fleet.notifyWhen`) that would notify one, named as `notifySessionId`
   or, without it, as the watched session's parent (the notification is a
   message into the Lookout, and the watched session's label is the
-  Peer's to choose). Each is refused at the bus
+  Peer's to choose), nor have one write an agent-authored handoff brief
+  (`launch.handoffAgentBrief`, which sends it a hub-written turn). The
+  digest briefs (`launch.handoffBrief`, `launch.handoffSummaryBrief`)
+  stay open: they only read the conversation, as the reads below do, and
+  write a brief file; nothing is sent to it. Each is refused at the bus
   before its handler runs, pointing at `lookout.tell`
   (`sessions::peer_lookout`); `sessions.sendMessage` and the spawn
   coordinator check again where they act (the spawn coordinator by the
@@ -819,7 +823,10 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   offers the controls (an older build) gets the hub's refusal, which starts
   in plain words: "this hub's assistant can't be controlled from another
   hub; talk to it on this machine, or have your assistant use
-  lookout.tell (tell_peer_lookout)".
+  lookout.tell (tell_peer_lookout)". The hub lists every recorded Lookout
+  conversation (the current one and any a reset replaced) with `lookout:
+  true`, even one whose launch record lacks the mark, so the clients'
+  read-only test matches what the hub refuses.
 
   **A Peer may read the Lookout's conversation** (by design): the reads
   above stay open to a federated caller, so a Peer can read its transcript
