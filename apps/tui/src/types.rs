@@ -426,6 +426,12 @@ pub struct Agent {
     /// off remote snapshot rows only; claudemon payloads never carry it.
     #[serde(default)]
     pub starting: bool,
+    /// The hub marks its Lookout's (the user's assistant's) own session
+    /// `lookout: true`. On a remote row it is the linked machine's
+    /// assistant, which that hub only lets this TUI read (see
+    /// [`Agent::read_only_here`]). Read off remote snapshot rows only.
+    #[serde(default)]
+    pub lookout: bool,
     /// Stopped, and its id is still in the hub's shared open set
     /// (`sessionOpen`): its app closed rather than it being ended, so it is
     /// Paused and resumable. Set by the fleet fold, never by the wire.
@@ -492,6 +498,28 @@ pub fn question_fingerprint(qs: &[Question]) -> u64 {
 }
 
 impl Agent {
+    /// A linked machine's Lookout (its assistant): that hub refuses every
+    /// control sent over the link, since the link cannot tell the user from
+    /// that machine's agents, so this TUI only reads it.
+    pub fn read_only_here(&self) -> bool {
+        self.lookout && self.hub.is_some()
+    }
+
+    /// Why this session is read-only here ([`Agent::read_only_here`]).
+    pub fn read_only_notice(&self) -> Option<String> {
+        let hub = self.hub.as_ref().filter(|_| self.lookout)?;
+        let name = self
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("The assistant");
+        Some(format!(
+            "{name} on {} is read-only here. Talk to it on that machine, or ask your assistant to tell it.",
+            hub.as_str()
+        ))
+    }
+
     /// The mode's wire name; any mode this build does not recognise reads
     /// `other`.
     pub fn state(&self) -> &str {

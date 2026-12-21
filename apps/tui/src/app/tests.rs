@@ -599,6 +599,58 @@ async fn peer_disconnect_tombstones_its_sessions_and_reconnect_revives_them() {
     assert!(!app.blocked_by_offline_hub("r1"));
 }
 
+/// A linked machine's Lookout is read-only here: its hub refuses controls
+/// from another hub, so every action is gated with a notice, and insert
+/// mode is not entered. The same hub's other sessions, and a local row
+/// marked Lookout, keep their controls.
+#[tokio::test]
+async fn a_linked_machines_lookout_is_read_only() {
+    let mut app = test_app();
+    let lookout = crate::federation::agent_from_snapshot(
+        "work",
+        &serde_json::json!({
+            "sessionId": "look", "cwd": "/peer/look", "ambientState": "waiting_input",
+            "label": "Juno", "lookout": true
+        }),
+    )
+    .unwrap();
+    assert!(lookout.read_only_here());
+    app.apply_msg(AppMsg::RemoteSeed {
+        hub: "work".into(),
+        agents: vec![lookout, remote_agent("work", "r1", "waiting_input")],
+    });
+    let notice = "Juno on work is read-only here. Talk to it on that machine, or ask your assistant to tell it.";
+    assert!(app.blocked_by_offline_hub("look"));
+    assert_eq!(app.toast(), Some(notice));
+    assert!(!app.blocked_by_offline_hub("r1"));
+
+    // A sparse (state-only) row keeps the mark.
+    app.apply_bus_event(crate::bus::BusEvent {
+        topic: "sessions.snapshot".into(),
+        data: serde_json::json!({ "sessionId": "look", "ambientState": "streaming", "sparse": true }),
+        hub: Some("work".into()),
+    });
+    assert!(app.blocked_by_offline_hub("look"));
+
+    // Insert mode is refused on it.
+    app.selected = app
+        .agents
+        .iter()
+        .position(|a| a.session_id == "look")
+        .expect("the Lookout is listed")
+        + 1;
+    app.toast = None;
+    app.dispatch_action(crate::keys::Action::InsertMode);
+    assert!(!app.insert_mode);
+    assert_eq!(app.toast(), Some(notice));
+
+    // A local row carrying the mark is this machine's own Lookout.
+    let mut local = agent("mine");
+    local.lookout = true;
+    assert!(!local.read_only_here());
+    assert_eq!(local.read_only_notice(), None);
+}
+
 #[tokio::test]
 async fn a_reseed_is_authoritative_for_its_hub() {
     let mut app = test_app();

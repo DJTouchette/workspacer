@@ -801,6 +801,33 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   method) is refused (`a peer hub may not relay federated calls`), so a
   Peer cannot have this hub tell or ask a third hub as itself, spend this
   hub's tell budget there, or choose the depth.
+
+  **A linked machine's Lookout is read-only in the user's clients**
+  (decision). The user's own clients reach a linked machine's session as
+  `hub:<peer>/sessions.*`, which arrives at that hub federated, from the
+  link's credential: the link cannot tell the user from the Peer's agents,
+  so the refusals above apply to the user too. Rather than offer controls
+  that fail, every client treats a row that is both on a linked machine and
+  marked `lookout` as read-only: native, the TUI, `/m` and `/m-next` show
+  the conversation and what it waits on, hide or refuse the composer,
+  approval and question answers, interrupt and stop, model, effort and
+  access changes, rename, the queue and the rest of its writes, and say
+  "{name} on {machine} is read-only here. Talk to it on that machine, or
+  ask your assistant to tell it." (`/remote` lists only this hub's
+  sessions.) To reach it, the user talks to it on its own machine, or asks
+  their own assistant, which uses `tell_peer_lookout`. A client that still
+  offers the controls (an older build) gets the hub's refusal, which starts
+  in plain words: "this hub's assistant can't be controlled from another
+  hub; talk to it on this machine, or have your assistant use
+  lookout.tell (tell_peer_lookout)".
+
+  **A Peer may read the Lookout's conversation** (by design): the reads
+  above stay open to a federated caller, so a Peer can read its transcript
+  and conversation, including whatever the Lookout put in it (memory blocks
+  it was given or quoted, recaps, the user's own words). Only
+  `lookout.briefing`, which carries the memory directly, is closed to a
+  Peer. Link only hubs whose holders may read the assistant's
+  conversation.
 - **Lookout triage.** `lookout.triage` (tool `triage_lineage`) lets the
   Lookout pin, unpin, set aside (Later), mark Done or restore a lineage for
   the user. The caller must be the current Lookout, named by the stamped
@@ -1114,6 +1141,12 @@ Lookout (hub side):
   other way round, any credential that says `peer=1` may call
   `lookout.tell`; only a bound credential or a linked peer is named as a
   hub, and an owner's label names one only on a dedicated credential.
+- Deferred: a session a Peer launches here (`launch.spawn` from a
+  federated caller) is a local session like any other, so its messages to
+  the Lookout (`send_message`, `fromSessionId`, a `[fleet]` report) are
+  labelled as an agent's, not fenced as Peer data, and not held to the
+  tell's depth and hourly limits. A Peer can reach the Lookout this way
+  without `lookout.tell`'s label and limits.
 - `lookout.changed` is not published for a change in `counts.working`
   alone more than once per 10 s, and not at all while no Lookout is
   recorded; `lookout.status` is always current.

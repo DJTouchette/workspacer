@@ -395,10 +395,22 @@ impl App {
         self.hub_of(sid).is_some()
     }
 
-    /// Gate an action on a tombstoned session: returns true (and toasts) when
-    /// the session's hub is offline, so callers bail before dispatching a call
-    /// that can only time out.
+    /// Gate an action on a session: returns true (and toasts why) when the
+    /// session is a linked machine's Lookout (read-only here), or a tombstone
+    /// whose hub is offline, so callers bail before dispatching a call that
+    /// can only be refused or time out.
     pub(super) fn blocked_by_offline_hub(&mut self, sid: &str) -> bool {
+        // A linked machine's Lookout is only read here: its hub refuses
+        // every control from another hub.
+        if let Some(notice) = self
+            .all_agents
+            .iter()
+            .find(|a| a.session_id == sid)
+            .and_then(crate::types::Agent::read_only_notice)
+        {
+            self.set_toast(notice);
+            return true;
+        }
         let offline = self
             .all_agents
             .iter()

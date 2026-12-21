@@ -144,10 +144,14 @@ pub(crate) fn refuse(
     Ok(())
 }
 
-/// The refusal a Peer gets, pointing it at `lookout.tell`.
+/// The refusal a Peer gets, pointing it at `lookout.tell`. The user may
+/// read it too (an older client of theirs that still offers controls on a
+/// linked machine's assistant), so it starts in plain words; the
+/// `{method}:` prefix and "use lookout.tell" stay for callers that match
+/// on them.
 pub(crate) fn refusal(method: &str) -> anyhow::Error {
     anyhow!(
-        "{method}: a Peer hub may not reach this hub's Lookout; use lookout.tell (tell_peer_lookout)"
+        "{method}: this hub's assistant can't be controlled from another hub (a Peer hub may not reach this hub's Lookout); talk to it on this machine, or have your assistant use lookout.tell (tell_peer_lookout)"
     )
 }
 
@@ -360,6 +364,14 @@ mod tests {
         for id in ["lookout-now", "lookout-before"] {
             let error = refuse(true, "m", id, Some(lookout), plain).unwrap_err();
             assert!(error.to_string().contains("lookout.tell"), "{error}");
+            // In plain words first: the user may read it, from an older
+            // client that still offers a linked machine's assistant controls.
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("m: this hub's assistant can't be controlled from another hub"),
+                "{error}"
+            );
             // The user's own message (and an agent's, and the hub's
             // delivery of a tell) still goes in.
             assert!(refuse(false, "m", id, Some(lookout), plain).is_ok());

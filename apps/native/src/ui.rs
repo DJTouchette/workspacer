@@ -1992,6 +1992,15 @@ impl Workspace {
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        // A linked machine's Lookout is only read here: say why (a
+        // shortcut can still ask).
+        if !matches!(action, Action::McpStatus)
+            && let Some(notice) = self.selected_session().and_then(Session::read_only_notice)
+        {
+            self.extras.notice = notice;
+            cx.notify();
+            return;
+        }
         if let Some(session) = self.view.sessions.selected.clone() {
             self.command(Command::Act { session, action }, cx);
         }

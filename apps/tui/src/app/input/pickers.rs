@@ -172,6 +172,9 @@ impl App {
         effort: Option<String>,
         model: String,
     ) {
+        if self.blocked_by_offline_hub(&sid) {
+            return;
+        }
         let drv = self.driver_for(&sid);
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();

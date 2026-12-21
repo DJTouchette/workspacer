@@ -147,9 +147,11 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
             && !self.composer_held()
-            && selected
-                .as_ref()
-                .is_some_and(|s| !s.stopped() || self.resumable(s) && self.resuming.is_none());
+            && selected.as_ref().is_some_and(|s| {
+                // A linked machine's assistant is only read here.
+                !s.read_only_here()
+                    && (!s.stopped() || self.resumable(s) && self.resuming.is_none())
+            });
         let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
             narrow,
@@ -453,6 +455,11 @@ impl Workspace {
         let p = self.palette();
         let compact = layout.compact;
         let composer_docked = selected.is_some() && self.view.sessions.child.is_none();
+        // A linked machine's assistant: its controls are refused over the
+        // link, so the composer gives way to why.
+        let read_only = selected
+            .filter(|_| composer_docked)
+            .and_then(Session::read_only_notice);
         // Gutters and the gap above the composer stay inside this clip, so
         // card shadows keep their room.
         let cards = chrome::chat_column()
@@ -490,12 +497,25 @@ impl Workspace {
             .flex_shrink_0()
             // Room for the status tab on the composer's top edge, while it shows.
             .when(
-                composer_docked && self.composer_activity(layout).live,
+                composer_docked && read_only.is_none() && self.composer_activity(layout).live,
                 |d| d.pt(px(notch_height(compact) - if compact { 4. } else { 8. })),
             )
             .pb(px(if compact { 8. } else { 16. }))
-            .when(composer_docked, |d| {
+            .when(composer_docked && read_only.is_none(), |d| {
                 d.child(self.render_composer(layout, window, cx))
+            })
+            .when_some(read_only, |d, notice| {
+                d.child(
+                    chrome::card(p)
+                        .debug_selector(|| "read-only-notice".into())
+                        .occlude()
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .rounded(px(p.composer_radius))
+                        .shadow(chrome::floating_shadow(p))
+                        .child(chrome::notice_line(notice, chrome::Tone::Info, p)),
+                )
             })
             // After the composer, so this frame's `/` menu measure (inside
             // it) has landed when this one runs: the layer height and the

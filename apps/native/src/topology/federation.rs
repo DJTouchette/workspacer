@@ -28,6 +28,29 @@ const PREFIX: &str = "hub:";
 pub const REMOTE_ONLY_THERE: &str =
     "Runs on the session's own machine: not available for a session on another machine";
 
+/// Why a linked machine's assistant (its Lookout, `name` when its row names
+/// it) is read-only here: its hub refuses every control that arrives over
+/// the link, since the link cannot tell the user from that machine's agents.
+/// Reading its conversation still works; writing goes through the user's
+/// own assistant (`lookout.tell`) or that machine.
+pub fn lookout_read_only(name: &str, host: &str) -> String {
+    let name = name.trim();
+    let name = if name.is_empty() {
+        "The assistant"
+    } else {
+        name
+    };
+    format!(
+        "{name} on {host} is read-only here. Talk to it on that machine, or ask your assistant to tell it."
+    )
+}
+
+/// Whether the session keyed `id`, marked `lookout`, is a linked machine's
+/// Lookout: read-only here (see [`lookout_read_only`]).
+pub fn read_only_lookout(id: &str, lookout: bool) -> bool {
+    lookout && host_of(id).is_some()
+}
+
 /// The key for `id` on peer `host`.
 pub fn qualify(host: &str, id: &str) -> SessionId {
     SessionId::new(format!("{PREFIX}{host}/{id}"))
@@ -506,6 +529,19 @@ mod tests {
             json!({"sessionId":"hub:other/s9","parentSessionId":"hub:other/p","session_id":"s"}),
         );
         assert_eq!(reply, json!({"session_id":"hub:box/s"}));
+    }
+
+    #[test]
+    fn only_a_linked_machines_lookout_is_read_only() {
+        assert!(read_only_lookout("hub:laptop/look", true));
+        assert!(!read_only_lookout("look", true));
+        assert!(!read_only_lookout("hub:laptop/s-1", false));
+        assert!(!read_only_lookout("hub:/look", true));
+        assert_eq!(
+            lookout_read_only("Juno", "laptop"),
+            "Juno on laptop is read-only here. Talk to it on that machine, or ask your assistant to tell it."
+        );
+        assert!(lookout_read_only("  ", "laptop").starts_with("The assistant on laptop "));
     }
 
     #[test]

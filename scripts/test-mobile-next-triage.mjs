@@ -19,6 +19,7 @@
 //   - the user's skills (`lookout.skills`) listed where the token may, and
 //     deleted only from an operator token
 //   - the Status view renders exactly what it rendered without triage
+//   - a linked machine's Lookout is read-only: no control is sent to it
 process.env.TZ = 'UTC';
 import path from 'node:path';
 import { mock } from 'node:test';
@@ -648,6 +649,44 @@ const skillNarrow = await S.removeSkill('triage-bugs');
 check('skills: a narrower token reads but never deletes', S.canReadSkills() === true && S.canRemoveSkills() === false
   && /cannot delete/.test(skillNarrow) && callsOf('lookout.skillRemove').length === n);
 
+// ── A linked machine's Lookout is read-only here ───────────────────────
+// Its hub refuses every control over the link (it cannot tell the user from
+// that machine's agents): nothing is sent, and the notice says why. The same
+// machine's other sessions, and this hub's own Lookout row, keep controls.
+{
+  let roShown = null;
+  const roEl = { classList: { remove() {} }, setAttribute() {}, set innerHTML(html) { roShown = html; } };
+  const before = document.getElementById;
+  document.getElementById = (id) => (id === 'notice' ? roEl : null);
+  event('sessions.snapshot', { sessionId: 'peerlook', label: 'Iris', mode: 'idle', lookout: true,
+    pendingApproval: { toolName: 'Bash', toolInput: { command: 'ls' } } }, 'laptop');
+  event('sessions.snapshot', { sessionId: 'peerwork', label: 'Worker', mode: 'idle' }, 'laptop');
+  await settle(10);
+  const look = S.sessions.get('peerlook');
+  check('read-only: a linked machine\'s Lookout is', !!look && S.readOnlyLookout(look), JSON.stringify(look));
+  check('read-only: the notice names it and its machine',
+    S.readOnlyLine(look) === 'Iris on laptop is read-only here. Talk to it on that machine, or ask your assistant to tell it.', S.readOnlyLine(look));
+  check('read-only: unnamed, it is "The assistant"', S.readOnlyLine({ hub: 'laptop', lookout: true }).startsWith('The assistant on laptop '));
+  check('read-only: not the same machine\'s other session', !S.readOnlyLookout(S.sessions.get('peerwork')));
+  check('read-only: not this hub\'s own Lookout row', !S.readOnlyLookout({ sessionId: 'lk', lookout: true }));
+  const sentBefore = calls.length;
+  const results = await Promise.all([
+    act.send('peerlook', 'hi'), act.approve('peerlook', 'yes'), act.answer('peerlook', ['1'], ['A']),
+    act.interrupt('peerlook'), act.endSession('peerlook'), act.setModel('peerlook', 'opus'),
+    act.setEffort('peerlook', 'high'), act.setAccess('peerlook', 'yolo'), settle(50),
+  ]);
+  const peerCalls = calls.slice(sentBefore).filter((c) => c.method.startsWith('hub:laptop/'));
+  check('read-only: no control reaches it', peerCalls.length === 0, JSON.stringify(peerCalls));
+  check('read-only: sends and decisions report not sent', results[0] === false && results[1] === false && results[2] === false);
+  check('read-only: the notice says why', /Iris on laptop is read-only here/.test(roShown || ''), String(roShown));
+  // A control on the same machine's other session goes out over the link.
+  reply('hub:laptop/sessions.signal', () => ({ ok: true }));
+  await Promise.all([act.interrupt('peerwork'), settle(50)]);
+  check('read-only: the same machine\'s other session takes controls',
+    calls.slice(sentBefore).some((c) => c.method === 'hub:laptop/sessions.signal' && c.params.sessionId === 'peerwork'));
+  document.getElementById = before;
+}
+
 // ── Last (it moves the clock on by minutes) ────────────────────────────
 // A send that starts the assistant's fresh conversation can take as long
 // as a launch: waited for past the usual 15 s, and a send with no answer in
@@ -677,5 +716,5 @@ document.getElementById = findEl;
 
 mock.timers.reset();
 if (failures.length) { console.error(`test-mobile-next-triage: ${failures.length} of ${checks} checks failed:\n  ` + failures.join('\n  ')); process.exit(1); }
-console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a slow send's wait and wording`);
+console.log(`test-mobile-next-triage: ${checks} checks: gated reads, stale versions, sections and lineages, compare-and-swap retry, restore on send, Lookout row and name, Status view unchanged, Lookout attribution, first tidy, renaming the assistant, running summaries, the assistant's folder and idle reset, the user's skills, following a redirected send, a linked machine's Lookout read-only, a slow send's wait and wording`);
 process.exit(0);

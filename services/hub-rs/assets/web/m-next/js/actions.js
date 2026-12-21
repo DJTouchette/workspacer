@@ -4,12 +4,19 @@
 import { call, can, bus, SEND_ANSWER_MS } from './bus.js';
 import { notice } from './ui.js';
 import {
-  sessions, qualify, hubGone, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
+  sessions, qualify, hubGone, readOnlyLookout, readOnlyLine, turnsOf, recordResolved, seed, changed, providerOf, modelOf, effortOf,
   permissionOf, isPaused, restoreOnSend,
 } from './store.js';
 import { errText, shortModel } from './util.js';
 
-const offline = (id) => { if (hubGone(id)) { notice('That hub is offline', 'warning'); return true; } return false; };
+/** Refuse (and say why) a control the session's hub cannot take: its link
+ *  is down, or it is a linked machine's assistant, which is read-only here. */
+const offline = (id) => {
+  const s = sessions.get(id);
+  if (readOnlyLookout(s)) { notice(readOnlyLine(s), 'warning'); return true; }
+  if (hubGone(id)) { notice('That hub is offline', 'warning'); return true; }
+  return false;
+};
 
 export async function approve(id, decision) {
   if (offline(id)) return false;
@@ -148,6 +155,7 @@ function switchFailed(e) {
   notice('Not changed: ' + m, 'error');
 }
 export async function setModel(id, model, identity, contextWindow) {
+  if (offline(id)) return;
   const params = { sessionId: id, model };
   if (identity) params.modelIdentity = identity;
   if (contextWindow != null) params.contextWindow = contextWindow;
@@ -160,6 +168,7 @@ export async function setModel(id, model, identity, contextWindow) {
   } catch (e) { switchFailed(e); }
 }
 export async function setEffort(id, effort) {
+  if (offline(id)) return;
   const s = sessions.get(id);
   try {
     const r = providerOf(s) === 'claude'
@@ -170,6 +179,7 @@ export async function setEffort(id, effort) {
   } catch (e) { switchFailed(e); }
 }
 export async function setAccess(id, mode) {
+  if (offline(id)) return;
   try {
     const r = await call(qualify(id, 'sessions.setPermissionMode'), { sessionId: id, mode });
     if (r && r.ok === false) { notice(r.error || 'Access change refused', 'error'); return; }
@@ -311,6 +321,7 @@ export async function taskOutput(sessionId, taskId, offset) {
   return r;
 }
 export async function stopTask(sessionId, taskId) {
+  if (offline(sessionId)) return false;
   try { await call(qualify(sessionId, 'sessions.taskStop'), { sessionId, taskId }); notice('Stop requested'); return true; }
   catch (e) { notice('Could not stop the task: ' + errText(e), 'error'); return false; }
 }

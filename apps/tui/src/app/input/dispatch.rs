@@ -288,7 +288,17 @@ impl App {
                     self.term_attached = true;
                 }
             }
-            InsertMode => self.insert_mode = true,
+            InsertMode => {
+                // Nothing typed can reach a linked machine's Lookout: say so
+                // now rather than after the draft.
+                let read_only = self
+                    .target_agent()
+                    .and_then(crate::types::Agent::read_only_notice);
+                match read_only {
+                    Some(notice) => self.set_toast(notice),
+                    None => self.insert_mode = true,
+                }
+            }
             ScrollDown => {
                 self.chat_follow = false;
                 self.chat_scroll = self.chat_scroll.saturating_add(n);

@@ -5,7 +5,7 @@
 import { call, can, isOperator, bus } from '../bus.js';
 import {
   sessions, status, isLive, isWorking, titleOf, modelOf, effortOf, providerOf, permissionOf, context, gaugeTone,
-  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, qualify, drafts,
+  costOf, turnsOf, runningTasks, tasksOf, childrenOf, childStatus, isArchived, setArchived, hubDown, readOnlyLookout, qualify, drafts,
   refreshConversation, refresh,
   triageView, triageOf, isPinned, canTriage, rootOf, listedPins, pinRoot, unpinRoot, doneRoot, restoreRoot, movePin, untilLabel,
 } from '../store.js';
@@ -46,7 +46,9 @@ export function openMenu(s, { go }) {
     const cur = sessions.get(id) || s;
     const st = status(cur);
     const c = context(cur);
-    const live = isLive(cur), working = isWorking(cur), op = isOperator() && !hubDown(cur);
+    // A linked machine's assistant is only read here: no controls.
+    const ro = readOnlyLookout(cur);
+    const live = isLive(cur), working = isWorking(cur), op = isOperator() && !hubDown(cur) && !ro;
     const turns = turnsOf(cur);
     const userTurns = turns.filter((t) => t.role === 'user').length;
     const first = turns.find((t) => t.timestamp);
@@ -55,7 +57,7 @@ export function openMenu(s, { go }) {
     const model = modelName(modelOf(cur)) || 'Provider default';
     const provider = providerOf(cur);
     const other = provider === 'codex' ? 'claude' : 'codex';
-    const handoffOk = ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn') && !!cur.cwd;
+    const handoffOk = !ro && ['claude', 'codex'].includes(provider) && !cur.isWakeTarget && can('launch.spawn') && !!cur.cwd;
     const cost = costOf(cur);
     return `<div class="scrim" data-x></div>
     <div class="islandx" role="dialog" aria-modal="true" aria-label="Session menu">
@@ -73,7 +75,7 @@ export function openMenu(s, { go }) {
         <button data-tasks${tasks.length ? '' : ' disabled'}>${ic('square-terminal', 's18')}${runningTasks(cur) ? `${runningTasks(cur)} running` : `${tasks.length} task${tasks.length === 1 ? '' : 's'}`}</button>
         <button data-children${kids.length ? '' : ' disabled'}>${ic('bot', 's18')}${kids.length} child${kids.length === 1 ? '' : 'ren'}</button>
         <button data-changes>${ic('file-diff', 's18')}Changes</button>
-        ${working && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
+        ${working && !ro && can('sessions.signal') ? `<button data-interrupt>${ic('square', 's18')}Interrupt</button>` : `<button data-copy-path>${ic('copy', 's18')}Copy path</button>`}
       </div>
       <div class="group menu">
         ${live && op ? `<button class="mi" data-model-pick>${ic('sparkles')}Model<span class="v">${esc(model)} ${ic('chevron-right', 's14')}</span></button>` : ''}
@@ -83,7 +85,7 @@ export function openMenu(s, { go }) {
           <button class="mi" data-fresh>${ic('sparkles')}Start fresh from a summary<span class="v">${ic('chevron-right', 's14')}</span></button>` : ''}
         <button class="mi" data-refresh>${ic('refresh-cw')}Refresh conversation</button>
         ${can('sessionArchive.set') ? `<button class="mi" data-archive>${ic('inbox')}${isArchived(id) ? 'Restore from archive' : 'Archive'}</button>` : ''}
-        ${live && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
+        ${live && !ro && can('sessions.signal') && !hubDown(cur) ? `<button class="mi danger" data-end>${ic('circle-stop')}End session…</button>` : ''}
       </div>
       ${triageItems(id)}
     </div>`;

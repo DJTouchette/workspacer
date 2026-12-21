@@ -3329,7 +3329,7 @@ impl LookoutObserver for Lookout {
 fn not_a_peer(caller: &Caller, method: &str) -> Result<()> {
     if caller.federated {
         bail!(
-            "{method}: a Peer hub may not reach this hub's Lookout; use lookout.ask (ask_peer_lookout) or lookout.tell (tell_peer_lookout)"
+            "{method}: this hub's assistant can't be controlled from another hub (a Peer hub may not reach this hub's Lookout); talk to it on this machine, or have your assistant use lookout.ask (ask_peer_lookout) or lookout.tell (tell_peer_lookout)"
         );
     }
     Ok(())

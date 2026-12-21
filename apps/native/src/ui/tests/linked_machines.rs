@@ -333,3 +333,88 @@ fn the_peer_editor_lists_adds_and_removes_linked_machines(cx: &mut TestAppContex
             if name == "laptop"
     )));
 }
+
+/// `linked` with the studio's `s1` (or this machine's, `here`) marked as its
+/// machine's Lookout, named Juno, waiting on an approval.
+fn with_lookout(mut view: View, here: bool) -> View {
+    let roster = Arc::make_mut(&mut view.sessions.roster);
+    let row = roster
+        .iter_mut()
+        .find(|s| (s.id.as_str() == REMOTE) != here)
+        .unwrap();
+    row.lookout = true;
+    row.label = "Juno".into();
+    row.approval = Some(wks_native::wire::dto::session::approval(
+        &serde_json::json!({"toolName": "Bash", "toolInput": {"command": "ls"}}),
+    ));
+    view
+}
+
+#[gpui::test]
+fn a_linked_machines_lookout_is_read_only_with_a_notice(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(
+        &workspace,
+        &mut visual,
+        with_lookout(linked(REMOTE, true), false),
+    );
+    assert!(
+        visual.debug_bounds("chat-composer").is_none(),
+        "no composer for a linked machine's Lookout"
+    );
+    assert!(visual.debug_bounds("read-only-notice").is_some());
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(
+            this.selected_session().and_then(Session::read_only_notice).as_deref(),
+            Some(
+                "Juno on studio is read-only here. Talk to it on that machine, or ask your assistant to tell it."
+            )
+        );
+    });
+    // Its approval card shows, but deciding it sends nothing; nor do
+    // typing, Enter or Escape.
+    assert!(visual.debug_bounds("approval-card").is_some());
+    for selector in ["approve", "deny"] {
+        if let Some(bounds) = visual.debug_bounds(selector) {
+            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            visual.run_until_parked();
+        }
+    }
+    visual.simulate_keystrokes("ctrl-l");
+    visual.simulate_input("hello");
+    visual.simulate_keystrokes("ctrl-enter escape");
+    visual.run_until_parked();
+    assert!(
+        !effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Act { .. })),
+        "a control reached a linked machine's Lookout"
+    );
+}
+
+#[gpui::test]
+fn a_local_lookout_and_a_linked_machines_other_session_keep_their_composer(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    // This machine's own Lookout.
+    show(
+        &workspace,
+        &mut visual,
+        with_lookout(linked("s1", true), true),
+    );
+    assert!(visual.debug_bounds("chat-composer").is_some());
+    assert!(visual.debug_bounds("read-only-notice").is_none());
+    let _ = effects(&mut commands);
+    click(&mut visual, "approve");
+    assert!(
+        effects(&mut commands)
+            .iter()
+            .any(|c| matches!(c, Command::Act { session, .. } if session.as_str() == "s1")),
+        "this machine's Lookout takes the approval"
+    );
+    // A linked machine's ordinary session.
+    show(&workspace, &mut visual, linked(REMOTE, true));
+    assert!(visual.debug_bounds("chat-composer").is_some());
+    assert!(visual.debug_bounds("read-only-notice").is_none());
+}

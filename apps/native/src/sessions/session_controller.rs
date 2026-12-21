@@ -139,6 +139,23 @@ impl ControllerLoop {
         }
         self.action_number += 1;
         let number = self.action_number;
+        // A linked machine's Lookout refuses every control from here:
+        // say why rather than send what its hub will refuse.
+        if !matches!(action, Action::McpStatus)
+            && let Some(notice) = self
+                .sessions
+                .get(&session)
+                .and_then(Session::read_only_notice)
+        {
+            self.view.sessions.push_receipt(ActionReceipt {
+                number,
+                session,
+                action,
+                error: Some(notice),
+            });
+            self.dirty = true;
+            return;
+        }
         let valid = self.view.shell.connected
             && self.view.sessions.selected.as_ref() == Some(&session)
             && self.view.may_call(action.method())
