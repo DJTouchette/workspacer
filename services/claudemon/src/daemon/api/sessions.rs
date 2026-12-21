@@ -168,8 +168,15 @@ pub(super) async fn get_session(
                     .into_response();
                 }
                 let mut v = row.to_json();
+                let unused =
+                    tokio::task::spawn_blocking(move || crate::session::evidence::row_unused(&row))
+                        .await
+                        .unwrap_or(false);
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("archived".into(), Value::Bool(archived));
+                    if unused {
+                        obj.insert("never_written".into(), Value::Bool(true));
+                    }
                 }
                 Json(v).into_response()
             }
@@ -280,6 +287,124 @@ mod tests {
         assert_eq!(sessions[0]["session_id"], "sess-1");
         // The additive provider field is surfaced on the wire.
         assert_eq!(sessions[0]["provider"], "codex");
+    }
+
+    /// What a restarted engine lists: every session that was used, whatever
+    /// its row's counts say, and none that is proven never used. Rows a
+    /// stream session left behind before it was counted all say 0/0.
+    #[tokio::test]
+    async fn a_restarted_engine_lists_every_used_session_and_no_unused_one() {
+        use crate::session::state::{SessionMode, Transport};
+        use crate::store::history::HistoryFacts;
+        let root = crate::testtmp::dir().join(format!("listed-{}", uuid::Uuid::new_v4()));
+        let project = root.join("projects/-work-listed");
+        std::fs::create_dir_all(&project).unwrap();
+        let state = test_state();
+        let id = |name: &str| format!("listed-{name}");
+        let facts = |name: &str| {
+            let mut row = crate::session::SessionState::new(id(name), Some("/work/listed".into()));
+            row.transport = Transport::Stream;
+            row.mode = SessionMode::Stopped;
+            row.config_root = Some(root.to_string_lossy().into_owned());
+            HistoryFacts::from_state(&row)
+        };
+        let mut named = facts("named");
+        named.transcript_path = Some(
+            project
+                .join("listed-named.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let mut counted = facts("counted");
+        (counted.user_prompts, counted.tool_calls) = (2, 1);
+        let mut asked = facts("asked");
+        asked.first_prompt = Some("fix it".into());
+        let mut nowhere = facts("nowhere");
+        nowhere.config_root = None;
+        let rows = [
+            counted,
+            asked,
+            facts("written"),
+            facts("copied"),
+            nowhere,
+            facts("unused"),
+            // A SessionStart hook names the file before it exists.
+            named,
+        ];
+        state
+            .db
+            .record_history(&rows.map(|facts| (facts, true)))
+            .unwrap();
+        std::fs::write(project.join("listed-written.jsonl"), "{}\n").unwrap();
+        state
+            .db
+            .set_transcript_copy(
+                &id("copied"),
+                &crate::store::history::CopyRecord {
+                    copy: "/gone/copy.jsonl".into(),
+                    original: "/gone/original.jsonl".into(),
+                    size: 3,
+                    mtime_ms: 1,
+                    copied_at: 1,
+                },
+            )
+            .unwrap();
+
+        let store = SessionStore::new();
+        store.hydrate(state.db.load_recent_sessions(50).unwrap());
+        store.settle_restored().await;
+        let restarted = ApiState {
+            store: store.clone(),
+            db: state.db,
+            conv: ConversationStore::new(),
+        };
+        let list = |uri: &'static str| {
+            let restarted = restarted.clone();
+            async move {
+                let (_, body) = request(restarted, get(uri)).await;
+                let mut rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+                rows.sort_by_key(|row| row["session_id"].to_string());
+                rows
+            }
+        };
+        let ids = |rows: &[Value]| -> Vec<String> {
+            rows.iter()
+                .map(|row| row["session_id"].as_str().unwrap().replace("listed-", ""))
+                .collect()
+        };
+        let default = list("/sessions").await;
+        assert_eq!(
+            ids(&default),
+            ["asked", "copied", "counted", "nowhere", "written"]
+        );
+        assert!(default.iter().all(|row| row.get("never_written").is_none()));
+        let written = default.last().unwrap();
+        assert_eq!(written["user_prompts"], 0, "no count is invented");
+        let all = list("/sessions?include_empty=true").await;
+        let unused: Vec<Value> = all
+            .into_iter()
+            .filter(|row| row["never_written"] == true)
+            .collect();
+        assert_eq!(ids(&unused), ["named", "unused"]);
+
+        // Listing looks at the row, not the disk: the answer stands until
+        // the session lives again, and a new life withdraws it at once.
+        std::fs::write(project.join("listed-unused.jsonl"), "{}\n").unwrap();
+        assert_eq!(list("/sessions").await.len(), 5);
+        store.register_managed_as("listed-unused", "/work/listed", "claude", None, None);
+        assert_eq!(list("/sessions").await.len(), 6);
+
+        // Evicted from memory, the same answers come from history.
+        let evicted = ApiState {
+            store: SessionStore::new(),
+            ..restarted.clone()
+        };
+        for (name, unused) in [("counted", None), ("copied", None), ("named", Some(true))] {
+            let (_, body) = request(evicted.clone(), get(&format!("/sessions/{}", id(name)))).await;
+            let row: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["never_written"].as_bool(), unused, "{name}: {row}");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

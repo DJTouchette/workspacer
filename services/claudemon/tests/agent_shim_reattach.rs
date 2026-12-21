@@ -219,6 +219,126 @@ fn a_new_engine_reattaches_and_the_parked_approval_is_still_answerable() {
     agent_shim::reset();
 }
 
+/// A stream session's use is counted across a restart: once each, with what
+/// the agent did while no engine was running, on top of its earlier lives.
+#[test]
+fn a_reattached_stream_session_counts_its_use_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(fx) = fixture() else { return };
+    let settings = agent_shim::install(fx.settings.clone(), true);
+    let sid = "reattach-use";
+    // One tool call per message; a second one once `go` appears.
+    let (stub, go, went) = (
+        fx.dir.join("stub-counted"),
+        fx.dir.join("go"),
+        fx.dir.join("went"),
+    );
+    std::fs::write(
+        &stub,
+        format!(
+            r#"#!/bin/sh
+n=0
+call() {{ n=$((n+1)); printf '{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"tu-%s","name":"Bash","input":{{}}}}]}}}}\n' "$n"; }}
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      call
+      case "$line" in *'second'*)
+        while [ ! -e '{go}' ]; do sleep 0.02; done
+        call; : > '{went}' ;;
+      esac
+      printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"done","duration_ms":1,"usage":{{"input_tokens":1,"output_tokens":1}},"total_cost_usd":0.01}}' ;;
+  esac
+done
+"#,
+            go = go.display(),
+            went = went.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let counted = |store: &SessionStore| {
+        let used = store.session_use(sid);
+        (used.prompts, used.tool_calls)
+    };
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let row = runtime.block_on(async {
+        let store = SessionStore::new();
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "claude");
+        store.set_transport(sid, Transport::Stream);
+        // An earlier life.
+        store.raise_use(
+            sid,
+            &claudemon::session::evidence::SessionUse {
+                prompts: 5,
+                tool_calls: 7,
+                first_prompt: None,
+            },
+        );
+        spawn_session(
+            store.clone(),
+            ConversationStore::new(),
+            config(sid, &fx.dir, &stub),
+        );
+        assert!(settles(|| store.is_managed(sid)).await);
+        assert!(store.submit_message(sid, "first".into()) == MessageOutcome::Sent);
+        assert!(
+            settles(|| counted(&store) == (6, 8)).await,
+            "{:?}",
+            counted(&store)
+        );
+        assert!(settles(|| store.get(sid).unwrap().mode == SessionMode::Input).await);
+        assert!(store.submit_message(sid, "second".into()) == MessageOutcome::Sent);
+        assert!(
+            settles(|| counted(&store) == (7, 9)).await,
+            "{:?}",
+            counted(&store)
+        );
+        store.session_use(sid)
+    });
+    drop(runtime);
+    // No engine: the agent makes one more call.
+    std::fs::write(&go, "").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !went.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(went.exists());
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let found = agent_shim::discover(&settings);
+        assert_eq!(found.len(), 1);
+        let store = SessionStore::new();
+        // What the last engine had written down.
+        store.register_managed(sid, &fx.dir.to_string_lossy(), "claude");
+        store.raise_use(sid, &row);
+        let replayed = reattach_session(store.clone(), ConversationStore::new(), found[0].clone());
+        tokio::time::timeout(Duration::from_secs(10), replayed)
+            .await
+            .expect("replay finished in time")
+            .expect("reattach succeeded");
+        assert!(
+            settles(|| counted(&store) == (7, 10)).await,
+            "{:?}",
+            counted(&store)
+        );
+        assert!(settles(|| store.get(sid).unwrap().mode == SessionMode::Input).await);
+        // And it counts on from there.
+        assert!(store.submit_message(sid, "third".into()) == MessageOutcome::Sent);
+        assert!(
+            settles(|| counted(&store) == (8, 11)).await,
+            "{:?}",
+            counted(&store)
+        );
+        store.terminate_managed(sid);
+        assert!(settles(|| agent_shim::discover(&settings).is_empty()).await);
+    });
+    agent_shim::reset();
+}
+
 /// An ACP agent: hands out a session, asks permission for the first
 /// prompt, and finishes the turn once that is answered.
 fn write_acp_stub(dir: &Path) -> PathBuf {

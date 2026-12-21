@@ -385,16 +385,11 @@ pub fn start_native_pty(
         }
     };
 
-    if let Err(response) = wire_native_pty(
-        store,
-        &session_id,
-        &cwd,
-        &payload.env,
-        pty_handle,
-        Vec::new(),
-    ) {
+    if let Err(response) = wire_native_pty(store, &session_id, &payload, pty_handle, Vec::new()) {
         return response;
     }
+    // A resume of a session evicted from memory counts on from its history.
+    store.restore_use(db, &session_id);
     // The caller's own answer first, argv only as a fallback — see
     // `SpawnPayload::model`. Recorded unconditionally when either is present:
     // the guard used to be "a model appeared on argv", which is empty for every
@@ -457,13 +452,14 @@ pub const NATIVE_PTY_PROVIDER: &str = "native";
 fn wire_native_pty(
     store: &SessionStore,
     session_id: &str,
-    cwd: &str,
-    spawn_env: &HashMap<String, String>,
+    payload: &SpawnPayload,
     pty_handle: Arc<pty::PtyHandle>,
     replay: Vec<u8>,
 ) -> Result<(), axum::response::Response> {
     let session_id = session_id.to_string();
-    let cwd = cwd.to_string();
+    let cwd = payload.cwd.clone();
+    let is_claude =
+        !payload.plain && is_claude_argv(&payload.argv, payload.rollout_provider.as_deref());
     // daemon → child input pump (mpsc<WrapperMessage> → PTY)
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<WrapperMessage>();
     let pty_for_input = pty_handle.clone();
@@ -549,14 +545,21 @@ fn wire_native_pty(
         // and make sure we don't leak a pending spawn entry if SessionStart never
         // fired (e.g. claude crashed at startup).
         store_for_reader.reap_pty_owned(&session_for_reader, &handle_for_reader);
-        if store_for_reader.is_resumable(&session_for_reader) {
-            // The session was actually used. Drop the live plumbing but KEEP the
-            // row: `SessionEnd` already marked it Stopped and the desktop lists
-            // it as resumable. Deleting it here raced the post-terminate refetch
-            // burst and made a quit agent disappear from Recent/History.
+        // The process is gone, so its transcript is as it will stay.
+        store_for_reader.prove_unused(&session_for_reader).await;
+        // Only a launch of the Claude CLI gets the benefit of the doubt; a
+        // plain terminal needs a sign that an agent ran in it.
+        if store_for_reader.is_resumable(&session_for_reader)
+            && (is_claude || store_for_reader.agent_seen(&session_for_reader))
+        {
+            // The session was used, or nothing proves it was not. Drop the live
+            // plumbing but KEEP the row, which clients list as resumable.
+            // Deleting it here raced the post-terminate refetch burst and made
+            // a quit agent disappear from Recent/History.
             store_for_reader.release_spawn(&session_for_reader, &cwd_for_reader, generation);
         } else {
-            // Never bound to a real agent — nothing to resume, so drop it whole.
+            // A shell, or an agent proven never used: nothing to resume, so
+            // drop it whole.
             store_for_reader.drop_pending_spawn(&session_for_reader, &cwd_for_reader, generation);
         }
         if let Some(scope) = &store_for_reader.execution_scope {
@@ -575,7 +578,7 @@ fn wire_native_pty(
     // `account_usage::root_from_spawn_env`.
     store.set_config_root(
         &session_id,
-        &crate::session::account_usage::root_from_spawn_env(spawn_env),
+        &crate::session::account_usage::root_from_spawn_env(&payload.env),
     );
     let _ = registered.send(());
     Ok(())
@@ -629,8 +632,7 @@ pub fn reattach_native_pty(
         if wire_native_pty(
             &store,
             &session_id,
-            &payload.cwd,
-            &payload.env,
+            &payload,
             handle.clone(),
             pty::replay_tail(&output),
         )
@@ -1448,6 +1450,8 @@ pub(crate) fn start_native_managed(
             claude.then_some(crate::session::state::Transport::Stream),
             config_root.as_deref(),
         );
+        // A resume of a session evicted from memory counts on from its history.
+        store.restore_use(db, &session_id);
         // After the row is (re)registered, so a previous life's teardown
         // cannot drop them, and before any seed or prompt reaches the log.
         conv.set_launch_preambles(&session_id, preambles.clone());
@@ -1771,6 +1775,96 @@ mod tests {
         assert_eq!(unsupported, vec!["opencode"]);
     }
 
+    /// A terminal Claude whose hooks never arrived is known by its
+    /// transcript alone when it exits: its row stays, is recorded and can be
+    /// resumed. One that wrote none leaves nothing, and neither does a plain
+    /// terminal, even where the disk could not be read.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closing_terminal_agent_is_kept_unless_proven_unused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testtmp::dir().join(format!("pty-close-{}", Uuid::new_v4()));
+        let project = dir.join("root/projects/-work");
+        std::fs::create_dir_all(&project).unwrap();
+        // Writes `$2.jsonl` when told to (`$1`), as the CLI does with its
+        // first message, and exits.
+        let bin = dir.join("claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n[ \"$1\" = used ] && echo '{}' > \"$3/$2.jsonl\"\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = SessionStore::new();
+        let conv = ConversationStore::new();
+        let db = crate::store::Db::open(crate::testtmp::db_path("pty-close")).unwrap();
+        crate::daemon::history::spawn(store.clone(), db.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let mut updates = store.subscribe();
+        let id = |name: &str| format!("pty-close-{}-{name}", std::process::id());
+        let run = |name: &str, argv: Value| {
+            let payload: SpawnPayload = serde_json::from_value(json!({
+                "argv": argv, "cwd": dir.to_string_lossy(), "cols": 80, "rows": 24,
+                "env": { "CLAUDE_CONFIG_DIR": dir.join("root").to_string_lossy() },
+            }))
+            .unwrap();
+            let response = start_native_pty(&store, &conv, &db, &id(name), payload, None);
+            assert_eq!(response.status(), StatusCode::OK);
+        };
+        let project = project.to_string_lossy().into_owned();
+        run("used", json!([bin, "used", id("used"), project]));
+        run("unused", json!([bin, "unused", id("unused"), project]));
+        run("shell", json!(["/bin/sh", "-c", "exit 0"]));
+        let mut ended = HashMap::new();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while ended.len() < 3 {
+                let update = updates.recv().await.unwrap();
+                if matches!(update.event.as_str(), "SessionEnd" | "SessionRemoved") {
+                    ended.insert(update.session_id, update.event);
+                }
+            }
+        })
+        .await
+        .expect("every terminal closes");
+        assert_eq!(ended[&id("used")], "SessionEnd");
+        assert_eq!(ended[&id("unused")], "SessionRemoved");
+        assert_eq!(ended[&id("shell")], "SessionRemoved");
+        assert!(store.get(&id("unused")).is_none() && store.get(&id("shell")).is_none());
+        let row = store.get(&id("used")).expect("kept");
+        assert_eq!(row.mode, crate::session::SessionMode::Stopped);
+        assert!(!row.is_empty_stopped());
+        let mut recorded = None;
+        for _ in 0..500 {
+            recorded = db.history_row(&id("used")).unwrap();
+            if recorded.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(recorded.expect("recorded").transcript_path.is_some());
+
+        // A folder that cannot be read leaves the question open: the agent
+        // is kept, a plain terminal still is not.
+        let folder = dir.join("root/projects/loop");
+        std::os::unix::fs::symlink(&folder, &folder).unwrap();
+        run("unsure", json!([bin, "unused", id("unsure"), project]));
+        run("shell-2", json!(["/bin/sh", "-c", "exit 0"]));
+        let closed = |name: &str| {
+            store
+                .get(&id(name))
+                .is_none_or(|s| s.mode == crate::session::SessionMode::Stopped)
+        };
+        for _ in 0..1000 {
+            if closed("unsure") && closed("shell-2") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(store.get(&id("unsure")).is_some());
+        assert!(store.get(&id("shell-2")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A resume that must rejoin its conversation is refused before it
     /// starts when the provider keeps no record of it (it would otherwise
     /// start fresh under the old id), or cannot resume at all.
@@ -1858,6 +1952,7 @@ mod tests {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         }]);
         let plan = resolve_fork(&store, &conv, &fork_payload("claude", Some("u2")))
             .await

@@ -65,6 +65,11 @@ pub struct SessionSnapshot<'a> {
     pub updated_at: OffsetDateTime,
     pub tool_calls: u64,
     pub user_prompts: u64,
+    /// `true` on a stopped Claude session proven never used
+    /// ([`SessionState::is_empty_stopped`]): there is nothing to resume.
+    /// Omitted otherwise, which is no claim that it was used.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub never_written: bool,
     pub last_event: Option<&'a str>,
     pub transcript_path: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +145,7 @@ impl<'a> SessionSnapshot<'a> {
             updated_at: state.updated_at,
             tool_calls: state.tool_calls,
             user_prompts: state.user_prompts,
+            never_written: state.is_empty_stopped(),
             last_event: state.last_event.as_deref(),
             transcript_path: state.transcript_path.as_deref(),
             config_root: state.config_root.as_deref(),
@@ -216,6 +222,8 @@ mod tests {
             "pending_card", // published as `pending`
             "pending_owner",
             "displaced_pending",
+            "first_prompt",
+            "conversation_on_record",
             "live_subagents",
             "parent_turn_ended",
             "model_selection_epoch",

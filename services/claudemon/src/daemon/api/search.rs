@@ -549,6 +549,7 @@ mod tests {
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
+            conversation_on_record: false,
         }]);
 
         let (status, body) = request(state.clone(), get("/search?q=flaky%20parser")).await;

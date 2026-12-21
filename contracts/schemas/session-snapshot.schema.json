@@ -41,6 +41,7 @@
     "updated_at": { "type": "string", "format": "date-time" },
     "tool_calls": { "type": "integer", "minimum": 0 },
     "user_prompts": { "type": "integer", "minimum": 0 },
+    "never_written": { "const": true, "description": "Present (true) on a stopped Claude session the engine proved was never used: nothing recorded, and no transcript where its CLI writes one. There is nothing to resume. Absent is no claim that it was used." },
     "last_event": { "type": ["string", "null"] },
     "transcript_path": { "type": ["string", "null"] },
     "config_root": { "type": "string" },

@@ -616,53 +616,13 @@ async fn replayed_conversation(
 }
 
 /// Whether `id` is a stopped Claude session that never wrote a transcript,
-/// as this engine can vouch: it spawned the session (so it knows the config
-/// root the CLI wrote under), nothing it recorded says the session was used
-/// (no prompt, no tool call, no first prompt, no transcript copy), and no
-/// transcript exists where that CLI writes one. The CLI writes its
-/// transcript with the first message, so such a session has nothing to
-/// `--resume`. An empty read alone never says this: a transcript that is
-/// only not found (another config dir, a session this engine did not spawn)
-/// answers `false`.
-pub(super) async fn never_written(store: &SessionStore, db: &Db, id: &str) -> bool {
-    let Some(state) = store.get(id) else {
-        return false;
-    };
-    let adapter = session_adapter(&state);
-    if !adapter.writes_claude_transcript()
-        || state.mode != SessionMode::Stopped
-        || state.config_root.is_none()
-        || state.user_prompts > 0
-        || state.tool_calls > 0
-    {
-        return false;
-    }
-    let (history, owned) = (db.clone(), id.to_owned());
-    let recorded = tokio::task::spawn_blocking(move || history.history_row(&owned))
-        .await
-        .ok()
-        .and_then(Result::ok);
-    let used = match recorded {
-        Some(Some(row)) => {
-            row.copy.is_some()
-                || row.user_prompts > 0
-                || row.tool_calls > 0
-                || row.first_prompt.is_some()
-        }
-        Some(None) => false,
-        // The record could not be read: nothing can be vouched for.
-        None => return false,
-    };
-    if used {
-        return false;
-    }
-    // The path a hook recorded (named before the CLI writes there), then
-    // the one discovery finds under the session's config root.
-    let recorded = state.transcript_path.clone().map(std::path::PathBuf::from);
-    let found = adapter.source_transcript(&state).await;
-    !tokio::task::spawn_blocking(move || recorded.into_iter().chain(found).any(|p| p.exists()))
-        .await
-        .unwrap_or(true)
+/// as this engine can vouch (see [`crate::session::evidence`]), so there is
+/// nothing to `--resume`. Looked up anew for each read. An empty read alone
+/// never says this: a transcript that is only not found (another config dir,
+/// a session this engine did not spawn) answers `false`.
+pub(super) async fn never_written(store: &SessionStore, id: &str) -> bool {
+    store.settle_stopped(id).await;
+    store.get(id).is_some_and(|state| state.is_empty_stopped())
 }
 
 /// A stopped Codex session's rollout as its view reads it. A tail carries
@@ -768,7 +728,7 @@ pub(super) async fn get_conversation(
         }
         // Said only when known: a client reads its absence (an older
         // engine, a transcript merely not found) as "may have one".
-        if q.since.is_none() && never_written(&store, &db, &id).await {
+        if q.since.is_none() && never_written(&store, &id).await {
             reply["never_written"] = json!(true);
         }
         return Json(reply).into_response();
@@ -1027,6 +987,7 @@ mod tests {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         }]);
         let (status, body) = request(
             state.clone(),
@@ -1087,6 +1048,7 @@ mod tests {
                 config_root: root.map(|r| r.to_string_lossy().into_owned()),
                 provider: None,
                 transport: Some("stream".into()),
+                conversation_on_record: false,
             }
         };
         let ids = [
@@ -1140,6 +1102,7 @@ mod tests {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         }]);
     }
 
@@ -1168,6 +1131,7 @@ mod tests {
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
+            conversation_on_record: false,
         }]);
         let (_, body) = request(state, get("/sessions/resumable/conversation")).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();
@@ -1206,6 +1170,7 @@ mod tests {
             config_root: Some(profile.to_string_lossy().into_owned()),
             provider: Some("claude".into()),
             transport: Some("stream".into()),
+            conversation_on_record: false,
         }]);
         let (_, body) = request(state, get(&format!("/sessions/{id}/conversation"))).await;
         let v = serde_json::from_slice::<Value>(&body).unwrap();

@@ -53,6 +53,7 @@ pub struct HistoryFacts {
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
     pub user_prompts: u64,
+    pub first_prompt: Option<String>,
     pub started_at: i64,
     pub updated_at: i64,
     pub stopped: bool,
@@ -79,6 +80,7 @@ impl HistoryFacts {
                 .map(PersistedModelSelection::from_selection),
             tool_calls: state.tool_calls,
             user_prompts: state.user_prompts,
+            first_prompt: state.first_prompt.as_deref().and_then(clip_prompt),
             started_at: state.started_at.unix_timestamp(),
             updated_at: state.updated_at.unix_timestamp(),
             stopped: state.mode == SessionMode::Stopped,
@@ -303,6 +305,7 @@ const RECORD_SET: &str = "
         ELSE sessions.requested_context_window END,
     tool_call_count = MAX(COALESCE(sessions.tool_call_count, 0), ?12),
     user_prompt_count = MAX(COALESCE(sessions.user_prompt_count, 0), ?13),
+    first_prompt = COALESCE(sessions.first_prompt, ?17),
     ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END";
 
 impl Db {
@@ -499,6 +502,7 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.stopped,
         f.started_at,
         super::derive_name_from_cwd(&f.cwd),
+        f.first_prompt,
     ];
     if create {
         tx.execute(
@@ -507,9 +511,9 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     id, name, project, cwd, worktree_path, state, created_at, last_event_at,
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
-                    user_prompt_count, ended_at
+                    user_prompt_count, first_prompt, ended_at
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
-                           ?8, ?9, ?10, ?13, CASE WHEN ?14 THEN ?11 ELSE NULL END)
+                           ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,

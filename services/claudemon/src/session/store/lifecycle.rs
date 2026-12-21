@@ -101,6 +101,7 @@ impl SessionStore {
                 });
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
+            entry.never_written = false;
             // With the row's first word of this life, not after it: a client
             // must not read the last life's refusal as this one's.
             entry.provider_status.resume_refused = false;
@@ -159,7 +160,7 @@ impl SessionStore {
         session_id: &str,
         f: impl FnOnce(&mut crate::session::provider_status::ProviderStatus) -> bool,
     ) -> bool {
-        let state = {
+        {
             let Some(mut entry) = self.states.get_mut(session_id) else {
                 return false;
             };
@@ -175,18 +176,25 @@ impl SessionStore {
                 entry.provider_status.sync_capabilities(caps);
             }
             entry.updated_at = OffsetDateTime::now_utc();
-            entry.clone()
-        };
+        }
         // A message's queued/started/completed and a hook's start/response
-        // land milliseconds apart: the row is current at once (any read sees
-        // it), but the full-row publish is coalesced per session.
+        // land milliseconds apart.
+        self.publish_soon(session_id);
+        true
+    }
+
+    /// Publish the row within [`STATUS_PUBLISH_DEBOUNCE`], coalesced per
+    /// session. The row itself is current at once (any read sees it).
+    pub(super) fn publish_soon(&self, session_id: &str) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            let _ = self.update_tx.send(SessionUpdate {
-                session_id: session_id.to_string(),
-                event: "Managed".to_string(),
-                state,
-            });
-            return true;
+            if let Some(state) = self.native_get(session_id) {
+                let _ = self.update_tx.send(SessionUpdate {
+                    session_id: session_id.to_string(),
+                    event: "Managed".to_string(),
+                    state,
+                });
+            }
+            return;
         };
         if self.status_publishes.insert(session_id.to_string()) {
             let store = self.clone();
@@ -203,7 +211,6 @@ impl SessionStore {
                 }
             });
         }
-        true
     }
 
     /// Fold one Claude stream frame into the session's subagent rows (see

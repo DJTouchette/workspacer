@@ -28,7 +28,28 @@ fn start(config: ServeConfig) -> anyhow::Result<EmbeddedDaemon> {
 #[tokio::test]
 async fn lifecycle_commands_failure_cleanup_and_restart() {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut daemon = start(config()).unwrap();
+        // Two stopped sessions left by an engine that counted neither: one
+        // wrote a transcript, one never did.
+        let config_one = config();
+        let root = claudemon::testtmp::dir().join("embedded-root");
+        let project = root.join("projects/-work-embedded");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("embedded-used.jsonl"), "{}\n").unwrap();
+        let rows = ["embedded-used", "embedded-unused"].map(|id| {
+            let mut row =
+                claudemon::session::SessionState::new(id.into(), Some("/work/embedded".into()));
+            row.mode = claudemon::session::SessionMode::Stopped;
+            row.config_root = Some(root.to_string_lossy().into_owned());
+            (
+                claudemon::store::history::HistoryFacts::from_state(&row),
+                true,
+            )
+        });
+        claudemon::store::Db::open(&config_one.db_path)
+            .unwrap()
+            .record_history(&rows)
+            .unwrap();
+        let mut daemon = start(config_one).unwrap();
         assert!(start(config()).is_err());
         let ready = daemon.ready().await.unwrap();
         assert_ne!(ready.api_addr.port(), 0);
@@ -39,7 +60,14 @@ async fn lifecycle_commands_failure_cleanup_and_restart() {
         );
         let client = daemon.client();
         assert!(matches!(*client.status().borrow(), Status::Ready(_)));
-        assert!(client.request(Command::Sessions).await.unwrap().is_array());
+        let listed = client.request(Command::Sessions).await.unwrap();
+        let listed: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["embedded-used"], "settled before the first list");
         let conversation = client
             .request(Command::Conversation {
                 id: "unknown".into(),

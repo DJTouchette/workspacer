@@ -917,6 +917,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         crate::store::RestoredSession {
             id: "old2".into(),
@@ -932,6 +933,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         crate::store::RestoredSession {
             id: "old3".into(),
@@ -947,6 +949,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         crate::store::RestoredSession {
             id: "fresh".into(),
@@ -962,6 +965,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
     ]);
     // A live session must always survive, however old the clock says it is.
@@ -1063,6 +1067,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
 
     let state = store.get("restored").expect("hydrated");
@@ -1101,6 +1106,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         // Same id as the live one — must NOT overwrite it back to stopped.
         crate::store::RestoredSession {
@@ -1117,6 +1123,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
     ]);
 
@@ -1166,6 +1173,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
 
     let restored = store.get("opaque").unwrap();
@@ -2134,11 +2142,19 @@ fn a_used_session_stays_resumable_after_its_pty_exits() {
     assert!(store.wrapper("s1").is_none(), "live plumbing is gone");
 }
 
-#[test]
-fn a_session_that_never_bound_is_dropped_whole() {
+#[tokio::test]
+async fn a_session_that_never_bound_is_dropped_whole() {
     let store = SessionStore::new();
     store.register_spawn("ghost", "/work", handle());
-    // No SessionStart, no prompt: claude died before it ever came up.
+    assert!(
+        store.is_resumable("ghost"),
+        "nothing says where its CLI would have written: kept"
+    );
+    // No SessionStart, no prompt, and no transcript under the config root it
+    // ran with: claude died before it ever came up.
+    let root = crate::testtmp::dir().join(format!("ghost-root-{}", std::process::id()));
+    store.set_config_root("ghost", &root.to_string_lossy());
+    assert!(store.prove_unused("ghost").await);
     assert!(!store.is_resumable("ghost"));
     store.drop_pending_spawn("ghost", "/work", 1);
     assert!(store.get("ghost").is_none(), "nothing to resume, so no row");

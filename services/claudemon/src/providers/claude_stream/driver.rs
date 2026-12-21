@@ -20,6 +20,7 @@ use crate::providers::elicitation::{self, FormError};
 use crate::providers::{apply_updates, note_user_send, AgentUpdate, UsageAcc};
 use crate::session::background_tasks;
 use crate::session::conversation::{ConversationItem, TaskFold};
+use crate::session::evidence::SessionUse;
 use crate::session::inventory::enrich_inventory;
 use crate::session::state::{Pending, SessionMode};
 use crate::session::store::{
@@ -127,10 +128,13 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
                 tasks
             })
         });
+        // Recorded beside the shim: a later engine adds the journal's count of
+        // this life to it (see `count_use`).
+        let before = store.session_use(&session_id);
         let startup_started = std::time::Instant::now();
         // A CLI pre-warmed for exactly this launch is already running; it
         // was claimed by the spawn request that led here (see `warm`).
-        let (spawned, startup) = match store.warm.adopt(&cfg).await {
+        let (spawned, startup) = match store.warm.adopt(&cfg, &before).await {
             Some(adopted) => {
                 tracing::info!(session = %session_id, provider = "claude", stage = "prewarm_adopted",
                     warm_age_ms = adopted.started.elapsed().as_millis() as u64, "spawn-timing");
@@ -142,7 +146,7 @@ pub fn spawn_session(store: SessionStore, conv: ConversationStore, cfg: SpawnCon
                     },
                 )
             }
-            None => (spawn_cli(&cfg).await, startup_started.into()),
+            None => (spawn_cli(&cfg, &before).await, startup_started.into()),
         };
         let tasks = match seed {
             Some(seed) => seed.await.unwrap_or_default(),
@@ -474,8 +478,8 @@ impl FirstReply {
 
 /// Start the CLI for `cfg`: version-gated flags, environment, and its own
 /// process group (under an agent shim when shims are on).
-async fn spawn_cli(cfg: &SpawnConfig) -> anyhow::Result<AgentProcess> {
-    spawn_cli_as(cfg, Some(shim_record(cfg))).await
+async fn spawn_cli(cfg: &SpawnConfig, before: &SessionUse) -> anyhow::Result<AgentProcess> {
+    spawn_cli_as(cfg, Some(shim_record(cfg, before))).await
 }
 
 /// [`spawn_cli`] under a shim recording `record` (when shims are on), or
@@ -533,13 +537,36 @@ pub(super) async fn spawn_cli_as(
 }
 
 /// What a later engine needs to drive this session's CLI again: its launch
-/// configuration, recorded beside the shim (see [`reattach_session`]).
-pub(super) fn shim_record(cfg: &SpawnConfig) -> EngineRecord {
+/// configuration, recorded beside the shim (see [`reattach_session`]), and
+/// what the session had been used for `before` this life.
+pub(super) fn shim_record(cfg: &SpawnConfig, before: &SessionUse) -> EngineRecord {
+    let mut config = serde_json::to_value(cfg).unwrap_or(Value::Null);
+    if let Some(config) = config.as_object_mut() {
+        config.insert(
+            USE_BEFORE.into(),
+            json!([before.prompts, before.tool_calls]),
+        );
+    }
     EngineRecord {
         session_id: cfg.session_id.clone(),
         provider: "claude".into(),
         transport: "stream".into(),
-        config: serde_json::to_value(cfg).unwrap_or(Value::Null),
+        config,
+    }
+}
+
+/// The key of a shim record's `[prompts, tool calls]` before its life.
+const USE_BEFORE: &str = "use_before";
+
+/// The use a shim record says came before its life; nothing for a record an
+/// older engine wrote (it counted nothing, so its row's count is no lower
+/// than the journal's).
+pub(super) fn recorded_use(config: &Value) -> SessionUse {
+    let count = |i: usize| config[USE_BEFORE][i].as_u64().unwrap_or(0);
+    SessionUse {
+        prompts: count(0),
+        tool_calls: count(1),
+        first_prompt: None,
     }
 }
 
@@ -547,7 +574,7 @@ pub(super) fn shim_record(cfg: &SpawnConfig) -> EngineRecord {
 /// kills it rather than reattaching it, and its shim kills it if its engine
 /// goes (see [`crate::agent_shim::PREWARM_SUFFIX`]).
 pub(super) fn prewarm_record(cfg: &SpawnConfig) -> EngineRecord {
-    let mut record = shim_record(cfg);
+    let mut record = shim_record(cfg, &SessionUse::default());
     record.transport.push_str(crate::agent_shim::PREWARM_SUFFIX);
     record
 }
@@ -560,6 +587,8 @@ pub(super) struct Reattach {
     /// (see [`crate::agent_shim::AgentProcess::stdin_unjournaled`]): a
     /// journal without the handshake then does not prove it was never sent.
     pub(super) stdin_unjournaled: bool,
+    /// What the session was used for before this CLI's life.
+    pub(super) before: SessionUse,
 }
 
 /// The driver loop, for a CLI this engine just spawned or one it reattached
@@ -673,8 +702,14 @@ pub(super) async fn drive(
     let mut first_reply = FirstReply::default();
     let mut acc = UsageAcc::new();
     acc.seed_model(cfg.model.as_deref());
+    // This life's use counts on from the lives before it. A reattached one's
+    // journal holds the whole life, so its row's count, which has some of
+    // that life in it already, is not the place to start.
+    let before = reattach.as_ref().map(|r| r.before.clone());
     let mut totals = StreamTotals {
         tasks: seeded_tasks,
+        used: UseTally::from(before.unwrap_or_else(|| store.session_use(&session_id)))
+            .first_of(cfg.resume.is_none()),
         ..StreamTotals::default()
     };
     // Control requests awaiting the user — approvals, questions and MCP
@@ -700,6 +735,7 @@ pub(super) async fn drive(
         records,
         replayed,
         stdin_unjournaled,
+        before: _,
     }) = reattach
     {
         let started = std::time::Instant::now();
@@ -720,6 +756,7 @@ pub(super) async fn drive(
             &mut bg_tasks_active,
             &mut idle_suppressed,
         );
+        totals.used.catch_up(store.session_use(&session_id));
         tracing::info!(
             session = %session_id,
             records = count,
@@ -837,7 +874,11 @@ pub(super) async fn drive(
                     totals.protocol.remember_sent(uuid, steering);
                     let _ = out_tx.send(frame);
                     first_reply.sent();
+                    // The mode first: a row that is counted up but still at
+                    // its prompt reads as a turn that came and went.
                     note_user_send(store, &session_id, &mut cur_mode);
+                    totals.used.prompt(&text);
+                    totals.used.publish(store, &session_id);
                 }
                 None => break, // managed input dropped → terminated
             },
@@ -1008,6 +1049,7 @@ pub fn reattach_session(
                     records,
                     replayed: Some(replayed),
                     stdin_unjournaled: group.stdin_unjournaled(),
+                    before: recorded_use(&found.record.config),
                 };
                 // The fold starts empty: the replay rebuilds this life's tasks.
                 drive(
@@ -1165,6 +1207,8 @@ fn replay_sent(
                 totals.protocol.remember_sent(uuid.to_string(), mid_turn);
             }
             note_user_send(store, session_id, cur_mode);
+            totals.used.prompt(&sent_text(value));
+            totals.used.publish(store, session_id);
         }
         Some("control_response") => {
             let id = pending_id(&value["response"]["request_id"]);
@@ -1195,6 +1239,21 @@ fn replay_sent(
             pending_controls.insert(id.to_string(), pending);
         }
         _ => {}
+    }
+}
+
+/// The text of a user frame we wrote (see [`user_frame`]), without the
+/// image blocks ahead of it.
+fn sent_text(frame: &Value) -> String {
+    match &frame["message"]["content"] {
+        Value::String(text) => text.clone(),
+        content => content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -1615,6 +1674,9 @@ pub(super) fn handle_line(
     // Subagent rows from the same task frames, so children show without
     // depending on hook delivery (see claude_subagents::stream_frame).
     store.observe_claude_stream_subagents(session_id, value);
+    if totals.used.tool_calls(value) {
+        totals.used.publish(store, session_id);
+    }
     match value.get("type").and_then(Value::as_str).unwrap_or("") {
         // The CLI answered one of our control requests.
         "control_response" => {
@@ -1915,6 +1977,17 @@ pub(super) fn handle_line(
                 }
             }
             let mut updates = translate(value, totals);
+            // The calls a Code Mode script made are main-thread work too, and
+            // only `translate` knows which progress frames are theirs.
+            let mut scripted = false;
+            for update in &updates {
+                if let AgentUpdate::ToolUse { id, .. } = update {
+                    scripted |= totals.used.tool_call(id);
+                }
+            }
+            if scripted {
+                totals.used.publish(store, session_id);
+            }
             // Text runs fold into one item here and in every client reading
             // the stream, so a reply that directly follows another starts a
             // paragraph of its own. Nothing stands between them when the

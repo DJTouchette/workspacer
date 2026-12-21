@@ -122,6 +122,7 @@ impl SessionStore {
                 st.mode = SessionMode::Stopped;
                 st.tool_calls = s.tool_calls;
                 st.user_prompts = s.user_prompt_count;
+                st.conversation_on_record = s.conversation_on_record;
                 // The context-window signals. `hydrate` used to drop BOTH of these on
                 // the floor — `RestoredSession` carried neither, and the
                 // `sessions.model` column it could have read was ignored — so a
@@ -326,6 +327,7 @@ impl SessionStore {
             }
             // A new life: whatever ended the last one no longer describes it.
             entry.stop_reason = None;
+            entry.never_written = false;
             // A spawn onto an existing id is a new telemetry life (resume or
             // restart). The prior process' context evidence cannot cross it.
             entry.execution_engine = self.engines.metadata(session_id);
@@ -613,15 +615,26 @@ impl SessionStore {
             );
             return;
         }
-        if let Some(mut st) = self.states.get_mut(session_id) {
-            if st.mode != SessionMode::Stopped {
-                st.mode = SessionMode::Stopped;
-                st.updated_at = OffsetDateTime::now_utc();
+        let ended = self.states.get_mut(session_id).and_then(|mut st| {
+            if st.mode == SessionMode::Stopped {
+                return None;
             }
-        }
+            st.mode = SessionMode::Stopped;
+            st.updated_at = OffsetDateTime::now_utc();
+            Some(st.clone())
+        });
         // Closing bytes is the viewer's EOF notification; it must never race
         // an authoritative live state left behind by this same teardown.
         self.release_spawn_plumbing(session_id, cwd);
+        // No SessionEnd hook said so (it did not arrive, or there are no
+        // hooks): the row's end is published, and recorded, from here.
+        if let Some(state) = ended {
+            let _ = self.update_tx.send(SessionUpdate {
+                session_id: session_id.to_string(),
+                event: "SessionEnd".to_string(),
+                state,
+            });
+        }
     }
 
     /// The live-process plumbing shared by both teardown paths. Deliberately
@@ -646,22 +659,178 @@ impl SessionStore {
         self.pty.term_sizes.remove(session_id);
     }
 
-    /// Whether a session has enough history to be worth keeping as a resumable
-    /// row once its process exits.
-    ///
-    /// Mirrors [`SessionState::is_empty_stopped`] but without requiring the row
-    /// to already be `Stopped` — at PTY EOF, `SessionEnd` may not have landed
-    /// yet. A transcript path counts on its own: the conversation exists on
-    /// disk regardless of what the hook counters say.
+    /// Whether a session's row is worth keeping once its process exits:
+    /// everything not proven unused ([`SessionState::is_unused`], settled by
+    /// [`Self::prove_unused`], which the caller runs first).
     pub fn is_resumable(&self, session_id: &str) -> bool {
+        self.states
+            .get(session_id)
+            .is_some_and(|st| !st.is_unused())
+    }
+
+    /// Whether anything shows an agent ran in this terminal: another
+    /// provider's row, a recorded use, or a transcript a hook named or
+    /// [`Self::prove_unused`] found.
+    pub fn agent_seen(&self, session_id: &str) -> bool {
         self.states.get(session_id).is_some_and(|st| {
-            // Non-claude providers drive state from native events, not hooks,
-            // so the prompt/tool counters mean nothing for them — never gate on
-            // them there.
-            !st.provider.is_claude()
-                || st.user_prompts > 0
-                || st.tool_calls > 0
-                || st.transcript_path.is_some()
+            !st.provider.is_claude() || st.conversation_recorded() || st.transcript_path.is_some()
         })
+    }
+
+    /// Look, off the runtime, for the transcripts of `ids` that nothing on
+    /// record says were used, and remember the answer on their rows (see
+    /// [`crate::session::evidence`]). Returns the ids proven unused now.
+    ///
+    /// `closing` is a terminal agent whose process is gone but whose row its
+    /// teardown has yet to stop; a transcript found for one is recorded on
+    /// its row, since without hooks nothing else would.
+    async fn settle_use(&self, ids: Vec<String>, closing: bool) -> Vec<String> {
+        let open = |state: &SessionState| {
+            state.provider.is_claude()
+                && !state.conversation_recorded()
+                && (closing || state.mode == SessionMode::Stopped)
+        };
+        let asked: Vec<(SessionState, u64)> = ids
+            .iter()
+            .filter_map(|id| self.native_get(id))
+            .filter(|state| open(state))
+            .map(|state| {
+                let generation = self.spawn_generation(&state.session_id);
+                (state, generation)
+            })
+            .collect();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let states: Vec<SessionState> = asked.iter().map(|(state, _)| state.clone()).collect();
+        let Ok(traces) =
+            tokio::task::spawn_blocking(move || crate::session::evidence::look(&states)).await
+        else {
+            return Vec::new();
+        };
+        use crate::session::evidence::Trace;
+        let mut unused = Vec::new();
+        for ((asked, generation), trace) in asked.into_iter().zip(traces) {
+            let id = asked.session_id;
+            // A new life started meanwhile: the answer is about the last one.
+            // (Read before the row is locked: generation locks come first.)
+            if self.spawn_generation(&id) != generation {
+                continue;
+            }
+            let Some(mut entry) = self.states.get_mut(&id).filter(|entry| open(entry)) else {
+                continue;
+            };
+            entry.never_written = trace == Trace::Absent;
+            if let (true, Trace::Found(path), None) = (closing, &trace, &entry.transcript_path) {
+                entry.transcript_path = Some(path.to_string_lossy().into_owned());
+            }
+            if entry.never_written {
+                unused.push(id);
+            }
+        }
+        unused
+    }
+
+    /// Settle whether one stopped session was ever used, and publish its row
+    /// if the answer changed.
+    pub async fn settle_stopped(&self, session_id: &str) {
+        let unused = || {
+            self.states
+                .get(session_id)
+                .is_some_and(|state| state.is_empty_stopped())
+        };
+        let before = unused();
+        self.settle_use(vec![session_id.to_owned()], false).await;
+        if before == unused() {
+            return;
+        }
+        if let Some(state) = self.native_get(session_id) {
+            let _ = self.update_tx.send(SessionUpdate {
+                session_id: session_id.to_owned(),
+                event: "Managed".to_string(),
+                state,
+            });
+        }
+    }
+
+    /// Settle every restored row at boot, before anyone asks for the list.
+    pub async fn settle_restored(&self) {
+        let ids = self.states.iter().map(|e| e.key().clone()).collect();
+        self.settle_use(ids, false).await;
+    }
+
+    /// Whether a terminal agent whose process just exited was never used.
+    pub async fn prove_unused(&self, session_id: &str) -> bool {
+        !self
+            .settle_use(vec![session_id.to_owned()], true)
+            .await
+            .is_empty()
+    }
+
+    /// History holds a copy of this session's transcript: it was used.
+    pub(crate) fn note_conversation_on_record(&self, session_id: &str) {
+        if let Some(mut entry) = self.states.get_mut(session_id) {
+            entry.conversation_on_record = true;
+        }
+    }
+
+    /// Bring a row's use up to at least `used`, never down, so telling it the
+    /// same thing twice (a replayed journal, a restored row) counts once.
+    /// Published coalesced, like provider status: tool calls come in bursts.
+    pub fn raise_use(&self, session_id: &str, used: &crate::session::evidence::SessionUse) {
+        {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return;
+            };
+            let first = entry.first_prompt.is_none() && used.first_prompt.is_some();
+            if used.prompts <= entry.user_prompts && used.tool_calls <= entry.tool_calls && !first {
+                return;
+            }
+            entry.user_prompts = entry.user_prompts.max(used.prompts);
+            entry.tool_calls = entry.tool_calls.max(used.tool_calls);
+            if first {
+                entry.first_prompt.clone_from(&used.first_prompt);
+            }
+            entry.never_written = false;
+        }
+        self.publish_soon(session_id);
+    }
+
+    /// How much this row was used so far.
+    pub fn session_use(&self, session_id: &str) -> crate::session::evidence::SessionUse {
+        self.states
+            .get(session_id)
+            .map(|state| crate::session::evidence::SessionUse {
+                prompts: state.user_prompts,
+                tool_calls: state.tool_calls,
+                first_prompt: state.first_prompt.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// A row made anew for a session whose old one was evicted from memory
+    /// continues the counts its history kept.
+    pub fn restore_use(&self, db: &crate::store::Db, session_id: &str) {
+        let known = self
+            .states
+            .get(session_id)
+            .is_none_or(|state| state.conversation_recorded());
+        if known {
+            return;
+        }
+        let Ok(Some(row)) = db.history_row(session_id) else {
+            return;
+        };
+        if row.first_prompt.is_some() || row.copy.is_some() {
+            self.note_conversation_on_record(session_id);
+        }
+        self.raise_use(
+            session_id,
+            &crate::session::evidence::SessionUse {
+                prompts: row.user_prompts,
+                tool_calls: row.tool_calls,
+                first_prompt: None,
+            },
+        );
     }
 }

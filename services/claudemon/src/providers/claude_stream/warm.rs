@@ -347,7 +347,11 @@ impl WarmSlot {
     /// starting. Any other claimed pre-warm of the session is retired, and
     /// the caller starts its own CLI. An adopted CLI under a shim is
     /// recorded as the session's from here on.
-    pub(crate) async fn adopt(&self, cfg: &SpawnConfig) -> Option<Adopted> {
+    pub(crate) async fn adopt(
+        &self,
+        cfg: &SpawnConfig,
+        before: &crate::session::evidence::SessionUse,
+    ) -> Option<Adopted> {
         let mut entry = loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -381,7 +385,7 @@ impl WarmSlot {
         // would have its shim kill it when this engine goes. On any failure
         // the CLI (which has taken no turn) is killed and the spawn starts
         // its own.
-        if let Err(error) = process.adopt_prewarm(&super::driver::shim_record(cfg)) {
+        if let Err(error) = process.adopt_prewarm(&super::driver::shim_record(cfg, before)) {
             tracing::warn!(session = %entry.session, %error, "claude pre-warm could not be adopted; starting another");
             process.kill();
             return None;
@@ -901,7 +905,11 @@ echo $$ >> "{d}/graceful"
         assert!(store.warm.claim("warm-f", Some("t1")));
         let adopting = {
             let (slot, cfg) = (store.warm.clone(), cfg.clone());
-            tokio::spawn(async move { slot.adopt(&cfg).await.map(|a| a.process.id()) })
+            tokio::spawn(async move {
+                slot.adopt(&cfg, &Default::default())
+                    .await
+                    .map(|a| a.process.id())
+            })
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!adopting.is_finished(), "waits for the CLI still starting");

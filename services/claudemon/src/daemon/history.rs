@@ -36,7 +36,7 @@ const COPY_QUEUE: usize = 256;
 
 pub(crate) fn spawn(store: SessionStore, db: Db) {
     let (copy_tx, copy_rx) = mpsc::channel(COPY_QUEUE);
-    tokio::spawn(copy_worker(db.clone(), copy_rx));
+    tokio::spawn(copy_worker(store.clone(), db.clone(), copy_rx));
     tokio::spawn(async move {
         Recorder::new(store, db, copy_tx).run().await;
     });
@@ -50,13 +50,14 @@ struct Recorder {
     last: HashMap<String, (Mark, Instant)>,
 }
 
-/// What a row write is due on whenever it changes: the session's mode, and
-/// the transport and config root it runs with (what a restarted engine
-/// needs to read and resume it, stamped once at its launch).
+/// What a row write is due on whenever it changes: the session's mode, the
+/// transport and config root it runs with (what a restarted engine needs to
+/// read and resume it, stamped once at its launch), and whether it was used.
 type Mark = (
     SessionMode,
     crate::session::state::Transport,
     Option<String>,
+    bool,
 );
 
 fn mark(state: &SessionState) -> Mark {
@@ -64,6 +65,7 @@ fn mark(state: &SessionState) -> Mark {
         state.mode,
         state.transport.clone(),
         state.config_root.clone(),
+        state.conversation_recorded(),
     )
 }
 
@@ -123,6 +125,9 @@ impl Recorder {
         let stopped = state.mode == SessionMode::Stopped;
         self.write(vec![state.clone()]).await;
         if stopping && stopped {
+            // Off this loop: a look at the disk must not hold up row writes.
+            let (store, id) = (self.store.clone(), state.session_id.clone());
+            tokio::spawn(async move { store.settle_stopped(&id).await });
             self.queue_copy(state);
         }
     }
@@ -138,6 +143,12 @@ impl Recorder {
                 .insert(state.session_id.clone(), (mark(state), Instant::now()));
         }
         self.write(states.clone()).await;
+        for state in &states {
+            // One whose stop was missed in a lag; the rest are settled.
+            if state.mode == SessionMode::Stopped && !state.never_written {
+                self.store.settle_stopped(&state.session_id).await;
+            }
+        }
         for state in states {
             self.queue_copy(state);
         }
@@ -152,7 +163,10 @@ impl Recorder {
             .map(|s| {
                 (
                     HistoryFacts::from_state(s),
-                    self.seen_agent.contains(&s.session_id),
+                    // A terminal agent without hooks never leaves Unknown;
+                    // its transcript, found as it closed, says it is one.
+                    self.seen_agent.contains(&s.session_id)
+                        || (s.provider.is_claude() && s.transcript_path.is_some()),
                 )
             })
             .collect();
@@ -170,10 +184,14 @@ impl Recorder {
     }
 }
 
-async fn copy_worker(db: Db, mut rx: mpsc::Receiver<SessionState>) {
+async fn copy_worker(store: SessionStore, db: Db, mut rx: mpsc::Receiver<SessionState>) {
     while let Some(state) = rx.recv().await {
-        if let Err(err) = copy_one(&db, &state).await {
-            tracing::debug!(?err, session = %state.session_id, "transcript copy skipped");
+        match copy_one(&db, &state).await {
+            Ok(true) => store.note_conversation_on_record(&state.session_id),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::debug!(?err, session = %state.session_id, "transcript copy skipped");
+            }
         }
     }
 }
@@ -186,9 +204,10 @@ pub(crate) async fn source_transcript(state: &SessionState) -> Option<PathBuf> {
         .await
 }
 
-async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
+/// Whether the session has a transcript to copy.
+async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<bool> {
     let Some(path) = source_transcript(state).await else {
-        return Ok(());
+        return Ok(false);
     };
     let db = db.clone();
     let id = state.session_id.clone();
@@ -204,7 +223,7 @@ async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
         Ok(())
     })
     .await??;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -272,6 +291,75 @@ mod tests {
             std::fs::read(&copy.copy).unwrap(),
             std::fs::read(&transcript).unwrap()
         );
+    }
+
+    /// What a stream session was used for reaches its row as it happens, and
+    /// a restarted engine still lists it. One stopped unused is found out
+    /// when it stops, and its row says so to everyone watching.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_used_stream_session_is_recorded_as_used_and_an_unused_one_as_unused() {
+        use crate::session::evidence::SessionUse;
+        use crate::session::state::Transport;
+        let store = SessionStore::new();
+        let db = Db::open(crate::testtmp::db_path("recorder-use")).unwrap();
+        spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let root = crate::testtmp::dir().join(format!("use-root-{}", std::process::id()));
+        let root = root.to_string_lossy().into_owned();
+        let mut updates = store.subscribe();
+        for id in ["use-1", "idle-2"] {
+            let stream = Some(Transport::Stream);
+            store.register_managed_as(id, "/work/use", "claude", stream, Some(&root));
+        }
+        let mut used = SessionUse {
+            prompts: 1,
+            tool_calls: 0,
+            first_prompt: Some("fix the login".into()),
+        };
+        store.raise_use("use-1", &used);
+        // Written on the first sign of use, not at the turn's end.
+        let row = until(|| {
+            db.history_row("use-1")
+                .unwrap()
+                .filter(|row| row.user_prompts == 1)
+        })
+        .await;
+        assert_eq!(row.first_prompt.as_deref(), Some("fix the login"));
+        used.tool_calls = 3;
+        store.raise_use("use-1", &used);
+        for id in ["use-1", "idle-2"] {
+            store.set_managed_mode(id, SessionMode::Stopped, PendingWrite::Keep);
+        }
+        until(|| {
+            db.history_row("use-1")
+                .unwrap()
+                .filter(|r| r.tool_calls == 3)
+        })
+        .await;
+        // The unused row is settled and published again, saying so.
+        until(|| {
+            updates
+                .try_recv()
+                .ok()
+                .filter(|update| update.session_id == "idle-2" && update.state.is_empty_stopped())
+        })
+        .await;
+        assert!(!store.get("use-1").unwrap().is_empty_stopped());
+
+        let restarted = SessionStore::new();
+        restarted.hydrate(db.load_recent_sessions(10).unwrap());
+        restarted.settle_restored().await;
+        let state = restarted.get("use-1").unwrap();
+        assert_eq!((state.user_prompts, state.tool_calls), (1, 3));
+        assert!(!state.is_empty_stopped());
+        assert!(restarted.get("idle-2").unwrap().is_empty_stopped());
+
+        // Evicted from memory and resumed: it counts on from its history.
+        let resumed = SessionStore::new();
+        resumed.register_managed("use-1", "/work/use", "claude");
+        resumed.restore_use(&db, "use-1");
+        assert_eq!(resumed.session_use("use-1").prompts, 1);
+        assert_eq!(resumed.session_use("use-1").tool_calls, 3);
     }
 
     /// A Claude stream session started with no message and never used gets

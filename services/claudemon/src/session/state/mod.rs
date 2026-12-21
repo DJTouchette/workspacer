@@ -158,15 +158,26 @@ pub struct SessionState {
     pub started_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+    /// Main-thread tool calls: `PreToolUse` hooks for a terminal agent, the
+    /// stream driver's own count for a stream session.
     pub tool_calls: u64,
-    /// How many user prompts this session has seen (`UserPromptSubmit` hooks).
-    /// The "did the user actually talk to this agent" signal: a session spawned
-    /// but never prompted stays at 0. Restored from the persisted event log on
-    /// boot (see `SessionStore::hydrate`) and incremented live in `apply`.
-    /// Additive/back-compatible like the fields below — old persisted JSON and
-    /// pre-field rows deserialize to 0.
+    /// How many messages this session was sent: `UserPromptSubmit` hooks for
+    /// a terminal agent, the stream driver's own count for a stream session
+    /// (`SessionStore::raise_use`). Restored on boot (`SessionStore::hydrate`).
+    /// Zero is not proof of disuse: stream sessions were not counted before,
+    /// and their old rows say 0 (see [`super::evidence`]).
     #[serde(default)]
     pub user_prompts: u64,
+    /// The first message, once this engine has seen it, for its history row.
+    #[serde(skip)]
+    pub first_prompt: Option<String>,
+    /// History holds a first prompt or a transcript copy for this session.
+    #[serde(skip)]
+    pub conversation_on_record: bool,
+    /// Proven, when it last stopped or was restored, that its CLI wrote no
+    /// transcript (see [`super::evidence`]). Cleared by a new life or any use.
+    #[serde(default)]
+    pub never_written: bool,
     pub last_event: Option<String>,
     /// Absolute path to Claude's transcript JSONL, captured from the hook
     /// payload. Lets `/transcript` read the exact file even when the session id
@@ -377,6 +388,9 @@ impl SessionState {
             updated_at: now,
             tool_calls: 0,
             user_prompts: 0,
+            first_prompt: None,
+            conversation_on_record: false,
+            never_written: false,
             last_event: None,
             transcript_path: None,
             config_root: None,
@@ -750,26 +764,29 @@ impl SessionState {
             && now_unix.saturating_sub(self.updated_at.unix_timestamp()) > ARCHIVE_AFTER_SECONDS
     }
 
-    /// Whether this is a stopped session the user never actually used — spawned
-    /// (a `SessionStart` fired, so it's on disk and rehydrates on boot) but with
-    /// no prompt ever submitted and no tool ever run. There is no conversation to
-    /// resume, so these are hidden from the default session list the same way
-    /// archived rows are; they'd otherwise pile up as "stale sessions" on login.
-    ///
-    /// Scoped to `provider == "claude"`: both the PTY and stream transports run
-    /// Claude Code's hooks, so `user_prompts`/`tool_calls` are trustworthy there.
-    /// Codex/opencode/pi drive their state from native events (no hooks), so we
-    /// have no such signal for them and must never gate them on it — and they're
-    /// never persisted/rehydrated anyway, so this costs nothing.
-    ///
-    /// Both counters must be zero: `tool_calls` is persisted directly on the
-    /// session row, so it still guards a genuinely-used session whose prompt
-    /// events were dropped by a lagging persistence broadcast.
+    /// Whether anything on record says this session was used: a prompt or a
+    /// tool call was counted, or its history holds a first prompt or a
+    /// transcript copy. `false` alone proves nothing (see [`super::evidence`]).
+    pub fn conversation_recorded(&self) -> bool {
+        self.user_prompts > 0
+            || self.tool_calls > 0
+            || self.first_prompt.is_some()
+            || self.conversation_on_record
+    }
+
+    /// Whether this Claude session is proven never used: nothing recorded, and
+    /// no transcript where its CLI writes one. Everything else, a session
+    /// nothing is known about included, is kept. Other providers have no such
+    /// proof and always answer `false`.
+    pub fn is_unused(&self) -> bool {
+        self.provider.is_claude() && self.never_written && !self.conversation_recorded()
+    }
+
+    /// Whether this is a stopped session the user never actually used. It has
+    /// no conversation to resume, so it is hidden from the default session
+    /// list like archived rows; these would otherwise pile up on login.
     pub fn is_empty_stopped(&self) -> bool {
-        self.mode == SessionMode::Stopped
-            && self.provider.is_claude()
-            && self.user_prompts == 0
-            && self.tool_calls == 0
+        self.mode == SessionMode::Stopped && self.is_unused()
     }
 
     pub fn apply(&mut self, event: &HookEvent) {
@@ -782,6 +799,10 @@ impl SessionState {
             return;
         }
         self.updated_at = OffsetDateTime::now_utc();
+        // The agent is alive: what a look at the disk found no longer holds.
+        if event.event != "SessionEnd" {
+            self.never_written = false;
+        }
         self.last_event = Some(event.event.clone());
         if self.cwd.is_none() {
             self.cwd = event.cwd.clone();

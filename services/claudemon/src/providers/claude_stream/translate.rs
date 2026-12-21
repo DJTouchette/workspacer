@@ -5,10 +5,12 @@ use serde_json::Value;
 use super::*;
 use crate::providers::AgentUpdate;
 use crate::session::conversation::{ConversationItem, TaskFold};
+use crate::session::evidence::SessionUse;
 use crate::session::state::{
     Capabilities, ContextInventory, ContextItem, CLAUDE_FIVE_HOUR_WINDOW_MINUTES,
     CLAUDE_SEVEN_DAY_WINDOW_MINUTES,
 };
+use crate::session::store::SessionStore;
 use crate::session::transcript::{blocks, flatten_tool_result, Block};
 
 // ── Pure translation ─────────────────────────────────────────────────────────
@@ -62,6 +64,91 @@ pub struct StreamTotals {
     /// Code Mode (`REPL`) calls made by the main thread, and the calls their
     /// scripts made that already became tool cards. See [`script_call`].
     pub(super) scripts: ScriptCalls,
+    /// What the session was used for, this life included.
+    pub(super) used: UseTally,
+}
+
+/// The running count of a stream session's use: what no hook reports on this
+/// transport. Fed by the driver as frames pass, live or replayed from a
+/// shim's journal alike, and published through [`SessionStore::raise_use`],
+/// which only ever goes up: a replay that starts from the count its life
+/// began with arrives at the same number, plus whatever the CLI did while no
+/// engine was watching.
+///
+/// Counted as prompts: every message a client sent, a person's or another
+/// agent's (both start or steer a turn, as they do for a terminal agent's
+/// `UserPromptSubmit`). Not counted: `/compact`, which Workspacer also sends
+/// by itself and says nothing to the agent, and turns the CLI starts on its
+/// own (a background task's completion), which no message of ours began.
+#[derive(Debug, Default)]
+pub(super) struct UseTally {
+    total: SessionUse,
+    /// The tool calls counted, so a block seen in two frames counts once.
+    calls: std::collections::HashSet<String>,
+    /// Whether the next message can be the session's first.
+    names_first: bool,
+}
+
+impl From<SessionUse> for UseTally {
+    fn from(total: SessionUse) -> Self {
+        Self {
+            total,
+            ..Self::default()
+        }
+    }
+}
+
+impl UseTally {
+    /// `fresh`: the CLI began a new conversation. One it resumed or forked
+    /// has a first message already, which is not the next one sent.
+    pub(super) fn first_of(mut self, fresh: bool) -> Self {
+        self.names_first = fresh && self.total.prompts == 0;
+        self
+    }
+
+    pub(super) fn prompt(&mut self, text: &str) {
+        let text = text.trim();
+        if text == "/compact" || text.starts_with("/compact ") {
+            return;
+        }
+        self.total.prompts += 1;
+        if std::mem::take(&mut self.names_first) && !text.is_empty() {
+            self.total.first_prompt = Some(text.to_string());
+        }
+    }
+
+    /// Count one main-thread tool call; `false` when it was counted before.
+    pub(super) fn tool_call(&mut self, id: &str) -> bool {
+        let new = !id.is_empty() && self.calls.insert(id.to_string());
+        self.total.tool_calls += u64::from(new);
+        new
+    }
+
+    /// Count the calls an `assistant` frame of the main thread makes.
+    pub(super) fn tool_calls(&mut self, frame: &Value) -> bool {
+        if frame["type"] != "assistant" || !frame["parent_tool_use_id"].is_null() {
+            return false;
+        }
+        let blocks = frame["message"]["content"].as_array();
+        let mut new = false;
+        for block in blocks.into_iter().flatten() {
+            if block["type"] == "tool_use" {
+                new |= self.tool_call(block["id"].as_str().unwrap_or(""));
+            }
+        }
+        new
+    }
+
+    /// Count on from the row where it knows more than the journal did (one
+    /// that lost a write, or an older engine's, which says no start).
+    pub(super) fn catch_up(&mut self, row: SessionUse) {
+        self.total.prompts = self.total.prompts.max(row.prompts);
+        self.total.tool_calls = self.total.tool_calls.max(row.tool_calls);
+    }
+
+    pub(super) fn publish(&self, store: &SessionStore, session_id: &str) {
+        store.raise_use(session_id, &self.total);
+    }
 }
 
 /// Code Mode bookkeeping for [`translate`].

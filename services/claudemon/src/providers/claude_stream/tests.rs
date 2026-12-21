@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::evidence::SessionUse;
 use crate::session::state::PlanStatus;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicBool;
@@ -1711,6 +1712,7 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
     seed_resumed_history(&store, &conv, "resumed").await;
     let (seq, items) = conv.snapshot("resumed").expect("history seeded");
@@ -1780,6 +1782,7 @@ async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
     store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
     store.set_transport(sid, crate::session::state::Transport::Stream);
@@ -2156,6 +2159,7 @@ async fn resume_continues_the_prior_task_list() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
     let tasks = seed_resumed_history(&store, &conv, "resumed-tasks").await;
     let plan = store
@@ -2488,7 +2492,10 @@ mod replay {
     }
 
     fn replay(yolo: bool, records: Vec<Record>) -> Replayed {
-        let mut line = Line::new(yolo);
+        replay_into(Line::new(yolo), yolo, records)
+    }
+
+    fn replay_into(mut line: Line, yolo: bool, records: Vec<Record>) -> Replayed {
         line.cur_mode = SessionMode::Input;
         let mut status = crate::providers::claude_status::ClaudeStatus::default();
         let yolo_live = Arc::new(AtomicBool::new(yolo));
@@ -2590,6 +2597,7 @@ mod replay {
                     records,
                     replayed: Some(replayed),
                     stdin_unjournaled,
+                    before: Default::default(),
                 }),
                 std::time::Instant::now().into(),
             )
@@ -2727,6 +2735,87 @@ mod replay {
             r.line.controls.contains_key("wks-7"),
             "still owed a response"
         );
+    }
+
+    fn user(text: &str) -> Value {
+        json!({ "type": "user", "uuid": text, "message": { "role": "user",
+            "content": [ { "type": "text", "text": text } ] } })
+    }
+
+    fn tool(id: &str) -> Value {
+        json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": id, "name": "Bash", "input": {} } ] } })
+    }
+
+    /// The driver counts what no hook reports: messages sent, and the main
+    /// thread's own tool calls, once each.
+    #[test]
+    fn a_stream_sessions_prompts_and_tool_calls_are_counted() {
+        let mut child = tool("t-child");
+        child["parent_tool_use_id"] = json!("t-1");
+        // Shown as the plan, not a tool card: a tool call all the same.
+        let mut plan = tool("t-2");
+        plan["message"]["content"][0]["name"] = json!("TodoWrite");
+        let r = replay(
+            false,
+            vec![
+                sent(user("fix the login")),
+                out(tool("t-1")),
+                out(tool("t-1")),
+                out(child),
+                sent(user("/compact keep the plan")),
+                sent(user("and the logout")),
+                out(plan),
+                // A turn the CLI began itself: no message of ours.
+                out(json!({ "type": "user", "isReplay": true, "message": {
+                    "content": "<task-notification>done</task-notification>" } })),
+            ],
+        );
+        let used = r.line.store.session_use("sid-e");
+        assert_eq!((used.prompts, used.tool_calls), (2, 2));
+    }
+
+    /// A reattach replays the whole life. It starts from what came before
+    /// that life, not from the row, which has part of it already: what the
+    /// last engine counted is not counted again, and what the CLI did while
+    /// no engine ran is counted once.
+    #[test]
+    fn a_replayed_journal_counts_nothing_twice() {
+        let journal = || {
+            vec![
+                sent(user("one")),
+                out(tool("t-1")),
+                sent(user("two")),
+                // While no engine was there.
+                out(tool("t-2")),
+            ]
+        };
+        let count = |row: (u64, u64), before: Option<Value>| {
+            let mut line = Line::new(false);
+            line.store.raise_use(
+                "sid-e",
+                &SessionUse {
+                    prompts: row.0,
+                    tool_calls: row.1,
+                    first_prompt: None,
+                },
+            );
+            let mut config = json!({});
+            if let Some(before) = before {
+                config["use_before"] = before;
+            }
+            line.totals.used = UseTally::from(recorded_use(&config));
+            let r = replay_into(line, false, journal());
+            let used = r.line.store.session_use("sid-e");
+            (used.prompts, used.tool_calls)
+        };
+        // Three prompts and four calls in earlier lives, then this one,
+        // whose first three frames the last engine had counted.
+        assert_eq!(count((5, 5), Some(json!([3, 4]))), (5, 6));
+        // A first life.
+        assert_eq!(count((2, 1), Some(json!([0, 0]))), (2, 2));
+        // A shim an older engine started counted nothing and says nothing.
+        assert_eq!(count((0, 0), None), (2, 2));
     }
 
     #[test]

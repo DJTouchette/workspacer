@@ -202,6 +202,9 @@ async fn run_controlled(
             store.hydrate(sessions);
             store.hydrate_execution(&db);
             tracing::info!(count, "hydrated prior sessions from db");
+            // Before the first list is served, and before a session still
+            // running under its shim is brought back to life.
+            store.settle_restored().await;
         }
         Ok(_) => {}
         Err(err) => tracing::warn!(?err, "hydrating sessions from db failed"),

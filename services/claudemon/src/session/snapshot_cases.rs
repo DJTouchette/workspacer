@@ -538,6 +538,15 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(c);
     }
 
+    // Stopped without ever being used, as the engine proved.
+    {
+        let mut s = base("stopped_never_used", Provider::Claude);
+        s.mode = SessionMode::Stopped;
+        s.transport = Transport::Stream;
+        s.never_written = true;
+        cases.push(case("stopped_never_used", s));
+    }
+
     // A canonical selection without a resolved window (unknown model).
     {
         let mut s = base("selection_without_window", Provider::OpenCode);
