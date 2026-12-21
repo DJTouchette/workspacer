@@ -698,44 +698,66 @@ fn an_ended_manager_points_to_history_resume(cx: &mut TestAppContext) {
 }
 
 /// What was typed between a send and its refusal is not the sent draft:
-/// the resume carries the draft that was sent, the later edit stays in the
-/// composer, and a refused resume brings the sent draft back ahead of it.
+/// the resume carries the draft that was sent, and the later edit stays in
+/// the composer. An edit of the draft (it starts with it) already holds
+/// that draft: a refused resume brings the edit back alone, never the
+/// draft twice; once the resume takes, the sent message is gone from it,
+/// and only what was added stays, so Enter never sends it again.
 #[gpui::test]
 fn an_edit_typed_before_the_refusal_stays_in_the_composer(cx: &mut TestAppContext) {
-    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
-    let mut view = fleet(vec![session("b", "stopped")], "b");
-    view.sessions.set_open(Some(open_set(&["b"], &["b"])));
-    read_conversation(&mut view, &["Done."]);
-    show(&workspace, &mut visual, view.clone());
-    send_text(&workspace, &mut visual, "one more thing");
-    let (acts, _) = sent(&mut commands);
-    assert_eq!(acts, ["one more thing"]);
-    // Typed while the send was out.
-    visual.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.composer.update(cx, |input, cx| {
-                input.set_value("one more thing, and the tests", window, cx)
+    for (number, resume_refused) in (1..).zip([false, true]) {
+        let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+        let mut view = fleet(vec![session("b", "stopped")], "b");
+        view.sessions.set_open(Some(open_set(&["b"], &["b"])));
+        read_conversation(&mut view, &["Done."]);
+        show(&workspace, &mut visual, view.clone());
+        send_text(&workspace, &mut visual, "one more thing");
+        let (acts, _) = sent(&mut commands);
+        assert_eq!(acts, ["one more thing"]);
+        // Typed while the send was out.
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.composer.update(cx, |input, cx| {
+                    input.set_value("one more thing, and the tests", window, cx)
+                })
             })
-        })
-    });
-    show(
-        &workspace,
-        &mut visual,
-        refused(&view, 1, "b", "one more thing", ENDED),
-    );
-    let (_, creates) = sent(&mut commands);
-    let [request] = &creates[..] else {
-        panic!("the refusal resumes it: {creates:?}")
-    };
-    assert_eq!(request.message, "one more thing", "the draft that was sent");
-    workspace.read_with(&visual, |this, cx| {
-        assert_eq!(
-            this.composer.read(cx).value(),
-            "one more thing, and the tests",
-            "the edit stays"
-        );
-        assert_eq!(this.resume_draft.as_deref(), Some("one more thing"));
-    });
+        });
+        let refused = refused(&view, number, "b", "one more thing", ENDED);
+        show(&workspace, &mut visual, refused.clone());
+        let (_, creates) = sent(&mut commands);
+        let [request] = &creates[..] else {
+            panic!("the refusal resumes it: {creates:?}")
+        };
+        assert_eq!(request.message, "one more thing", "the draft that was sent");
+        workspace.read_with(&visual, |this, cx| {
+            assert_eq!(
+                this.composer.read(cx).value(),
+                "one more thing, and the tests",
+                "the edit stays"
+            );
+            assert_eq!(this.resume_draft.as_deref(), Some("one more thing"));
+        });
+        let mut next = refused;
+        next.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+            number: 1,
+            session: Some("b".into()),
+            error: resume_refused.then(|| "provider unavailable".to_owned()),
+            unsent_message: None,
+        });
+        show(&workspace, &mut visual, next);
+        workspace.read_with(&visual, |this, cx| {
+            let expected = if resume_refused {
+                "one more thing, and the tests"
+            } else {
+                ", and the tests"
+            };
+            assert_eq!(
+                this.composer.read(cx).value(),
+                expected,
+                "resume refused: {resume_refused}"
+            );
+        });
+    }
 }
 
 /// The hub types its refusal (`refusal` on the receipt), and that code, not

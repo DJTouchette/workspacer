@@ -1594,6 +1594,9 @@ impl Workspace {
                             self.extras.notice.clear();
                         }
                         self.extras.quotes.remove(&resumed);
+                        if !resume_restored {
+                            self.drop_sent_draft(&resumed, &draft, window, cx);
+                        }
                         // Held until the session shows the resume took: a
                         // provider that finds nothing to resume says so
                         // only once its CLI has started (`watch_resumed`).

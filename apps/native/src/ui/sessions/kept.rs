@@ -415,8 +415,10 @@ impl Workspace {
     }
 
     /// A refused resume gives the composer its draft back, ahead of
-    /// anything typed while the launch was out. A conversation the user has
-    /// left since gets it back as its saved draft.
+    /// anything typed while the launch was out. What was typed by editing
+    /// the draft still shown (it starts with the draft) already holds it,
+    /// and comes back alone. A conversation the user has left since gets it
+    /// back as its saved draft.
     pub(in crate::ui) fn restore_resume_draft(
         &mut self,
         session: &str,
@@ -435,6 +437,8 @@ impl Workspace {
         };
         let restored = if typed.trim().is_empty() {
             draft
+        } else if typed.trim_start().starts_with(draft.trim()) {
+            typed
         } else {
             format!("{draft}\n{typed}")
         };
@@ -443,6 +447,42 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value(restored, window, cx));
         } else {
             self.drafts.insert(session.to_owned(), restored);
+        }
+    }
+
+    /// A resume the hub took has sent its draft: an edit of that draft
+    /// still in the composer (typed while the refused send was out, so it
+    /// starts with the draft) keeps only what was added to it, so Enter
+    /// sends that and never the sent message again. Anything else typed is
+    /// left as it is.
+    pub(in crate::ui) fn drop_sent_draft(
+        &mut self,
+        session: &str,
+        draft: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = draft.trim();
+        if draft.is_empty() {
+            return;
+        }
+        let shown = self.view.is_selected(session);
+        let typed = if shown {
+            self.composer.read(cx).value().to_string()
+        } else {
+            self.drafts.get(session).cloned().unwrap_or_default()
+        };
+        let Some(added) = typed.trim_start().strip_prefix(draft) else {
+            return;
+        };
+        let added = added.trim().to_owned();
+        if shown {
+            self.composer
+                .update(cx, |input, cx| input.set_value(added, window, cx));
+        } else if added.is_empty() {
+            self.drafts.remove(session);
+        } else {
+            self.drafts.insert(session.to_owned(), added);
         }
     }
 
