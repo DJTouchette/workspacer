@@ -205,8 +205,8 @@ seen, including hidden (archived) ones, which are labelled as such.
   in-memory row from `GET /sessions/{id}` (cached, refreshed on
   `sessionOpen.changed`), so sidebar sessions never vanish because claudemon
   evicted them from memory. The same fill lists stopped sessions the engine's
-  default list leaves out for want of a counted prompt or tool call, which
-  without Claude's hooks is all of them. So `sessions.snapshots` waits for the
+  default list leaves out because it proved they were never used
+  (`neverWritten` on the row; they read Ended). So `sessions.snapshots` waits for the
   first fill after a start (at most 2 s: a slow engine never hangs it), and a
   row found after a list was already answered is announced as a
   `sessions.snapshot`.
