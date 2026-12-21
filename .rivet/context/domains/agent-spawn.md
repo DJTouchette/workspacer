@@ -144,12 +144,21 @@ session to resume, or focusing its composer, asks the hub to start the
   remote clients, not windows: the native app has one bus connection per
   process, shared by all its windows. A provider relay forwards each
   upstream caller's calls on a local connection of its own (closed when
-  that caller disconnects, or after 60 s without a call). A connection's
-  pre-warms are discarded when it closes (the broker's `disconnect` calls
-  `Lifecycle::discard_prewarms_of`), so a relayed pre-warm lasts at most
-  about 60 s past its client's last relayed call. A reconnected client has
-  a new id: a `cancel` naming a session, from a client holding no pre-warm
-  at all, takes any client's pre-warm of that session. One per session (a
+  that caller disconnects, or after 60 s without a call, but kept for
+  `PREWARM_TTL` after its last `launch.prewarm` that is not a cancel:
+  `provider_relay` `keep_until`/`retained`; at its 128-caller cap such a
+  connection is evicted last). A connection's pre-warms are discarded when
+  it closes: the broker's `disconnect` records the close synchronously
+  (`Lifecycle::connection_closed`, the last `MAX_CLOSED` (1024) ids) and,
+  if it held one, spawns `discard_prewarms_of`. A pre-warm whose
+  connection closed while it was on its way (waiting on the engine
+  inventory) is skipped (`reason: "closed"`) when it would become pending,
+  and one that started is discarded as it lands. A reconnected client has
+  a new id: a `cancel` naming a session takes another client's pre-warm of
+  it only when that client's connection has closed (normally its close
+  already discarded it); a live client's pre-warm is never taken by
+  another's cancel (client A's stale cancel after B's pre-warm of the same
+  session replaced A's is a no-op). One per session (a
   pre-warm of a session another client holds takes it over), and at most
   `MAX_PREWARMS` (3) in all, the oldest going first. Any client's launch
   adopts it.

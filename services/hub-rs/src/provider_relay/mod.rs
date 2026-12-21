@@ -99,11 +99,55 @@ struct LocalCaller {
     client: Client,
     active: AtomicUsize,
     last: Mutex<Instant>,
+    /// Kept until then whatever its idle time: the local hub discards a
+    /// connection's pre-warms when it closes, so the connection that asked
+    /// for one stays for the pre-warm's TTL (unless its upstream caller
+    /// closes first, or capacity needs the slot).
+    keep_until: Mutex<Option<Instant>>,
 }
-impl Drop for LocalCaller {
-    fn drop(&mut self) {
-        self.client.close();
+/// How long a local caller connection with no call in flight is kept.
+const CALLER_IDLE: Duration = Duration::from_secs(60);
+impl LocalCaller {
+    fn new(client: Client) -> Self {
+        Self {
+            client,
+            active: AtomicUsize::new(0),
+            last: Mutex::new(Instant::now()),
+            keep_until: Mutex::new(None),
+        }
     }
+    /// Whether the idle sweep keeps it (see [`retained`]).
+    fn retained(&self, now: Instant) -> bool {
+        retained(
+            self.active.load(Ordering::Acquire),
+            *self.last.lock().unwrap(),
+            *self.keep_until.lock().unwrap(),
+            now,
+        )
+    }
+    /// Note a call of local `method` with `params` (see [`keep_until`]).
+    fn calling(&self, method: &str, params: &Value) {
+        if let Some(until) = keep_until(method, params, Instant::now()) {
+            *self.keep_until.lock().unwrap() = until;
+        }
+    }
+}
+/// Whether the idle sweep keeps a local caller connection: a call in
+/// flight, one within [`CALLER_IDLE`], or a pre-warm it asked for still
+/// within its TTL.
+fn retained(active: usize, last: Instant, keep_until: Option<Instant>, now: Instant) -> bool {
+    active > 0
+        || now.saturating_duration_since(last) < CALLER_IDLE
+        || keep_until.is_some_and(|until| now < until)
+}
+/// What a call of local `method` with `params` at `now` makes of the time a
+/// connection is kept until: `launch.prewarm` keeps it for the pre-warm's
+/// TTL, its cancel stops keeping it, anything else leaves it (`None`).
+fn keep_until(method: &str, params: &Value, now: Instant) -> Option<Option<Instant>> {
+    (method == workspacer_kernel::methods::LAUNCH_PREWARM).then(|| {
+        (params["cancel"] != true)
+            .then(|| now + crate::services::launch::agent_lifecycle::PREWARM_TTL)
+    })
 }
 struct Active(Arc<LocalCaller>);
 impl Drop for Active {
@@ -215,15 +259,14 @@ impl Relay {
         if let Some(caller) = cache.get(&proof) {
             return Ok(caller.clone());
         }
-        cache.retain(|_, caller| {
-            caller.active.load(Ordering::Acquire) > 0
-                || caller.last.lock().unwrap().elapsed() < Duration::from_secs(60)
-        });
+        let now = Instant::now();
+        cache.retain(|_, caller| caller.retained(now));
         if cache.len() >= 128 {
+            // At capacity even one kept for its pre-warm may go, last.
             let oldest = cache
                 .iter()
                 .filter(|(_, caller)| caller.active.load(Ordering::Acquire) == 0)
-                .min_by_key(|(_, caller)| *caller.last.lock().unwrap())
+                .min_by_key(|(_, caller)| (caller.retained(now), *caller.last.lock().unwrap()))
                 .map(|(proof, _)| proof.clone());
             if let Some(oldest) = oldest {
                 cache.remove(&oldest);
@@ -234,11 +277,7 @@ impl Relay {
             .hub
             .connect_provider_caller(proof.clone(), self.config.scope)
             .await?;
-        let caller = Arc::new(LocalCaller {
-            client: Client::from_connection(connection),
-            active: AtomicUsize::new(0),
-            last: Mutex::new(Instant::now()),
-        });
+        let caller = Arc::new(LocalCaller::new(Client::from_connection(connection)));
         cache.insert(proof, caller.clone());
         Ok(caller)
     }
@@ -376,7 +415,7 @@ impl Relay {
       if let Some(exit)=&self.last_exit{info["lastExit"]=serde_json::to_value(exit)?;}send(socket,&Frame{id:frame.id,result:Some(info),..Frame::op("result")}).await?;continue}
       if tasks.len()>=64||active_ids.contains(&frame.id){send(socket,&Frame::error(frame.id,"provider is busy or call identity is already active")).await?;continue}
       let Some(proof)=frame.provider_caller else{send(socket,&Frame::error(frame.id,"broker-verified provider caller context is required")).await?;continue};if closed_callers.contains(&proof.connection_id){send(socket,&Frame::error(frame.id,"original caller disconnected; request was not admitted")).await?;continue}
-      let caller=match self.caller(proof,&mut callers).await{Ok(caller)=>caller,Err(error)=>{send(socket,&Frame::error(frame.id,error.to_string())).await?;continue}};caller.active.fetch_add(1,Ordering::AcqRel);let active=Active(caller);let method=offered[&frame.method].clone();let timeout=crate::protocol::provider_timeout(&method,Duration::from_secs(30));let id=frame.id;active_ids.insert(id.clone());let params=frame.params.unwrap_or(Value::Null);
+      let caller=match self.caller(proof,&mut callers).await{Ok(caller)=>caller,Err(error)=>{send(socket,&Frame::error(frame.id,error.to_string())).await?;continue}};caller.active.fetch_add(1,Ordering::AcqRel);let active=Active(caller);let method=offered[&frame.method].clone();let timeout=crate::protocol::provider_timeout(&method,Duration::from_secs(30));let id=frame.id;active_ids.insert(id.clone());let params=frame.params.unwrap_or(Value::Null);active.0.calling(&method,&params);
       attempt=attempt.checked_add(1).ok_or_else(||anyhow!("provider call generation exhausted"))?;let current=attempt;let key=id.clone();let task=tasks.spawn(async move{let result=active.0.client.call_with_timeout(&method,params,timeout).await;drop(active);Reply{generation,attempt:current,id,result}});cancellations.insert(key,(current,task));
      },
      "cancel"=>{if frame.caller_context_version!=1{bail!("invalid negotiated cancellation")};if let Some((_,task))=cancellations.remove(&frame.id){active_ids.remove(&frame.id);task.abort();}},
@@ -387,7 +426,7 @@ impl Relay {
     }
    },
    event=stream.recv()=>match event{Ok(event)=>{if event.hub.is_empty()&&methods::event_allowed(&event.topic,&accepted,&demand){send(socket,&Frame{event:Some(event),..Frame::op("publish")}).await?;}},Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{if accepted.contains("sessions.snapshots")&& let Ok(rows)=events.call(workspacer_kernel::methods::SESSIONS_SNAPSHOTS,Value::Null).await&& let Some(rows)=rows.as_array(){for row in rows{send(socket,&Frame{event:Some(Event::new("sessions.snapshot","brain",row.clone())),..Frame::op("publish")}).await?;}}let mut topics=base.clone();topics.extend(demand.iter().cloned());events.topics(BTreeSet::new()).await?;events.topics(topics).await?;},Err(_)=>bail!("local provider event stream closed")},
-   _=sweep.tick()=>callers.retain(|_,caller|caller.active.load(Ordering::Acquire)>0||caller.last.lock().unwrap().elapsed()<Duration::from_secs(60)),
+   _=sweep.tick()=>{let now=Instant::now();callers.retain(|_,caller|caller.retained(now))},
   }}}.await;
         // Close cached identities even while active calls hold Arc clones. Local
         // engine effects remain owned; only their abandoned reply waiters cancel.
