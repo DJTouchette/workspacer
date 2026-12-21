@@ -72,11 +72,13 @@ impl Workspace {
             if receipt.error.is_none() {
                 if let Some(sent) = self.extras.sent_drafts.remove(session) {
                     self.let_sent_draft_go(session, &sent, window, cx);
+                    self.hub_delivered(receipt, sent, cx);
                 }
             } else if !self.resume_after_refusal(next, receipt, window, cx) {
                 // Refused: it stays in the composer, with its attachments,
                 // quotes and references.
                 self.extras.sent_drafts.remove(session);
+                self.extras.hub_resumes.remove(session);
             }
         }
     }

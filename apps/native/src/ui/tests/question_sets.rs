@@ -180,6 +180,7 @@ fn question_picker_answers_by_click_and_keyboard_without_touching_the_draft(
         action: Action::Answers(expected, None),
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -247,6 +248,7 @@ fn old_answer_receipt_does_not_lock_a_new_question_set(cx: &mut TestAppContext) 
         action: sent[0].clone(),
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(next), window, cx))
@@ -416,6 +418,7 @@ fn secret_answers_are_sent_then_never_kept(cx: &mut TestAppContext) {
         action: sent[0].clone(),
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -518,6 +521,7 @@ fn async_questions_answer_from_the_transcript_without_blocking_the_composer(
         action: sent[0].clone(),
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -558,6 +562,7 @@ fn an_async_answer_settling_after_a_later_stop_marks_its_card_answered(cx: &mut 
         action: Action::Stop,
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -576,6 +581,7 @@ fn an_async_answer_settling_after_a_later_stop_marks_its_card_answered(cx: &mut 
         action: sent[0].clone(),
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

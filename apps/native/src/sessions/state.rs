@@ -504,6 +504,17 @@ pub struct ActionReceipt {
     /// what was refused, to act on rather than the wording. `None` for an
     /// untyped error (and from a hub older than the codes) or none at all.
     pub refusal: Option<String>,
+    pub delivered: Delivered,
+}
+
+/// What the hub did to deliver a send, when more than hand it over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Delivered {
+    /// It resumed the stopped session it went to.
+    pub resumed: bool,
+    /// The session it went to instead of the one written to: a replaced
+    /// manager's successor, the Lookout's current conversation.
+    pub went_to: Option<SessionId>,
 }
 
 #[derive(Clone, Debug)]

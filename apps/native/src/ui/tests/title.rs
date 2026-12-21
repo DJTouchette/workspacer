@@ -1352,6 +1352,7 @@ fn change_model_switches_model_and_effort_without_substitution(cx: &mut TestAppC
                 action: Action::SetEffort("high".into()),
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             this.model_choice = "gpt-5.4".into();
             this.reconcile_effort(window, cx);

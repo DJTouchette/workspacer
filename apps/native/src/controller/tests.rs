@@ -2298,6 +2298,46 @@ mod republish_tests {
         );
     }
 
+    /// The hub resumed the session with the message: its bubble is a
+    /// launch's from here on. One that went to another session is echoed
+    /// there, so its bubble goes, and the receipt says where.
+    #[tokio::test]
+    async fn a_send_the_hub_resumed_or_routed_is_told_from_a_plain_one() {
+        for (reply, bubble, delivered) in [
+            (json!({"ok":true}), Some(false), Default::default()),
+            (
+                json!({"ok":true,"resumed":true}),
+                Some(true),
+                crate::sessions::state::Delivered {
+                    resumed: true,
+                    went_to: None,
+                },
+            ),
+            (
+                json!({"ok":true,"resumed":true,"sessionId":"b","redirected":true}),
+                None,
+                crate::sessions::state::Delivered {
+                    resumed: true,
+                    went_to: Some("b".into()),
+                },
+            ),
+        ] {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            let mut sent = first_turn_bubble(7, "a");
+            sent.launch = false;
+            sent.accepted = false;
+            let text = sent.text.clone();
+            ctl.view.sessions.pending_messages.push(sent);
+            ctl.action_settled(7, "a".into(), Action::Send(text), Ok(reply));
+            let shown = ctl.view.sessions.pending_messages.first();
+            assert_eq!(shown.map(|p| p.launch && p.resumed), bubble);
+            assert!(shown.is_none_or(|p| p.accepted));
+            let receipt = ctl.view.sessions.receipt.as_ref().expect("answered");
+            assert_eq!(receipt.delivered, delivered);
+        }
+    }
+
     /// The user picks another session while a new one is starting: its
     /// placeholder row stays through a roster read that cannot list it yet,
     /// as the launch shown (not only as a row just made), and the receipt

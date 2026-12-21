@@ -467,6 +467,7 @@ fn a_refused_hub_rename_replaces_name_saved(cx: &mut TestAppContext) {
                 action: Action::Rename("Release prep".into()),
                 error: Some(refusal.into()),
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(view), window, cx);
             assert_eq!(this.extras.notice, refusal);

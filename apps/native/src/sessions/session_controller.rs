@@ -646,6 +646,7 @@ impl ControllerLoop {
             action,
             error: Some(error),
             refusal: None,
+            delivered: Default::default(),
         });
         self.dirty = true;
     }
@@ -948,6 +949,25 @@ impl ControllerLoop {
             pending.queued |= queued && !pending.now;
             pending.uuid = message_uuid;
         }
+        let delivered = reply
+            .as_ref()
+            .filter(|_| error.is_none() && action.sent_text().is_some())
+            .map(|reply| crate::sessions::state::Delivered {
+                resumed: reply.resumed,
+                went_to: reply.went_to().map(SessionId::from),
+            })
+            .unwrap_or_default();
+        if delivered.went_to.is_some() {
+            // It is echoed there, never here.
+            self.view
+                .sessions
+                .pending_messages
+                .retain(|p| p.number != number);
+        } else if delivered.resumed
+            && let Some(text) = action.sent_text()
+        {
+            self.send_resumed(number, &session, text);
+        }
         // A refused live switch says what was refused: the title chip
         // keeps the hub's recorded value, so the notice is the only
         // sign the pick did not take.
@@ -1056,6 +1076,7 @@ impl ControllerLoop {
             action,
             error,
             refusal,
+            delivered,
         });
         self.fetch_fleet();
         self.fetch_conversation();

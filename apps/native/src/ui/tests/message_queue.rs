@@ -325,6 +325,7 @@ fn answer(
         action,
         error: error.map(str::to_owned),
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
@@ -685,6 +686,7 @@ fn a_refused_effort_switch_is_a_notice_and_the_chip_keeps_its_value(cx: &mut Tes
         action: Action::SetEffort("high".into()),
         error: Some(next.shell.notice.clone()),
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

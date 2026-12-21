@@ -174,6 +174,9 @@ pub(in crate::ui) struct Extras {
     pub slash_list_height: gpui::Pixels,
     /// Each session's draft out as a send, until its receipt.
     pub sent_drafts: HashMap<String, crate::ui::sessions::sent::SentDraft>,
+    /// Sends to a stopped session the hub may resume with them, until their
+    /// receipt: each knows where the conversation ended.
+    pub hub_resumes: HashMap<String, crate::ui::sessions::kept::Resume>,
     /// Where the composer's caret or selection started when last seen
     /// (UTF-16): where the next change to it begins.
     pub composer_from: usize,
@@ -450,6 +453,7 @@ impl Extras {
             slash_menu_height: gpui::Pixels::ZERO,
             slash_list_height: gpui::Pixels::ZERO,
             sent_drafts: HashMap::new(),
+            hub_resumes: HashMap::new(),
             composer_from: 0,
             answer_watches: Vec::new(),
             quotes: HashMap::new(),

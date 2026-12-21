@@ -30,6 +30,7 @@ fn keyboard_send_preserves_unicode_and_failed_drafts(cx: &mut TestAppContext) {
         action: Action::Send(text.clone()),
         error: Some("Disconnected; outcome unknown".into()),
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -268,6 +269,7 @@ fn late_send_completion_does_not_clear_another_sessions_draft(cx: &mut TestAppCo
                 action: Action::Send("Alpha draft".into()),
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(acknowledged), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "Beta draft");
@@ -773,6 +775,7 @@ fn attachment_receipts_preserve_new_drafts_and_other_sessions(cx: &mut TestAppCo
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "other draft");
@@ -812,6 +815,7 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
                 action: Action::Stop,
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(stopped.clone()), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "inspect this");
@@ -825,6 +829,7 @@ fn a_send_answered_after_a_later_stop_still_clears_its_draft(cx: &mut TestAppCon
                 action: sent(),
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(answered), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
@@ -859,6 +864,7 @@ fn receipts_settling_in_one_read_are_all_acted_on(cx: &mut TestAppContext) {
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             next.sessions.push_receipt(ActionReceipt {
                 number: 2,
@@ -866,6 +872,7 @@ fn receipts_settling_in_one_read_are_all_acted_on(cx: &mut TestAppContext) {
                 action: Action::Stop,
                 error: None,
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "");
@@ -894,6 +901,7 @@ fn failed_attachment_send_keeps_original_draft_and_file(cx: &mut TestAppContext)
                 action: Action::Send("[Image: /remote/screen.png]\ninspect this".into()),
                 error: Some("Disconnected; outcome unknown".into()),
                 refusal: None,
+                delivered: Default::default(),
             });
             this.update_view(Arc::new(next), window, cx);
             assert_eq!(this.composer.read(cx).value().as_ref(), "inspect this");
@@ -1728,6 +1736,7 @@ fn answered(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text:
         action: Action::Send(text.into()),
         error: None,
         refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

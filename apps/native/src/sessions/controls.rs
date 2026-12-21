@@ -170,16 +170,18 @@ impl Action {
                 methods::SESSIONS_SET_PERMISSION_MODE,
                 json!({"sessionId":id,"mode":mode}),
             ),
+            // `resumePaused`: the user typed it, so a session the closing
+            // app paused may resume with it; nobody else's message does that.
             Self::Send(text) => (
                 methods::SESSIONS_SEND_MESSAGE,
-                json!({"sessionId":id, "text":text}),
+                json!({"sessionId":id, "text":text, "resumePaused":true}),
             ),
             Self::SendNow(text) => (
                 methods::SESSIONS_SEND_MESSAGE,
-                json!({"sessionId":id, "text":text, "delivery":"now"}),
+                json!({"sessionId":id, "text":text, "resumePaused":true, "delivery":"now"}),
             ),
             Self::SendImages { text, images, now } => {
-                let mut params = json!({"sessionId":id, "text":text,
+                let mut params = json!({"sessionId":id, "text":text, "resumePaused":true,
                     "images": images.iter().map(|path| json!({"path":path})).collect::<Vec<_>>()});
                 if *now {
                     params["delivery"] = json!("now");

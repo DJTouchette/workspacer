@@ -1081,6 +1081,9 @@ be expanded, and attachment controls share the composer action row.
   `src/sessions/history.rs`. Open reads an existing conversation; Resume opens a launch
   form with its identity, known model/context, and Ask permissions. Creation is
   explicit. Claude and Codex resumes are supported.
+  A message written to a paused session resumes it. For a paused manager or
+  Lookout conversation the hub does that, or passes the message to the one that
+  took its place, which this window then opens.
   **Session…** renames, archives/restores, and offers a confirmed **End session**;
   Interrupt remains a separate control. Names are saved on this device, scoped
   to the connection; where the hub offers `sessions.rename` the name is also sent

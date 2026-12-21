@@ -344,11 +344,24 @@ pub struct ActionReply {
     /// The images reached the agent only as file paths.
     #[serde(default, deserialize_with = "super::decode::exactly_true")]
     pub images_as_markers: bool,
+    /// The message resumed the stopped session it went to.
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    pub resumed: bool,
+    /// It went to `session_id`, not the session written to.
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    redirected: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    session_id: Option<String>,
 }
 
 impl ActionReply {
     pub fn parse(reply: &Value) -> Self {
         super::decode::object(reply)
+    }
+
+    /// The session a routed message went to instead of the one written to.
+    pub fn went_to(&self) -> Option<&str> {
+        self.session_id.as_deref().filter(|_| self.redirected)
     }
 
     /// The hub held it for later (`queued: true` or `disposition: "queued"`).

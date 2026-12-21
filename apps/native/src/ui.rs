@@ -2435,6 +2435,18 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // The hub resumes a paused manager or Lookout conversation itself,
+        // or the one that took its place.
+        let hub_resumes = self
+            .selected_session()
+            .filter(|s| self.hub_resumes(s))
+            .cloned();
+        if let Some(session) = &hub_resumes {
+            if kind == Submit::Queue {
+                return;
+            }
+            self.hub_resume_out(session);
+        }
         let images = self.attachment_images(id.as_str());
         if kind == Submit::Queue && !images.is_empty() {
             // The hub queue replays text only; an image has to go now.

@@ -656,6 +656,17 @@ impl ControllerLoop {
         });
     }
 
+    /// A send that resumed its stopped session is that launch's first message
+    /// from here on: its bubble and the session read Starting until the first
+    /// turn, as when this client resumes it.
+    pub(crate) fn send_resumed(&mut self, number: u64, session: &SessionId, text: &str) {
+        let pending = &mut self.view.sessions.pending_messages;
+        if let Some(shown) = pending.iter_mut().find(|p| p.number == number) {
+            shown.launch = true;
+            self.settle_launch_message(number, Some((session, text)), true);
+        }
+    }
+
     /// Settle what a launch showed of its first message: delivered with the
     /// launch, it waits as an accepted bubble for the transcript's echo
     /// (shown now for a new session, whose id only the receipt names);

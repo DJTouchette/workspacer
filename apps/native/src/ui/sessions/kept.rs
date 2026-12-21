@@ -185,6 +185,11 @@ impl Resume {
         }
     }
 
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(in crate::ui) fn seen_live(&mut self) {
+        self.live = true;
+    }
+
     fn echoes(&self, row: &Row) -> bool {
         let draft = self.sent.draft.trim();
         // A slash command is echoed as one.
@@ -268,6 +273,15 @@ impl Resume {
     }
 }
 
+/// The hub decides where a message to `session` goes: a manager may have
+/// been replaced and a Lookout conversation reset, and only the hub knows.
+/// Not a linked machine's: its hub takes ours for a Peer, whose messages
+/// wake nothing there, so that one is resumed by name as any session is.
+fn hub_routes(session: &Session) -> bool {
+    (session.wake_target || session.lookout)
+        && wks_native::topology::federation::host_of(session.id.as_str()).is_none()
+}
+
 impl Workspace {
     /// Stopped while open and not ended on purpose (the hub's open set lists
     /// it without an `ended` mark): shown as paused and resumable from its
@@ -280,26 +294,58 @@ impl Workspace {
     /// What this session shows, with the hub's open set (a launchable
     /// session it lists as paused) and the archive this client keeps.
     /// A session with nothing to resume is never paused: it reads Ended,
-    /// whatever the open set says.
+    /// whatever the open set says. One the hub is being asked to resume with
+    /// a message reads Starting from the send on.
     pub(in crate::ui) fn display_state<'a>(&self, session: &'a Session) -> DisplayState<'a> {
+        let paused = self.left_paused(session);
+        if paused && self.sent_to_resume(session) {
+            return DisplayState::Starting;
+        }
         session.display_state(Overlays {
-            paused: session.provider.resumable()
-                && self.view.sessions.is_paused(session.id.as_str())
-                && !self.nothing_to_resume(session),
+            paused,
             archived: self.archived(session.id.as_str()),
         })
+    }
+
+    fn left_paused(&self, session: &Session) -> bool {
+        session.stopped()
+            && session.provider.resumable()
+            && self.view.sessions.is_paused(session.id.as_str())
+            && !self.nothing_to_resume(session)
+    }
+
+    /// A message to this one is with the hub, which resumes it (a former
+    /// Lookout conversation is not the one that starts).
+    fn sent_to_resume(&self, session: &Session) -> bool {
+        hub_routes(session)
+            && self.view.sessions.sending_to(&session.id)
+            && (!session.lookout || self.current_lookout(session))
+    }
+
+    fn current_lookout(&self, session: &Session) -> bool {
+        let lookout = self.view.sessions.lookout();
+        lookout.is_some_and(|l| l.session_id.as_ref() == Some(&session.id))
     }
 
     /// The composer's next message resumes this stopped session from here:
     /// it is paused, or it was opened from History's Resume (the user's
     /// explicit ask, which nothing here vetoes: a CLI that finds nothing to
     /// resume says so on the receipt). Any other stopped session's message
-    /// goes to the hub, which decides ([`Self::resumes_after_refusal`]).
+    /// goes to the hub, which decides ([`Self::resumes_after_refusal`]), and
+    /// so does a paused manager's or Lookout conversation's
+    /// ([`Self::hub_routes`]).
     pub(in crate::ui) fn resumable(&self, session: &Session) -> bool {
         session.stopped()
             && session.provider.resumable()
-            && (self.paused(session)
+            && (self.paused(session) && !hub_routes(session)
                 || self.extras.resume_open.as_deref() == Some(session.id.as_str()))
+    }
+
+    /// A paused manager or Lookout conversation the user has not asked to
+    /// resume by name: the hub resumes it with the message, or the one that
+    /// took its place.
+    pub(in crate::ui) fn hub_resumes(&self, session: &Session) -> bool {
+        self.left_paused(session) && hub_routes(session) && !self.resumable(session)
     }
 
     /// A stopped session whose message goes to the hub (`sessions.sendMessage`)
@@ -436,6 +482,65 @@ impl Workspace {
         self.extras.refused_live.remove(session);
     }
 
+    /// `session`'s message goes to the hub, which may resume a session with
+    /// it: remember where its conversation ends.
+    pub(in crate::ui) fn hub_resume_out(&mut self, session: &Session) {
+        let resume = Resume::new(
+            session.id.as_str(),
+            Default::default(),
+            self.rows_of(session),
+        );
+        self.extras
+            .hub_resumes
+            .insert(session.id.to_string(), resume);
+    }
+
+    /// The hub delivered `sent`. One that resumed a session is watched like
+    /// a resume from here: its provider may yet find no conversation, and
+    /// then the draft comes back. One that went to another session (the one
+    /// that took this one's place) is followed there.
+    pub(in crate::ui) fn hub_delivered(
+        &mut self,
+        receipt: &wks_native::sessions::state::ActionReceipt,
+        sent: SentDraft,
+        cx: &mut Context<Self>,
+    ) {
+        let from = receipt.session.as_str();
+        let out = self.extras.hub_resumes.remove(from);
+        let went_to = receipt.delivered.went_to.as_ref();
+        if receipt.delivered.resumed {
+            let resume = out.filter(|_| went_to.is_none()).unwrap_or_else(|| {
+                // Its conversation is not the one shown.
+                Resume::new(
+                    went_to.unwrap_or(&receipt.session).as_str(),
+                    Default::default(),
+                    None,
+                )
+            });
+            self.watch_resume(Resume { sent, ..resume });
+        }
+        let Some(target) = went_to else {
+            return;
+        };
+        let roster = &self.view.sessions.roster;
+        if let Some(session) = roster.iter().find(|s| s.id == *target) {
+            self.extras.notice =
+                format!("Sent to {}, which took this one's place.", session.title());
+            if self.view.is_selected(from) && self.view.sessions.child.is_none() {
+                self.command(Command::Select(target.clone()), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The rows of `session`'s conversation, when it is the one shown.
+    fn rows_of(&self, session: &Session) -> Option<&VecDeque<Arc<Row>>> {
+        (self.view.is_selected(session.id.as_str())
+            && self.view.sessions.child.is_none()
+            && !self.view.conversation.loading)
+            .then_some(&self.view.conversation.transcript.rows)
+    }
+
     /// The hub took a resume: watched from here on. One per session, the
     /// newest.
     pub(in crate::ui) fn watch_resume(&mut self, mut resume: Resume) {
@@ -550,6 +655,10 @@ impl Workspace {
         } else if self.nothing_to_resume(session) {
             NOTHING_TO_RESUME
         } else if self.resumable(session) || self.resumes_after_refusal(session) {
+            "Ready · sending resumes this session"
+        } else if self.hub_resumes(session) && !session.lookout {
+            "Ready · sending resumes this manager, or reaches the one that replaced it"
+        } else if self.hub_resumes(session) && self.current_lookout(session) {
             "Ready · sending resumes this session"
         } else if session.lookout {
             "Ended · sending goes to the Lookout's current conversation"
@@ -742,12 +851,8 @@ impl Workspace {
         sent: SentDraft,
         cx: &mut Context<Self>,
     ) {
-        let shown = (self.view.is_selected(session.id.as_str())
-            && self.view.sessions.child.is_none()
-            && !self.view.conversation.loading)
-            .then_some(&self.view.conversation.transcript.rows);
         let request = resume_request(session, sent.message.clone());
-        let resume = Resume::new(session.id.as_str(), sent, shown);
+        let resume = Resume::new(session.id.as_str(), sent, self.rows_of(session));
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))

@@ -503,9 +503,13 @@ mod tests {
         assert_eq!(method, "sessions.sendMessage");
         assert_eq!(
             params,
-            serde_json::json!({"sessionId":"a","text":"look","images":[{"path":"/u/m-1-abcdef01.png"}]})
+            serde_json::json!({"sessionId":"a","text":"look","resumePaused":true,"images":[{"path":"/u/m-1-abcdef01.png"}]})
         );
         assert_eq!(send(true).wire("a").1["delivery"], "now");
+        // Every message the user sends may resume a session the app paused.
+        for typed in [Action::Send("go".into()), Action::SendNow("go".into())] {
+            assert_eq!(typed.wire("a").1["resumePaused"], true);
+        }
         assert_eq!(send(true).draft_text(), Some("look"));
         let session = |provider: &str, transport: &str| Session {
             provider: provider.into(),

@@ -446,6 +446,7 @@ fn refused(view: &View, number: u64, session: &str, text: &str, error: &str) -> 
         action: Action::Send(text.into()),
         error: Some(error.into()),
         refusal: None,
+        delivered: Default::default(),
     });
     view
 }
@@ -1665,4 +1666,224 @@ fn a_message_the_provider_read_is_not_put_back(cx: &mut TestAppContext) {
             assert_eq!(this.composer.read(cx).value(), expected, "{case}");
         });
     }
+}
+
+/// A send of "carry on" from `session`'s composer, answered: `row` is how
+/// its row reads then, `delivered` what the hub did with the message.
+fn delivered(
+    view: &View,
+    number: u64,
+    session: &str,
+    delivered: wks_native::sessions::state::Delivered,
+) -> View {
+    let mut view = refused(view, number, session, "carry on", "");
+    let receipt = view.sessions.receipt.as_mut().unwrap();
+    receipt.error = None;
+    receipt.delivered = delivered;
+    view
+}
+
+/// A manager "m" and a Lookout conversation "l", the current one, both
+/// paused by the closing app, beside the Lookout's former one "f" and the
+/// manager "n" that runs, with `shown` open.
+fn paused_by_closing(shown: &str) -> View {
+    let mark = |id: &str, mode: &str| {
+        let mut session = session(id, mode);
+        session.lookout = matches!(id, "l" | "f");
+        session.wake_target = !session.lookout;
+        session
+    };
+    let rows = [
+        mark("m", "stopped"),
+        mark("l", "stopped"),
+        mark("f", "stopped"),
+        mark("n", "input"),
+    ];
+    let mut view = fleet(rows.to_vec(), shown);
+    view.sessions
+        .set_open(Some(open_set(&["m", "l", "f", "n"], &[])));
+    view.sessions.set_lookout(super::lookout_row::status(
+        serde_json::json!({"state":"idle","sessionId":"l"}),
+    ));
+    read_conversation(&mut view, &["Done."]);
+    view
+}
+
+/// Only the hub knows whether a paused manager was replaced or a Lookout
+/// conversation reset, so their messages go there, never straight into a
+/// resume that could bring an old one back beside the current one. The row
+/// reads Starting while the hub is at it, and a refusal leaves the draft.
+#[gpui::test]
+fn a_paused_managers_or_lookouts_message_goes_to_the_hub(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let cases = [
+        (
+            "m",
+            "Ready · sending resumes this manager, or reaches the one that replaced it",
+            "Starting",
+        ),
+        ("l", "Ready · sending resumes this session", "Starting"),
+        (
+            "f",
+            "Ended · sending goes to the Lookout's current conversation",
+            "Paused",
+        ),
+    ];
+    for (number, (id, hint, state)) in (1..).zip(cases) {
+        let view = paused_by_closing(id);
+        show(&workspace, &mut visual, view.clone());
+        workspace.read_with(&visual, |this, _| {
+            let row = this.selected_session().unwrap();
+            assert_eq!(this.stopped_hint(row), hint);
+            assert_eq!(this.status_of(row, this.palette()).0, "Paused", "{id}");
+        });
+        send_text(&workspace, &mut visual, "carry on");
+        let (acts, creates) = sent(&mut commands);
+        assert_eq!(acts, ["carry on"], "{id}");
+        assert!(creates.is_empty(), "{id}: not resumed from here");
+        let mut sending = view.clone();
+        sending.sessions.sending.push((number, id.into()));
+        show(&workspace, &mut visual, sending);
+        workspace.read_with(&visual, |this, _| {
+            let row = this.selected_session().unwrap();
+            assert_eq!(this.status_of(row, this.palette()).0, state, "{id}");
+        });
+        show(
+            &workspace,
+            &mut visual,
+            refused(&view, number, id, "carry on", ENDED),
+        );
+        let (_, creates) = sent(&mut commands);
+        assert!(creates.is_empty(), "{id}: nor once refused");
+        workspace.read_with(&visual, |this, cx| {
+            assert_eq!(this.composer.read(cx).value(), "carry on", "{id}");
+        });
+    }
+}
+
+/// Queueing waits for a running turn: a paused one has none, and is not
+/// woken by it.
+#[gpui::test]
+fn queueing_to_a_paused_manager_sends_nothing(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, paused_by_closing("m"));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.composer
+                .update(cx, |input, cx| input.set_value("later", window, cx));
+            this.submit(Submit::Queue, window, cx);
+        })
+    });
+    while let Ok(command) = commands.try_effect() {
+        assert!(!matches!(command, Command::Act { .. } | Command::Create(_)));
+    }
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value(), "later");
+    });
+}
+
+/// The user's explicit ask, and a linked machine's manager (whose hub takes
+/// ours for a Peer), are resumed by name.
+#[gpui::test]
+fn history_resume_and_a_linked_machines_manager_resume_by_name(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    show(&workspace, &mut visual, paused_by_closing("m"));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let m = this.selected_session().unwrap().clone();
+            this.open_to_resume(&m, window, cx);
+        })
+    });
+    send_text(&workspace, &mut visual, "carry on");
+    let (acts, creates) = sent(&mut commands);
+    assert!(acts.is_empty());
+    assert_eq!(creates[0].resume_session_id.as_deref(), Some("m"));
+
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut linked = session("hub:box/m", "stopped");
+    linked.wake_target = true;
+    let mut view = fleet(vec![linked], "hub:box/m");
+    view.sessions.set_open(Some(open_set(&["hub:box/m"], &[])));
+    read_conversation(&mut view, &["Done."]);
+    show(&workspace, &mut visual, view);
+    send_text(&workspace, &mut visual, "carry on");
+    let (acts, creates) = sent(&mut commands);
+    assert!(acts.is_empty());
+    assert_eq!(creates.len(), 1);
+}
+
+/// The hub resumed it with the message, but the provider then found no
+/// conversation: the message comes back, as from a resume of this client's.
+#[gpui::test]
+fn a_message_the_hub_resumed_with_comes_back_refused(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let view = paused_by_closing("m");
+    show(&workspace, &mut visual, view.clone());
+    send_text(&workspace, &mut visual, "carry on");
+    let resumed = wks_native::sessions::state::Delivered {
+        resumed: true,
+        went_to: None,
+    };
+    let mut up = delivered(&view, 1, "m", resumed);
+    let row = |view: &mut View, mode: &str, refused: bool| {
+        let row = &mut Arc::make_mut(&mut view.sessions.roster)[0];
+        *row = session("m", mode);
+        row.wake_target = true;
+        row.status.resume_refused = refused;
+    };
+    row(&mut up, "responding", false);
+    show(&workspace, &mut visual, up.clone());
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value(), "", "delivered");
+        assert!(watched(this, "m"));
+    });
+    row(&mut up, "stopped", true);
+    show(&workspace, &mut visual, up);
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(this.composer.read(cx).value(), "carry on");
+        assert!(no_conversation_said(this) && !watched(this, "m"));
+    });
+}
+
+/// It went to the manager that replaced this one: the window follows it
+/// there and says so. Should that one's provider refuse, the message waits
+/// in the composer of the session it went to.
+#[gpui::test]
+fn a_replaced_managers_message_is_followed_to_its_successor(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let view = paused_by_closing("m");
+    show(&workspace, &mut visual, view.clone());
+    send_text(&workspace, &mut visual, "carry on");
+    sent(&mut commands);
+    let routed = wks_native::sessions::state::Delivered {
+        resumed: true,
+        went_to: Some("n".into()),
+    };
+    show(&workspace, &mut visual, delivered(&view, 1, "m", routed));
+    let followed = std::iter::from_fn(|| commands.try_effect().ok())
+        .any(|c| matches!(c, Command::Select(id) if id == "n"));
+    assert!(followed);
+    workspace.read_with(&visual, |this, cx| {
+        assert!(
+            this.extras.notice.starts_with("Sent to "),
+            "{}",
+            this.extras.notice
+        );
+        assert_eq!(this.composer.read(cx).value(), "");
+        assert!(watched(this, "n") && !watched(this, "m"));
+    });
+    let mut gone = paused_by_closing("m");
+    let row = &mut Arc::make_mut(&mut gone.sessions.roster)[3];
+    row.mode = Some(wks_native::kernel::SessionMode::Stopped);
+    row.status.resume_refused = true;
+    workspace.update(&mut visual, |this, _| {
+        for resume in &mut this.extras.resumes {
+            resume.seen_live();
+        }
+    });
+    show(&workspace, &mut visual, gone);
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.drafts.get("n").map(String::as_str), Some("carry on"));
+        assert!(!this.drafts.contains_key("m"));
+    });
 }
