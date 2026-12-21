@@ -836,14 +836,10 @@ impl Sessions {
             .as_ref()
             .map(|s| s.manual_admission(&[from, to]))
             .transpose()?;
-        let _known_successor = self
-            .rows
-            .read()
-            .unwrap()
-            .get(to)
-            .cloned()
-            .map(|r| self.enrich(r))
-            .ok_or_else(|| anyhow!("successor is not a known live manager"))?;
+        // An existence check only: never enrich under the rows lock.
+        if !self.rows.read().unwrap().contains_key(to) {
+            bail!("successor is not a known live manager");
+        }
         let successor = self.enrich(snapshots::compat(
             self.request("GET", format!("/sessions/{to}"), None).await?,
         ));
