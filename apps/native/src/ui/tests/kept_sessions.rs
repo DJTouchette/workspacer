@@ -522,6 +522,45 @@ fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
     });
 }
 
+/// An ended manager is never resumed from its composer (the hub routes its
+/// messages, and refuses them once it has ended): its hint says so, and
+/// so does the notice once a message is refused, naming History's Resume
+/// rather than a bare "Ended".
+#[gpui::test]
+fn an_ended_manager_points_to_history_resume(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    let mut manager = session("m", "stopped");
+    manager.wake_target = true;
+    let mut view = fleet(vec![manager], "m");
+    view.sessions.set_open(Some(open_set(&["m"], &["m"])));
+    read_conversation(&mut view, &["Done."]);
+    show(&workspace, &mut visual, view.clone());
+    workspace.read_with(&visual, |this, _| {
+        let m = &this.view.sessions.roster[0];
+        assert_eq!(
+            this.stopped_hint(m),
+            "Ended · use History › Resume to continue it"
+        );
+    });
+    send_text(&workspace, &mut visual, "carry on");
+    let (acts, _) = sent(&mut commands);
+    assert_eq!(acts, ["carry on"], "the hub decides");
+    show(
+        &workspace,
+        &mut visual,
+        refused(&view, 1, "m", "carry on", ENDED),
+    );
+    let (_, creates) = sent(&mut commands);
+    assert!(creates.is_empty(), "not resumed from here");
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.extras.notice,
+            crate::ui::sessions::kept::RESUME_FROM_HISTORY
+        );
+        assert_eq!(this.composer.read(cx).value(), "carry on", "draft kept");
+    });
+}
+
 /// What was typed between a send and its refusal is not the sent draft:
 /// the resume carries the draft that was sent, the later edit stays in the
 /// composer, and a refused resume brings the sent draft back ahead of it.

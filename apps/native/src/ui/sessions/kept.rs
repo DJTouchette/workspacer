@@ -39,6 +39,13 @@ pub(in crate::ui) fn resumable_refusal(
     }
 }
 
+/// What a session the hub routes messages for (a manager, a Lookout
+/// conversation) says once it has ended: the composer never resumes one
+/// (the hub routes its messages, and refuses them once it has ended);
+/// History's Resume does.
+pub(in crate::ui) const RESUME_FROM_HISTORY: &str =
+    "This session has ended. Use History › Resume to continue it.";
+
 /// Bound on the sessions remembered as having nothing to resume.
 const MAX_NO_CONVERSATION: usize = 4096;
 
@@ -135,6 +142,8 @@ impl Workspace {
             "Ready · sending resumes this session"
         } else if session.lookout {
             "Ended · sending goes to the Lookout's current conversation"
+        } else if session.wake_target && session.provider.resumable() {
+            "Ended · use History › Resume to continue it"
         } else if !session.provider.resumable() {
             "Ended. This provider can't be resumed from here."
         } else {
@@ -304,16 +313,19 @@ impl Workspace {
         {
             return false;
         }
-        let Some(session) = next
-            .sessions
-            .roster
-            .iter()
-            .find(|s| s.id.as_str() == id)
-            .filter(|s| self.resumes_after_refusal(s))
-            .cloned()
-        else {
+        let Some(session) = next.sessions.roster.iter().find(|s| s.id.as_str() == id) else {
             return false;
         };
+        if !self.resumes_after_refusal(session) {
+            // One whose messages the hub routes (a manager, a Lookout
+            // conversation), refused as ended: History's Resume continues
+            // it, never this composer.
+            if session.stopped() && (session.wake_target || session.lookout) {
+                self.extras.notice = RESUME_FROM_HISTORY.into();
+            }
+            return false;
+        }
+        let session = session.clone();
         // The draft that was sent moves to the bubble. Whatever was typed
         // since it went (an edit, a next message) is not that draft: it
         // stays in the composer, and only an unchanged draft is cleared.
