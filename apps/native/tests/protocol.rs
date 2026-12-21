@@ -991,6 +991,121 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
     assert_eq!(children[1].id.as_deref(), Some("t2"));
 }
 
+/// The engine's refusal of a message to a session that has ended, as the
+/// hub passes it on.
+const ENDED_REFUSAL: &str = r#"message delivery rejected: daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","expected":"input","mode":"stopped"}"#;
+
+/// End → type → send → the hub's refusal → the client's resume: a message
+/// to a session ended with the app's End reaches the hub (it was refused
+/// here unseen before, with nothing sent and nothing said), the hub's
+/// "ended" refusal comes back on its receipt and in the notice, and the
+/// resume the window makes of it carries the message once: exactly one
+/// user message is delivered.
+#[tokio::test]
+async fn a_message_to_an_ended_session_reaches_the_hub_and_resumes_it_once() {
+    use wks_native::requests::SessionsRequest;
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    let mut row = session("a");
+    row["provider"] = json!("claude");
+    fleet.result(json!([row])).await;
+    let conversation = hub.frame("call", Some("sessions.conversation")).await;
+    conversation.result(snapshot(1, "Done.")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+
+    // End: the hub stops it, and says so.
+    controller
+        .command(Command::Request(ContextRequest::Sessions(
+            SessionsRequest::EndSession {
+                session: "a".into(),
+            },
+        )))
+        .unwrap();
+    let end = hub.frame("call", Some("sessions.signal")).await;
+    assert_eq!(end.value["params"]["signal"], "SIGTERM");
+    end.result(json!({"ok":true})).await;
+    let mut stopped = row.clone();
+    stopped["mode"] = json!("stopped");
+    end.event("sessions.snapshot", stopped).await;
+    view(&controller, |v| {
+        v.sessions
+            .roster
+            .iter()
+            .any(|s| s.id.as_str() == "a" && s.stopped())
+    })
+    .await;
+
+    // Type, send: the message goes to the hub, which refuses it as ended.
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::Send("carry on".into()),
+        })
+        .unwrap();
+    let send = hub.frame("call", Some("sessions.sendMessage")).await;
+    assert_eq!(send.value["params"]["sessionId"], "a");
+    assert_eq!(send.value["params"]["text"], "carry on");
+    send.send
+        .send(Message::Text(
+            json!({"op":"error","id":send.value["id"],"error":ENDED_REFUSAL,"code":"ended"})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+    let refused = view(&controller, |v| {
+        v.sessions
+            .receipt
+            .as_ref()
+            .is_some_and(|r| r.error.is_some())
+    })
+    .await;
+    let receipt = refused.sessions.receipt.as_ref().unwrap();
+    assert_eq!(receipt.session.as_str(), "a");
+    assert!(matches!(&receipt.action, Action::Send(text) if text == "carry on"));
+    assert!(
+        receipt.error.as_deref().unwrap().contains("has ended"),
+        "{receipt:?}"
+    );
+    assert!(refused.shell.notice.contains("has ended"), "said");
+    assert!(
+        refused.sessions.pending_messages.is_empty(),
+        "the refused message is no bubble"
+    );
+
+    // The window resumes it with that message (`resume_after_refusal`).
+    controller
+        .command(Command::Create(wks_native::controller::NewSession {
+            provider: "claude".into(),
+            cwd: "/test".into(),
+            message: "carry on".into(),
+            resume_session_id: Some("a".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+    let resume = hub.frame("call", Some("launch.spawn")).await;
+    assert_eq!(resume.value["params"]["resumeSessionId"], "a");
+    assert_eq!(resume.value["params"]["message"], "carry on");
+    resume
+        .result(json!({"sessionId":"a","messageQueued":true}))
+        .await;
+    view(&controller, |v| {
+        v.launch
+            .spawn_receipt
+            .as_ref()
+            .is_some_and(|r| r.error.is_none())
+    })
+    .await;
+    // Nothing else carried it: the refused send was the only other try.
+    while let Some(frame) = live_frame(&mut hub) {
+        assert_ne!(
+            frame.value["method"], "sessions.sendMessage",
+            "sent once, by the resume"
+        );
+        assert_ne!(frame.value["method"], "launch.spawn", "resumed once");
+    }
+}
+
 #[tokio::test]
 async fn approval_contract_send_receipt_and_reconnect_reseed_use_real_websocket() {
     let mut hub = Hub::new().await;

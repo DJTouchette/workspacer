@@ -2533,6 +2533,70 @@ mod republish_tests {
         ctl.handle_command(Command::Refresh).await;
         assert!(!ctl.view.conversation.loading, "after a refresh");
     }
+
+    /// The selected session, stopped (ended with the app's End), its
+    /// conversation read.
+    async fn ended_session(ctl: &mut ControllerLoop) -> SessionId {
+        ctl.event(Event::Connected).await;
+        ctl.event(data(
+            "sessions.snapshot",
+            json!({"sessionId":"e","mode":"stopped","transport":"stream","provider":"claude"}),
+        ))
+        .await;
+        ctl.view.sessions.selected = Some("e".into());
+        ctl.view.conversation.loading = false;
+        ctl.in_flight.clear();
+        "e".into()
+    }
+
+    /// A message to a session ended with the app's End goes to the hub,
+    /// which decides: it routes a Lookout's or a replaced manager's,
+    /// resumes one it stopped for idleness, or refuses it as ended (and a
+    /// plain session then resumes from here). It was refused here before,
+    /// with nothing sent and nothing said.
+    #[tokio::test]
+    async fn a_message_to_an_ended_session_goes_to_the_hub() {
+        let mut ctl = controller_loop();
+        let id = ended_session(&mut ctl).await;
+        ctl.act(id.clone(), Action::Send("carry on".into()));
+        assert!(
+            ctl.view.sessions.receipt.is_none(),
+            "not refused here: {:?}",
+            ctl.view.sessions.receipt
+        );
+        assert_eq!(ctl.in_flight.len(), 1, "sent to the hub");
+        assert!(ctl.view.sessions.sending_to(&id));
+    }
+
+    /// Every action refused here, before anything is sent, says why in the
+    /// notice as well as on its receipt: never a silent drop.
+    #[tokio::test]
+    async fn an_action_refused_here_says_why() {
+        let mut ctl = controller_loop();
+        let id = ended_session(&mut ctl).await;
+        ctl.act(id.clone(), Action::Stop);
+        let receipt = ctl.view.sessions.receipt.clone().expect("refused here");
+        assert_eq!(
+            receipt.error.as_deref(),
+            Some(crate::sessions::session_controller::ACTION_UNAVAILABLE)
+        );
+        assert_eq!(
+            ctl.view.shell.notice,
+            crate::sessions::session_controller::ACTION_UNAVAILABLE
+        );
+        assert!(ctl.in_flight.is_empty(), "nothing was sent");
+
+        // A send refused here (the conversation is still being read) says
+        // so too, and the next send that goes through clears it.
+        ctl.view.conversation.loading = true;
+        ctl.act(id.clone(), Action::Send("carry on".into()));
+        assert_eq!(
+            ctl.view.shell.notice,
+            crate::sessions::session_controller::ACTION_UNAVAILABLE
+        );
+        assert_eq!(ctl.send_notice.as_ref(), Some(&id));
+        assert!(ctl.in_flight.is_empty(), "nothing was sent");
+    }
 }
 
 mod access_tests {

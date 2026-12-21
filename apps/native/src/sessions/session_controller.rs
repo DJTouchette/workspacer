@@ -75,6 +75,15 @@ impl LaunchTaken {
 /// for it may read (the hub's clock against this one's).
 const MARK_SLACK_MS: i64 = 2_000;
 
+/// What an action refused here says: its session or the connection cannot
+/// take it now.
+pub(crate) const ACTION_UNAVAILABLE: &str =
+    "Action unavailable for this session or connection; nothing was sent";
+
+/// What a send refused here says while too many earlier ones are unanswered.
+const TOO_MANY_WAITING: &str =
+    "Too many unacknowledged messages; wait for delivery before sending more";
+
 /// Bound on launches remembered as echoed but not yet seen at a turn.
 const MAX_ECHOED_LAUNCHES: usize = 32;
 
@@ -405,13 +414,7 @@ impl ControllerLoop {
         // A launch shown ahead of its receipt: the hub may not know the
         // session yet, so nothing about it is sent, and the caller is told.
         if self.launching(&session) {
-            self.view.sessions.push_receipt(ActionReceipt {
-                number,
-                session,
-                action,
-                error: Some(STILL_STARTING.into()),
-            });
-            self.dirty = true;
+            self.refuse_locally(number, session, action, STILL_STARTING.into());
             return;
         }
         // A linked machine's Lookout refuses every control from here:
@@ -422,20 +425,19 @@ impl ControllerLoop {
                 .get(&session)
                 .and_then(Session::read_only_notice)
         {
-            self.view.sessions.push_receipt(ActionReceipt {
-                number,
-                session,
-                action,
-                error: Some(notice),
-            });
-            self.dirty = true;
+            self.refuse_locally(number, session, action, notice);
             return;
         }
         let valid = self.view.shell.connected
             && self.view.sessions.selected.as_ref() == Some(&session)
             && self.view.may_call(action.method())
             && self.sessions.get(&session).is_some_and(|s| {
+                // A message to a stopped session goes to the hub, which
+                // decides: it routes a Lookout's or a replaced manager's,
+                // resumes one it stopped for idleness, or refuses it as
+                // ended (then a plain session resumes from here).
                 (!s.stopped()
+                    || action.sent_text().is_some()
                     || matches!(&action, Action::Queue(op) if !op.needs_live_session())
                     || matches!(&action, Action::Rename(_)))
                     && match &action {
@@ -523,19 +525,12 @@ impl ControllerLoop {
                     }
             });
         if !valid {
-            self.view.sessions.push_receipt(ActionReceipt {
-                number,
-                session,
-                action,
-                error: Some(
-                    "Action unavailable for this session or connection; nothing was sent".into(),
-                ),
-            });
+            self.refuse_locally(number, session, action, ACTION_UNAVAILABLE.into());
+            return;
         } else {
             if let Some(text) = action.sent_text() {
                 if self.view.sessions.waiting_messages() >= 32 {
-                    self.view.sessions.push_receipt(ActionReceipt { number, session, action, error: Some("Too many unacknowledged messages; wait for delivery before sending more".into()) });
-                    self.dirty = true;
+                    self.refuse_locally(number, session, action, TOO_MANY_WAITING.into());
                     return;
                 }
                 let rows = &self.view.conversation.transcript.rows;
@@ -591,6 +586,23 @@ impl ControllerLoop {
                 Completion::Action(number, session, action, result)
             }));
         }
+        self.dirty = true;
+    }
+
+    /// An action refused here, before anything was sent: its receipt says
+    /// why, and so does the notice, so a refusal is never silent (the
+    /// draft of a refused send stays in the composer). A failed send's
+    /// warning is cleared by the next send to the session that goes
+    /// through, as a refusal from the hub is.
+    fn refuse_locally(&mut self, number: u64, session: SessionId, action: Action, error: String) {
+        self.view.shell.notice = error.clone();
+        self.send_notice = action.sent_text().is_some().then(|| session.clone());
+        self.view.sessions.push_receipt(ActionReceipt {
+            number,
+            session,
+            action,
+            error: Some(error),
+        });
         self.dirty = true;
     }
 
