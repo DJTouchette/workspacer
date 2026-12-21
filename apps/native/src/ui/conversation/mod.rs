@@ -203,9 +203,7 @@ impl Workspace {
         let terminal_panel = self.render_terminal_panel(window, cx);
         let header = self.render_chat_header(layout, selected.as_ref(), window, cx);
         let empty = self.view.conversation.transcript.rows.is_empty();
-        let only_children = empty
-            && self.view.sessions.child.is_none()
-            && !self.child_ui.agents.unanchored.is_empty();
+        let only_children = self.shows_only_children();
         // A thread just started with its first message (shown before the
         // hub answers, or not echoed yet): that message is the thread, in
         // the dock with how it stands, and no empty-thread invitation to
@@ -466,8 +464,10 @@ impl Workspace {
         // could no longer take ("Client busy or stopped") never hides why.
         if let Some(reason) = self.backend_failure() {
             // The pane's empty state already spells the reason out in full
-            // (`backend-failure`): the capsule names the state only.
-            if self.view.conversation.transcript.rows.is_empty() {
+            // (`backend-failure`): the capsule names the state only. Not
+            // when the pane shows anything else (a conversation, children's
+            // work, a requested session): then the capsule carries it.
+            if self.shows_connection_state() {
                 self.connection_copy().title.to_owned()
             } else {
                 format!("{}: {reason}", self.connection_copy().title)

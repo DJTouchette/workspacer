@@ -205,6 +205,36 @@ fn a_local_backend_that_failed_to_start_shows_its_reason(cx: &mut TestAppContext
         let notice = this.title_notice();
         assert!(notice.contains(reason), "{notice}");
     });
+    // An empty conversation whose pane shows something else first (a
+    // requested session being opened) has no connection state to spell the
+    // reason out: the capsule carries it, so it is never dropped.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = View::default();
+            view.shell.notice = format!("Backend failed: {reason}");
+            this.update_view(Arc::new(view), window, cx);
+            this.requested_session = Some("asked".into());
+            this.local_notice = "Opening requested session asked".into();
+            cx.notify();
+        })
+    });
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("state-requested-session-loading")
+            .is_some()
+    );
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.shows_connection_state());
+        let notice = this.title_notice();
+        assert!(notice.contains(reason), "{notice}");
+    });
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, _| {
+            this.requested_session = None;
+            this.local_notice.clear();
+        })
+    });
     // Any other lost local backend keeps the generic copy and no reason.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {

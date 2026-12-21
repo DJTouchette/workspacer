@@ -136,6 +136,40 @@ impl Workspace {
             )
     }
 
+    /// The requested-session state the empty pane shows ahead of every
+    /// other, if any.
+    fn requested_session_state(&self) -> Option<&'static str> {
+        if self.requested_session.is_none() {
+            None
+        } else if self.local_notice.starts_with("Opening requested session ") {
+            Some("state-requested-session-loading")
+        } else if self.local_notice.starts_with("Requested session ") {
+            Some("state-requested-session")
+        } else {
+            None
+        }
+    }
+
+    /// The pane shows only the children's work: nothing of the session's
+    /// own yet, and agents of its not anchored to any row.
+    pub(in crate::ui) fn shows_only_children(&self) -> bool {
+        self.view.conversation.transcript.rows.is_empty()
+            && self.view.sessions.child.is_none()
+            && !self.child_ui.agents.unanchored.is_empty()
+    }
+
+    /// The pane shows the connection state (`state-connection`), which
+    /// spells a backend failure out in full (`backend-failure`): the
+    /// conversation is empty (and no thread is starting, which takes a
+    /// connection), nothing but children's work shows, and no requested
+    /// session's state comes first.
+    pub(in crate::ui) fn shows_connection_state(&self) -> bool {
+        self.view.conversation.transcript.rows.is_empty()
+            && !self.shows_only_children()
+            && self.requested_session_state().is_none()
+            && !self.view.shell.connected
+    }
+
     pub(in crate::ui) fn render_empty_state(
         &self,
         compact: bool,
@@ -154,10 +188,9 @@ impl Workspace {
             && self.view.sessions.selected.is_none()
             && self.view.shell.notice.starts_with("Sessions unavailable:")
             && !self.view.sessions.loading;
-        let requested_unavailable =
-            self.requested_session.is_some() && self.local_notice.starts_with("Requested session ");
-        let (key, title, description, animated) = if self.requested_session.is_some()
-            && self.local_notice.starts_with("Opening requested session ")
+        let requested = self.requested_session_state();
+        let (key, title, description, animated) = if requested
+            == Some("state-requested-session-loading")
         {
             (
                 "state-requested-session-loading",
@@ -165,7 +198,7 @@ impl Workspace {
                 "Fetching this session’s messages.",
                 true,
             )
-        } else if requested_unavailable {
+        } else if requested == Some("state-requested-session") {
             (
                 "state-requested-session",
                 "Requested session unavailable",
@@ -340,7 +373,9 @@ impl Workspace {
                         |d| d.child(self.wake_button(cx)),
                     )
                     .when(
-                        conversation_error || workspace_error || requested_unavailable,
+                        conversation_error
+                            || workspace_error
+                            || requested == Some("state-requested-session"),
                         |d| {
                             d.child(
                                 self.primary_button("retry-empty", "Try again", true)
