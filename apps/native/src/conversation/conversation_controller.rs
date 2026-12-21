@@ -309,6 +309,39 @@ impl ControllerLoop {
         }
     }
 
+    /// The shown session stopped while shown: its conversation is read
+    /// again. An empty read taken while it ran cannot say whether it never
+    /// wrote a transcript (the engine vouches for that only once it has
+    /// stopped), so the pane and its hint would otherwise keep the running
+    /// session's reading until something else re-read it.
+    pub(crate) fn read_on_stop(&mut self) {
+        let selected = self.view.sessions.selected.clone();
+        let stopped = selected
+            .as_ref()
+            .and_then(|id| self.sessions.get(id))
+            .map(crate::sessions::session::Session::stopped);
+        let live = match (&selected, stopped) {
+            (Some(id), Some(false)) => Some(id.clone()),
+            _ => None,
+        };
+        let was_live = std::mem::replace(&mut self.shown_live, live);
+        if was_live.is_none()
+            || was_live != selected
+            || stopped != Some(true)
+            || self.view.sessions.child.is_some()
+            || !self.view.conversation.transcript.rows.is_empty()
+        {
+            return;
+        }
+        if self.conversation_pending {
+            // The read on its way was asked of the running session.
+            self.resync_after_read = true;
+        } else {
+            self.remote_resync = true;
+            self.fetch_conversation();
+        }
+    }
+
     pub(crate) fn fetch_conversation(&mut self) {
         if !self.view.shell.connected
             || self.conversation_pending

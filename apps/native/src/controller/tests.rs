@@ -1810,6 +1810,42 @@ mod republish_tests {
         assert!(texts(&ctl).is_empty(), "the session stopped");
     }
 
+    /// The shown session stopping reads its conversation again: the empty
+    /// read taken while it ran could not say it never wrote a transcript,
+    /// and only a read of the stopped session can.
+    #[tokio::test]
+    async fn the_shown_session_stopping_reads_its_conversation_again() {
+        let mut ctl = controller_loop();
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        ctl.event(Event::Connected).await;
+        ctl.event(data("sessions.snapshot", row("a", "idle", json!({}))))
+            .await;
+        ctl.handle_command(Command::Select("a".into())).await;
+        ctl.conversation_pending = true;
+        let empty = |ctl: &ControllerLoop, reply: Value| {
+            Completion::Conversation(ctl.epoch, ctl.selection, Ok(reply))
+        };
+        ctl.complete(empty(&ctl, json!({"seq":0,"first_seq":0,"items":[]})))
+            .await;
+        ctl.publish(&updates);
+        assert!(!ctl.conversation_pending);
+        ctl.publish(&updates);
+        assert!(!ctl.conversation_pending, "nothing changed");
+
+        ctl.event(data("sessions.snapshot", row("a", "stopped", json!({}))))
+            .await;
+        ctl.publish(&updates);
+        assert!(ctl.conversation_pending, "read again once stopped");
+        ctl.complete(empty(
+            &ctl,
+            json!({"seq":0,"first_seq":0,"items":[],"never_written":true}),
+        ))
+        .await;
+        assert!(ctl.view.conversation.transcript.never_written);
+        ctl.publish(&updates);
+        assert!(!ctl.conversation_pending, "once");
+    }
+
     fn stopped_row(id: &str) -> Value {
         json!({"sessionId":id,"mode":"stopped","transport":"stream","cwd":"/work/project","provider":"codex"})
     }

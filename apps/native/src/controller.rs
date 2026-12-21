@@ -304,6 +304,9 @@ pub(crate) struct ControllerLoop {
     pub(crate) buffered: Vec<Delta>,
     pub(crate) buffered_bytes: usize,
     pub(crate) resync_after_read: bool,
+    /// The shown session, while it was last seen running (see
+    /// [`ControllerLoop::read_on_stop`]).
+    pub(crate) shown_live: Option<SessionId>,
     /// Where a `ready` that overtook the read in flight said the hub's log
     /// stood. That read is enough when it names the same; anything else
     /// reads again.
@@ -472,6 +475,7 @@ impl ControllerLoop {
             buffered: Vec::new(),
             buffered_bytes: 0,
             resync_after_read: false,
+            shown_live: None,
             ready_position: None,
             read_mark: None,
             clip_results: true,
@@ -764,6 +768,7 @@ impl ControllerLoop {
             self.view.sessions.roster = self.session_list();
             self.fleet_dirty = false;
         }
+        self.read_on_stop();
         updates.send_replace(Arc::new(self.view.clone()));
         self.dirty = false;
     }
