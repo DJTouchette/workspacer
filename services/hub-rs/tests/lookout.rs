@@ -100,9 +100,24 @@ async fn events_name_their_root_and_only_the_lookout_keeps_notes() {
     })
     .await
     .unwrap();
-    // Let the observer finish any repeated turn before reading the log.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let briefing = client.call("lookout.briefing", json!({})).await.unwrap();
+    // The observer takes snapshots in order: once this one is in the log, so
+    // is every repeated turn before it, and nothing is still to come.
+    handle
+        .publish_wait(snapshot(row("last", Some("root"), "responding")))
+        .await
+        .unwrap();
+    let briefing = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let briefing = client.call("lookout.briefing", json!({})).await.unwrap();
+            let events = briefing["events"].as_array().unwrap();
+            if events.iter().any(|e| e["sessionId"] == "last") {
+                return briefing;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(!briefing["events"].as_array().unwrap().is_empty());
     for event in briefing["events"].as_array().unwrap() {
         assert_eq!(event["rootId"], "root", "{event}");
