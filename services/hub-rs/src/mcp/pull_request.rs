@@ -100,10 +100,43 @@ async fn linked(client: &Client, session: &str) -> Result<Option<Value>> {
     Ok(Some(reply["pullRequest"].clone()).filter(|link| link["url"].is_string()))
 }
 
-async fn url(client: &Client, session: &str) -> Result<String> {
+/// What `pull_request` answers for a linked pull request: the link, with the
+/// details read just now over the ones last stored. The threads alone are
+/// still an answer when the details cannot be read.
+fn answer(mut link: Value, details: Result<Value>, mut threads: Value, resolved: bool) -> Value {
+    if !resolved && let Some(list) = threads["threads"].as_array_mut() {
+        list.retain(|t| t["resolved"] != true);
+    }
+    let mut problem = Value::Null;
+    match details {
+        Ok(Value::Object(details)) => {
+            for (key, value) in details {
+                link[key] = value;
+            }
+        }
+        Ok(_) => {}
+        Err(error) => problem = json!(error.to_string()),
+    }
+    json!({
+        "linked": true,
+        "pullRequest": link,
+        "problem": problem,
+        "unresolved": threads["unresolved"],
+        "truncated": threads["truncated"],
+        "threads": threads["threads"],
+    })
+}
+
+/// The linked pull request as a `pr.*` call names it: its provider goes with
+/// the URL, which alone does not name a GitHub Enterprise server.
+fn named(link: &Value) -> Value {
+    json!({"url": link["url"], "provider": link["provider"]})
+}
+
+async fn target(client: &Client, session: &str) -> Result<Value> {
     linked(client, session)
         .await?
-        .and_then(|link| link["url"].as_str().map(str::to_owned))
+        .map(|link| named(&link))
         .ok_or_else(|| {
             anyhow!(
                 "no pull request is linked to this session; open one with create_pull_request, or link an existing one with link_pull_request"
@@ -154,22 +187,16 @@ pub(super) async fn call(
                     "next": "link the pull request for this work with link_pull_request",
                 }));
             };
-            let url = link["url"].as_str().unwrap_or_default();
-            let mut threads = client
-                .call(methods::PR_THREADS, json!({"url": url}))
-                .await?;
-            if target.include_resolved != Some(true)
-                && let Some(list) = threads["threads"].as_array_mut()
-            {
-                list.retain(|t| t["resolved"] != true);
-            }
-            Ok(json!({
-                "linked": true,
-                "pullRequest": link,
-                "unresolved": threads["unresolved"],
-                "truncated": threads["truncated"],
-                "threads": threads["threads"],
-            }))
+            let (details, threads) = tokio::join!(
+                client.call(methods::PR_GET, named(&link)),
+                client.call(methods::PR_THREADS, named(&link)),
+            );
+            Ok(answer(
+                link,
+                details,
+                threads?,
+                target.include_resolved == Some(true),
+            ))
         }
         "link_pull_request" => {
             client
@@ -180,35 +207,21 @@ pub(super) async fn call(
                 .await
         }
         "reply_pull_request" => {
-            let url = url(client, &session).await?;
-            client
-                .call(
-                    "pr.reply",
-                    json!({"url": url, "threadId": text(&params, "threadId")?, "body": text(&params, "body")?}),
-                )
-                .await
+            let mut call = self::target(client, &session).await?;
+            call["threadId"] = json!(text(&params, "threadId")?);
+            call["body"] = json!(text(&params, "body")?);
+            client.call(methods::PR_REPLY, call).await
         }
         "resolve_pull_request_thread" => {
-            let url = url(client, &session).await?;
-            client
-                .call(
-                    "pr.resolve",
-                    json!({
-                        "url": url,
-                        "threadId": text(&params, "threadId")?,
-                        "resolved": params["resolved"].as_bool().unwrap_or(true),
-                    }),
-                )
-                .await
+            let mut call = self::target(client, &session).await?;
+            call["threadId"] = json!(text(&params, "threadId")?);
+            call["resolved"] = json!(params["resolved"].as_bool().unwrap_or(true));
+            client.call(methods::PR_RESOLVE, call).await
         }
         "comment_pull_request" => {
-            let url = url(client, &session).await?;
-            client
-                .call(
-                    "pr.comment",
-                    json!({"url": url, "body": text(&params, "body")?}),
-                )
-                .await
+            let mut call = self::target(client, &session).await?;
+            call["body"] = json!(text(&params, "body")?);
+            client.call(methods::PR_COMMENT, call).await
         }
         "create_pull_request" => {
             let cwd = match params["cwd"]
@@ -234,6 +247,29 @@ pub(super) async fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_is_the_link_with_fresh_details_or_says_why_not() {
+        let link = json!({"url": "https://git.example.com/o/r/pull/1", "provider": "github",
+            "state": "open", "source": "agent"});
+        assert_eq!(
+            named(&link),
+            json!({"url": "https://git.example.com/o/r/pull/1", "provider": "github"})
+        );
+        let threads = json!({"unresolved": 1, "truncated": false, "threads": [
+            {"id": "T1", "resolved": false}, {"id": "T2", "resolved": true}]});
+        let details = json!({"state": "merged", "body": "Why", "checks": {"state": "failing"}});
+        let full = answer(link.clone(), Ok(details), threads.clone(), true);
+        assert_eq!(full["pullRequest"]["state"], "merged");
+        assert_eq!(full["pullRequest"]["source"], "agent");
+        assert_eq!(full["pullRequest"]["checks"]["state"], "failing");
+        assert_eq!(full["threads"].as_array().unwrap().len(), 2);
+        assert!(full["problem"].is_null());
+        let partial = answer(link, Err(anyhow!("no access")), threads, false);
+        assert_eq!(partial["problem"], "no access");
+        assert_eq!(partial["pullRequest"]["state"], "open");
+        assert_eq!(partial["threads"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn create_pull_request_runs_as_the_agent_in_its_session() {
