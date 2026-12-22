@@ -1776,3 +1776,84 @@ fn binary_path_field_fills_its_row_and_wraps_when_narrow(cx: &mut TestAppContext
         "Save sits beside the field or wraps below it"
     );
 }
+
+/// Every option of every segmented control on Settings → Providers, and every
+/// provider tab, stays inside its own row at any window width: "Antigravity"
+/// and the options after it ran out of the card in a narrow window.
+#[gpui::test]
+fn provider_settings_options_stay_inside_their_rows(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings.sidebar_width = 304.;
+            // The tall test window must not collapse the sidebar to its rail.
+            this.settings.window_layout = wks_native::shell::navigation::WindowLayout::Landscape;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Providers;
+        })
+    });
+    let mut outside = Vec::new();
+    for width in [720., 860., 1000., 1130., 1400.] {
+        visual.simulate_resize(size(px(width), px(2400.)));
+        visual.run_until_parked();
+        let mut check =
+            |visual: &mut VisualTestContext, row: &'static str, options: &[&'static str]| {
+                let bounds = visual.debug_bounds(row).unwrap();
+                for option in options {
+                    let drawn = visual.debug_bounds(option).unwrap();
+                    if drawn.left() < bounds.left() || drawn.right() > bounds.right() {
+                        outside.push(format!(
+                            "{width}: {option} {drawn:?} outside {row} {bounds:?}"
+                        ));
+                    }
+                }
+            };
+        click(&mut visual, "agents-tab-general");
+        visual.run_until_parked();
+        for (row, options) in [
+            (
+                "agents-tabs",
+                &[
+                    "agents-tab-claude",
+                    "agents-tab-codex",
+                    "agents-tab-antigravity",
+                ][..],
+            ),
+            (
+                "setting-default-agent",
+                &["default-agent-0", "default-agent-1", "default-agent-2"],
+            ),
+            (
+                "setting-title-model",
+                &["title-provider-0", "title-provider-2", "title-provider-3"],
+            ),
+            (
+                "setting-manager-provider",
+                &[
+                    "manager-provider-0",
+                    "manager-provider-2",
+                    "manager-provider-4",
+                ],
+            ),
+        ] {
+            check(&mut visual, row, options);
+        }
+        click(&mut visual, "agents-tab-claude");
+        visual.run_until_parked();
+        check(
+            &mut visual,
+            "setting-claude-access",
+            &["claude-access-0", "claude-access-3", "claude-access-4"],
+        );
+        click(&mut visual, "agents-tab-antigravity");
+        visual.run_until_parked();
+        check(
+            &mut visual,
+            "setting-antigravity-access",
+            &["antigravity-access-0", "antigravity-access-1"],
+        );
+    }
+    assert!(outside.is_empty(), "{}", outside.join("\n"));
+}

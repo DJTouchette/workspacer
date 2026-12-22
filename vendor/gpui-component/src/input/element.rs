@@ -689,14 +689,20 @@ impl TextElement {
 
         // Empty to use placeholder, the placeholder is not in the text_wrapper map.
         if state.text.len() == 0 {
+            // Workspacer patch: each line gets only its own part of the runs.
+            // Upstream passed the whole placeholder's, longer than any one line
+            // of several, which panics in DirectWrite.
+            let mut offset = 0;
             return display_text
                 .to_string()
                 .split("\n")
                 .map(|line| {
+                    let line_runs = runs_for_range(runs, offset, &(0..line.len()));
+                    offset += line.len() + 1;
                     let shaped_line = window.text_system().shape_line(
                         line.to_string().into(),
                         font_size,
-                        &runs,
+                        &line_runs,
                         None,
                     );
                     LineLayout::new().lines(smallvec::smallvec![shaped_line])
