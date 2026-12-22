@@ -258,6 +258,31 @@ async fn trusted_credential_helpers(cwd: &Path) -> Vec<String> {
     pairs
 }
 
+/// How git reaches an `ssh` remote: the command the system or the user's
+/// global config names, else the environment's, else plain `ssh`, which fails
+/// rather than ask (the hub has no terminal). [`GIT_NO_EXEC`] blanks
+/// `core.sshCommand`, and git takes the blank for the command to run, so a
+/// command that talks to a remote needs this. The repository's own config is
+/// never read here, as for [`trusted_credential_helpers`].
+/// `GIT_SSH_COMMAND` comes before all of these in git itself.
+async fn trusted_ssh_command(cwd: &Path) -> String {
+    // The nearer scope wins, as in git.
+    for scope in ["--global", "--system"] {
+        let argv = args(&["config", scope, "--includes", "--get", "core.sshCommand"]);
+        if let Ok(output) = run(cwd, &argv).await
+            && output.ok
+            && !output.stdout.trim().is_empty()
+        {
+            return output.stdout.trim().to_owned();
+        }
+    }
+    match std::env::var("GIT_SSH") {
+        // A program's path, where the config's is read by a shell.
+        Ok(program) if !program.is_empty() => format!("'{}'", program.replace('\'', r"'\''")),
+        _ => "ssh -oBatchMode=yes".into(),
+    }
+}
+
 /// Why the saved credential helpers were not used for a remote command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Withheld {
@@ -339,7 +364,8 @@ async fn connection_overrides(cwd: &Path) -> Option<Withheld> {
 }
 
 /// Run a git command that talks to a remote (`push`, `ls-remote`): the
-/// [`GIT_NO_EXEC`] guards, then the [`trusted_credential_helpers`] put back
+/// [`GIT_NO_EXEC`] guards, then the [`trusted_ssh_command`] put back, and the
+/// [`trusted_credential_helpers`] too
 /// unless the repository's own config changes how git connects
 /// ([`connection_overrides`]; the helpers stay cleared then, and the error
 /// says why), and the `ext::` transport (a URL that runs a command) refused
@@ -352,6 +378,11 @@ async fn run_remote(cwd: &Path, argv: &[String]) -> Result<Output> {
 
 async fn run_remote_within(cwd: &Path, argv: &[String], timeout: Duration) -> Result<Output> {
     let mut full = args(&["-c", "protocol.ext.allow=never"]);
+    full.push("-c".into());
+    full.push(format!(
+        "core.sshCommand={}",
+        trusted_ssh_command(cwd).await
+    ));
     let withheld = connection_overrides(cwd).await;
     if withheld.is_none() {
         for pair in trusted_credential_helpers(cwd).await {

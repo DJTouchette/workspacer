@@ -26,7 +26,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        // As a user would write it: git takes a Windows `\\?\C:\…` for an ssh
+        // host.
         let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = PathBuf::from(paths::git_argument(&base).unwrap());
         let project = base.join("repo");
         std::fs::create_dir(&project).unwrap();
         git(&project, &["init", "-q"]);
