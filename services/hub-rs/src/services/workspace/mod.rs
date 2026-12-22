@@ -61,7 +61,7 @@ pub(crate) fn install(
     let host = &services.host;
     let handle = &services.handle;
     let mut library_watcher = None;
-    if let (Some(directory), Some(config)) = (services.configured_dir(), services.config.as_ref()) {
+    if let (Some(directory), Some(_)) = (services.configured_dir(), services.config.as_ref()) {
         library_watcher = Some(library::install(
             registrar,
             directory.clone(),
@@ -72,14 +72,9 @@ pub(crate) fn install(
         if let Some(service) = services.pull_requests.clone() {
             pull_requests::install(registrar, service);
         }
-        tickets::install(
-            registrar,
-            Arc::new(tickets::Service::new(
-                config.clone(),
-                host.home_dir.clone(),
-                &directory,
-            )),
-        );
+        if let Some(service) = services.tickets.clone() {
+            tickets::install(registrar, service);
+        }
     }
     if let Some(directory) = host.config_dir.clone() {
         project_groups::install(registrar, directory, handle.clone());

@@ -9,6 +9,7 @@ mod queue;
 mod references;
 mod send;
 mod sidebar_fill;
+mod ticket_watch;
 mod titles;
 mod watch;
 use crate::services::sessions::row::{SessionRow, SessionRows};
@@ -191,10 +192,8 @@ pub(crate) async fn install(
     // service runs. It contains its own panics (see `watch`). Boxed: held by
     // value, its state is copied through every layer of this task's future
     // and overflowed a worker's stack in debug builds.
-    let link_watch = service
-        .pull_requests
-        .is_some()
-        .then(|| Box::pin(service.clone().run_link_watch()));
+    let link_watch = (service.pull_requests.is_some() || services.tickets.is_some())
+        .then(|| Box::pin(service.clone().run_link_watch(services.tickets.clone())));
     let task = tokio::spawn(async move {
         let observe = async move {
             // Either worker stopping is as fatal as the observer stopping.
@@ -2038,9 +2037,10 @@ mod projection_tests {
         }
         let attached = service
             .clone()
-            .attach_reference(parse(
-                json!({"sessionId":"local","key":"PROJ-7","title":"Fix login"}),
-            ))
+            .attach_reference(
+                parse(json!({"sessionId":"local","key":"PROJ-7","title":"Fix login"})),
+                true,
+            )
             .await?;
         assert_eq!(
             (attached["ok"].clone(), attached["outcome"].clone()),
@@ -2049,9 +2049,10 @@ mod projection_tests {
         assert_eq!(attached["reference"]["kind"], "ticket");
         service
             .clone()
-            .attach_reference(parse(
-                json!({"sessionId":"local","key":"#12","source":"agent"}),
-            ))
+            .attach_reference(
+                parse(json!({"sessionId":"local","key":"#12","source":"agent"})),
+                false,
+            )
             .await?;
         let listed = service
             .clone()
@@ -2079,7 +2080,7 @@ mod projection_tests {
         assert!(
             service
                 .clone()
-                .attach_reference(parse(json!({"sessionId":"remote","key":"PROJ-7"})))
+                .attach_reference(parse(json!({"sessionId":"remote","key":"PROJ-7"})), true)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -2088,7 +2089,10 @@ mod projection_tests {
         assert!(
             service
                 .clone()
-                .attach_reference(parse(json!({"sessionId":"local","kind":"bogus","key":"x"})))
+                .attach_reference(
+                    parse(json!({"sessionId":"local","kind":"bogus","key":"x"})),
+                    true
+                )
                 .await
                 .is_err()
         );
@@ -2100,9 +2104,10 @@ mod projection_tests {
         );
         let attached = service
             .clone()
-            .attach_reference(parse(
-                json!({"sessionId":"fresh","url":"https://github.com/o/r/pull/9"}),
-            ))
+            .attach_reference(
+                parse(json!({"sessionId":"fresh","url":"https://github.com/o/r/pull/9"})),
+                true,
+            )
             .await?;
         assert_eq!(attached["reference"]["kind"], "pullRequest");
         assert_eq!(attached["reference"]["key"], "o/r#9");
@@ -2118,9 +2123,10 @@ mod projection_tests {
         );
         service
             .clone()
-            .attach_reference(parse(
-                json!({"sessionId":"local","url":"https://github.com/o/r/pull/9"}),
-            ))
+            .attach_reference(
+                parse(json!({"sessionId":"local","url":"https://github.com/o/r/pull/9"})),
+                true,
+            )
             .await?;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(

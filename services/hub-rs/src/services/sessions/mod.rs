@@ -12,8 +12,8 @@
 //! Bus namespaces: `sessions.*` (including a session's pull request link,
 //! `sessions.linkPullRequest`, `sessions.unlinkPullRequest` and
 //! `sessions.pullRequest`, and its attached tickets and links,
-//! `sessions.references`, `sessions.attachReference` and
-//! `sessions.detachReference`), `sessionOpen.*`, `sessionSeen.*`,
+//! `sessions.references`, `sessions.attachReference`,
+//! `sessions.detachReference` and `sessions.setReferenceNotify`), `sessionOpen.*`, `sessionSeen.*`,
 //! `sessionTriage.*`, `sessionArchive.*`, `terminals.*`, `files.*` (uploads). The live controls
 //! also compose Launch's `launch.handoff*Brief`, which Launch registers.
 pub mod agent_ops;

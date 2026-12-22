@@ -202,6 +202,7 @@
     "sessions.references",
     "sessions.attachReference",
     "sessions.detachReference",
+    "sessions.setReferenceNotify",
     "pr.reply",
     "pr.resolve",
     "pr.create",

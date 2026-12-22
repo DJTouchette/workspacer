@@ -1,6 +1,6 @@
 //! Watching what sessions are linked to, and telling their agents what is
-//! new. One [`Watch`] serves every source of news; a source (pull requests;
-//! tickets next) is an [`Adapter`] that says what to read and what it means.
+//! new. One [`Watch`] serves every source of news; a source (pull requests,
+//! tickets) is an [`Adapter`] that says what to read and what it means.
 //!
 //! The rules live here, so they hold whatever the source:
 //!
@@ -13,8 +13,10 @@
 //! - what a session was told is recorded only once it was delivered;
 //! - a panic ends the step it happened in: the hub and every other subject,
 //!   session and source go on, and the subject waits its usual interval.
-use super::{Sessions, pull_request_watch::PullRequests, send::MessageOutcome};
-use crate::services::sessions::row::SessionRow;
+use super::{
+    Sessions, pull_request_watch::PullRequests, send::MessageOutcome, ticket_watch::Tickets,
+};
+use crate::services::{sessions::row::SessionRow, workspace::tickets};
 use anyhow::Result;
 use claudemon::session::Delivery;
 use futures_util::FutureExt;
@@ -249,12 +251,19 @@ impl Watch {
 
 impl Sessions {
     /// Watches every source for as long as the session service runs.
-    pub(super) async fn run_link_watch(self: Arc<Self>) {
+    pub(super) async fn run_link_watch(self: Arc<Self>, tickets: Option<Arc<tickets::Service>>) {
         let mut watch = Watch::default();
         let mut pull_requests = self
             .pull_requests
             .clone()
             .map(|service| PullRequests::new(&self, service));
+        let mut tickets = tickets
+            .zip(self.references.clone())
+            .map(|(service, references)| {
+                let record = self.config_dir.as_ref();
+                let record = record.map(|dir| dir.join("ticket-watch.json"));
+                Tickets::new(&self, service, references, record)
+            });
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -262,6 +271,10 @@ impl Sessions {
             if let Some(pull_requests) = &mut pull_requests {
                 watch.pass(&*self, pull_requests).await;
                 contained("pull request auto-link", pull_requests.auto_link()).await;
+            }
+            if let Some(tickets) = &mut tickets {
+                contained("tickets", tickets.look()).await;
+                watch.pass(&*self, tickets).await;
             }
         }
     }

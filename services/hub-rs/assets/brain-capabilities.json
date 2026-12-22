@@ -195,6 +195,7 @@
     "sessions.setGoal",
     "sessions.setModel",
     "sessions.setPermissionMode",
+    "sessions.setReferenceNotify",
     "sessions.signal",
     "sessions.snapshot",
     "sessions.snapshots",

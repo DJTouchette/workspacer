@@ -174,6 +174,7 @@
     "sessions.references",
     "sessions.attachReference",
     "sessions.detachReference",
+    "sessions.setReferenceNotify",
     "pr.providers",
     "pr.reply",
     "pr.resolve",
@@ -591,6 +592,10 @@
     "sessions.detachReference": {
       "authority": "sessions.rename",
       "reason": "Rust session reference detach: removes one (kind, key) from the session's attached references in the hub's own session-references.json and republishes its sessions.snapshot. kind is the closed enum ticket|pullRequest|link and key is inert text compared case-insensitively; an agent cannot remove what a user attached."
+    },
+    "sessions.setReferenceNotify": {
+      "authority": "sessions.rename",
+      "reason": "Rust session reference mute: a hub-owned session-state mutation. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused, so an agent cannot subscribe itself to what other people write on a ticket. sessionId is validated as one segment and must be local; key must name a Jira ticket already attached to it and notify is a boolean. Persisted in the hub's own session-references.json and the session's sessions.snapshot is republished with references. While notify holds, the hub reads the ticket from the configured Jira site and sends the session what changed on it."
     },
     "sessions.linkPullRequest": {
       "authority": "sessions.rename",

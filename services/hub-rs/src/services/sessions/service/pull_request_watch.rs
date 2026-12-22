@@ -498,7 +498,7 @@ impl Adapter for PullRequests<'_> {
 }
 
 #[cfg(test)]
-mod watch_tests;
+pub(super) mod watch_tests;
 
 #[cfg(test)]
 mod tests {

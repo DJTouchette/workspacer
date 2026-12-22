@@ -1,6 +1,11 @@
-//! Changing Jira is the server owner's alone: a session's token has operator
+//! Changing Jira, and having an agent told what changes on a ticket, is the
+//! server owner's alone: a session's token has operator
 //! scope, so the bus must refuse it (and a plugin, and a shared device)
 //! before anything reaches Jira.
+use claudemon::daemon::{
+    ServeConfig,
+    embedded::{EmbeddedDaemon, Options as EngineOptions},
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workspacer_hub::{
@@ -37,7 +42,7 @@ async fn jira() -> (String, Posts) {
     (site, posts)
 }
 
-fn calls() -> [(&'static str, Value); 3] {
+fn calls() -> [(&'static str, Value); 4] {
     [
         (
             "tickets.comment",
@@ -51,10 +56,14 @@ fn calls() -> [(&'static str, Value); 3] {
             "tickets.create",
             json!({"project": "PROJ", "issueType": "1", "title": "t", "requestId": "request-3"}),
         ),
+        (
+            "sessions.setReferenceNotify",
+            json!({"sessionId": "worker", "key": "PROJ-7", "notify": true}),
+        ),
     ]
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_changes_jira() {
     let (site, posts) = jira().await;
     let dir = tempfile::tempdir().unwrap();
@@ -88,7 +97,22 @@ async fn only_the_owner_changes_jira() {
         let name = scope.name().to_owned();
         refused.push((name, auth::mint(&tokens, scope, "device").unwrap().token));
     }
+    // The session service answers only beside an engine.
+    let mut engine = EmbeddedDaemon::start_with_options(
+        ServeConfig {
+            host: "127.0.0.1".into(),
+            hook_port: 0,
+            api_port: 0,
+            db_path: dir.path().join("state.db"),
+        },
+        EngineOptions {
+            usage_poll_on_boot: Some(false),
+        },
+    )
+    .unwrap();
+    engine.ready().await.unwrap();
     let mut options = Options::default();
+    options.engine = Some(engine.client());
     options.token = "ticket-owner".into();
     options.scoped_tokens = Some(tokens);
     options.listen = Some("127.0.0.1:0".parse().unwrap());
@@ -114,13 +138,41 @@ async fn only_the_owner_changes_jira() {
     }
     assert!(posts.lock().unwrap().is_empty());
 
+    let local = Client::connect(&hub.handle()).await.unwrap();
+    // A session's token may attach a ticket saying the user did, or take the
+    // user's away and put it back; neither gets it updates.
+    let agent = Client::connect_remote(&bus, &refused[0].1).await.unwrap();
+    let attach = json!({"sessionId": "worker", "kind": "ticket", "key": "PROJ-7"});
+    let updates = |reply: Value| reply["references"][0]["updates"].clone();
+    for source in ["user", "agent"] {
+        let mut params = attach.clone();
+        params["source"] = json!(source);
+        let reply = agent.call("sessions.attachReference", params).await;
+        assert_eq!(updates(reply.unwrap()), "muted", "{source}");
+    }
+    let detach = |client: Client| {
+        let params = attach.clone();
+        async move {
+            let reply = client.call("sessions.detachReference", params).await;
+            assert_eq!(reply.unwrap()["removed"], true);
+        }
+    };
+    detach(agent.clone()).await;
+    let reply = local.call("sessions.attachReference", attach.clone()).await;
+    assert_eq!(updates(reply.unwrap()), "on");
+    detach(agent.clone()).await;
+    let reply = agent.call("sessions.attachReference", attach.clone()).await;
+    assert_eq!(updates(reply.unwrap()), "muted");
+    let (method, params) = calls()[3].clone();
+    let reply = local.call(method, params).await;
+    assert_eq!(updates(reply.unwrap()), "on");
+
     // The owner's own connection, over the network and in process.
     let owner = Client::connect_remote(&bus, "ticket-owner").await.unwrap();
     let (method, params) = calls()[0].clone();
     let outcome = owner.call(method, params.clone()).await.unwrap();
     assert_eq!(outcome["outcome"], "done", "{outcome}");
     assert_eq!(outcome["commentId"], "77");
-    let local = Client::connect(&hub.handle()).await.unwrap();
     // A second press of the same button, even from another window.
     assert_eq!(local.call(method, params).await.unwrap(), outcome);
     assert_eq!(
@@ -142,5 +194,9 @@ async fn only_the_owner_changes_jira() {
     let record = std::fs::read_to_string(config.join("ticket-writes.json")).unwrap();
     assert!(record.contains("/browse/PROJ-7") && record.contains("77"));
     assert!(!record.contains("jira-secret"));
-    hub.shutdown().unwrap();
+    tokio::task::spawn_blocking(move || hub.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    engine.shutdown().await.unwrap();
 }

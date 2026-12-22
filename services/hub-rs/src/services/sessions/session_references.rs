@@ -17,6 +17,11 @@
 //!   again updates its URL or title instead of adding a second one.
 //! - An agent may attach and remove what agents attached, but never removes
 //!   or rewrites what a person attached.
+//! - An agent hears what changes on a Jira ticket (`service::ticket_watch`)
+//!   when the user attached it, unless the user muted it; on one an agent
+//!   attached, only once the user asked for it (`sessions.setReferenceNotify`).
+//!   At most [`MAX_NOTIFYING`] tickets of a session report, the first ones.
+//!   What clients read says which as `updates` ([`Updates`]).
 //!
 //! The document is `<data>/session-references.json`,
 //! `{sessions: {sessionId: [reference…]}}`.
@@ -30,6 +35,8 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 pub const MAX_PER_SESSION: usize = 50;
 /// References one launch may bring along.
 pub const MAX_PER_LAUNCH: usize = 10;
+/// Tickets of one session whose changes its agent is told.
+pub const MAX_NOTIFYING: usize = 5;
 /// Sessions the document keeps; past it the least recently touched go first.
 pub const MAX_SESSIONS: usize = 5_000;
 const MAX_KEY_CHARS: usize = 200;
@@ -86,9 +93,91 @@ pub struct Reference {
     pub source: Source,
     /// Epoch milliseconds.
     pub added_at: i64,
+    /// Whether the agent is told what changes on this ticket. `None`: as
+    /// `source` says (the user's are told, an agent's are not).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
+}
+
+/// Whether a ticket's changes reach the session's agent, as clients show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Updates {
+    On,
+    Muted,
+    /// Wanted, but the session already has [`MAX_NOTIFYING`] that report.
+    Limit,
+}
+
+/// For each of a session's references: `None` when it has no updates to
+/// report (only Jira tickets do).
+pub fn updates(list: &[Reference]) -> Vec<Option<Updates>> {
+    let mut on = 0;
+    list.iter()
+        .map(|reference| {
+            reference.jira_key()?;
+            if !reference.notifies() {
+                return Some(Updates::Muted);
+            }
+            on += 1;
+            Some(if on <= MAX_NOTIFYING {
+                Updates::On
+            } else {
+                Updates::Limit
+            })
+        })
+        .collect()
+}
+
+/// A session's references as clients read them: `notify` resolved to
+/// `updates`.
+pub fn shown(list: &[Reference]) -> Value {
+    list.iter()
+        .zip(updates(list))
+        .map(|(reference, updates)| {
+            let mut value = json!(reference);
+            if let Some(object) = value.as_object_mut() {
+                object.remove("notify");
+                if let Some(updates) = updates {
+                    object.insert("updates".into(), json!(updates));
+                }
+            }
+            value
+        })
+        .collect()
 }
 
 impl Reference {
+    /// The Jira ticket this names, upper-cased. A key alone may be any
+    /// tracker's, so a web address must be a Jira one; which site it is on
+    /// is the watch's to check.
+    pub fn jira_key(&self) -> Option<String> {
+        if self.kind != Kind::Ticket {
+            return None;
+        }
+        let key = crate::services::workspace::tickets::jira::key(&self.key).ok()?;
+        let jira = self.url.as_deref().is_none_or(|url| {
+            url::Url::parse(url).is_ok_and(|url| {
+                let host = url.host_str().unwrap_or_default();
+                url.path().contains("/browse/")
+                    || host.ends_with(".atlassian.net")
+                    || host.ends_with(".jira.com")
+            })
+        });
+        jira.then_some(key)
+    }
+
+    fn notifies(&self) -> bool {
+        self.notify.unwrap_or(self.source == Source::User)
+    }
+
+    /// Attached by a caller that says it is the user but is not known to be
+    /// (a session's token can say so too): only the user turns updates on.
+    pub fn unconfirmed(mut self) -> Self {
+        self.notify = Some(false);
+        self
+    }
+
     fn same(&self, kind: Kind, key: &str) -> bool {
         self.kind == kind && self.key.eq_ignore_ascii_case(key)
     }
@@ -245,6 +334,7 @@ pub fn admit(draft: Draft, source: Source, now: i64) -> Result<Reference> {
         title,
         source,
         added_at: now,
+        notify: None,
     })
 }
 
@@ -330,6 +420,9 @@ fn place(list: &mut Vec<Reference>, reference: &Reference) -> Result<Attached> {
     };
     let before = existing.clone();
     if reference.source == Source::User {
+        if existing.source == Source::Agent && existing.notify.is_none() {
+            existing.notify = reference.notify;
+        }
         existing.source = Source::User;
         existing.key = reference.key.clone();
     }
@@ -457,6 +550,39 @@ impl SessionReferences {
         Ok(outcome)
     }
 
+    /// Whether `session`'s agent is told what changes on the ticket `key`.
+    /// The answer says whether that changed anything.
+    pub fn set_notify(&self, session: &str, key: &str, notify: bool) -> Result<bool> {
+        let mut changed = false;
+        self.update(|sessions| {
+            let Some(reference) = sessions
+                .get_mut(session)
+                .and_then(|list| list.iter_mut().find(|r| r.same(Kind::Ticket, key)))
+            else {
+                bail!("{key} is not attached to this session");
+            };
+            if reference.jira_key().is_none() {
+                bail!("only Jira tickets report what changes on them");
+            }
+            changed = reference.notifies() != notify;
+            reference.notify = Some(notify);
+            Ok(())
+        })?;
+        Ok(changed)
+    }
+
+    /// The Jira tickets whose changes `session`'s agent is told: (key, web
+    /// address).
+    pub fn notifying(&self, session: &str) -> Vec<(String, Option<String>)> {
+        let state = self.state.lock().unwrap();
+        let list = state.get(session).map(Vec::as_slice).unwrap_or_default();
+        list.iter()
+            .zip(updates(list))
+            .filter(|(_, updates)| *updates == Some(Updates::On))
+            .filter_map(|(r, _)| Some((r.jira_key()?, r.url.clone())))
+            .collect()
+    }
+
     /// Drop everything attached to a session deleted for good.
     pub fn forget(&self, session: &str) -> Result<()> {
         self.update(|sessions| {
@@ -496,7 +622,7 @@ impl SessionReferences {
         if !refs.is_empty()
             && let Some(object) = row.as_object_mut()
         {
-            object.insert("references".into(), json!(refs));
+            object.insert("references".into(), shown(&refs));
         }
         row
     }
@@ -731,6 +857,71 @@ mod tests {
         }
         let r = admit(draft(None, Some("Y-1"), None), Source::User, 1).unwrap();
         assert!(store.attach("s", r).is_err());
+    }
+
+    #[test]
+    fn users_tickets_report_and_agents_wait_for_the_user() {
+        let store = SessionReferences::default();
+        let ticket = |key: &str, source| admit(draft(None, Some(key), None), source, 1).unwrap();
+        let states = |store: &SessionReferences| -> Vec<Value> {
+            let shown = shown(&store.get("s"));
+            let list = shown.as_array().unwrap().iter();
+            assert!(list.clone().all(|r| r.get("notify").is_none()));
+            list.map(|r| r["updates"].clone()).collect()
+        };
+        store.attach("s", ticket("PROJ-1", Source::User)).unwrap();
+        store.attach("s", ticket("PROJ-2", Source::Agent)).unwrap();
+        // Not Jira's: a number, and another tracker's key.
+        store.attach("s", ticket("#12", Source::User)).unwrap();
+        let linear = "https://linear.app/acme/issue/ENG-12/fix-it";
+        let linear = admit(draft(None, None, Some(linear)), Source::User, 1).unwrap();
+        store.attach("s", linear).unwrap();
+        assert_eq!(
+            states(&store),
+            [json!("on"), json!("muted"), Value::Null, Value::Null]
+        );
+        assert_eq!(store.notifying("s"), [("PROJ-1".to_owned(), None)]);
+        for key in ["#12", "ENG-12", "PROJ-9"] {
+            assert!(store.set_notify("s", key, true).is_err(), "{key}");
+        }
+
+        // The user's choice outlives attaching the ticket again.
+        assert!(store.set_notify("s", "proj-1", false).unwrap());
+        assert!(!store.set_notify("s", "PROJ-1", false).unwrap());
+        store.attach("s", ticket("PROJ-1", Source::User)).unwrap();
+        assert!(store.set_notify("s", "PROJ-2", true).unwrap());
+        assert_eq!(states(&store)[..2], [json!("muted"), json!("on")]);
+
+        // A caller who only says it is the user turns nothing on, whether
+        // it attaches a ticket, takes one over or puts one back.
+        store.attach("t", ticket("PROJ-3", Source::Agent)).unwrap();
+        for key in ["PROJ-3", "PROJ-4"] {
+            let claimed = ticket(key, Source::User).unconfirmed();
+            store.attach("t", claimed).unwrap();
+        }
+        assert!(store.notifying("t").is_empty());
+        // The user attaching an agent's ticket does.
+        store.attach("u", ticket("PROJ-3", Source::Agent)).unwrap();
+        store.attach("u", ticket("PROJ-3", Source::User)).unwrap();
+        assert_eq!(store.notifying("u").len(), 1);
+    }
+
+    #[test]
+    fn a_session_hears_of_its_first_five_tickets() {
+        let store = SessionReferences::default();
+        for n in 1..=7 {
+            let key = format!("PROJ-{n}");
+            let ticket = admit(draft(None, Some(&key), None), Source::User, n).unwrap();
+            store.attach("s", ticket).unwrap();
+        }
+        let states = updates(&store.get("s"));
+        assert_eq!(states[4], Some(Updates::On));
+        assert_eq!(states[5..], [Some(Updates::Limit), Some(Updates::Limit)]);
+        assert_eq!(store.notifying("s").len(), MAX_NOTIFYING);
+        store.set_notify("s", "PROJ-2", false).unwrap();
+        let states = updates(&store.get("s"));
+        assert_eq!(states[1], Some(Updates::Muted));
+        assert_eq!(states[5..], [Some(Updates::On), Some(Updates::Limit)]);
     }
 
     #[test]

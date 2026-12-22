@@ -1,5 +1,5 @@
 //! Link updates: what the hub tells a session about something it is linked
-//! to (a pull request; tickets next). Like a fleet wake, the text is a stored
+//! to (a pull request, a ticket). Like a fleet wake, the text is a stored
 //! wire format every client recognises and draws as a card, so its headers
 //! live in `assets/link-update-messages.json` and its grammar is pinned by
 //! `contracts/link-update-message-cases.json`:
@@ -24,7 +24,7 @@
 //! An entry is a discussion (`(thread …)`) or something that happened
 //! (`(event <kind>)`): its title says it in full, quoted lines add detail, and
 //! the kind only picks a card's colour, so a client draws kinds it has never
-//! heard of. A ticket's update fits as it is: a comment, a changed
+//! heard of. A ticket's update is all events: a comment, a changed
 //! description (its new text quoted), a status that went from one name to
 //! another (both in the title).
 //!
@@ -35,6 +35,7 @@ use std::sync::OnceLock;
 
 /// A source of link updates: its key in the shared asset.
 pub(crate) const PULL_REQUEST: &str = "pull-request";
+pub(crate) const TICKET: &str = "ticket";
 
 fn assets() -> &'static Value {
     static ASSETS: OnceLock<Value> = OnceLock::new();

@@ -234,11 +234,20 @@ pub(super) fn install(registrar: &mut Registrar, service: &Arc<Sessions>) {
         service,
         Sessions::references,
     );
-    route(
-        registrar,
+    let attach = service.clone();
+    registrar.typed(
         methods::SESSIONS_ATTACH_REFERENCE,
-        service,
-        Sessions::attach_reference,
+        move |caller: crate::Caller, params| {
+            attach.clone().attach_reference(
+                params,
+                crate::services::workspace::tickets::write::owns(&caller),
+            )
+        },
+    );
+    let notify = service.clone();
+    registrar.typed(
+        methods::SESSIONS_SET_REFERENCE_NOTIFY,
+        move |caller: crate::Caller, params| notify.clone().set_reference_notify(caller, params),
     );
     route(
         registrar,

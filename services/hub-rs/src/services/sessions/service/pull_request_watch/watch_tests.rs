@@ -18,12 +18,12 @@ const AZURE_PR: &str = "https://dev.azure.com/contoso/Fabrikam/_git/web/pullrequ
 
 /// A session service with idle sessions, over a real engine that nothing is
 /// sent to.
-struct Rig {
-    sessions: Arc<Sessions>,
-    sent: Mutex<Vec<(String, String)>>,
+pub(in crate::services::sessions::service) struct Rig {
+    pub(in crate::services::sessions::service) sessions: Arc<Sessions>,
+    pub(in crate::services::sessions::service) sent: Mutex<Vec<(String, String)>>,
     engine: EmbeddedDaemon,
     hub: crate::Hub,
-    dir: tempfile::TempDir,
+    pub(in crate::services::sessions::service) dir: tempfile::TempDir,
     _single_engine: tokio::sync::MutexGuard<'static, ()>,
 }
 
@@ -44,7 +44,10 @@ impl Host for Rig {
 }
 
 impl Rig {
-    async fn new(ids: &[&str], cwd: &str) -> Result<Self> {
+    pub(in crate::services::sessions::service) async fn new(
+        ids: &[&str],
+        cwd: &str,
+    ) -> Result<Self> {
         let single_engine = crate::backend::ENGINE_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir()?;
         let mut engine = EmbeddedDaemon::start_with_options(
@@ -112,7 +115,7 @@ impl Rig {
         std::mem::take(&mut self.sent.lock().unwrap())
     }
 
-    async fn close(self) -> Result<()> {
+    pub(in crate::services::sessions::service) async fn close(self) -> Result<()> {
         self.hub.shutdown()?;
         self.engine.shutdown().await?;
         Ok(())
@@ -700,7 +703,7 @@ async fn the_watch_task_outlives_a_panicking_pass() -> Result<()> {
         panic!("every later read of the rows panics too");
     });
     assert!(poisoned.join().is_err());
-    let watch = tokio::spawn(rig.sessions.clone().run_link_watch());
+    let watch = tokio::spawn(rig.sessions.clone().run_link_watch(None));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!watch.is_finished());
     watch.abort();

@@ -105,6 +105,8 @@ pub struct Services {
 
     // Workspace
     pub(crate) pull_requests: Option<Arc<workspace::pull_requests::Service>>,
+    /// The issue tracker, which the session service watches too.
+    pub(crate) tickets: Option<Arc<workspace::tickets::Service>>,
 
     // Sessions
     pub(crate) confirmed_controls: Arc<sessions::live_controls::ConfirmedControls>,
@@ -202,6 +204,17 @@ impl Services {
             ),
             _ => (None, None),
         };
+
+        let tickets = configured
+            .as_ref()
+            .zip(config.as_ref())
+            .map(|(directory, config)| {
+                Arc::new(workspace::tickets::Service::new(
+                    config.clone(),
+                    host.home_dir.clone(),
+                    directory,
+                ))
+            });
 
         // Fleet: dispatch records and the workflow runtime over them, wakes,
         // and workflow artifacts (with an engine).
@@ -407,6 +420,7 @@ impl Services {
             spawn_coordinator,
             remote_execution,
             pull_requests,
+            tickets,
             confirmed_controls,
             view_sets,
             terminals,

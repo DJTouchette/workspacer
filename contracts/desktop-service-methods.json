@@ -6,6 +6,7 @@
     "tickets.comment",
     "tickets.transition",
     "tickets.create",
+    "sessions.setReferenceNotify",
     "ui.downloadProjectIcon"
   ],
   "assetMethods": [

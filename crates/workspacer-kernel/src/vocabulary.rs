@@ -211,6 +211,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_REFERENCES,
     methods::SESSIONS_ATTACH_REFERENCE,
     methods::SESSIONS_DETACH_REFERENCE,
+    methods::SESSIONS_SET_REFERENCE_NOTIFY,
     methods::PR_REPLY,
     methods::PR_RESOLVE,
     methods::PR_CREATE,
@@ -695,6 +696,8 @@ pub mod methods {
     pub const SESSIONS_ATTACH_REFERENCE: &str = "sessions.attachReference";
     /// `sessions.detachReference`
     pub const SESSIONS_DETACH_REFERENCE: &str = "sessions.detachReference";
+    /// `sessions.setReferenceNotify`
+    pub const SESSIONS_SET_REFERENCE_NOTIFY: &str = "sessions.setReferenceNotify";
     /// `pr.reply`
     pub const PR_REPLY: &str = "pr.reply";
     /// `pr.resolve`
