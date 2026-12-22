@@ -117,3 +117,31 @@ side is `apps/native/src/ui/workspace/review/create_pr.rs`.
 - A create's answer attaches to the pull request's `sourceBranch` (else the
   branch recorded in `PrCreate.branch`), never to whatever is checked out
   when it answers.
+
+## Watching linked pull requests (Rust hub)
+
+`sessions/service/watch.rs` holds the rules for telling an agent about what
+its session is linked to; `sessions/service/pull_request_watch.rs` is the pull
+request `Adapter` (what to read, what is news, how it is worded). Another
+source implements `Adapter` and gets one more `watch.pass(…)` in
+`Sessions::run_link_watch`.
+
+- Timers are per (source, subject), never per session: a due subject is read
+  once and every session watching it is considered. The five-minute gap
+  between messages is per session and shared by all sources.
+- Idle is judged after the read, right before the send. The seen baseline in
+  `pr-links.json` moves only on `MessageOutcome::Delivered`; an `Uncertain`
+  send starts the gap but is told again after it.
+- The watch shares the session service's task, whose end stops the hub, so
+  every step runs in `contained`. `Links` ignores lock poisoning for the same
+  reason (each session snapshot reads it), which is safe because changes are
+  made on a copy.
+- Never call back into `Links` (or `Service::posted_by_us`, which reads it)
+  from inside `Links::modify`: it holds the one lock.
+- Azure DevOps comment ids restart at 1 in every thread. Compare comments by
+  `PrRef::comment_key` (`thread/comment` there, the bare node id on GitHub),
+  and across pull requests by `global_comment_key`. Bare ids from hubs through
+  0.171.0 are converted on the link's first read (`Link::upgrade_seen`).
+- `pr-links.json` also keeps the last 2,000 ids the hub posted, and
+  `sessions.forget` drops the session's entry. Closing a session does not: it
+  stays in History and may be resumed with its link or its explicit unlink.

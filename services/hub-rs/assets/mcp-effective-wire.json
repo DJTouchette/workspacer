@@ -915,6 +915,18 @@
         }
       }
     },
+    "get_ticket": {
+      "type": "getTicketIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "key": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "get_transcript": {
       "type": "transcriptIn",
       "rule": {
@@ -2027,6 +2039,21 @@
           "wholeWord": {
             "kind": "boolean",
             "omit": "zero"
+          }
+        }
+      }
+    },
+    "search_tickets": {
+      "type": "searchTicketsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "limit": {
+            "kind": "number",
+            "omit": "zero"
+          },
+          "query": {
+            "kind": "string"
           }
         }
       }

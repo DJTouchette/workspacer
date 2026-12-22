@@ -298,14 +298,14 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let fixture = Fixture::new();
     let params = fixture.workflow_params();
     fixture.fake.fail_prepare.store(true, Ordering::SeqCst);
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err();
     assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(params.clone())
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("facade unavailable")
+        error.to_string().contains("facade unavailable"),
+        "{error:#}"
     );
     let id = params["taskId"].as_str().unwrap().to_owned();
     assert!(
@@ -323,14 +323,14 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let task = fixture.workflow.tasks.task(&id).unwrap().unwrap();
     let mut retry = params;
     retry["expectedTaskRevision"] = task["revision"].clone();
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(retry)
+        .await
+        .unwrap_err();
     assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(retry)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("do not retry blindly")
+        error.to_string().contains("do not retry blindly"),
+        "{error:#}"
     );
     assert!(
         fixture
@@ -1660,4 +1660,98 @@ async fn a_prewarmed_resume_is_adopted_by_the_launch_with_the_same_params() {
     assert_eq!(plans[0].request["warm"], warm.request["warm"], "adopted");
     assert_eq!(plans[0].request["first_message"], "carry on");
     assert_eq!(fixture.coordinator.lifecycle.prewarmed(), None);
+}
+
+/// A launch attaches the tickets it starts with before its process does, so
+/// nothing after it can lose them.
+#[tokio::test]
+async fn a_launch_attaches_its_references_before_it_starts() {
+    use workspacer_hub::services::sessions::session_references::{SessionReferences, Source};
+    let fixture = Fixture::new();
+    let path = fixture.dir.path().join("session-references.json");
+    let params = json!({"cwd":fixture.project,"provider":"codex","model":"gpt-5.4",
+        "label":"PROJ-7 Fix login","worktree":true,"message":"Work on PROJ-7","trackTask":false,
+        "references":[{"kind":"ticket","key":"PROJ-7","title":"Fix login",
+            "url":"https://acme.atlassian.net/browse/PROJ-7"}]});
+
+    // A hub that cannot keep them says so, and starts nothing.
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not available"), "{error}");
+    let store = Arc::new(SessionReferences::open(path.clone()));
+    fixture.coordinator.set_references(store.clone());
+    for bad in [
+        json!([{"kind":"ticket"}]),
+        json!([{"key":"PROJ-7","url":"javascript:alert(1)"}]),
+        json!([{"url":"https://github.com/acme/app/pull/4"}]),
+        json!("PROJ-7"),
+    ] {
+        let mut params = params.clone();
+        params["references"] = bad;
+        assert!(fixture.coordinator.spawn_sanitized(params).await.is_err());
+    }
+    assert!(fixture.coordinator.lifecycle.records().is_empty());
+    assert!(!fixture.dir.path().join("trees").exists());
+
+    let first = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["worktree"]["branch"], "wks/proj-7-fix-login");
+    let id = first["sessionId"].as_str().unwrap();
+    // Read back from disk: it survives a restart.
+    let kept = SessionReferences::open(path.clone()).get(id);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].key.as_str(), kept[0].source),
+        ("PROJ-7", Source::User)
+    );
+    assert_eq!(kept[0].title.as_deref(), Some("Fix login"));
+
+    // The same launch again is another session with its own copy.
+    let second = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap();
+    assert_ne!(second["sessionId"], first["sessionId"]);
+    assert_eq!(store.get(second["sessionId"].as_str().unwrap()).len(), 1);
+
+    // An agent's launch attaches as the agent.
+    let mut dispatched = params.clone();
+    dispatched["parentSessionId"] = json!("manager");
+    let child = fixture
+        .coordinator
+        .spawn_sanitized(dispatched)
+        .await
+        .unwrap();
+    let child = store.get(child["sessionId"].as_str().unwrap());
+    assert_eq!(child[0].source, Source::Agent);
+
+    // Certainly not started: nothing is left behind. Perhaps started: the
+    // session may be running, so it keeps its ticket.
+    let sessions = |path: &std::path::Path| {
+        let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        file["sessions"].as_object().unwrap().len()
+    };
+    let before = sessions(&path);
+    fixture.fake.fail_prepare.store(true, Ordering::SeqCst);
+    assert!(
+        fixture
+            .coordinator
+            .spawn_sanitized(params.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(sessions(&path), before);
+    fixture.fake.fail_prepare.store(false, Ordering::SeqCst);
+    fixture.fake.fail_spawn.store(true, Ordering::SeqCst);
+    assert!(fixture.coordinator.spawn_sanitized(params).await.is_err());
+    assert_eq!(sessions(&path), before + 1);
+    fixture.coordinator.close().await;
 }

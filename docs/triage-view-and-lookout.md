@@ -624,7 +624,10 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   for each member that needs the user or ended. A child's `needsYou` is
   reported under its root. At most 40 lines; the rest is counted. Backticks
   inside cannot close the block. The digest's `seq` is recorded as seen only
-  after the send succeeds; a failed send leaves it unread.
+  after the send succeeds; a failed send leaves it unread. The block is for
+  the agent: every client shows the message without it (and without the
+  memory blocks), as the user typed it (`workspacer-kernel`'s
+  `hub_blocks::user_words`; `userWords` in the browser clients).
 - **Lineage summaries.** A rolling summary per lineage root, not per
   session, made whether or not a Lookout is recorded, unless
   `agents.lookout.summaries` is false. Updates are led by the root:

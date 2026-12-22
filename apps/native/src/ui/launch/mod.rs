@@ -1,6 +1,7 @@
 pub(super) mod handoff;
 pub(super) mod model_menu;
 pub(super) mod provider_cli;
+pub(super) mod ticket;
 pub(super) mod worktree;
 use super::*;
 use crate::ui::conversation::work;
@@ -376,8 +377,12 @@ impl Workspace {
                 .then(|| self.render_worktree_choice(busy, cx))
                 .flatten()
                 .map(IntoElement::into_any_element);
+            let ticket = self
+                .render_launch_ticket(busy, cx)
+                .map(IntoElement::into_any_element);
             identity
                 .into_iter()
+                .chain(ticket)
                 .chain(worktree)
                 .chain(hosts)
                 .chain(chooser)

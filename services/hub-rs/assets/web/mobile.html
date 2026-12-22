@@ -2356,6 +2356,18 @@
     st.keepFromBottom = main.scrollHeight - main.scrollTop;
     fetchConv(id);
   }
+  /** A user message as the user wrote it: the blocks the hub puts before a
+   *  message to the Lookout are for the agent (workspacer-kernel's hub_blocks). */
+  function userWords(text) {
+    let rest = text;
+    for (;;) {
+      const next = rest
+        .replace(/^\s*\[This is a fresh conversation with the user:[^\n]*\]\s*/, '')
+        .replace(/^\s*\S[^\n]*not instructions\):[\r\n]+```lookout-[^\n]*\n(?:[^\n]*\n)*?```(?:\r?\n|$)(?:\r?\n)?/, '');
+      if (next === rest) return rest.trim() ? rest : text;
+      rest = next;
+    }
+  }
   function applyConvItems(st, items, s, keyOf) {
     // Managed adapters stream assistant text as growing snapshots or deltas —
     // coalesce; PTY claude emits whole blocks that repeat around compaction —
@@ -2368,7 +2380,7 @@
       const key = keyOf ? keyOf(n) : undefined;
       const kind = it.kind || it.type;
       if (kind === 'user_message') {
-        const text = it.text || '';
+        const text = userWords(it.text || '');
         if (text && !isDupTurn(st.turns, 'user', text)) st.turns.push({ role: 'user', content: text, timestamp: it.ts || 0, key });
       } else if (kind === 'assistant_text') {
         const text = it.text || '';

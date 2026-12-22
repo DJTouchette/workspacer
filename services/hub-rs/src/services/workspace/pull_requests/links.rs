@@ -3,10 +3,14 @@
 //! sessions can be linked as well as the ones Workspacer launched.
 //!
 //! An explicit unlink is remembered (a link with no `url`): automatic linking
-//! by branch or by the agent never overrides a choice the user made.
+//! by branch or by the agent never overrides a choice the user made. A
+//! session deleted for good (`sessions.forget`) takes its entry with it.
+//!
+//! The document also keeps the ids of comments this hub posted, so its own
+//! replies are not news to an agent after a restart.
 use super::{
-    model::PullRequest,
-    remote::{self, Kind},
+    model::{PullRequest, Threads},
+    remote::{self, Kind, PrRef},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -14,8 +18,12 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
+
+/// Posted comment ids kept, newest last. The watch also marks each one seen
+/// as it reads it, so an id only has to outlive the next read.
+const MAX_POSTED: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,7 +62,8 @@ pub(crate) struct Link {
     pub unresolved: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<i64>,
-    /// Comment ids the agent has already been told about.
+    /// Comments the agent has already been told about, by
+    /// `PrRef::comment_key`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub seen: BTreeSet<String>,
 }
@@ -84,6 +93,25 @@ impl Link {
         }
     }
 
+    /// Through 0.171.0 an Azure DevOps comment was recorded by its bare id,
+    /// which every thread reuses. Reads such a set as it was read then (any
+    /// thread's comment of that id was seen) and names the comments it meant.
+    pub(crate) fn upgrade_seen(&mut self, pr: &PrRef, threads: &Threads) {
+        if pr.repo.kind != Kind::AzureDevops || self.seen.iter().all(|key| key.contains('/')) {
+            return;
+        }
+        let (keys, bare) = std::mem::take(&mut self.seen)
+            .into_iter()
+            .partition::<BTreeSet<_>, _>(|key| key.contains('/'));
+        self.seen = keys;
+        self.seen.extend(
+            threads
+                .comments()
+                .filter(|(_, id)| bare.contains(*id))
+                .map(|(thread, id)| pr.comment_key(thread, id)),
+        );
+    }
+
     /// The snapshot's `pullRequest` field.
     pub(crate) fn wire(&self) -> Option<Value> {
         let url = self.url.as_ref()?;
@@ -109,23 +137,26 @@ impl Link {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct File {
     #[serde(default)]
     sessions: BTreeMap<String, Link>,
+    /// Comments this hub posted, by `PrRef::global_comment_key`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    posted: Vec<String>,
 }
 
 pub(crate) struct Links {
     path: Option<PathBuf>,
-    state: Mutex<BTreeMap<String, Link>>,
+    state: Mutex<File>,
 }
 
 impl Links {
     pub(crate) fn open(path: PathBuf) -> Self {
-        let sessions = std::fs::read(&path)
+        let state = std::fs::read(&path)
             .ok()
             .and_then(|bytes| match serde_json::from_slice::<File>(&bytes) {
-                Ok(file) => Some(file.sessions),
+                Ok(file) => Some(file),
                 Err(error) => {
                     eprintln!("pull request links were unreadable and start empty: {error}");
                     None
@@ -134,7 +165,7 @@ impl Links {
             .unwrap_or_default();
         Self {
             path: Some(path),
-            state: Mutex::new(sessions),
+            state: Mutex::new(state),
         }
     }
 
@@ -146,40 +177,74 @@ impl Links {
         }
     }
 
+    /// A change is made on a copy and stored last, so what a panic in one
+    /// leaves behind is the state before it: safe to go on with.
+    fn state(&self) -> MutexGuard<'_, File> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn get(&self, session: &str) -> Option<Link> {
-        self.state.lock().unwrap().get(session).cloned()
+        self.state().sessions.get(session).cloned()
     }
 
     pub(crate) fn set(&self, session: &str, link: Link) -> Result<()> {
-        self.update(|sessions| {
-            sessions.insert(session.to_owned(), link);
+        self.update(false, |state| {
+            state.sessions.insert(session.to_owned(), link);
         })
     }
 
-    /// Change a link in place; a no-op when the session has none.
+    /// Record what the watch learned about a link; a no-op when the session
+    /// has none. It holds for this run even when it cannot be written, so a
+    /// full disk does not make the agent hear the same comments again.
     pub(crate) fn modify(&self, session: &str, change: impl FnOnce(&mut Link)) -> Result<()> {
-        self.update(|sessions| {
-            if let Some(link) = sessions.get_mut(session) {
+        self.update(true, |state| {
+            if let Some(link) = state.sessions.get_mut(session) {
                 change(link);
             }
         })
     }
 
-    fn update(&self, change: impl FnOnce(&mut BTreeMap<String, Link>)) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+    /// Drop the entry (a link or an unlink) of a session deleted for good.
+    pub(crate) fn forget(&self, session: &str) -> Result<()> {
+        self.update(false, |state| {
+            state.sessions.remove(session);
+        })
+    }
+
+    pub(crate) fn posted(&self, key: &str) -> bool {
+        self.state().posted.iter().any(|posted| posted == key)
+    }
+
+    /// Remember a comment this hub posted, for this run even when it cannot
+    /// be written.
+    pub(crate) fn remember_posted(&self, key: String) -> Result<()> {
+        self.update(true, |state| {
+            if !state.posted.contains(&key) {
+                state.posted.push(key);
+                let extra = state.posted.len().saturating_sub(MAX_POSTED);
+                state.posted.drain(..extra);
+            }
+        })
+    }
+
+    /// `keep`: the change stands for this run even if writing it fails.
+    fn update(&self, keep: bool, change: impl FnOnce(&mut File)) -> Result<()> {
+        let mut state = self.state();
         let mut next = state.clone();
         change(&mut next);
         if next == *state {
             return Ok(());
         }
-        if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec_pretty(&File {
-                sessions: next.clone(),
-            })?;
-            crate::services::shell::config::atomic_bytes(path, &bytes)?;
+        let written = match &self.path {
+            Some(path) => serde_json::to_vec_pretty(&next)
+                .map_err(Into::into)
+                .and_then(|bytes| crate::services::shell::config::atomic_bytes(path, &bytes)),
+            None => Ok(()),
+        };
+        if written.is_ok() || keep {
+            *state = next;
         }
-        *state = next;
-        Ok(())
+        written
     }
 
     /// Adds `pullRequest` to a session snapshot that has a link.
@@ -187,7 +252,7 @@ impl Links {
         let Some(id) = crate::services::sessions::row::SessionRow::new(&row).id_wire() else {
             return row;
         };
-        let wire = self.state.lock().unwrap().get(id).and_then(Link::wire);
+        let wire = self.state().sessions.get(id).and_then(Link::wire);
         if let (Some(wire), Some(object)) = (wire, row.as_object_mut()) {
             object.insert("pullRequest".into(), wire);
         }
@@ -219,5 +284,65 @@ mod tests {
         let b = reopened.enrich(json!({"sessionId": "b"}));
         assert!(b.get("pullRequest").is_none());
         assert_eq!(reopened.get("b").unwrap().source, Source::User);
+    }
+
+    #[test]
+    fn forgetting_a_session_drops_its_entry_and_only_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pr-links.json");
+        let links = Links::open(path.clone());
+        links.set("gone", Link::unlinked()).unwrap();
+        links.set("live", Link::unlinked()).unwrap();
+        links.forget("gone").unwrap();
+        links.forget("never-linked").unwrap();
+        let reopened = Links::open(path);
+        assert!(reopened.get("gone").is_none());
+        assert!(reopened.get("live").is_some_and(|l| l.url.is_none()));
+    }
+
+    #[test]
+    fn posted_comments_persist_up_to_a_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pr-links.json");
+        let links = Links::open(path.clone());
+        links.state().posted = (0..MAX_POSTED).map(|n| format!("c{n}")).collect();
+        links.remember_posted("mine".into()).unwrap();
+        links.remember_posted("mine".into()).unwrap();
+        let reopened = Links::open(path);
+        assert_eq!(reopened.state().posted.len(), MAX_POSTED);
+        assert!(reopened.posted("mine") && reopened.posted("c1"));
+        assert!(!reopened.posted("c0"), "the oldest goes first");
+    }
+
+    #[test]
+    fn what_the_watch_recorded_holds_when_it_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the directory should be: every write fails.
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        let links = Links::open(blocked.join("pr-links.json"));
+        assert!(links.remember_posted("mine".into()).is_err());
+        assert!(links.posted("mine"));
+        links.state().sessions.insert("a".into(), Link::unlinked());
+        let seen = links.modify("a", |link| {
+            link.seen.insert("C1".into());
+        });
+        assert!(seen.is_err());
+        assert!(links.get("a").unwrap().seen.contains("C1"));
+        // A person's choice is refused instead: they are told it failed.
+        assert!(links.set("b", Link::unlinked()).is_err());
+        assert!(links.get("b").is_none());
+    }
+
+    #[test]
+    fn a_panic_while_changing_a_link_does_not_break_the_others() {
+        let links = Links::memory();
+        links.set("a", Link::unlinked()).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            links.modify("a", |_| panic!("bad link"))
+        }));
+        assert!(panicked.is_err());
+        assert!(links.get("a").is_some());
+        assert_eq!(links.enrich(json!({"sessionId": "a"}))["sessionId"], "a");
     }
 }

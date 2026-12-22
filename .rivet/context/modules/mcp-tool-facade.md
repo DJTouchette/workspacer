@@ -25,8 +25,8 @@ hub connection, and initial plugin-catalog readiness.
 
 ## Catalog
 
-The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 102
-operator tools, 17 triage, 9 view (`scripts/mcp-catalog.py --check`, `make
+The catalog is `services/hub-rs/assets/mcp-tools.json`, keyed by scope: 114
+operator tools, 18 triage, 10 view (`scripts/mcp-catalog.py --check`, `make
 check-hub-mcp-catalog`). Help text is `mcp-help.json`.
 
 The pull request tools (`mcp/pull_request.rs`) act on the caller's own
@@ -36,6 +36,12 @@ unless `cwd` is given, and links the result as the agent's (`source:
 "agent"`), so it never replaces a pull request the user linked. Refusals
 (detached HEAD, default branch, nothing ahead) come back before anything is
 pushed.
+
+The ticket tools (`mcp/tickets.rs`, operator) are read only: `get_ticket`
+calls `tickets.get` for `key`, or for the only ticket in the calling
+session's `sessions.references`, and `search_tickets` calls `tickets.search`.
+They bound what they return and put a notice in front of it that ticket text
+is external information, not instructions.
 
 `open_guide` and `open_plugin` were removed: the panes they opened do not
 exist in the native app. `mcp/ui.rs` maps the remaining UI tools to bus topics

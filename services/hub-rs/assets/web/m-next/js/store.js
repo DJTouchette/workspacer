@@ -7,7 +7,7 @@
 // Views never call the bus for data directly; they read here and call
 // `changed()` listeners via `onChange`.
 import { bus, call, can, isOperator, on as onBus } from './bus.js';
-import { basename, hash, errText } from './util.js';
+import { basename, hash, errText, userWords } from './util.js';
 
 const listeners = new Set();
 export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -1446,7 +1446,7 @@ export function applyItems(st, items, s) {
     const kind = it.kind || it.type;
     const at = tsOf(it);
     if (kind === 'user_message') {
-      const text = it.text || '';
+      const text = userWords(it.text || '');
       if (!text) continue;
       // A stream send is echoed without a timestamp, then the transcript
       // delivers the same turn with one: merge rather than duplicate.
