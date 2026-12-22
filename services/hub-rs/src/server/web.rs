@@ -24,21 +24,51 @@ struct Prepared {
 fn prepared() -> &'static [Prepared] {
     static TABLE: std::sync::OnceLock<Vec<Prepared>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        use sha2::Digest;
         m_next_assets::ASSETS
             .iter()
-            .map(|(path, body)| {
-                let digest = sha2::Sha256::digest(body);
-                let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-                Prepared {
-                    etag: format!("\"{hex}\""),
-                    gzip: compressible(m_next_mime(path))
-                        .then(|| gzip(body))
-                        .flatten(),
-                }
-            })
+            .map(|(path, body)| prepare(body, m_next_mime(path)))
             .collect()
     })
+}
+
+fn prepare(body: &[u8], mime: &str) -> Prepared {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(body);
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    Prepared {
+        etag: format!("\"{hex}\""),
+        gzip: compressible(mime).then(|| gzip(body)).flatten(),
+    }
+}
+
+/// `body` for this request: nothing when the browser holds it already, else
+/// gzipped when it takes that. The caller adds the remaining headers.
+fn encoded(prepared: &'static Prepared, body: &'static [u8], request: &HeaderMap) -> Response {
+    let held = request
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|tag| tag.trim().trim_start_matches("W/") == prepared.etag)
+        });
+    let packed = prepared.gzip.as_deref().filter(|_| accepts_gzip(request));
+    let mut reply = if held {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else if let Some(packed) = packed {
+        let mut reply = (StatusCode::OK, packed).into_response();
+        reply
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        reply
+    } else {
+        (StatusCode::OK, body).into_response()
+    };
+    if prepared.gzip.is_some() {
+        reply
+            .headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    reply
 }
 
 /// Text formats worth compressing; images and woff2 already are.
@@ -81,13 +111,27 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
         })
 }
 
-fn asset(body: &'static [u8], mime: &str, cache: &str) -> Response {
-    let mut response = (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)],
-        body,
-    )
-        .into_response();
+/// The validator and gzip copy of one compiled-in file, worked out once. Every
+/// `body` is `include_bytes!` data, so its address names it for good.
+fn prepared_file(body: &'static [u8], mime: &str) -> &'static Prepared {
+    static FILES: std::sync::Mutex<std::collections::BTreeMap<(usize, usize), &'static Prepared>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    files
+        .entry((body.as_ptr() as usize, body.len()))
+        .or_insert_with(|| Box::leak(Box::new(prepare(body, mime))))
+}
+
+/// One of the older pages' files, sent like `/m-next`'s: gzipped when the
+/// browser takes it, and a bodyless 304 for the copy it already holds.
+fn asset(body: &'static [u8], mime: &str, cache: &str, request: &HeaderMap) -> Response {
+    let prepared = prepared_file(body, mime);
+    let etag = prepared.etag.as_str();
+    let mut response = encoded(prepared, body, request);
+    let out = response.headers_mut();
+    out.insert(header::CONTENT_TYPE, mime.parse().unwrap());
+    out.insert(header::CACHE_CONTROL, cache.parse().unwrap());
+    out.insert(header::ETAG, etag.parse().unwrap());
     response
         .headers_mut()
         .insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
@@ -125,6 +169,8 @@ async fn remote(
             include_bytes!("../../assets/web/pair.html"),
             "text/html; charset=utf-8",
             "no-store",
+            // Its status is not 200: never answered from a held copy.
+            &HeaderMap::new(),
         );
         *page.status_mut() = StatusCode::UNAUTHORIZED;
         return page;
@@ -133,6 +179,7 @@ async fn remote(
         include_bytes!("../../assets/web/remote.html"),
         "text/html; charset=utf-8",
         "no-cache",
+        &headers,
     )
 }
 /// `/m`, the phone client's shell. Public: an installed app launches it with
@@ -159,6 +206,7 @@ async fn mobile(
         include_bytes!("../../assets/web/mobile.html"),
         "text/html; charset=utf-8",
         "no-cache",
+        &headers,
     )
 }
 fn mime(path: &str) -> &'static str {
@@ -240,31 +288,12 @@ fn m_next(path: &str, headers: &HeaderMap) -> Response {
     // The client is usually reached over a tailnet, where bytes and round
     // trips are what a load costs: text goes out gzipped when the browser
     // takes it, and a matching If-None-Match gets a bodyless 304.
-    let mut reply = if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(',')
-                .any(|tag| tag.trim().trim_start_matches("W/") == etag)
-        }) {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else if let Some(packed) = prepared.gzip.as_deref().filter(|_| accepts_gzip(headers)) {
-        let mut reply = (StatusCode::OK, packed).into_response();
-        reply
-            .headers_mut()
-            .insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
-        reply
-    } else {
-        (StatusCode::OK, m_next_assets::ASSETS[index].1).into_response()
-    };
+    let mut reply = encoded(prepared, m_next_assets::ASSETS[index].1, headers);
     let out = reply.headers_mut();
     out.insert(header::CONTENT_TYPE, m_next_mime(path).parse().unwrap());
     out.insert(header::CACHE_CONTROL, cache.parse().unwrap());
     out.insert(header::ETAG, etag.parse().unwrap());
     out.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    if prepared.gzip.is_some() {
-        out.insert(header::VARY, "accept-encoding".parse().unwrap());
-    }
     if path == "index.html" && reply.status() == StatusCode::OK {
         reply
             .headers_mut()
@@ -330,21 +359,23 @@ pub(crate) fn router(auth: Auth) -> anyhow::Result<Router> {
             )
             .route(
                 "/manifest.webmanifest",
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     asset(
                         include_bytes!("../../assets/web/manifest.webmanifest"),
                         "application/manifest+json; charset=utf-8",
                         "no-cache",
+                        &headers,
                     )
                 }),
             )
             .route(
                 "/sw.js",
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     let mut response = asset(
                         include_bytes!("../../assets/web/sw.js"),
                         "text/javascript; charset=utf-8",
                         "no-cache",
+                        &headers,
                     );
                     response
                         .headers_mut()
@@ -356,11 +387,12 @@ pub(crate) fn router(auth: Auth) -> anyhow::Result<Router> {
         ($route:literal,$file:literal,$mime:literal) => {
             router = router.route(
                 $route,
-                get(|| async {
+                get(|headers: HeaderMap| async move {
                     asset(
                         include_bytes!(concat!("../../assets/web/", $file)),
                         $mime,
                         "public, max-age=86400",
+                        &headers,
                     )
                 }),
             );

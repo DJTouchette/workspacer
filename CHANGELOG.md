@@ -15,6 +15,17 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- Phone and browser pages use far less data over a slow link: `/m`, `/remote`
+  and the terminal are sent compressed and not re-sent when unchanged, session
+  updates leave out detail the pages never show, and transcripts are compressed
+  on the way. `/remote` loads its terminal only when you open one and no longer
+  re-downloads a whole chat for every update. The native app asks a hub on
+  another machine for the same compression.
+- An approval or a stop sent from a slow connection is acted on at once, also
+  while a long transcript is still loading, and a long reply is no longer cut
+  off after five seconds.
+- The native app notices a dead connection to a remote hub in about 35 seconds
+  instead of 60 to 80, and within seconds of waking from sleep.
 - A linked pull request also reports reviews, CI and its end. The agent is told
   about approvals, requested changes and review summaries, a CI failure (once
   per commit, after every check has ended), CI passing again, and a merge or

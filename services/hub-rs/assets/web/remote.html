@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <title>workspacer · remote</title>
-<link rel="stylesheet" href="xterm.css">
 <style>
   :root {
     --bg: #0c0d10; --panel: #16181d; --panel2: #1d2026; --line: #2a2e37;
@@ -213,8 +212,6 @@
 <main id="main"></main>
 <div class="toast" id="toast"></div>
 
-<script src="xterm.js"></script>
-<script src="addon-fit.js"></script>
 <script>
 (() => {
   // The hub served this page only to an operator: this browser holds an
@@ -296,9 +293,34 @@
     $('tok').addEventListener('keydown', e => { if (e.key === 'Enter') $('tokGo').click(); });
   }
 
+  // The hub may send this page less (server/wire.rs; an older hub ignores both
+  // parameters and sends plain text): row events in the shape the fleet list
+  // has, and larger frames deflated, where this browser can inflate them.
+  const canInflate = (() => { try { return !!new DecompressionStream('deflate-raw'); } catch { return false; } })();
+  const inflate = (bytes) =>
+    new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  /** Hand each frame of `sock` to `handle` as text, in the order sent: a
+   *  deflated one inflates asynchronously, and those behind it wait. */
+  function readFrames(sock, handle) {
+    let turn = Promise.resolve(), waiting = 0;
+    sock.binaryType = 'arraybuffer';
+    sock.onmessage = (ev) => {
+      lastActivity = Date.now();
+      const data = ev.data;
+      if (typeof data === 'string' && !waiting) { handle(data); return; }
+      waiting++;
+      turn = turn.then(async () => {
+        try {
+          const text = typeof data === 'string' ? data : await inflate(data);
+          if (ws === sock) handle(text);
+        } catch (e) { console.error('[bus] frame', e); if (ws === sock) sock.close(); }
+        finally { waiting--; }
+      });
+    };
+  }
   function wsURL() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${location.host}/bus`;
+    return `${proto}//${location.host}/bus?rows=fleet${canInflate ? '&z=deflate' : ''}`;
   }
 
   // A message to the assistant may first start its fresh conversation (a
@@ -318,9 +340,10 @@
 
   async function refresh() {
     try {
-      const list = await call('sessions.snapshots', {});
+      const list = await call('sessions.snapshots', { view: 'fleet' });
       sessions.clear();
-      for (const s of (list || [])) sessions.set(s.sessionId, s);
+      // An older hub answers with the plain array.
+      for (const s of (Array.isArray(list) ? list : (list && list.rows) || [])) sessions.set(s.sessionId, s);
       render();
     } catch (e) { /* shown via connection state */ }
   }
@@ -643,8 +666,27 @@
     if (on) enterTerminal(); else leaveTerminal();
   }
 
-  function enterTerminal() {
-    if (view.name !== 'chat' || !window.Terminal) return;
+  // The terminal emulator is most of this page's weight and only this view
+  // needs it: fetched the first time one is opened, then kept.
+  let xterm = null;
+  function loadXterm() {
+    const tag = (el) => new Promise((ok, no) => { el.onload = ok; el.onerror = () => { el.remove(); no(new Error('load failed')); }; document.head.append(el); });
+    const script = (src) => tag(Object.assign(document.createElement('script'), { src }));
+    const style = tag(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'xterm.css' }));
+    xterm = Promise.all([style, script('xterm.js').then(() => script('addon-fit.js'))]).catch((e) => { xterm = null; throw e; });
+    return xterm;
+  }
+  let termOpening = false;
+  async function enterTerminal() {
+    if (view.name !== 'chat' || termOpening) return;
+    if (!window.FitAddon) {
+      const asked = view.sessionId;
+      termOpening = true;
+      try { await (xterm || loadXterm()); } catch { toast('Could not load the terminal; try again'); return; }
+      finally { termOpening = false; }
+      // Left the chat (or opened another) while it loaded.
+      if (view.name !== 'chat' || view.sessionId !== asked || termMode) return;
+    }
     termMode = true;
     termSessionId = view.sessionId;
     document.body.classList.add('term-mode');
@@ -894,12 +936,38 @@
     maybeScroll(true);
   }
 
-  async function loadTranscript() {
-    if (view.name !== 'chat') return;
+  // One read of the open chat at a time: over a slow link the poll and every
+  // row event would otherwise stack reads of the same transcript. Asked again
+  // while one is out, exactly one more follows it, and all who asked get that.
+  let reading = null, readNext = null;
+  function loadTranscript() {
+    if (view.name !== 'chat') return Promise.resolve();
+    const opening = view.sessionId + '\n' + chatOpening;
+    if (reading && reading.opening === opening) {
+      if (!readNext || readNext.opening !== opening) {
+        const next = { opening };
+        next.done = reading.done.then(() => { if (readNext === next) readNext = null; return loadTranscript(); });
+        readNext = next;
+      }
+      return readNext.done;
+    }
+    const mine = { opening };
+    mine.done = readTranscript().finally(() => { if (reading === mine) reading = null; });
+    reading = mine;
+    return mine.done;
+  }
+  // `view: "chat"` leaves out what this page never draws (tool results, raw
+  // rows), and `known` names the copy held: an unchanged transcript answers
+  // `{same: true}`. An older hub ignores both and sends it whole.
+  let heldTranscript = null;   // {sessionId, hash, messages}
+  async function readTranscript() {
     const sessionId = view.sessionId;
+    const held = heldTranscript && heldTranscript.sessionId === sessionId ? heldTranscript : null;
     let tx;
-    try { tx = await call('sessions.transcript', { sessionId }); }
+    try { tx = await call('sessions.transcript', { sessionId, view: 'chat', known: held ? held.hash : '' }); }
     catch { return false; }
+    if (tx && tx.same === true && held) tx = held;
+    else heldTranscript = tx && tx.hash ? { sessionId, hash: tx.hash, messages: tx.messages || [] } : null;
     if (view.name !== 'chat' || view.sessionId !== sessionId) return false; // navigated away
     const turns = toTurns((tx && tx.messages) || (tx && tx.entries) || []);
     // Skip the re-render when nothing changed (polling path).
@@ -968,7 +1036,8 @@
       firstShown = Math.max(0, firstShown - MSG_PAGE);
       expanded += held.firstShown - firstShown;
       lastTranscriptKey = '';
-      loadTranscript().then((drawn) => {
+      // Its own read, so one that hangs does not hold up the poll's.
+      readTranscript().then((drawn) => {
         // The reader has left this chat (or left and opened it again):
         // nothing of this tap applies to what is shown now.
         if (view.name !== 'chat' || chatOpening !== opening) return;
@@ -1130,9 +1199,8 @@
           .then(() => refitTerm()).catch(() => {});
       }
     };
-    ws.onmessage = (ev) => {
-      lastActivity = Date.now();
-      let f; try { f = JSON.parse(ev.data); } catch { return; }
+    readFrames(ws, (text) => {
+      let f; try { f = JSON.parse(text); } catch { return; }
       if (f.op === 'result') {
         const c = calls.get(f.id); if (c) { calls.delete(f.id); c.resolve(f.result); }
       } else if (f.op === 'error' && f.id) {
@@ -1171,7 +1239,7 @@
           if (view.name === 'chat' && view.sessionId === snap.sessionId && !termMode) loadTranscript();
         }
       }
-    };
+    });
     ws.onclose = (ev) => {
       setConnected(false);
       if (ev.code === 1008 || ev.code === 4401) { token = ''; signedOut(); return gate(); }

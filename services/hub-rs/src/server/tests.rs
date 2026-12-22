@@ -91,14 +91,43 @@ async fn browser_assets_preserve_public_shell_and_operator_entry_split() {
     )
     .unwrap();
     assert!(index.contains("rel=\"modulepreload\""));
-    // /m is served as before: uncompressed.
-    let mobile = client
-        .get(format!("{base}/m"))
-        .header("accept-encoding", "gzip")
+    // The older pages and the terminal emulator go out the same way.
+    for path in ["/m", "/xterm.js", "/remote"] {
+        let get = || {
+            client
+                .get(format!("{base}{path}"))
+                .bearer_auth(&operator.token)
+        };
+        let plain = get().send().await.unwrap();
+        assert!(plain.headers().get("content-encoding").is_none());
+        let plain = plain.bytes().await.unwrap();
+        let packed = get()
+            .header("accept-encoding", "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(packed.headers()["content-encoding"], "gzip", "{path}");
+        assert_eq!(packed.headers()["vary"], "accept-encoding");
+        let etag = packed.headers()["etag"].to_str().unwrap().to_owned();
+        let mut unpacked = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&packed.bytes().await.unwrap()[..]),
+            &mut unpacked,
+        )
+        .unwrap();
+        assert_eq!(unpacked, plain);
+        let held = get().header("if-none-match", etag).send().await.unwrap();
+        assert_eq!(held.status(), 304);
+        assert!(held.bytes().await.unwrap().is_empty());
+    }
+    // Not for someone it is refused to: the pairing page, never a 304.
+    let refused = client
+        .get(format!("{base}/remote"))
+        .header("if-none-match", "\"0\"")
         .send()
         .await
         .unwrap();
-    assert!(mobile.headers().get("content-encoding").is_none());
+    assert_eq!(refused.status(), 401);
     let worker = client.get(format!("{base}/sw.js")).send().await.unwrap();
     assert_eq!(worker.headers()["service-worker-allowed"], "/");
     assert_eq!(worker.headers()["cache-control"], "no-cache");
@@ -260,5 +289,163 @@ async fn wildcard_listener_uses_actual_socket_for_rebinding_and_declared_proxy_e
     let _ = socket.close(None).await;
     server.abort();
     let _ = server.await;
+    hub.shutdown().unwrap();
+}
+
+/// A hub with one provider method, and its bus address.
+async fn bus_fixture(reply: serde_json::Value) -> (Hub, String, tokio::task::JoinHandle<()>) {
+    let mut options = Options::default();
+    options.token = "fixture".into();
+    let options = options.handler("fixture.big", move |_, _| {
+        let reply = reply.clone();
+        async move { Ok(reply) }
+    });
+    let hub = Hub::start(options).unwrap();
+    hub.ready().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = hub.handle();
+    let server = tokio::spawn(async move {
+        let _ = serve(
+            listener,
+            handle,
+            Listen::plain("fixture", None),
+            None,
+            policy::TrustedHosts::default(),
+        )
+        .await;
+    });
+    (hub, format!("ws://{address}/bus"), server)
+}
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+async fn dial(url: String) -> Socket {
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer fixture".parse().unwrap());
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+/// The next frame of `op`, and whether it came deflated.
+async fn next(socket: &mut Socket, op: &str) -> (serde_json::Value, bool) {
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("a frame in time")
+            .unwrap()
+            .unwrap();
+        let (text, packed) = match message {
+            Message::Text(text) => (text, false),
+            Message::Binary(bytes) => {
+                let mut text = String::new();
+                std::io::Read::read_to_string(
+                    &mut flate2::read::DeflateDecoder::new(&bytes[..]),
+                    &mut text,
+                )
+                .unwrap();
+                (text, true)
+            }
+            _ => continue,
+        };
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if frame["op"] == op {
+            return (frame, packed);
+        }
+    }
+}
+async fn say(socket: &mut Socket, frame: serde_json::Value) {
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string(),
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_client_that_asks_gets_deflated_frames_and_fleet_rows_and_others_do_not() {
+    let big = json!({"text":"transcript ".repeat(500)});
+    let (hub, url, server) = bus_fixture(big.clone()).await;
+    let mut plain = dial(url.clone()).await;
+    let mut packed = dial(format!("{url}?z=deflate")).await;
+    let mut phone = dial(format!("{url}?rows=fleet&z=deflate")).await;
+    for socket in [&mut plain, &mut packed, &mut phone] {
+        say(
+            socket,
+            json!({"op":"subscribe","topics":["sessions.snapshot"]}),
+        )
+        .await;
+        next(socket, "subscribed").await;
+        say(
+            socket,
+            json!({"op":"call","id":"1","method":"fixture.big","params":{}}),
+        )
+        .await;
+    }
+    for (socket, deflated) in [(&mut plain, false), (&mut packed, true), (&mut phone, true)] {
+        let (frame, was) = next(socket, "result").await;
+        assert_eq!((&frame["result"], was), (&big, deflated));
+    }
+    let row = json!({
+        "sessionId":"a","mode":"idle","slashCommands":[{"name":"x"}],
+        "statusLine":{"costUSD":1,"capabilities":{"skills":2,"inventory":{"skills":["s".repeat(2000)]}}},
+    });
+    hub.handle()
+        .publish(crate::protocol::Event::new(
+            "sessions.snapshot",
+            "brain",
+            row.clone(),
+        ))
+        .unwrap();
+    for (socket, deflated) in [(&mut plain, false), (&mut packed, true)] {
+        let (frame, was) = next(socket, "event").await;
+        assert_eq!((&frame["event"]["data"], was), (&row, deflated));
+    }
+    // Slim enough to go as it is, and the same row the fleet list holds.
+    let (frame, was) = next(&mut phone, "event").await;
+    assert!(!was);
+    assert_eq!(
+        frame["event"]["data"],
+        crate::services::sessions::service::fleet_list::fleet_view(row)
+    );
+    assert_eq!(frame["event"]["type"], "sessions.snapshot");
+    server.abort();
+    hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn a_call_is_taken_while_a_large_reply_is_still_being_written() {
+    // Far more than the kernel buffers of an unread socket hold.
+    let (hub, url, server) = bus_fixture(json!({"text":"x".repeat(12 << 20)})).await;
+    let mut watcher = dial(url.clone()).await;
+    say(
+        &mut watcher,
+        json!({"op":"subscribe","topics":["fixture.*"]}),
+    )
+    .await;
+    next(&mut watcher, "subscribed").await;
+    let mut slow = dial(url).await;
+    next(&mut slow, "hello").await;
+    say(
+        &mut slow,
+        json!({"op":"call","id":"1","method":"fixture.big","params":{}}),
+    )
+    .await;
+    // `slow` reads nothing, so its reply cannot finish leaving the hub.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    say(
+        &mut slow,
+        json!({"op":"publish","event":{"type":"fixture.approved","data":{}}}),
+    )
+    .await;
+    let (frame, _) = tokio::time::timeout(Duration::from_secs(3), next(&mut watcher, "event"))
+        .await
+        .expect("the hub acts on a frame sent during the write");
+    assert_eq!(frame["event"]["type"], "fixture.approved");
+    // And the reply still arrives whole.
+    let (reply, _) = next(&mut slow, "result").await;
+    assert_eq!(reply["result"]["text"].as_str().unwrap().len(), 12 << 20);
+    server.abort();
     hub.shutdown().unwrap();
 }

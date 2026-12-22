@@ -215,7 +215,30 @@ immutable), gzips text over 1 KiB when `Accept-Encoding` allows (with
 `Vary: accept-encoding`; ETags and gzip copies are computed once for the
 table), and sets a strict CSP on `index.html` (script-src 'self', so no inline
 scripts — `js/boot.js` applies the theme before paint). `/m`, `/remote` and the
-xterm files are still sent uncompressed without validators.
+xterm files go out the same way (`web::asset`), and `/remote` fetches xterm
+only when a terminal is first opened.
+
+### Bytes on the bus (`server/wire.rs`)
+
+The WebSocket library has no permessage-deflate, so a client opts in from its
+`/bus` URL; a hub that does not know the parameters sends plain text, which
+every such client still reads:
+- `z=deflate`: frames of 1 KiB or more arrive as binary messages, a raw
+  deflate stream of the frame's JSON. All three pages ask when the browser has
+  `DecompressionStream('deflate-raw')`, and the native app asks of any hub that
+  is not on this machine. Inflating is asynchronous in a browser, so frames
+  behind a deflated one queue: never handle a later text frame first.
+- `rows=fleet`: `sessions.snapshot` events carry the `view: "fleet"` row. Live
+  events used to carry the whole row, capability inventory included, however
+  slim the list read was. The native app must not ask: it reads
+  `slashCommands`, `mcpServers` and the inventory's skills.
+
+`/m` reads its fleet with `known` hashes like `/m-next`. `/remote` reads
+`sessions.transcript {view: "chat", known}`: no raw rows (a second copy of
+every message), tool results or long inputs, and `{same: true}` when the held
+copy is current. The hub reads and writes a socket side by side, so a large
+reply on a slow link does not hold back an approval sent meanwhile, and a write
+gets time in proportion to its size.
 
 Generated, drift-checked in `make check-hub-rust-assets`:
 - `tokens.css` + `js/themes.js` from `apps/native/src/shell/appearance.rs` (palettes)

@@ -1191,16 +1191,59 @@
   // No answer in time (ours, or the hub's "outcome is unknown"): the
   // message may have gone through.
   const sendUnknown = (e) => errText(e) === 'timeout' || /outcome is unknown/i.test(errText(e));
+  // The hub may send this page less (server/wire.rs; an older hub ignores both
+  // parameters and sends plain text): row events in the shape the fleet list
+  // has, and larger frames deflated, where this browser can inflate them.
+  const canInflate = (() => { try { return !!new DecompressionStream('deflate-raw'); } catch { return false; } })();
+  const inflate = (bytes) =>
+    new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  /** Hand each frame of `sock` to `handle` as text, in the order sent: a
+   *  deflated one inflates asynchronously, and those behind it wait. */
+  function readFrames(sock, handle) {
+    let turn = Promise.resolve(), waiting = 0;
+    sock.binaryType = 'arraybuffer';
+    sock.onmessage = (ev) => {
+      lastActivity = Date.now();
+      const data = ev.data;
+      if (typeof data === 'string' && !waiting) { handle(data); return; }
+      waiting++;
+      turn = turn.then(async () => {
+        try {
+          const text = typeof data === 'string' ? data : await inflate(data);
+          if (ws === sock) handle(text);
+        } catch (e) { console.error('[bus] frame', e); if (ws === sock) sock.close(); }
+        finally { waiting--; }
+      });
+    };
+  }
   function wsURL() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${location.host}/bus`;
+    return `${proto}//${location.host}/bus?rows=fleet${canInflate ? '&z=deflate' : ''}`;
   }
 
   // ══ snapshot plumbing ═════════════════════════════════════════════════════
   // Two providers serve snapshots: the desktop app (rich, with conversation) and
   // the headless brain (state-only, sparse:true). A sparse row must never
   // clobber a rich one we're rendering — merge it over what we hold.
+  // Fleet reads send the hash the hub gave for each row held, and get back
+  // only the rows that changed (`same` names the rest), so the 25s reconcile
+  // costs what moved, not the fleet. A row an event changed has its hash
+  // dropped (fold), so the next read sends it again. A hub without this
+  // answers with the plain array: every row, no hashes.
+  const rowHashes = new Map();   // sessionId -> the hub's hash of the row held
+  async function readFleet(hub) {
+    const known = {};
+    for (const [id, h] of rowHashes) if ((sessionHub.get(id) || '') === hub && sessions.has(id)) known[id] = h;
+    const r = await call(hub ? `hub:${hub}/sessions.snapshots` : 'sessions.snapshots', { view: 'fleet', known });
+    if (Array.isArray(r) || !r) return { rows: r || [], same: [], hashes: {} };
+    return { rows: r.rows || [], same: (r.same || []).filter((id) => sessions.has(id)), hashes: r.hashes || {} };
+  }
+  function foldRead(row, hashes) {
+    fold(row);
+    if (typeof hashes[row.sessionId] === 'string') rowHashes.set(row.sessionId, hashes[row.sessionId]);
+  }
   function fold(snap) {
+    rowHashes.delete(snap.sessionId);
     const prev = sessions.get(snap.sessionId);
     const next = snap.sparse && prev ? Object.assign({}, prev, snap) : snap;
     // `starting` rides only while the hub calls the row Starting; a later
@@ -1428,9 +1471,9 @@
 
   async function seed() {
     try {
-      const list = await call('sessions.snapshots', {});
-      const seen = new Set();
-      for (const s of (list || [])) if (s && s.sessionId) { seen.add(s.sessionId); sessionHub.delete(s.sessionId); fold(s); }
+      const read = await readFleet('');
+      const seen = new Set(read.same);
+      for (const s of read.rows) if (s && s.sessionId) { seen.add(s.sessionId); sessionHub.delete(s.sessionId); foldRead(s, read.hashes); }
       await seedPeers(seen);
       await loadOpen();
       // The providers' lists ARE the visible fleet — drop what they no longer
@@ -1464,13 +1507,14 @@
     for (const h of [...offlineHubs.keys()]) if (!names.has(h)) offlineHubs.delete(h);
     await Promise.all(peers.filter((p) => p && p.name && p.connected).map(async (p) => {
       try {
-        const rows = (await call(`hub:${p.name}/sessions.snapshots`, {})) || [];
-        for (const row of rows) {
+        const read = await readFleet(p.name);
+        for (const id of read.same) seen.add(id);
+        for (const row of read.rows) {
           if (!row || !row.sessionId) continue;
           row.hub = p.name;
           seen.add(row.sessionId);
           sessionHub.set(row.sessionId, p.name);
-          fold(row);
+          foldRead(row, read.hashes);
         }
       } catch {
         // A blip on a nominally-connected link must not wipe the peer's cards
@@ -1706,14 +1750,14 @@
    *  the sessions the reseed no longer returned. */
   async function reseedPeer(name) {
     try {
-      const rows = (await call(`hub:${name}/sessions.snapshots`, {})) || [];
-      const seen = new Set();
-      for (const row of rows) {
+      const read = await readFleet(name);
+      const seen = new Set(read.same);
+      for (const row of read.rows) {
         if (!row || !row.sessionId) continue;
         row.hub = name;
         seen.add(row.sessionId);
         sessionHub.set(row.sessionId, name);
-        fold(row);
+        foldRead(row, read.hashes);
       }
       for (const [id, h] of [...sessionHub]) {
         if (h === name && !seen.has(id)) { sessions.delete(id); sessionHub.delete(id); }
@@ -5281,9 +5325,8 @@
       loadNodes();
       loadSpawnExtras();
     };
-    sock.onmessage = (ev) => {
-      lastActivity = Date.now();
-      let f; try { f = JSON.parse(ev.data); } catch { return; }
+    readFrames(sock, (text) => {
+      let f; try { f = JSON.parse(text); } catch { return; }
       if (f.op === 'hello') {
         scope = { name: f.scope || '', methods: Array.isArray(f.methods) ? f.methods : [], fullAccess: f.spawnFullAccess === true };
         switchUnsupported = false;   // a new connection may have a new provider
@@ -5338,7 +5381,7 @@
         // the same way — their state arrives in the stamped snapshots.
         else if (t.indexOf('workflow.') === 0) afterData();
       }
-    };
+    });
     sock.onclose = (ev) => {
       if (ev.code === 4001) { pauseForMachineStop(); return; }
       clearTimeout(watchdog);

@@ -244,7 +244,7 @@ impl Relay {
         };
         tokio::time::timeout(
             Duration::from_secs(10),
-            tokio_tungstenite::connect_async_with_config(request, Some(config), false),
+            tokio_tungstenite::connect_async_with_config(request, Some(config), true),
         )
         .await
         .map_err(|_| anyhow!("upstream provider connection timed out"))?
