@@ -91,7 +91,7 @@ fn message(link: &Link, threads: &Threads, fresh: &[(String, String)]) -> String
             out.push_str(&link_updates::comment(&comment.author, &comment.body));
         }
         if out.len() > MESSAGE_LIMIT {
-            out.truncate(MESSAGE_LIMIT);
+            out.truncate(out.floor_char_boundary(MESSAGE_LIMIT));
             out.push_str("\n  … (more in the pull_request tool)\n");
             break;
         }
@@ -346,5 +346,41 @@ mod tests {
             link_updates::entry("a\nb.rs:1", "T\n1"),
             "\n- a b.rs:1 (thread T 1)\n"
         );
+    }
+
+    #[test]
+    fn a_long_message_is_cut_on_a_character_boundary() {
+        let link = Link::new("https://github.com/o/r/pull/3".into(), Source::Agent, None);
+        let render = |body: String| {
+            let threads = Threads {
+                truncated: false,
+                threads: vec![Thread {
+                    id: "T1".into(),
+                    path: None,
+                    line: None,
+                    resolvable: false,
+                    resolved: false,
+                    outdated: false,
+                    comments: vec![Comment {
+                        id: "new".into(),
+                        author: "rev".into(),
+                        body,
+                        created_at: None,
+                        url: None,
+                    }],
+                }],
+            };
+            message(&link, &threads, &[("T1".into(), "new".into())])
+        };
+        let start = render("BODY".into()).find("BODY").unwrap();
+        // The emoji's four bytes straddle the limit at every inner offset.
+        for before in 1..4 {
+            let lead = "a".repeat(MESSAGE_LIMIT - before - start);
+            let text = render(format!("{lead}🦀 and more"));
+            let (kept, rest) = text.split_once("\n  … (more").unwrap();
+            assert_eq!(kept.len(), MESSAGE_LIMIT - before);
+            assert!(kept.ends_with(&lead));
+            assert!(rest.contains("resolve_pull_request_thread"));
+        }
     }
 }
