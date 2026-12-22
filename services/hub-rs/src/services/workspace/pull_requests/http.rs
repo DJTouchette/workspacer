@@ -13,6 +13,27 @@ pub(crate) fn client() -> reqwest::Client {
         .expect("reqwest client with static settings")
 }
 
+/// A request that may have been carried out although no answer says so: the
+/// connection broke, or the server failed while working on it.
+#[derive(Debug)]
+pub(crate) struct Unanswered(String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unanswered {}
+
+pub(crate) fn unanswered(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Unanswered(message.into()))
+}
+
+/// Whether what failed with `error` may have happened all the same.
+pub(crate) fn uncertain(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Unanswered>().is_some()
+}
+
 pub(crate) async fn json(
     credentials: &Credentials,
     kind: Kind,
@@ -36,7 +57,14 @@ async fn send(
             .header("Authorization", auth.header())
             .send()
             .await
-            .map_err(|error| anyhow!("{} request failed: {error}", kind.label()))?;
+            .map_err(|error| {
+                let message = format!("{} request failed: {error}", kind.label());
+                if error.is_connect() || error.is_builder() {
+                    anyhow!(message)
+                } else {
+                    unanswered(message)
+                }
+            })?;
         let status = response.status();
         if (status == reqwest::StatusCode::UNAUTHORIZED
             // Azure DevOps answers an expired token with a sign-in redirect.
@@ -47,14 +75,25 @@ async fn send(
             continue;
         }
         let text = response.text().await.unwrap_or_default();
+        if status.is_server_error() {
+            return Err(unanswered(format!(
+                "{} returned {status}: {}",
+                kind.label(),
+                message(&text)
+            )));
+        }
         if !status.is_success() {
             bail!("{} returned {status}: {}", kind.label(), message(&text));
         }
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        return serde_json::from_str(&text)
-            .map_err(|_| anyhow!("{} returned a response that is not JSON", kind.label()));
+        return serde_json::from_str(&text).map_err(|_| {
+            unanswered(format!(
+                "{} returned a response that is not JSON",
+                kind.label()
+            ))
+        });
     }
     bail!(
         "{} refused the credentials from `{}`; sign in again",

@@ -116,6 +116,7 @@ const FULL: &[&str] = &[
     "pr.get",
     "pr.threads",
     "pr.search",
+    "pr.inbox",
     "tickets.providers",
     "tickets.mine",
     "tickets.search",

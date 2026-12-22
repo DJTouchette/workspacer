@@ -392,6 +392,7 @@ fn check_methods(action: &Value) -> Result<()> {
         if let Some(Retired::Dropped(reason)) = retired::lookup(method) {
             bail!("{}", dropped(method, reason));
         }
+        refuse_personal(method)?;
         let namespace = method.split('.').next().unwrap_or("");
         let core = workspacer_kernel::vocabulary::ALL_METHODS
             .iter()
@@ -402,9 +403,18 @@ fn check_methods(action: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// A job runs with the owner's authority, and an agent may propose one: what
+/// only the user may say in person is not a job's to call.
+fn refuse_personal(method: &str) -> Result<()> {
+    if method == methods::PR_SUBMIT_REVIEW {
+        bail!("{method} is only the user's to call, from a pull request's page");
+    }
+    Ok(())
+}
 /// The name a run calls: renamed methods are followed even if the spec on
 /// disk has not been rewritten yet; a dropped one fails the run.
 fn runnable(method: &str) -> Result<&str> {
+    refuse_personal(method)?;
     match retired::lookup(method) {
         None => Ok(method),
         Some(Retired::Replaced(new)) => Ok(new),

@@ -214,6 +214,8 @@
     "sessions.pullRequest",
     "pr.threads",
     "pr.search",
+    "pr.inbox",
+    "pr.submitReview",
     "tickets.providers",
     "tickets.mine",
     "tickets.search",

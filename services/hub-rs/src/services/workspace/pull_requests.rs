@@ -21,6 +21,10 @@
 //!   for the checked-out branch; `pr.create {cwd, title, body, base?, draft?,
 //!   sessionId?, source?}` — publish the branch and open its pull request
 //!   (see `create`)
+//! - `pr.inbox {projects?}` — open pull requests waiting for the user's
+//!   review, and the user's own, across their projects (see `inbox`)
+//! - `pr.submitReview {url, verdict, body, commit, requestId}` — the user's
+//!   review; the server owner only (see `review`)
 //!
 //! Linking a session (`sessions.linkPullRequest`,
 //! `sessions.unlinkPullRequest`) lives with the session service, which
@@ -98,6 +102,74 @@ pub(crate) trait GitProvider: Send + Sync {
         repo: &Repo,
         request: &NewPullRequest<'_>,
     ) -> impl Future<Output = Result<PullRequest>> + Send;
+    /// Open pull requests waiting for the signed-in user's review, and the
+    /// user's own, in `repos` (at least one, all behind one sign-in).
+    fn inbox(&self, repos: &[Repo]) -> impl Future<Output = Result<Listed>> + Send;
+    /// The pull request and where its head commit can be fetched from.
+    fn head(&self, pr: &PrRef) -> impl Future<Output = Result<Head>> + Send;
+    /// What a review is submitted against right now.
+    fn review_target(&self, pr: &PrRef) -> impl Future<Output = Result<ReviewTarget>> + Send;
+    /// Submit a review of `target.head` as the signed-in user. Asked once:
+    /// an error `http::uncertain` accepts may still have gone through.
+    fn submit_review(
+        &self,
+        pr: &PrRef,
+        target: &ReviewTarget,
+        review: &NewReview<'_>,
+    ) -> impl Future<Output = Result<Sent>> + Send;
+}
+
+/// What one sign-in lists for the inbox, most recently updated first.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Listed {
+    pub review: Vec<PullRequest>,
+    pub mine: Vec<PullRequest>,
+    /// There were more than were read.
+    pub truncated: bool,
+    /// Why some of it is missing.
+    pub problem: Option<String>,
+}
+
+pub(crate) struct Head {
+    pub details: PullRequest,
+    pub from: HeadRef,
+}
+
+/// Where a pull request's head can be fetched from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeadRef {
+    /// `refs/pull/<number>/head` of its own repository.
+    Pull,
+    /// A branch of its own repository or of a fork.
+    Branch { repo: Repo, branch: String },
+}
+
+pub(crate) struct ReviewTarget {
+    /// What the provider takes a review by: the pull request's node
+    /// (GitHub), the reviewer (Azure DevOps).
+    pub id: String,
+    pub head: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ReviewVerdict {
+    Approve,
+    RequestChanges,
+    Comment,
+}
+
+pub(crate) struct NewReview<'a> {
+    pub verdict: ReviewVerdict,
+    /// May be empty for an approval.
+    pub body: &'a str,
+}
+
+/// What a submitted review left at the provider.
+pub(crate) enum Sent {
+    Whole,
+    /// Azure DevOps took the text as a comment, but not the vote.
+    CommentOnly(String),
 }
 
 /// What `pr.create` asks a provider to open; checked before it gets here.
@@ -198,6 +270,8 @@ macro_rules! with_provider {
 
 // After `with_provider!`, which it uses.
 pub(crate) mod create;
+pub(crate) mod inbox;
+pub(crate) mod review;
 
 /// A project's `git` settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -261,6 +335,7 @@ pub(crate) struct Service {
     /// Republishes a session whose linked pull request `pr.get` found
     /// changed; set by the session service too.
     refreshed: std::sync::OnceLock<Refreshed>,
+    submissions: review::Submissions,
 }
 
 pub(crate) type Refreshed = Arc<dyn Fn(String) + Send + Sync>;
@@ -290,6 +365,7 @@ impl Service {
             writer,
             opened_linker: Default::default(),
             refreshed: Default::default(),
+            submissions: Default::default(),
         }
     }
 
@@ -325,6 +401,7 @@ impl Service {
             writer: None,
             opened_linker: Default::default(),
             refreshed: Default::default(),
+            submissions: Default::default(),
         }
     }
 
@@ -684,6 +761,16 @@ pub(crate) fn install(registrar: &mut Registrar, service: Arc<Service>) {
         &service,
         Service::create_for_branch,
     );
+    route(
+        registrar,
+        methods::PR_INBOX,
+        &service,
+        |s, params| async move { inbox::inbox(&s, params).await },
+    );
+    let reviews = service.clone();
+    registrar.typed(methods::PR_SUBMIT_REVIEW, move |caller, params| {
+        review::submit(reviews.clone(), caller, params)
+    });
     // The draft reads the caller: generating one needs create authority.
     let drafts = service.clone();
     registrar.typed(methods::PR_DRAFT, move |caller, params: Draft| {
@@ -772,12 +859,13 @@ impl PullRequestCall {
     /// The pull request `url` names, read with the `provider` hint.
     fn pull_request(&self, service: &Service) -> Result<PrRef> {
         let url = required(&self.url, "url")?;
-        let hint = match self.provider.as_deref() {
-            None => None,
-            Some(id) => Some(Kind::from_id(id).ok_or_else(|| anyhow!("unknown provider {id}"))?),
-        };
-        service.parse(url, hint)
+        service.parse(url, provider_hint(self.provider.as_deref())?)
     }
+}
+
+fn provider_hint(id: Option<&str>) -> Result<Option<Kind>> {
+    id.map(|id| Kind::from_id(id).ok_or_else(|| anyhow!("unknown provider {id}")))
+        .transpose()
 }
 
 /// A required text parameter, trimmed.

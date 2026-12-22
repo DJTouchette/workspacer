@@ -179,6 +179,8 @@
     "pr.get": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the provider API on that host is read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. On Azure DevOps the project's policy evaluations and the last commit's statuses are read too, by ids the provider returned. Read-only at the provider; the hub refreshes the stored details of sessions already linked to that pull request and republishes their snapshots",
     "pr.threads": "url is parsed by remote::parse_pull_request into host, owner, repository and number (never a local path or argv); the pull request's comment threads are read as the signed-in user and the user's own gh/az CLI credentials are sent only to the host parsed from that URL. Read-only",
     "pr.search": "cwd is canonicalized as for pr.detect and git runs fixed read-only commands in it to find the repository; query is reduced by PrQuery::parse to a number or title words with no provider search qualifiers, limit is 1-50; the provider API on the repository's own host is read as the signed-in user with the user's own gh/az CLI credentials for that host alone. Read-only",
+    "pr.inbox": "projects is a list of absolute folder strings (non-absolute ones are ignored, at most 300 together with config.yaml's own projects); each only selects a directory in which git runs pr.detect's fixed read-only commands, the same ambient path authority as git.status. The provider queries are hub-built for the signed-in user and hits outside those folders' repositories are dropped; the user's own gh/az CLI credentials are sent only to those remotes' hosts. Read-only",
+    "pr.submitReview": "owner only (ownerMethods, and review::owner checks the caller again): url is parsed into host/owner/repository/number, verdict is the closed enum approve|request-changes|comment, body is inert text of at most 65536 characters, commit is a full object id compared with the pull request's current head before anything is sent, and requestId is an opaque deduplication key; never a path, argv or policy value. The user's own gh/az CLI credentials are sent only to the host parsed from that URL",
     "tickets.mine": "limit is a bounded integer (1-100); the JQL is hub-built or the user's own configured tickets.jira.jql; Jira is read as the signed-in user over the configured https site or the user's acli sign-in with hub-chosen argv. Read-only",
     "tickets.search": "query is at most 200 characters and becomes a validated Jira key, a number tried in configured project keys, or title words with every JQL/Lucene metacharacter removed inside hub-built JQL; never a path, argv flag or URL. Read-only",
     "tickets.get": "key must match ^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$ after upper-casing before it becomes a REST path segment or one acli argv element. Read-only",
@@ -1095,6 +1097,18 @@
       "query": {
         "kind": "regex",
         "reason": "a plain search string, never a pattern: PrQuery::parse keeps a number or title words of letters, digits, `-`, `_` and `.` (no `:`, quotes or parentheses, no leading `-`, and the AND/OR/NOT operators dropped, so nothing can widen the hub's own repo: qualifier; GitHub hits are also checked against the repository); it is matched by substring for Azure DevOps and never reaches argv, a path or a regex engine"
+      }
+    },
+    "pr.submitReview": {
+      "url": {
+        "kind": "url",
+        "reason": "parsed by remote::parse_pull_request into a GitHub or Azure DevOps host, owner, repository and pull request number; anything else is refused. The hub requests only that provider's API on that host, sending the user's CLI credential for that host alone; it is never a local path, argv or redirect target"
+      }
+    },
+    "pr.inbox": {
+      "projects": {
+        "kind": "path",
+        "reason": "folders to look in: only absolute ones that are directories, each used as the working directory of pr.detect's fixed read-only git commands; authenticated agent/plugin path access is ambient, as for git.status"
       }
     },
     "tickets.search": {

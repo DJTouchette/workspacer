@@ -223,6 +223,8 @@ pub const ALL_METHODS: &[&str] = &[
     methods::SESSIONS_PULL_REQUEST,
     methods::PR_THREADS,
     methods::PR_SEARCH,
+    methods::PR_INBOX,
+    methods::PR_SUBMIT_REVIEW,
     methods::TICKETS_PROVIDERS,
     methods::TICKETS_MINE,
     methods::TICKETS_SEARCH,
@@ -711,6 +713,10 @@ pub mod methods {
     pub const PR_THREADS: &str = "pr.threads";
     /// `pr.search`
     pub const PR_SEARCH: &str = "pr.search";
+    /// `pr.inbox`
+    pub const PR_INBOX: &str = "pr.inbox";
+    /// `pr.submitReview`
+    pub const PR_SUBMIT_REVIEW: &str = "pr.submitReview";
     /// `tickets.providers`
     pub const TICKETS_PROVIDERS: &str = "tickets.providers";
     /// `tickets.mine`
