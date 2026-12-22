@@ -1,4 +1,5 @@
-//! What became of a message a stopped session was resumed with. The real
+//! What became of a message a stopped session was resumed with, or a new
+//! one was started with. The real
 //! controller and window run together here, against a hub that answers as the
 //! real one does: a message the agent has is never put back as unread, and
 //! one it never read always comes back to its own session.
@@ -30,10 +31,14 @@ struct World {
     /// Calls ("sessions.conversation a") answered as of when they came, but
     /// only once let go.
     held: BTreeSet<String>,
+    /// The same for every launch, kept as "launch".
+    hold_launch: bool,
     waiting: Vec<(String, Option<Client>, Message)>,
     client: Option<Client>,
     /// Refuse connections.
     down: bool,
+    /// The new session started last.
+    started: Option<String>,
     /// The ids that came with the messages, oldest first.
     ids: Vec<String>,
     calls: Vec<String>,
@@ -60,6 +65,18 @@ impl World {
         if id.starts_with(BOX) {
             event["hub"] = json!("box");
         }
+        self.publish(event);
+    }
+
+    /// The conversation of `id` is pushed from here on: the app no longer
+    /// reads it every second.
+    fn feeds(&self, id: &str) {
+        let seq = self.talks.get(id).map_or(0, Vec::len);
+        self.publish(json!({"type":format!("sessions.conversation.{id}"),
+            "data":{"session_id":id,"ready":true,"seq":seq}}));
+    }
+
+    fn publish(&self, event: Value) {
         if let Some(client) = &self.client {
             let frame = json!({"op":"event","event":event});
             let _ = client.send(Message::Text(frame.to_string()));
@@ -116,6 +133,13 @@ impl World {
                 }
                 reply
             }
+            "launch.spawn" if params["resumeSessionId"].is_null() => {
+                let id = text("sessionId");
+                self.row(&id, "input", json!({}));
+                self.transcripts.insert(id.clone(), BTreeSet::new());
+                self.started = Some(id.clone());
+                self.resume(&id, params, &text("message"))
+            }
             "launch.spawn" => self.resume(&text("resumeSessionId"), params, &text("message")),
             "sessions.sendMessage" => {
                 let to = self.successors.get(id).cloned();
@@ -148,7 +172,10 @@ impl World {
             Err(error) => json!({"op":"error","id":frame["id"],"error":error}),
         };
         let reply = Message::Text(reply.to_string());
-        if self.held.contains(&key) {
+        if self.hold_launch && call == "launch.spawn" {
+            self.waiting
+                .push(("launch".into(), Some(client.clone()), reply));
+        } else if self.held.contains(&key) {
             self.waiting.push((key, Some(client.clone()), reply));
         } else {
             let _ = client.send(reply);
@@ -331,6 +358,42 @@ impl App {
             this.extras.resumed.len() == held + 1 && !this.composer_held()
         });
         self.becomes(session, "input");
+    }
+
+    /// A new session started with "carry on" from the New agent form, as the
+    /// hub was asked for it. Its id.
+    #[track_caller]
+    fn start(&mut self) -> String {
+        self.world().started = None;
+        self.visual.update(|window, cx| {
+            self.workspace.update(cx, |this, cx| {
+                this.demo = false;
+                this.show_new_session(window, cx);
+                this.select_project("/work/api", window, cx);
+                this.prompt
+                    .update(cx, |input, cx| input.set_value("carry on", window, cx));
+                this.create(window, cx);
+            });
+        });
+        let world = self.world.clone();
+        self.until("the launch", |_| world.lock().unwrap().started.is_some());
+        let started = self.world().started.clone();
+        started.unwrap()
+    }
+
+    /// The CLI of `session` exited, and the engine forgot what it echoed.
+    #[track_caller]
+    fn exits(&mut self, session: &str, extra: Value) {
+        self.world().talks.remove(session);
+        self.becomes_with(session, "stopped", extra);
+    }
+
+    fn status(&self, session: &str) -> String {
+        self.workspace.read_with(&self.visual, |this, _| {
+            let mut rows = this.view.sessions.roster.iter();
+            let row = rows.find(|s| s.id == *session).unwrap();
+            this.status_of(row, this.palette()).0.to_owned()
+        })
     }
 
     /// The agent read the message numbered `ix` by id and answered it.
@@ -750,6 +813,99 @@ fn a_refused_resume_is_told_from_an_unread_message(cx: &mut TestAppContext) {
         app.workspace.read_with(&app.visual, |this, _| {
             assert!(this.extras.no_resume.contains("a"));
         });
+    }
+}
+
+/// A new session whose CLI never started gives its first message back once,
+/// to its own composer, and says why, whether it is still open, the user
+/// went elsewhere, or it was over before the launch was even answered.
+/// Sent again, it starts as the same session.
+#[gpui::test]
+fn a_first_message_comes_back_when_the_start_failed(cx: &mut TestAppContext) {
+    let failed = || json!({"startFailed":"error: cannot start","neverWritten":true});
+    for case in ["open", "left", "at once"] {
+        let mut app = App::on(cx, paused_world(&[]), "b");
+        let id = if case == "at once" {
+            // Its id is not known before the call: every reply waits.
+            app.world().hold_launch = true;
+            let id = app.start();
+            app.exits(&id, failed());
+            app.world().hold_launch = false;
+            app.let_go("launch");
+            app.until("the hub's answer", |this| !this.spawn_pending);
+            id
+        } else {
+            let id = app.start();
+            app.until("the hub took it", |this| this.extras.resumed.len() == 1);
+            app.becomes(&id, "input");
+            app.undecided(&id);
+            if case == "left" {
+                app.open("b");
+            } else {
+                app.world().feeds(&id);
+                app.refreshed();
+                app.until("its echo", |this| {
+                    this.view.conversation.transcript.rows.len() == 1
+                });
+            }
+            app.exits(&id, failed());
+            id
+        };
+        app.settled();
+        assert_eq!(app.draft(&id), "carry on", "{case}");
+        let why = "Claude couldn’t start: error: cannot start";
+        assert!(app.notice().contains(why), "{case}: {}", app.notice());
+        assert_eq!(app.status(&id), "Couldn’t start", "{case}");
+        if case != "left" {
+            // Not both in the composer and in the conversation.
+            app.until("the echo gone", |this| {
+                this.view.conversation.transcript.rows.is_empty()
+            });
+        }
+        app.open("b");
+        app.open(&id);
+        app.refreshed();
+        assert_eq!(app.draft(&id), "carry on", "{case}");
+        app.workspace.read_with(&app.visual, |this, _| {
+            let hint = this.composer_idle_label(None, true);
+            assert_eq!(hint, format!("{why} · sending tries again"));
+            let rows = &this.view.conversation.transcript.rows;
+            assert!(rows.is_empty(), "nothing was said in it");
+            assert!(this.view.sessions.pending_messages.is_empty());
+        });
+        app.resume(&id, "carry on");
+        app.answers(&id, 1);
+        app.refreshed();
+        app.settled();
+        assert_eq!(app.draft(&id), "", "{case}");
+        let world = app.world();
+        let calls = world.calls.iter();
+        let launches = calls.filter(|call| call.starts_with("launch.spawn"));
+        assert_eq!(launches.count(), 2, "{case}");
+        assert_ne!(world.ids[0], world.ids[1], "{case}");
+    }
+}
+
+/// An engine that does not say a start failed: only what the CLI wrote
+/// tells whether it took the first message. One it did never comes back.
+#[gpui::test]
+fn a_first_message_the_agent_recorded_does_not_come_back(cx: &mut TestAppContext) {
+    for recorded in [true, false] {
+        let mut app = App::on(cx, paused_world(&[]), "b");
+        let id = app.start();
+        app.until("the hub took it", |this| this.extras.resumed.len() == 1);
+        app.becomes(&id, "input");
+        app.open("b");
+        if recorded {
+            let mut world = app.world();
+            let uuid = world.ids[0].clone();
+            world.transcripts.get_mut(&id).unwrap().insert(uuid);
+        }
+        app.exits(&id, json!({}));
+        app.settled();
+        let back = if recorded { "" } else { "carry on" };
+        assert_eq!(app.draft(&id), back, "recorded: {recorded}");
+        assert_eq!(app.notice().contains(RESUME_STOPPED), !recorded);
     }
 }
 

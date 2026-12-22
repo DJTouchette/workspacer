@@ -95,6 +95,10 @@ pub struct Status {
     /// The provider found no conversation to resume in the session's latest
     /// life: what it was sent was never read.
     pub resume_refused: bool,
+    /// The session's latest start failed before its provider wrote anything,
+    /// a first message included, and why in the provider's own words. The
+    /// engine starts such a session anew, under the same id, when resumed.
+    pub start_failed: Option<String>,
     /// The engine proved the stopped session was never used: there is no
     /// conversation to resume. False from an engine that does not say.
     pub never_written: bool,
@@ -185,6 +189,11 @@ impl Status {
         match field(row, &["resumeRefused", "resume_refused"]) {
             Some(refused) => self.resume_refused = *refused == true,
             None if full => self.resume_refused = false,
+            None => {}
+        }
+        match field(row, &["startFailed", "start_failed"]) {
+            Some(_) => self.start_failed = text(row, &["startFailed", "start_failed"]),
+            None if full => self.start_failed = None,
             None => {}
         }
         match field(row, &["neverWritten", "never_written"]) {

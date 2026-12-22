@@ -79,6 +79,7 @@
     "fast_mode": { "type": "string" },
     "fast_mode_disabled_reason": { "type": "string" },
     "resume_refused": { "type": "boolean", "description": "Present (true) once the CLI refused to resume the session as having no conversation; what it was sent was never read. Kept after it stops, until its next life." },
+    "start_failed": { "type": "string", "description": "Present once a new session's CLI exited by itself before anything of its conversation was written, its first message included: the CLI's last words, or how it exited. A resume of the session starts it anew under the same id. Kept after it stops, until its next life." },
     "resolved_context_window": { "type": "integer", "minimum": 0 },
     "prompt_cache": { "$ref": "#/$defs/promptCache" },
     "usage": { "$ref": "#/$defs/usage" },

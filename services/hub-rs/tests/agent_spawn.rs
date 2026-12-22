@@ -1722,6 +1722,22 @@ async fn a_launch_attaches_its_references_before_it_starts() {
     assert_ne!(second["sessionId"], first["sessionId"]);
     assert_eq!(store.get(second["sessionId"].as_str().unwrap()).len(), 1);
 
+    // Launched again under its own id (its start failed, say): still about it.
+    let mut again = params.clone();
+    let fields = again.as_object_mut().unwrap();
+    for only_new in ["references", "worktree"] {
+        fields.remove(only_new);
+    }
+    again["resumeSessionId"] = json!(id);
+    let lifecycle = &fixture.coordinator.lifecycle;
+    let generation = lifecycle.records()[id].generation.clone();
+    lifecycle.stopped(id, &generation).await.unwrap();
+    let plans = &fixture.fake.plans;
+    plans.lock().unwrap().retain(|plan| plan.session_id != id);
+    let resumed = fixture.coordinator.spawn_sanitized(again).await.unwrap();
+    assert_eq!(resumed["sessionId"], id);
+    assert_eq!(SessionReferences::open(path.clone()).get(id), kept);
+
     // An agent's launch attaches as the agent.
     let mut dispatched = params.clone();
     dispatched["parentSessionId"] = json!("manager");

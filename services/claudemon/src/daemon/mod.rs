@@ -433,6 +433,9 @@ async fn reattach_shims(
 ) {
     // A pre-warm no spawn adopted is killed, never reattached.
     let found = crate::agent_shim::discover_killing_prewarms(settings);
+    // Nor is an agent the previous engine told to stop: its app closed, so
+    // its session is over (it reads Paused), however long the agent takes.
+    let found = crate::agent_shim::see_off_stopping(found);
     let dormant = crate::agent_shim::discover_dormant(settings);
     if found.is_empty() && dormant.is_empty() {
         return;

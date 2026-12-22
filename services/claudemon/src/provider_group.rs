@@ -82,6 +82,20 @@ impl ProviderGroup {
         self.status.and_then(|status| status.code())
     }
 
+    /// The signal that ended the direct child, once [`Self::shutdown`] has
+    /// reaped it. Never on a platform without them.
+    pub fn exit_signal(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            self.status.and_then(|status| status.signal())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
     /// The child, for taking its pipes. Never wait on it directly: reaping it
     /// outside [`Self::shutdown`] would void the group-signal guarantee.
     pub fn child_mut(&mut self) -> &mut tokio::process::Child {
@@ -112,9 +126,10 @@ impl ProviderGroup {
         }
         #[cfg(not(unix))]
         {
-            let exited = self.child.try_wait()?.is_some();
-            self.reaped = exited;
-            Ok(exited)
+            let status = self.child.try_wait()?;
+            self.reaped = status.is_some();
+            self.status = self.status.or(status);
+            Ok(self.reaped)
         }
     }
 

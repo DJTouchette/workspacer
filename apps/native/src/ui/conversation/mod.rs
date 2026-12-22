@@ -1512,7 +1512,7 @@ impl Workspace {
         enabled: bool,
     ) -> String {
         if let Some(s) = self.selected_session().filter(|s| s.stopped()) {
-            return self.stopped_hint(s).into();
+            return self.stopped_hint(s);
         }
         completion.unwrap_or_else(|| {
             if enabled {

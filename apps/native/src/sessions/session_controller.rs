@@ -448,6 +448,7 @@ impl ControllerLoop {
             }
             if SessionPatch::carries(data, "mode") {
                 newer.resume_refused = Some(session.status.resume_refused);
+                newer.start_failed = Some(session.status.start_failed.clone().unwrap_or_default());
             }
         }
         overlay.entry(id).or_default().absorb(newer);

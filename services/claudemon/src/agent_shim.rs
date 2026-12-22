@@ -117,8 +117,13 @@ fn note_live(session_id: &str, live: bool) {
     }
 }
 
+/// Agents a previous engine was stopping when it exited, by session, until
+/// each is gone (its channel then closes or reads true).
+static LEAVING: Mutex<Vec<(String, tokio::sync::watch::Receiver<bool>)>> = Mutex::new(Vec::new());
+
 /// Forget the settings when the daemon that configured them stops.
 pub fn reset() {
+    LEAVING.lock().unwrap().clear();
     *SETTINGS.write().unwrap() = None;
     DETACH.store(false, Ordering::Release);
 }
@@ -457,6 +462,24 @@ impl AgentProcess {
         }
     }
 
+    /// How the agent exited, in words that follow its name, known when
+    /// [`Self::exit_code`] is. `None` when only the shim was lost: the agent
+    /// was not seen to exit.
+    pub fn exit_words(&self) -> Option<String> {
+        let (code, signal) = match self {
+            AgentProcess::Group(group) => (group.exit_code(), group.exit_signal()),
+            AgentProcess::Shim(shim) => match shim.exit_status() {
+                Some(exit) if exit.lost => return None,
+                exit => (exit.and_then(|e| e.code), exit.and_then(|e| e.signal)),
+            },
+        };
+        Some(match (code, signal) {
+            (_, Some(signal)) => format!("it was stopped by signal {signal}"),
+            (Some(code), None) => format!("it exited with code {code}"),
+            (None, None) => "it exited".into(),
+        })
+    }
+
     /// Stop the agent and everything it started; see
     /// [`ProviderGroup::shutdown`]. A shim does the same steps itself.
     pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
@@ -713,6 +736,9 @@ pub struct Found {
     pub dir: PathBuf,
     pub info: workspacer_shim::ShimInfo,
     pub record: EngineRecord,
+    /// The engine that ran it had told it to stop
+    /// ([`workspacer_shim::STOPPING_FILE`]): on its way out, not left running.
+    pub stopping: bool,
 }
 
 /// Shims a previous engine left running under `settings.state_root`. State
@@ -740,6 +766,42 @@ pub fn discover_killing_prewarms(settings: &Settings) -> Vec<Found> {
         });
     }
     found
+}
+
+/// The agents a previous engine was stopping when it exited, taken out of
+/// `found`: they are leaving, so nothing drives them again. Each is told to
+/// stop once more (the engine may have died between the mark and its stop)
+/// in a task of its own, and [`last_agent_gone`] waits for it. Must run
+/// inside a runtime. Returns the other shims.
+pub fn see_off_stopping(found: Vec<Found>) -> Vec<Found> {
+    let (stopping, found): (Vec<_>, Vec<_>) = found.into_iter().partition(|shim| shim.stopping);
+    for shim in stopping {
+        let session = shim.record.session_id.clone();
+        tracing::info!(%session, "an agent of the previous engine is still stopping");
+        let (gone, watch) = tokio::sync::watch::channel(false);
+        LEAVING.lock().unwrap().push((session, watch));
+        tokio::spawn(async move {
+            shim::see_off(&shim).await;
+            // Nobody waiting is as good.
+            let _ = gone.send(true);
+        });
+    }
+    found
+}
+
+/// Wait for the last agent of `session_id` that a previous engine was
+/// stopping: a launch that continues its conversation reads what that agent
+/// writes until it exits. Returns at once for any other session.
+pub async fn last_agent_gone(session_id: &str) {
+    let waits: Vec<_> = {
+        let mut leaving = LEAVING.lock().unwrap();
+        leaving.retain(|(_, gone)| !*gone.borrow() && gone.has_changed().is_ok());
+        let of = leaving.iter().filter(|(session, _)| session == session_id);
+        of.map(|(_, gone)| gone.clone()).collect()
+    };
+    for mut gone in waits {
+        let _ = gone.wait_for(|gone| *gone).await;
+    }
 }
 
 /// Reconnect to `found` and read its whole journal. Returns the agent and the
@@ -884,6 +946,7 @@ pub mod shim {
                 return;
             }
             self.finished = true;
+            self.mark_stopping();
             // SIGKILL; a Windows shim terminates the agent's job for it.
             let messages = [ToShim::Signal { signal: 9 }, ToShim::Stop { grace_ms: 0 }];
             let mut line = b"\n".to_vec();
@@ -906,10 +969,23 @@ pub mod shim {
             self.commands.send(message).is_ok()
         }
 
+        /// Tell a later engine that this agent is on its way out. Before the
+        /// stop itself, and written at once: this engine may be gone before
+        /// the agent is.
+        fn mark_stopping(&self) {
+            match std::fs::write(self.dir.join(workspacer_shim::STOPPING_FILE), b"") {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(dir = %self.dir.display(), %error, "could not mark an agent as stopping");
+                }
+                _ => {}
+            }
+        }
+
         /// Release the shim without waiting: stop the agent at once if it is
         /// still running; the shim then cleans up and exits.
         pub fn release(&mut self) {
             if !self.finished {
+                self.mark_stopping();
                 let _ = self.commands.send(ToShim::Stop { grace_ms: 0 });
                 self.finished = true;
             }
@@ -926,6 +1002,7 @@ pub mod shim {
         pub async fn shutdown(&mut self, grace: Duration) -> Teardown {
             let began = tokio::time::Instant::now();
             let already = self.exit.borrow().is_some();
+            self.mark_stopping();
             let _ = self.commands.send(ToShim::Stop {
                 grace_ms: grace.as_millis() as u64,
             });
@@ -952,6 +1029,7 @@ pub mod shim {
         /// provider group would be killed.
         fn drop(&mut self) {
             if !self.finished && !detaching() {
+                self.mark_stopping();
                 if let Some(sync) = self.sync.as_mut() {
                     use std::io::Write;
                     let mut line = b"\n".to_vec();
@@ -1147,6 +1225,7 @@ pub mod shim {
             dir: dir.to_path_buf(),
             info,
             record: record.clone(),
+            stopping: false,
         })
     }
 
@@ -1170,7 +1249,13 @@ pub mod shim {
                 .and_then(|bytes| serde_json::from_slice::<EngineRecord>(&bytes).ok());
             match (info, record) {
                 (Some(info), Some(record)) if process_alive(info.shim_pid) => {
-                    found.push(Found { dir, info, record })
+                    let stopping = dir.join(workspacer_shim::STOPPING_FILE).exists();
+                    found.push(Found {
+                        dir,
+                        info,
+                        record,
+                        stopping,
+                    })
                 }
                 (Some(info), _) => {
                     // The shim is gone (or its records are unreadable and it
@@ -1227,6 +1312,22 @@ pub mod shim {
             kill(Pid::from_raw(pid as i32), None),
             Ok(()) | Err(Errno::EPERM)
         )
+    }
+
+    /// Stop `found` (again, usually) and wait until its agent is gone.
+    pub(super) async fn see_off(found: &Found) {
+        match attach(found).await {
+            Ok((mut agent, _)) => {
+                let _ = agent.shutdown(DROP_GRACE).await;
+            }
+            // A shim that no longer answers has nothing left but to exit.
+            Err(_) => {
+                let limit = tokio::time::Instant::now() + DROP_GRACE + TEARDOWN_SLACK;
+                while process_alive(found.info.shim_pid) && tokio::time::Instant::now() < limit {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
     }
 
     pub(super) async fn attach(found: &Found) -> anyhow::Result<(ShimProcess, Vec<Record>)> {
@@ -1652,6 +1753,7 @@ pub mod shim {
                     token: None,
                     prewarm: true,
                 },
+                stopping: false,
                 record: EngineRecord {
                     session_id: format!("fake-{}", uuid::Uuid::new_v4()),
                     provider: "acp".into(),
