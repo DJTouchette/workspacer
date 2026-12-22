@@ -212,6 +212,7 @@ impl Workspace {
 
     /// `segmented` that can be disabled as a whole (while a request runs).
     /// Every option shares one height and centers its label.
+    /// Options that don't fit the space wrap instead of running out of it.
     pub(in crate::ui) fn segmented_enabled<T: Clone + PartialEq + 'static>(
         &self,
         id: &'static str,
@@ -224,10 +225,12 @@ impl Workspace {
         let p = self.palette();
         div()
             .flex_shrink_0()
+            .max_w_full()
             .flex()
+            .flex_wrap()
             .gap_1()
             .p(px(3.))
-            .rounded_full()
+            .rounded(px(radius::SEGMENTED_GROUP))
             .bg(rgb(p.base))
             .border_1()
             .border_color(rgb(p.border))
@@ -1877,11 +1880,15 @@ impl Workspace {
             .py_3()
             .when(!first, |d| d.border_t_1().border_color(rgb(p.border)))
             .map(|d| match entry.layout {
+                // A control too wide to leave the words a readable measure
+                // drops below them.
                 Layout::Row => d
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_4()
-                    .child(text)
+                    .gap_x_4()
+                    .gap_y_3()
+                    .child(text.min_w(px(180.)))
                     .child(entry.control),
                 Layout::RowWithFooter(footer) => d
                     .flex()

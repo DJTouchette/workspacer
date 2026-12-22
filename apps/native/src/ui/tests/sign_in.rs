@@ -157,3 +157,27 @@ fn only_the_requested_profile_opens_a_sign_in(cx: &mut TestAppContext) {
         "another profile's add opens nothing"
     );
 }
+
+/// Settings → Providers → Claude with a profile loaded draws the empty
+/// "arguments" field, whose placeholder has two lines. Each line was shaped
+/// with the whole placeholder's text run, which aborted the app on Windows;
+/// the test text system asserts that a run never outlasts its line.
+#[gpui::test]
+fn the_claude_tab_draws_a_profile_with_a_two_line_placeholder(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1000.), px(3600.)));
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.settings_path = None;
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.adopt_profiles(profiles(&["default"]), window, cx);
+            this.show_screen(Screen::Settings, window, cx);
+            this.settings_section = settings::SettingsSection::Providers;
+        })
+    });
+    visual.run_until_parked();
+    click(&mut visual, "agents-tab-claude");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("launch-profile-raw").is_some());
+}
