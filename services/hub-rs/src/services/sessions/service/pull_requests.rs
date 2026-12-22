@@ -5,6 +5,7 @@ use super::Sessions;
 use super::handlers::{Target, session};
 use crate::protocol::Event;
 use crate::runtime::params::lenient;
+use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
     Service as PullRequests,
     links::{Link, Source},
@@ -14,7 +15,7 @@ use crate::services::workspace::pull_requests::{
 use anyhow::{Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use workspacer_kernel::SessionId;
 
 /// `sessions.linkPullRequest { sessionId, url, source?, provider? }`.
@@ -68,6 +69,15 @@ impl Sessions {
             bail!("link a remote session's pull request on its owning hub");
         }
         Ok((service, id))
+    }
+
+    /// The provider the settings of `session`'s project name.
+    fn project_provider(&self, service: &PullRequests, session: &str) -> Option<Kind> {
+        let cwd = {
+            let rows = self.rows.read().unwrap();
+            SessionRow::new(rows.get(session)?).cwd()?.to_owned()
+        };
+        service.project_git(Path::new(&cwd)).provider
     }
 
     /// `sessions.pullRequest`.
@@ -131,6 +141,7 @@ impl Sessions {
             && existing.url == link.url
         {
             link.seen = existing.seen;
+            link.told = existing.told;
             link.unresolved = existing.unresolved;
             // Already read once: what the agent has not been told is news.
             link.checked_at = existing.checked_at;
@@ -154,7 +165,13 @@ impl Sessions {
             },
         };
         let (service, _) = self.pull_request_session(&params.session_id)?;
-        let hint = params.provider.as_deref().and_then(Kind::from_id);
+        // A GitHub Enterprise URL is only recognised with its provider; the
+        // session's project says it when the caller does not.
+        let hint = params
+            .provider
+            .as_deref()
+            .and_then(Kind::from_id)
+            .or_else(|| self.project_provider(service, session(&params.session_id).ok()?));
         let url = params
             .url
             .as_deref()

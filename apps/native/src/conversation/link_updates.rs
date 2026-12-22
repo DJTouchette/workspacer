@@ -9,11 +9,14 @@ pub enum LinkSource {
     PullRequest,
 }
 
-/// Each source's message header (the hub's `link-update-messages.json`).
-const HEADERS: [(LinkSource, &str); 1] = [(
-    LinkSource::PullRequest,
-    "[pull request] New review comments on ",
-)];
+/// Each source's message headers (the hub's `link-update-messages.json`).
+const HEADERS: [(LinkSource, &str); 2] = [
+    (
+        LinkSource::PullRequest,
+        "[pull request] New review comments on ",
+    ),
+    (LinkSource::PullRequest, "[pull request] Updates on "),
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkComment {
@@ -22,11 +25,15 @@ pub struct LinkComment {
     pub body: String,
 }
 
-/// One discussion: where it is, and what is new in it.
+/// One discussion and what is new in it, or something that happened.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkEntry {
-    /// "path:line", a path, or "conversation".
+    /// "path:line", a path, or "conversation"; an event's whole title.
     pub place: String,
+    /// What kind of event it is ("merged", "ci-failed"). A newer hub may name
+    /// kinds this client has not heard of. `None` for a discussion.
+    pub event: Option<String>,
+    /// An event's text is one of these without an author.
     pub comments: Vec<LinkComment>,
 }
 
@@ -37,10 +44,27 @@ pub struct LinkUpdate {
     pub subject: String,
     /// Always http(s).
     pub url: String,
-    /// How many comments are new; more than `entries` holds when `truncated`.
+    /// How many comments and events are new; more than `entries` holds when `truncated`.
     pub count: usize,
     pub truncated: bool,
     pub entries: Vec<LinkEntry>,
+}
+
+/// `<title> (event <kind>)` or `<place> (thread <id>)`, after the dash.
+fn entry(line: &str) -> Option<LinkEntry> {
+    let line = line.strip_suffix(')')?;
+    let event = line.rsplit_once(" (event ").filter(|(_, kind)| {
+        !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    });
+    let (place, event) = match event {
+        Some((title, kind)) => (title, Some(kind.to_owned())),
+        None => (line.rsplit_once(" (thread ")?.0, None),
+    };
+    (!place.is_empty()).then(|| LinkEntry {
+        place: place.into(),
+        event,
+        comments: vec![],
+    })
 }
 
 /// The rest of the first line: `<subject> <url>[ (<n> new)]:`.
@@ -71,10 +95,14 @@ fn quoted(entry: &mut LinkEntry, line: &str, opened: bool) {
         comment.body.push_str(line);
         return;
     }
-    // The first release's format had no author line: the author led the
-    // quote. A second comment looked like one more quoted line, and still
-    // does, so nothing quoted is ever taken for a comment of its own.
-    let (author, body) = line.split_once(": ").unwrap_or(("", line));
+    // An event's text is nobody's comment. A discussion's without an author
+    // line is the first release's format: the author led the quote. A second
+    // comment looked like one more quoted line, and still does, so nothing
+    // quoted is ever taken for a comment of its own.
+    let (author, body) = match entry.event {
+        Some(_) => ("", line),
+        None => line.split_once(": ").unwrap_or(("", line)),
+    };
     entry.comments.push(LinkComment {
         author: author.into(),
         body: body.into(),
@@ -101,13 +129,7 @@ pub fn link_update(text: &str) -> Option<LinkUpdate> {
         if line.trim_start().starts_with('…') {
             break;
         }
-        if let Some(entry) = line.strip_prefix("- ").and_then(|l| {
-            let (place, _) = l.strip_suffix(')')?.rsplit_once(" (thread ")?;
-            (!place.is_empty()).then(|| LinkEntry {
-                place: place.into(),
-                ..Default::default()
-            })
-        }) {
+        if let Some(entry) = line.strip_prefix("- ").and_then(entry) {
             entries.push(entry);
             continue;
         }
@@ -143,8 +165,14 @@ pub fn link_update(text: &str) -> Option<LinkUpdate> {
     if truncated && let Some(entry) = entries.last_mut() {
         entry.comments.pop_if(|c| c.body.is_empty());
     }
-    entries.retain(|e| !e.comments.is_empty());
-    let shown = entries.iter().map(|e| e.comments.len()).sum();
+    entries.retain(|e| e.event.is_some() || !e.comments.is_empty());
+    let shown = entries
+        .iter()
+        .map(|e| match e.event {
+            Some(_) => 1,
+            None => e.comments.len(),
+        })
+        .sum();
     (shown > 0).then(|| LinkUpdate {
         source,
         subject: subject.into(),
@@ -169,6 +197,7 @@ mod tests {
             "truncated": update.truncated,
             "entries": update.entries.iter().map(|e| json!({
                 "place": e.place,
+                "event": e.event,
                 "comments": e.comments.iter()
                     .map(|c| json!({"author": c.author, "body": c.body}))
                     .collect::<Vec<_>>(),
@@ -193,7 +222,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert!(seen >= 15);
+        assert!(seen >= 25);
     }
 
     #[test]
@@ -206,6 +235,7 @@ mod tests {
             .as_object()
             .unwrap()
             .values()
+            .flat_map(|source| source.as_object().unwrap().values())
             .map(|h| h.as_str().unwrap())
             .collect();
         assert_eq!(headers, HEADERS.map(|(_, h)| h));
@@ -230,6 +260,7 @@ mod tests {
                 assert!(cut.entries.len() <= whole.entries.len());
                 for (a, b) in cut.entries.iter().zip(&whole.entries) {
                     assert_eq!(a.place, b.place);
+                    assert_eq!(a.event, b.event, "{}", case["name"]);
                     for (a, b) in a.comments.iter().zip(&b.comments) {
                         assert_eq!(a.author, b.author);
                         assert!(b.body.starts_with(a.body.as_str()), "{}", case["name"]);

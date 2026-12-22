@@ -123,10 +123,19 @@ impl Rig {
 type Discussion = Arc<Mutex<Vec<(u64, Vec<u64>)>>>;
 
 fn github(discussion: Discussion) -> Reply {
+    github_with(discussion, Default::default())
+}
+
+/// The same, with `fields` (state, reviews, commits, …) over the pull
+/// request's own.
+fn github_with(discussion: Discussion, fields: Arc<Mutex<Value>>) -> Reply {
     Arc::new(move |request: &Seen| {
-        let pr = json!({"id": "PR", "number": 3, "title": "Add login", "url": GITHUB_PR,
+        let mut pr = json!({"id": "PR", "number": 3, "title": "Add login", "url": GITHUB_PR,
             "state": "OPEN", "headRefName": "feature/login", "baseRefName": "main",
             "author": {"login": "dj"}, "isCrossRepository": false});
+        for (key, value) in fields.lock().unwrap().as_object().into_iter().flatten() {
+            pr[key] = value.clone();
+        }
         let query = query_text(request);
         let data = if query.contains("addPullRequestReviewThreadReply") {
             json!({"addPullRequestReviewThreadReply": {"comment": {"id": "C2", "body": "Done"}}})
@@ -146,7 +155,8 @@ fn github(discussion: Discussion) -> Reply {
                         "comments": {"nodes": comments}})
                 })
                 .collect();
-            json!({"repository": {"pullRequest": {"reviewThreads": {"nodes": threads}}}})
+            pr["reviewThreads"] = json!({"nodes": threads});
+            json!({"repository": {"pullRequest": pr}})
         } else {
             json!({"repository": {"pullRequest": pr}})
         };
@@ -164,6 +174,9 @@ fn azure(discussion: Discussion) -> Reply {
         }
         if request.method == "POST" {
             return (200, json!({"id": 2, "content": "Fixed"}));
+        }
+        if request.path.ends_with("/statuses") || request.path.ends_with("/evaluations") {
+            return (200, json!({"value": []}));
         }
         if !request.path.ends_with("/threads") {
             return (200, json!({"pullRequestId": 31, "status": "active"}));
@@ -365,6 +378,313 @@ async fn linking_again_does_not_swallow_waiting_comments() -> Result<()> {
     let told = rig.pass(&service).await;
     assert_eq!(told.len(), 1);
     assert!(told[0].1.contains("say 2"));
+    rig.close().await
+}
+
+fn review(id: &str, state: &str, body: &str) -> Value {
+    json!({"id": id, "state": state, "body": body, "author": {"login": "rev"}})
+}
+
+/// CI on `commit`: one entry per check, `null` while it runs.
+fn commits(commit: &str, conclusions: &[Option<&str>]) -> Value {
+    let checks: Vec<Value> = conclusions
+        .iter()
+        .enumerate()
+        .map(|(at, conclusion)| {
+            json!({"__typename": "CheckRun", "name": format!("check {at}"),
+                "status": if conclusion.is_some() { "COMPLETED" } else { "IN_PROGRESS" },
+                "conclusion": conclusion, "detailsUrl": format!("https://ci.test/{at}")})
+        })
+        .collect();
+    json!({"nodes": [{"commit": {"oid": commit,
+        "statusCheckRollup": {"contexts": {"nodes": checks}}}}]})
+}
+
+const PASS: Option<&str> = Some("SUCCESS");
+const FAIL: Option<&str> = Some("FAILURE");
+
+/// A session on a GitHub pull request whose fields a test changes.
+struct Story {
+    rig: Rig,
+    service: Arc<Service>,
+    fields: Arc<Mutex<Value>>,
+}
+
+impl Story {
+    async fn new(link: Link, fields: Value) -> Result<Self> {
+        let rig = Rig::new(&["a"], "").await?;
+        let fields = Arc::new(Mutex::new(fields));
+        let (service, _) = fake(github_with(Default::default(), fields.clone())).await;
+        service.links.set("a", link)?;
+        Ok(Self {
+            rig,
+            service: Arc::new(service),
+            fields,
+        })
+    }
+
+    fn set(&self, key: &str, value: Value) {
+        self.fields.lock().unwrap()[key] = value;
+    }
+
+    /// What one more pass tells the agent.
+    async fn told(&self) -> Option<String> {
+        let mut told = self.rig.pass(&self.service).await;
+        assert!(told.len() <= 1);
+        told.pop().map(|(_, text)| text)
+    }
+}
+
+fn linked_now() -> Link {
+    Link::new(GITHUB_PR.into(), Source::User, None)
+}
+
+#[tokio::test]
+async fn ci_is_news_once_per_commit_when_every_check_has_ended() -> Result<()> {
+    let story = Story::new(
+        linked_now(),
+        json!({"commits": commits("one", &[None, None])}),
+    )
+    .await?;
+    assert_eq!(story.told().await, None, "first sight");
+    story.set("commits", commits("one", &[FAIL, None]));
+    assert_eq!(story.told().await, None, "one check still runs");
+    let row = story.service.links.get("a").unwrap().wire().unwrap();
+    assert_eq!(row["checks"]["state"], "failing", "its row says so already");
+    story.set("commits", commits("one", &[FAIL, FAIL]));
+    let text = story.told().await.expect("the run failed");
+    assert!(text.contains("- CI failed on one: 2 of 2 checks (event ci-failed)"));
+    assert!(text.contains("  > check 1 https://ci.test/1\n"));
+    assert_eq!(story.told().await, None);
+    // Run again for the same commit: no second word about it.
+    story.set("commits", commits("one", &[None, FAIL]));
+    assert_eq!(story.told().await, None);
+    story.set("commits", commits("one", &[PASS, FAIL]));
+    assert_eq!(story.told().await, None);
+    // The next commit fails too.
+    story.set("commits", commits("two", &[FAIL, PASS]));
+    assert!(story.told().await.unwrap().contains("CI failed on two"));
+    // A cancelled run says nothing about it.
+    story.set("commits", commits("three", &[Some("CANCELLED"), PASS]));
+    assert_eq!(story.told().await, None);
+    story.set("commits", commits("four", &[PASS, PASS]));
+    let text = story.told().await.expect("it recovered");
+    assert!(text.contains("(event ci-recovered)") && text.contains("do not start new work"));
+    story.set("commits", commits("five", &[PASS]));
+    assert_eq!(
+        story.told().await,
+        None,
+        "passing is news only after failing"
+    );
+    story.rig.close().await
+}
+
+#[tokio::test]
+async fn a_failure_from_before_the_link_is_not_news_nor_is_its_end() -> Result<()> {
+    let story = Story::new(linked_now(), json!({"commits": commits("one", &[FAIL])})).await?;
+    assert_eq!(story.told().await, None);
+    // Comments told in between do not make it one.
+    story.set("reviews", json!({"nodes": [review("R1", "APPROVED", "")]}));
+    story.set("commits", commits("two", &[PASS]));
+    assert_eq!(story.told().await, None);
+    story.set("commits", commits("three", &[FAIL]));
+    assert!(story.told().await.is_some());
+    story.rig.close().await
+}
+
+#[tokio::test]
+async fn submitted_reviews_are_news_and_empty_ones_only_with_a_verdict() -> Result<()> {
+    let old = review("R0", "CHANGES_REQUESTED", "Old");
+    let story = Story::new(linked_now(), json!({"reviews": {"nodes": [old.clone()]}})).await?;
+    assert_eq!(story.told().await, None);
+    let with = |more: &[Value]| {
+        let mut nodes = vec![old.clone()];
+        nodes.extend_from_slice(more);
+        json!({"nodes": nodes})
+    };
+    // What a reply on a thread leaves, the viewer's unsent review, and one
+    // already withdrawn.
+    let quiet = [
+        review("R1", "COMMENTED", ""),
+        review("R2", "PENDING", "draft"),
+        review("R3", "DISMISSED", "never mind"),
+    ];
+    story.set("reviews", with(&quiet));
+    assert_eq!(story.told().await, None);
+    let loud = [
+        review("R4", "COMMENTED", "See the summary"),
+        review("R5", "CHANGES_REQUESTED", "Split it\nplease"),
+        review("R6", "APPROVED", ""),
+    ];
+    story.set("reviews", with(&loud));
+    let text = story.told().await.unwrap();
+    assert!(text.contains("(3 new)") && !text.contains("Old"), "{text}");
+    assert!(text.contains("- Reviewed by rev (event reviewed)\n  > See the summary\n"));
+    assert!(text.contains("  > Split it\n  > please\n"));
+    assert!(text.contains("- Approved by rev (event approved)\n"));
+    assert_eq!(story.told().await, None);
+    story.rig.close().await
+}
+
+#[tokio::test]
+async fn the_end_is_told_once_and_waits_for_an_idle_agent() -> Result<()> {
+    let story = Story::new(linked_now(), json!({})).await?;
+    assert_eq!(story.told().await, None);
+    let mode = |mode: &str| {
+        story
+            .rig
+            .sessions
+            .rows
+            .write()
+            .unwrap()
+            .get_mut("a")
+            .unwrap()["mode"] = json!(mode);
+    };
+    let every = || {
+        let adapter = PullRequests::new(&story.rig.sessions, story.service.clone());
+        adapter.watched(&["a".to_owned()])[0].every
+    };
+    mode("responding");
+    story.set("state", json!("MERGED"));
+    // A failure on it is nobody's to fix any more.
+    story.set("commits", commits("one", &[FAIL]));
+    assert_eq!(story.told().await, None);
+    assert_eq!(every(), READ_EVERY, "still to be told");
+    mode("input");
+    let text = story.told().await.unwrap();
+    assert!(text.contains("- Merged (event merged)") && text.contains("(1 new)"));
+    assert!(text.ends_with("do not start new work because of it."));
+    assert_eq!(story.told().await, None);
+    assert_eq!(every(), SETTLED_EVERY);
+    // Closed, reopened, closed again: each close is its own.
+    story.set("state", json!("OPEN"));
+    assert_eq!(story.told().await, None);
+    story.set("state", json!("CLOSED"));
+    assert!(story.told().await.unwrap().contains("(event closed)"));
+    story.rig.close().await
+}
+
+/// `pr-links.json` as 0.171.0 left it: its comments are known, and what it
+/// never recorded starts from what is there now.
+#[tokio::test]
+async fn an_older_file_announces_no_old_reviews_failures_or_merges() -> Result<()> {
+    for state in ["OPEN", "MERGED"] {
+        let story = Story::new(
+            linked_now(),
+            json!({"state": state, "commits": commits("one", &[FAIL]),
+                "reviews": {"nodes": [review("R1", "CHANGES_REQUESTED", "Old")]}}),
+        )
+        .await?;
+        let path = story.rig.dir.path().join("pr-links.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({"sessions": {"a": {
+                "url": GITHUB_PR, "source": "user", "linkedAt": 1, "checkedAt": 2,
+                "seen": ["C1"], "unresolved": 0,
+                "pullRequest": {"provider": "github", "url": GITHUB_PR, "repo": "o/r",
+                    "number": 3, "title": "T", "state": "open", "sourceBranch": "f",
+                    "targetBranch": "main", "author": "dj"}}}}))?,
+        )?;
+        story
+            .service
+            .links
+            .set("a", Links::open(path).get("a").unwrap())?;
+        assert_eq!(story.told().await, None, "{state}");
+        story.set(
+            "reviews",
+            json!({"nodes": [review("R1", "CHANGES_REQUESTED", "Old"), review("R2", "APPROVED", "")]}),
+        );
+        assert!(story.told().await.unwrap().contains("Approved by rev"));
+        story.rig.close().await?;
+    }
+    Ok(())
+}
+
+/// A part that could not be read at first is a baseline when it first can.
+#[tokio::test]
+async fn reviews_that_become_readable_later_are_not_news() -> Result<()> {
+    let story = Story::new(linked_now(), json!({"reviews": null, "commits": null})).await?;
+    assert_eq!(story.told().await, None);
+    let link = story.service.links.get("a").unwrap();
+    assert_eq!(link.told.state, Some(State::Open));
+    assert!(link.told.reviews.is_none() && link.told.ci.is_none());
+    story.set("reviews", json!({"nodes": [review("R1", "APPROVED", "")]}));
+    story.set("commits", commits("one", &[FAIL]));
+    assert_eq!(story.told().await, None);
+    story.rig.close().await
+}
+
+#[tokio::test]
+async fn what_was_not_delivered_is_told_again_even_after_a_refresh() -> Result<()> {
+    let story = Story::new(linked_now(), json!({"commits": commits("zero", &[PASS])})).await?;
+    story.told().await;
+    story.set("commits", commits("one", &[FAIL]));
+    let link = story.service.links.get("a").unwrap();
+    // The page's Refresh stores newer details; the agent has not heard them.
+    let pr = story.service.parse(GITHUB_PR, None)?;
+    let details = story.service.pull_request(&pr).await?;
+    assert_eq!(story.service.links.refresh(&pr, &details)?, ["a"]);
+    assert!(story.service.links.refresh(&pr, &details)?.is_empty());
+    let refreshed = story.service.links.get("a").unwrap();
+    assert_eq!(refreshed.told, link.told);
+    assert_eq!(refreshed.wire().unwrap()["checks"]["failed"], 1);
+    assert!(story.told().await.unwrap().contains("CI failed"));
+    story.rig.close().await
+}
+
+#[tokio::test]
+async fn an_enterprise_link_is_read_and_told() -> Result<()> {
+    let url = "https://git.example.com/o/r/pull/3";
+    let story = Story::new(
+        Link::new(url.into(), Source::User, None),
+        json!({"url": url}),
+    )
+    .await?;
+    assert_eq!(story.told().await, None);
+    let link = story.service.links.get("a").unwrap();
+    assert_eq!(link.pull_request.unwrap().title, "Add login");
+    story.set("state", json!("MERGED"));
+    assert!(story.told().await.unwrap().contains(url));
+    story.rig.close().await
+}
+
+/// A vote taken back on a push and cast again is a new approval.
+#[tokio::test]
+async fn an_azure_vote_is_news_each_time_it_is_cast() -> Result<()> {
+    let rig = Rig::new(&["a"], "").await?;
+    let vote = Arc::new(Mutex::new(0));
+    let cast = vote.clone();
+    let (service, _) = fake(Arc::new(move |request: &Seen| {
+        if request.path.ends_with("/pullrequests/31") {
+            let vote = *cast.lock().unwrap();
+            return (
+                200,
+                json!({"pullRequestId": 31, "status": "active", "reviewers": [
+                    {"id": "u1", "displayName": "Jo Smith", "vote": vote}]}),
+            );
+        }
+        (200, json!({"value": []}))
+    }))
+    .await;
+    let service = Arc::new(service);
+    service
+        .links
+        .set("a", Link::new(AZURE_PR.into(), Source::User, None))?;
+    assert!(rig.pass(&service).await.is_empty());
+    for (next, expected) in [
+        (10, Some("Approved by Jo Smith")),
+        (10, None),
+        (0, None),
+        (10, Some("Approved by Jo Smith")),
+        (-5, Some("Changes requested by Jo Smith")),
+    ] {
+        *vote.lock().unwrap() = next;
+        let told = rig.pass(&service).await;
+        assert_eq!(told.first().is_some(), expected.is_some(), "{next}");
+        if let Some(expected) = expected {
+            assert!(told[0].1.contains(expected));
+        }
+    }
     rig.close().await
 }
 

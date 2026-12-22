@@ -1,6 +1,12 @@
 //! Both providers against a local stand-in for their APIs, and detection
 //! against a real repository.
-use super::{Service, links::Links, model::State, project_git, remote::Kind};
+use super::{
+    Service,
+    links::Links,
+    model::{CheckState, Decision, Mergeable, State},
+    project_git,
+    remote::Kind,
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use workspacer_kernel::ProjectPath;
@@ -59,7 +65,7 @@ pub(crate) fn query_text(seen: &Seen) -> &str {
 async fn github_threads_map_review_threads_and_the_conversation() {
     let (service, seen) = fake(Arc::new(|_| {
         (200, json!({"data": {"repository": {"pullRequest": {
-            "reviewThreads": {"pageInfo": {"hasNextPage": false}, "nodes": [
+            "reviewThreads": {"pageInfo": {"hasPreviousPage": false}, "nodes": [
                 {"id": "T1", "isResolved": false, "isOutdated": true, "path": "src/lib.rs",
                  "line": null, "originalLine": 12,
                  "comments": {"nodes": [{"id": "C1", "author": {"login": "rev"},
@@ -67,7 +73,7 @@ async fn github_threads_map_review_threads_and_the_conversation() {
                 {"id": "T2", "isResolved": true, "isOutdated": false, "path": "README.md", "line": 3,
                  "comments": {"nodes": [{"id": "C2", "author": null, "body": "ok"}]}}
             ]},
-            "comments": {"pageInfo": {"hasNextPage": true}, "nodes": [
+            "comments": {"pageInfo": {"hasPreviousPage": true}, "nodes": [
                 {"id": "IC1", "author": {"login": "lead"}, "body": "Looks close"}
             ]}
         }}}}))
@@ -77,7 +83,7 @@ async fn github_threads_map_review_threads_and_the_conversation() {
         .parse("https://github.com/o/r/pull/9", None)
         .unwrap();
     let threads = service.threads(&pr).await.unwrap();
-    assert!(threads.truncated, "the conversation had another page");
+    assert!(threads.truncated, "the conversation had older comments");
     assert_eq!(threads.unresolved(), 1);
     let ids: Vec<_> = threads.threads.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, ["conversation", "T1", "T2"]);
@@ -192,6 +198,132 @@ async fn github_errors_surface_the_graphql_message() {
     );
 }
 
+fn details_node() -> Value {
+    json!({"id": "PR", "number": 9, "title": "T", "url": "https://github.com/o/r/pull/9",
+        "state": "OPEN", "headRefName": "f", "baseRefName": "main", "author": {"login": "dj"},
+        "body": "Why", "reviewDecision": null, "mergeable": "CONFLICTING",
+        "reviews": {"pageInfo": {"hasPreviousPage": true}, "nodes": [
+            {"id": "R1", "state": "CHANGES_REQUESTED", "body": "Split it", "author": {"login": "rev"}},
+            {"id": "R2", "state": "PENDING", "body": "unsent", "author": {"login": "dj"}}]},
+        "reviewThreads": {"nodes": []}, "comments": {"nodes": []},
+        "commits": {"nodes": [{"commit": {"oid": "abc", "statusCheckRollup": {"contexts": {"nodes": [
+            {"__typename": "StatusContext", "context": "ci/legacy", "state": "SUCCESS"}]}}}}]}})
+}
+
+fn run(workflow: &str, event: &str, name: &str, started: u32, conclusion: &str) -> Value {
+    json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion,
+        "startedAt": format!("2026-12-0{started}T00:00:00Z"),
+        "checkSuite": {"workflowRun": {"event": event, "workflow": {"name": workflow}}}})
+}
+
+#[tokio::test]
+async fn github_details_come_with_the_threads_in_one_request() {
+    let (service, seen) = fake(Arc::new(|_| {
+        (
+            200,
+            json!({"data": {"repository": {"pullRequest": details_node()}}}),
+        )
+    }))
+    .await;
+    let pr = service
+        .parse("https://github.com/o/r/pull/9", None)
+        .unwrap();
+    let details = service.read(&pr).await.unwrap().details.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert_eq!(details.body.as_deref(), Some("Why"));
+    assert_eq!(details.mergeable, Some(Mergeable::Conflicts));
+    assert_eq!(details.review_decision, Some(Decision::ChangesRequested));
+    let reviews = details.reviews.as_ref().unwrap();
+    assert_eq!((reviews.len(), reviews[0].body.as_str()), (1, "Split it"));
+    assert!(details.reviews_truncated);
+    let checks = details.checks.as_ref().unwrap();
+    assert_eq!(
+        (checks.state, checks.commit.as_str()),
+        (CheckState::Passing, "abc")
+    );
+    let brief = details.brief();
+    assert!(brief.body.is_none() && brief.reviews.is_none() && brief.checks.is_some());
+}
+
+#[tokio::test]
+async fn github_checks_are_read_to_the_last_page_and_only_their_latest_run_counts() {
+    let (service, seen) = fake(Arc::new(|request| {
+        let mut node = details_node();
+        let contexts = &mut node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
+        *contexts = if request.body["variables"]["after"] == "c1" {
+            json!({"nodes": [run("CI", "push", "build", 2, "SUCCESS"),
+                run("CI", "pull_request", "build", 1, "FAILURE"),
+                run("CI", "push", "lint", 1, "SKIPPED")]})
+        } else {
+            json!({"pageInfo": {"hasNextPage": true, "endCursor": "c1"},
+                "nodes": [run("CI", "push", "build", 1, "TIMED_OUT")]})
+        };
+        (200, json!({"data": {"repository": {"pullRequest": node}}}))
+    }))
+    .await;
+    let pr = service
+        .parse("https://github.com/o/r/pull/9", None)
+        .unwrap();
+    let checks = service.pull_request(&pr).await.unwrap().checks.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!((checks.total, checks.failed), (3, 1), "{checks:?}");
+    assert_eq!(checks.failing[0].name, "CI / build");
+    assert!(!checks.truncated);
+}
+
+/// A token that may not read checks, and a server that does not know a
+/// field, each cost only that part.
+#[tokio::test]
+async fn github_parts_that_cannot_be_read_are_left_out() {
+    let (service, _) = fake(Arc::new(|_| {
+        let mut node = details_node();
+        node["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null;
+        (200, json!({"data": {"repository": {"pullRequest": node}}, "errors": [
+            {"type": "FORBIDDEN", "message": "Resource not accessible by personal access token",
+             "path": ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"]}]}))
+    }))
+    .await;
+    let pr = service
+        .parse("https://github.com/o/r/pull/9", None)
+        .unwrap();
+    let details = service.read(&pr).await.unwrap().details.unwrap();
+    assert!(details.checks.is_none(), "unknown is not 'no checks'");
+    assert_eq!(details.reviews.unwrap().len(), 1);
+
+    let (service, seen) = fake(Arc::new(|request| {
+        if query_text(request).contains("reviewDecision") {
+            return (
+                200,
+                json!({"errors": [
+                {"message": "Field 'reviewDecision' doesn't exist on type 'PullRequest'",
+                 "path": ["query", "repository", "pullRequest", "reviewDecision"]}]}),
+            );
+        }
+        let mut node = details_node();
+        for part in ["body", "reviewDecision", "mergeable", "reviews", "commits"] {
+            node.as_object_mut().unwrap().remove(part);
+        }
+        (200, json!({"data": {"repository": {"pullRequest": node}}}))
+    }))
+    .await;
+    let details = service.read(&pr).await.unwrap().details.unwrap();
+    assert_eq!((details.title.as_str(), details.number), ("T", 9));
+    assert!(details.checks.is_none() && details.reviews.is_none() && details.body.is_none());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    let (service, seen) = fake(Arc::new(|_| {
+        (200, json!({"data": {"repository": {"pullRequest": null}}, "errors": [
+            {"type": "NOT_FOUND", "message": "Could not resolve", "path": ["repository", "pullRequest"]}]}))
+    }))
+    .await;
+    assert!(service.read(&pr).await.is_err());
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "asking less would not find it"
+    );
+}
+
 const ADO_PR: &str = "https://dev.azure.com/contoso/Fabrikam%20Fiber/_git/web/pullrequest/31";
 
 #[tokio::test]
@@ -225,6 +357,97 @@ async fn azure_threads_skip_system_noise_and_read_status() {
     );
     assert_eq!(seen[0].query, "api-version=7.1");
     assert_eq!(seen[0].auth, "Basic ado-token");
+}
+
+#[tokio::test]
+async fn azure_details_read_votes_policies_and_commit_statuses() {
+    let reply = |forbidden: bool| -> Reply {
+        Arc::new(move |request: &Seen| {
+            if request.path.ends_with("/pullrequests/31") {
+                return (
+                    200,
+                    json!({"pullRequestId": 31, "title": "T", "status": "active",
+                    "description": "Why", "mergeStatus": "conflicts",
+                    "lastMergeSourceCommit": {"commitId": "abc"},
+                    "repository": {"project": {"id": "p-1"}},
+                    "reviewers": [
+                        {"id": "u1", "displayName": "Jo", "vote": 5},
+                        {"id": "u2", "displayName": "Sam", "vote": 0, "isRequired": true},
+                        {"id": "g1", "displayName": "Team", "vote": 5, "isContainer": true}]}),
+                );
+            }
+            if forbidden {
+                return (403, json!({"message": "no"}));
+            }
+            if request.path.ends_with("/_apis/policy/evaluations") {
+                let build =
+                    json!({"id": "0609b952-1397-4640-95ec-e00a01b2c241", "displayName": "Build"});
+                return (
+                    200,
+                    json!({"value": [
+                        {"status": "rejected", "context": {"buildId": 7, "lastMergeSourceCommitId": "abc"},
+                         "configuration": {"isEnabled": true, "type": build, "settings": {"displayName": "PR build"}}},
+                        {"status": "approved", "context": {"buildId": 6, "lastMergeSourceCommitId": "old",
+                            "buildDefinitionName": "nightly"},
+                         "configuration": {"isEnabled": true, "type": build, "settings": {}}},
+                        {"status": "queued", "configuration": {"isEnabled": true, "type":
+                            {"id": "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd", "displayName": "Minimum number of reviewers"}}}
+                    ]}),
+                );
+            }
+            (
+                200,
+                json!({"value": [
+                    {"state": "failed", "context": {"name": "PR build"},
+                     "targetUrl": "https://dev.azure.com/contoso/P/_build/results?buildId=7&view=results"},
+                    {"state": "succeeded", "context": {"name": "scan"}, "targetUrl": null}
+                ]}),
+            )
+        })
+    };
+    let (service, seen) = fake(reply(false)).await;
+    let pr = service.parse(ADO_PR, None).unwrap();
+    let details = service.pull_request(&pr).await.unwrap();
+    assert_eq!(details.body.as_deref(), Some("Why"));
+    assert_eq!(details.mergeable, Some(Mergeable::Conflicts));
+    assert_eq!(details.review_decision, Some(Decision::ReviewRequired));
+    let reviews = details.reviews.unwrap();
+    assert_eq!((reviews.len(), reviews[0].id.as_str()), (1, "u1:5"));
+    let checks = details.checks.unwrap();
+    assert_eq!(
+        (checks.total, checks.failed, checks.pending),
+        (3, 1, 1),
+        "one build is not counted twice, and an old commit's is still to come: {checks:?}"
+    );
+    assert_eq!(checks.failing[0].name, "PR build");
+    assert!(
+        checks.failing[0]
+            .url
+            .as_ref()
+            .unwrap()
+            .ends_with("/_build/results?buildId=7")
+    );
+    let seen = seen.lock().unwrap();
+    let policies = seen
+        .iter()
+        .find(|s| s.path.ends_with("/evaluations"))
+        .unwrap();
+    assert_eq!(
+        policies.path,
+        "/azure/contoso/Fabrikam%20Fiber/_apis/policy/evaluations"
+    );
+    assert!(
+        policies
+            .query
+            .contains("artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2Fp-1%2F31"),
+        "{}",
+        policies.query
+    );
+    drop(seen);
+
+    let (service, _) = fake(reply(true)).await;
+    let details = service.pull_request(&pr).await.unwrap();
+    assert!(details.checks.is_none() && details.reviews.is_some());
 }
 
 #[tokio::test]
