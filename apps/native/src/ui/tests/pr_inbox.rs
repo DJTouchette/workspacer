@@ -100,6 +100,32 @@ fn page(
     refresh(visual);
 }
 
+/// An empty list claims nothing waits only when every source was read.
+#[gpui::test]
+fn an_unread_source_never_reads_as_nothing_waiting(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    page(&workspace, &mut visual, &mut commands);
+    let failed = json!({"name": "GitHub", "error": "error sending request"});
+    let read = json!({"name": "Azure DevOps (acme)"});
+    for (number, sources, shown) in [
+        (2, json!([failed]), "prs-review-unknown"),
+        (3, json!([failed, read]), "prs-review-partial"),
+        (4, json!([read]), "prs-review-empty"),
+    ] {
+        request_state(
+            &workspace,
+            &mut visual,
+            ContextRequest::Workspace(WorkspaceRequest::PrInbox {
+                projects: Default::default(),
+            }),
+            number,
+            json!({"projects": 1, "review": [], "mine": [], "sources": sources}),
+        );
+        refresh(&mut visual);
+        assert!(visual.debug_bounds(shown).is_some(), "{shown}");
+    }
+}
+
 fn read(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, number: u64, head: &str) {
     request_state(
         workspace,
