@@ -15,6 +15,8 @@ pub enum Action {
     Pair(String),
     /// Revoke a pairing or device session by its non-secret id.
     Revoke(String),
+    /// Let one paired device decide proposed ticket changes, or stop it.
+    TicketApprovals { id: String, enabled: bool },
 }
 
 /// Pairing scopes, least to most access, with the label and the consequence
@@ -64,6 +66,12 @@ pub struct Pairing {
     pub expires: String,
     /// A device session (true), or an old long-lived link (false).
     pub device: bool,
+    /// What the hub calls it, e.g. "iPhone (paired 3 Dec 2026)".
+    pub name: String,
+    /// It may decide proposed ticket changes now.
+    pub approves_tickets: bool,
+    /// The owner may give it that right.
+    pub may_approve_tickets: bool,
 }
 
 /// A pairing code just minted for the link on screen.
@@ -130,6 +138,9 @@ impl Remote {
                     created: text(&record["created"]),
                     expires: text(&record["expires"]),
                     device,
+                    name: text(&record["deviceName"]),
+                    approves_tickets: record["approvesTickets"] == true,
+                    may_approve_tickets: record["mayApproveTickets"] == true,
                 })
             })
             .filter(|pairing| !pairing.id.is_empty())
@@ -241,6 +252,14 @@ pub async fn apply(backend: &Backend, action: &Action) -> Result<Value> {
                 .call(methods::REMOTE_TOKEN_REVOKE, json!({"id":id}))
                 .await?
         }
+        Action::TicketApprovals { id, enabled } => {
+            backend
+                .call(
+                    methods::REMOTE_SET_TICKET_APPROVALS,
+                    json!({"id":id,"enabled":enabled}),
+                )
+                .await?
+        }
     };
     state(backend).await
 }
@@ -286,6 +305,18 @@ mod tests {
         assert!(remote.can_manage_tokens);
         assert_eq!(remote.code.as_ref().unwrap().scope, "triage");
         assert_eq!(DEFAULT_SCOPE, "triage");
+    }
+
+    #[test]
+    fn a_device_says_its_name_and_whether_it_decides_ticket_changes() {
+        let row = json!({"id":"p","scope":"operator","label":"Remote Control: operator device",
+            "deviceName":"iPhone (paired 3 Dec 2026)","mayApproveTickets":true,"approvesTickets":true});
+        let phone = Remote::parse(&json!({"tokens":[row]})).pairings.remove(0);
+        assert_eq!(phone.name, "iPhone (paired 3 Dec 2026)");
+        assert!(phone.may_approve_tickets && phone.approves_tickets);
+        // An older hub says neither: no switch, and nothing claimed.
+        let old = Remote::parse(&fixture(true)).pairings.remove(1);
+        assert!(old.name.is_empty() && !old.may_approve_tickets && !old.approves_tickets);
     }
 
     #[test]

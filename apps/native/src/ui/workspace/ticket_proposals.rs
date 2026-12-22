@@ -380,6 +380,14 @@ impl Workspace {
             n => format!("{n} more ticket changes from this session"),
         };
         let p = self.palette();
+        // A tool or a question waits here too, with buttons of its own: one
+        // line, so neither card pushes the other's out of reach.
+        if session.approval.is_some() || session.questions.is_some() {
+            return first
+                .state
+                .open()
+                .then(|| self.render_proposal_line(first, cx));
+        }
         Some(
             div()
                 .debug_selector(|| "session-proposals".into())
@@ -410,6 +418,34 @@ impl Workspace {
                     )
                 }),
         )
+    }
+
+    fn render_proposal_line(&self, proposal: &Proposal, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        chrome::card(p)
+            .debug_selector(|| "session-proposal-line".into())
+            .occlude()
+            .w_full()
+            .flex_shrink_0()
+            .px_3()
+            .py_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(chrome::scale::META))
+            .child(status_dot(p.warning))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("Ticket change waits: {}", proposal.headline())),
+            )
+            .child(
+                self.quiet_button("proposal-review", "Review", IconName::ArrowRight, true)
+                    .debug_selector(|| "proposal-review".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.show_proposals(window, cx))),
+            )
     }
 
     /// The Tickets page at its list, where every proposal is.
@@ -640,6 +676,19 @@ impl Workspace {
                 ))
             })
             .children(self.render_proposal_outcome(proposal))
+            .children(
+                proposal
+                    .decided_by
+                    .as_ref()
+                    .filter(|_| !proposal.state.open())
+                    .map(|by| {
+                        div()
+                            .debug_selector(|| "proposal-decided-by".into())
+                            .text_size(px(chrome::scale::CAPTION))
+                            .text_color(rgb(p.muted))
+                            .child(by.words())
+                    }),
+            )
             .children(note.map(|text| {
                 chrome::notice_line(text.clone(), chrome::Tone::Error, p)
                     .debug_selector(|| "proposal-note".into())

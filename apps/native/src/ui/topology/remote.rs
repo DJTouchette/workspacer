@@ -6,7 +6,7 @@ use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::requests::TopologyRequest;
 use wks_native::topology::remote::{
-    Action as RemoteAction, DEFAULT_SCOPE, PairingCode, Remote, SCOPES,
+    Action as RemoteAction, DEFAULT_SCOPE, PairingCode, Remote, SCOPES, scope_label,
 };
 
 /// Settings-local choices that are not worth persisting.
@@ -448,6 +448,54 @@ impl Workspace {
             .child(pairing)
     }
 
+    /// Off until the owner turns it on here, for this one device.
+    fn render_ticket_right(
+        &self,
+        ix: usize,
+        pairing: &wks_native::topology::remote::Pairing,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let id = pairing.id.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(move || format!("pairing-tickets-{ix}"))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        Switch::new(("pairing-tickets", ix))
+                            .checked(pairing.approves_tickets)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
+                                this.remote_action(
+                                    RemoteAction::TicketApprovals {
+                                        id: id.clone(),
+                                        enabled: *enabled,
+                                    },
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(scale::META))
+                            .child("Can approve ticket changes"),
+                    ),
+            )
+            .when(pairing.approves_tickets, |d| {
+                d.child(self.note(
+                    "Whoever holds this device can approve or reject what agents want to change in Jira, as you.",
+                    p.muted,
+                ))
+            })
+    }
+
     /// Paired devices and old long-lived links, each revocable.
     pub(in crate::ui) fn render_paired_devices(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
@@ -476,12 +524,20 @@ impl Workspace {
                     local_date(&pairing.created, "%b %-d, %Y"),
                     local_date(&pairing.expires, "%b %-d, %Y"),
                 ) {
+                    // The hub's name for it says when it was paired.
+                    (_, expires) if !expires.is_empty() && !pairing.name.is_empty() => {
+                        format!("{kind} · until {expires} unless used")
+                    }
                     (created, expires) if !expires.is_empty() => {
                         format!("{kind} · since {created} · until {expires} unless used")
                     }
                     (created, _) if !created.is_empty() => format!("{kind} · created {created}"),
                     _ => kind.to_owned(),
                 };
+                let approvals = pairing
+                    .may_approve_tickets
+                    .then(|| self.render_ticket_right(ix, &pairing, busy, cx));
+                div().flex().flex_col().gap_1().child(
                 div()
                     .flex()
                     .items_center()
@@ -496,9 +552,12 @@ impl Workspace {
                                 div()
                                     .text_size(px(scale::BODY))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(wks_native::topology::remote::scope_label(
-                                        &pairing.scope,
-                                    )),
+                                    .child(match pairing.name.as_str() {
+                                        "" => scope_label(&pairing.scope).to_owned(),
+                                        name => {
+                                            format!("{name} · {}", scope_label(&pairing.scope))
+                                        }
+                                    }),
                             )
                             .child(self.note(
                                 detail,
@@ -528,6 +587,7 @@ impl Workspace {
                             }))
                         }),
                     )
+                ).children(approvals)
             }))
             .child(self.note(
                 "Revoking disconnects that device immediately. Revoking an old link also signs out every device paired through it.",
