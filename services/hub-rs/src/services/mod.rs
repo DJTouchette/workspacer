@@ -333,6 +333,10 @@ impl Services {
             .data_dir
             .as_ref()
             .map(|directory| sessions::ViewSets::open(directory, &handle));
+        // A launch attaches the tickets and links it starts with.
+        if let (Some(sets), Some(coordinator)) = (&view_sets, &spawn_coordinator) {
+            coordinator.set_references(sets.references.clone());
+        }
         if let (Some(sets), Some(lookout)) = (&view_sets, &lookout) {
             sets.open.set_lookout(lookout.clone());
             sets.triage.set_lookout(lookout.clone());

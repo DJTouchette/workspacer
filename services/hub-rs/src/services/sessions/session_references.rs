@@ -2,7 +2,8 @@
 //! it. A session may carry several of each.
 //!
 //! An attachment is a concrete record, not text in a prompt: native attaches
-//! a ticket when it is sent to an agent or picked from the `#` menu, a person
+//! a ticket when it is sent to an agent or picked from the `#` menu, a launch
+//! brings the ones it starts with (`launch.spawn {references}`), a person
 //! adds or removes one in Session details, and an agent attaches its own work
 //! through the MCP tool `attach_reference`. Every session snapshot carries the
 //! list as `references`, and `sessions.search` finds a session by them.
@@ -27,6 +28,8 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
 
 /// References one session may carry.
 pub const MAX_PER_SESSION: usize = 50;
+/// References one launch may bring along.
+pub const MAX_PER_LAUNCH: usize = 10;
 /// Sessions the document keeps; past it the least recently touched go first.
 pub const MAX_SESSIONS: usize = 5_000;
 const MAX_KEY_CHARS: usize = 200;
@@ -245,6 +248,57 @@ pub fn admit(draft: Draft, source: Source, now: i64) -> Result<Reference> {
     })
 }
 
+/// One entry of a launch's `references`, in the fields
+/// `sessions.attachReference` takes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LaunchEntry {
+    kind: Option<String>,
+    key: Option<String>,
+    url: Option<String>,
+    title: Option<String>,
+}
+
+/// A launch's `references`: what the new session is about, checked before
+/// anything starts so a bad one refuses the launch instead of being dropped.
+/// Tickets and links only: a pull request is linked to a session that runs
+/// (`sessions.attachReference`), where the hub can start watching it.
+pub fn admit_launch(value: &Value, source: Source, now: i64) -> Result<Vec<Reference>> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(entries) = value.as_array() else {
+        bail!("references must be a list of {{ kind?, key?, url?, title? }}");
+    };
+    if entries.len() > MAX_PER_LAUNCH {
+        bail!("a launch may carry at most {MAX_PER_LAUNCH} references");
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let entry = LaunchEntry::deserialize(entry)
+                .map_err(|error| anyhow::anyhow!("references: {error}"))?;
+            let reference = admit(
+                Draft {
+                    kind: entry.kind,
+                    key: entry.key,
+                    url: entry.url,
+                    title: entry.title,
+                },
+                source,
+                now,
+            )?;
+            if reference.kind == Kind::PullRequest {
+                bail!(
+                    "references: a launch takes tickets and links; attach {} once the session runs",
+                    reference.key
+                );
+            }
+            Ok(reference)
+        })
+        .collect()
+}
+
 /// What a detach did.
 #[derive(Debug, PartialEq)]
 pub enum Detached {
@@ -260,6 +314,37 @@ pub enum Attached {
     Added,
     Updated,
     Unchanged,
+}
+
+/// Put `reference` in a session's list, or update the one already there.
+fn place(list: &mut Vec<Reference>, reference: &Reference) -> Result<Attached> {
+    let Some(existing) = list
+        .iter_mut()
+        .find(|r| r.same(reference.kind, &reference.key))
+    else {
+        if list.len() >= MAX_PER_SESSION {
+            bail!("a session may carry at most {MAX_PER_SESSION} references");
+        }
+        list.push(reference.clone());
+        return Ok(Attached::Added);
+    };
+    let before = existing.clone();
+    if reference.source == Source::User {
+        existing.source = Source::User;
+        existing.key = reference.key.clone();
+    }
+    let owned = existing.source == reference.source;
+    if reference.url.is_some() && (owned || existing.url.is_none()) {
+        existing.url = reference.url.clone();
+    }
+    if reference.title.is_some() && (owned || existing.title.is_none()) {
+        existing.title = reference.title.clone();
+    }
+    Ok(if *existing == before {
+        Attached::Unchanged
+    } else {
+        Attached::Updated
+    })
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -326,37 +411,25 @@ impl SessionReferences {
         }
         let mut outcome = Attached::Added;
         self.update(|sessions| {
-            let list = sessions.entry(session.to_owned()).or_default();
-            if let Some(existing) = list
-                .iter_mut()
-                .find(|r| r.same(reference.kind, &reference.key))
-            {
-                let before = existing.clone();
-                if reference.source == Source::User {
-                    existing.source = Source::User;
-                    existing.key = reference.key.clone();
-                }
-                let owned = existing.source == reference.source;
-                if reference.url.is_some() && (owned || existing.url.is_none()) {
-                    existing.url = reference.url.clone();
-                }
-                if reference.title.is_some() && (owned || existing.title.is_none()) {
-                    existing.title = reference.title.clone();
-                }
-                outcome = if *existing == before {
-                    Attached::Unchanged
-                } else {
-                    Attached::Updated
-                };
-                return Ok(());
-            }
-            if list.len() >= MAX_PER_SESSION {
-                bail!("a session may carry at most {MAX_PER_SESSION} references");
-            }
-            list.push(reference.clone());
+            outcome = place(sessions.entry(session.to_owned()).or_default(), &reference)?;
             Ok(())
         })?;
         Ok(outcome)
+    }
+
+    /// Attach everything a launch brings to `session`, in one write: all of
+    /// it or none. Repeating it changes nothing.
+    pub fn attach_all(&self, session: &str, references: &[Reference]) -> Result<()> {
+        if !valid_id(session) {
+            bail!("sessionId is invalid");
+        }
+        self.update(|sessions| {
+            let list = sessions.entry(session.to_owned()).or_default();
+            for reference in references {
+                place(list, reference)?;
+            }
+            Ok(())
+        })
     }
 
     /// Remove `(kind, key)` from `session`. An agent may not remove what a
@@ -537,6 +610,53 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_launch_brings_checked_tickets_and_links_all_or_nothing() {
+        let refs = admit_launch(
+            &json!([
+                {"kind": "ticket", "key": "PROJ-7", "title": "Fix login",
+                 "url": "https://acme.atlassian.net/browse/PROJ-7"},
+                {"url": "https://docs.example.com/a"},
+            ]),
+            Source::User,
+            5,
+        )
+        .unwrap();
+        assert_eq!(refs.len(), 2);
+        assert_eq!((refs[0].kind, refs[0].source), (Kind::Ticket, Source::User));
+        assert_eq!(refs[1].kind, Kind::Link);
+        assert!(
+            admit_launch(&Value::Null, Source::User, 1)
+                .unwrap()
+                .is_empty()
+        );
+        for bad in [
+            json!("PROJ-7"),
+            json!(["PROJ-7"]),
+            json!([{}]),
+            json!([{"key": 7}]),
+            json!([{"key": "PROJ-7", "source": "agent"}]),
+            json!([{"key": "PROJ-7", "url": "file:///etc/passwd"}]),
+            json!([{"url": "https://github.com/acme/app/pull/42"}]),
+            json!(vec![json!({"key": "PROJ-7"}); MAX_PER_LAUNCH + 1]),
+        ] {
+            assert!(admit_launch(&bad, Source::User, 1).is_err(), "{bad}");
+        }
+
+        let store = SessionReferences::default();
+        store.attach_all("s", &refs).unwrap();
+        store.attach_all("s", &refs).unwrap();
+        assert_eq!(store.get("s"), refs, "a replay adds nothing");
+        // Past the session's bound nothing of the launch is kept.
+        for n in 0..MAX_PER_SESSION - 1 {
+            let key = format!("FULL-{}", n + 1);
+            let reference = admit(draft(None, Some(&key), None), Source::User, 1).unwrap();
+            store.attach("full", reference).unwrap();
+        }
+        assert!(store.attach_all("full", &refs).is_err());
+        assert_eq!(store.get("full").len(), MAX_PER_SESSION - 1);
     }
 
     #[test]
