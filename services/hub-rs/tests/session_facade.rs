@@ -105,6 +105,27 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
             .unwrap()
             .contains(&json!("--strict-mcp-config"))
     );
+    // Other users can read a terminal's command line too: the credential is in
+    // the config file it names, never on it.
+    let mut terminal = spawn_plan::resolve(
+        &json!({"cwd":dir.path(),"transport":"pty"}),
+        &json!({}),
+        None,
+        dir.path(),
+        "terminal",
+        false,
+    )
+    .unwrap();
+    facade.prepare(&mut terminal, "four").await.unwrap();
+    let argv = terminal.request["argv"].to_string();
+    assert!(argv.contains("--mcp-config"), "{argv}");
+    let record = auth::load(&facade.tokens)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.label == "session:terminal")
+        .unwrap();
+    assert!(!argv.contains(&record.token), "{argv}");
+    facade.revoke("terminal", "four").await.unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
