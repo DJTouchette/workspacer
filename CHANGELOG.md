@@ -133,6 +133,8 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   pointer over it.
 - A queued message sent as a turn ends shows its own time and changed files,
   not the previous turn's.
+- A chat at its end keeps "Changes in this turn" in view when it arrives. It
+  was drawn under the composer, where scrolling down did not reach it.
 - A queued message stays reachable below an approval with its details open:
   the approval gets more room, and the wheel scrolls the cards.
 - Pull requests no longer says nothing is waiting for your review when GitHub

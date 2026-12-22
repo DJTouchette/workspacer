@@ -514,3 +514,40 @@ fn the_list_is_read_when_a_turn_ends_and_once_more_shortly_after(cx: &mut TestAp
     answer(&workspace, &mut visual, list_request(), 2, list());
     assert!(visual.debug_bounds("turn-changes-badge-1").is_none());
 }
+
+/// The badge lands seconds after its turn ends. A chat at its end stays there,
+/// with the badge in view; a reader of history is not moved.
+#[gpui::test]
+fn a_badge_that_arrives_late_stays_above_the_composer(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(460.)));
+    show(&workspace, &mut visual, chat("claude", "pty", "input"));
+    answer(&workspace, &mut visual, list_request(), 1, list());
+    let badge = visual.debug_bounds("turn-changes-badge-2").unwrap();
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.follow);
+        let dock = this.composer_dock_bounds;
+        assert!(badge.bottom() <= dock.top(), "{badge:?} under {dock:?}");
+    });
+
+    visual.simulate_event(gpui::ScrollWheelEvent {
+        position: gpui::point(px(700.), px(150.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    let before = workspace.read_with(&visual, |this, _| {
+        assert!(!this.follow, "reading history");
+        this.list.logical_scroll_top()
+    });
+    let mut fewer = list();
+    fewer["turns"].as_array_mut().unwrap().pop();
+    answer(&workspace, &mut visual, list_request(), 2, fewer);
+    workspace.read_with(&visual, |this, _| {
+        let after = this.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+    });
+}

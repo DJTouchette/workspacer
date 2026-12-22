@@ -292,7 +292,17 @@ impl Workspace {
     fn remeasure_for(&mut self, next: &View, cx: &mut Context<Self>) {
         let old = self.view.conversation.transcript.rows.len();
         let count = next.conversation.transcript.rows.len();
-        let anchor = self.scroll_anchor();
+        // At the end, stay there: a badge arrives after its turn, and a fixed
+        // position would leave it under the composer. An open panel holds
+        // its place, so its diff does not push its own header away.
+        let anchor = if self.follow && self.turn_changes.open.is_none() {
+            ListOffset {
+                item_ix: count,
+                offset_in_item: px(0.),
+            }
+        } else {
+            self.scroll_anchor()
+        };
         self.list.splice(0..old, count);
         self.list.scroll_to(anchor);
         cx.notify();
