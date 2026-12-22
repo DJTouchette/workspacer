@@ -1,7 +1,7 @@
 //! `/handoff`: a handoff brief built from the conversation.
 
 use super::*;
-use crate::session::handoff;
+use crate::session::{conversation::ConversationItem, handoff};
 use axum::{extract::Path, Json};
 use serde::Deserialize;
 use serde_json::json;
@@ -56,8 +56,27 @@ pub(super) async fn post_handoff(
     if !valid_session_id(&id) || !payload.earlier.iter().all(|e| valid_session_id(e)) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    let own = part(&store, &conv, &db, &id).await;
+    let mut own = part(&store, &conv, &db, &id).await;
     if own.items.is_empty() {
+        // A session that is still starting has not recorded the message it was
+        // launched with: its driver does, once it is up.
+        own.items.extend(
+            store
+                .first_message(&id)
+                .map(|text| ConversationItem::UserMessage {
+                    text,
+                    uuid: None,
+                    receipt_uuid: None,
+                    timestamp: None,
+                }),
+        );
+    }
+    let mut parts = Vec::with_capacity(payload.earlier.len() + 1);
+    for earlier in &payload.earlier {
+        parts.push(part(&store, &conv, &db, earlier).await);
+    }
+    parts.push(own);
+    if parts.iter().all(|part| part.items.is_empty()) {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "no conversation recorded for that session" })),
@@ -65,11 +84,6 @@ pub(super) async fn post_handoff(
             .into_response();
     }
     let state = store.get(&id);
-    let mut parts = Vec::with_capacity(payload.earlier.len() + 1);
-    for earlier in &payload.earlier {
-        parts.push(part(&store, &conv, &db, earlier).await);
-    }
-    parts.push(own);
     handoff::strip_takeovers(&mut parts);
     let (markdown, path) = if payload.no_persist {
         let markdown = handoff::build_brief(&id, state.as_ref(), &parts, None);
@@ -142,6 +156,63 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert!(v["markdown"].as_str().unwrap().contains("add a test"));
         assert_eq!(v["path"], Value::Null);
+    }
+
+    /// A session handed off while its agent is still starting: what it was
+    /// launched with comes along, and so does what it continues.
+    #[tokio::test]
+    async fn post_handoff_of_a_starting_session_has_its_first_message() {
+        let state = test_state();
+        for id in ["first", "second", "third"] {
+            state.store.register_managed(id, "/tmp/proj", "codex");
+        }
+        state.conv.push(
+            "first",
+            vec![ConversationItem::UserMessage {
+                text: "rename the parser".into(),
+                uuid: None,
+                receipt_uuid: None,
+                timestamp: None,
+            }],
+        );
+        assert!(state
+            .store
+            .queue_first_message("second", "now add a test", None));
+        let ask = |id: &str| {
+            post_json(
+                &format!("/sessions/{id}/handoff"),
+                json!({ "no_persist": true, "earlier": ["first"] }),
+            )
+        };
+        let brief = async |id: &str| {
+            let (status, body) = request(state.clone(), ask(id)).await;
+            assert_eq!(status, StatusCode::OK);
+            let v = serde_json::from_slice::<Value>(&body).unwrap();
+            v["markdown"].as_str().unwrap().to_owned()
+        };
+        let queued = brief("second").await;
+        assert!(queued.contains("rename the parser") && queued.contains("now add a test"));
+        // Its driver took the message, but has not recorded it yet.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        state.store.register_managed_input("second", tx);
+        assert!(brief("second").await.contains("now add a test"));
+        // Once recorded it is there once.
+        state.conv.push(
+            "second",
+            vec![ConversationItem::UserMessage {
+                text: "now add a test".into(),
+                uuid: None,
+                receipt_uuid: None,
+                timestamp: None,
+            }],
+        );
+        let recorded = brief("second").await;
+        assert_eq!(
+            recorded.matches("now add a test").count(),
+            queued.matches("now add a test").count()
+        );
+        // Nothing was said to this one, but what it continues still counts.
+        assert!(brief("third").await.contains("rename the parser"));
     }
 
     /// The sessions a conversation continued before this one come with it,
