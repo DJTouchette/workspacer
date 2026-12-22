@@ -41,6 +41,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Agents can propose Jira changes (a comment, a move, a new ticket) with
+  `propose_ticket_change`. Nothing reaches Jira until you approve it: the
+  session's chat and the Tickets page show the whole change with Approve,
+  Edit and Reject, and the sidebar counts what waits. The agent is told your
+  decision. This covers Workspacer's own tools; an agent with a shell and a
+  signed-in `acli` can still change tickets by itself. See
+  `docs/tickets.md`.
 - Change Jira tickets from the native app: a Markdown comment box, a status
   menu with the moves the ticket's workflow offers, and New ticket (also in
   the command palette). Start work can move the ticket to its in-progress
@@ -53,7 +60,7 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   (`launch.spawn {references}`). The worktree switch now names the branch the
   worktree starts from.
 - MCP tools `get_ticket` and `search_tickets`: agents read the ticket attached
-  to their session and search Jira, read only. See `docs/tickets.md`.
+  to their session and search Jira. See `docs/tickets.md`.
 - Server mode for an unattended remote host (`workspacer serve
   --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
   client is attached, the host pauses its sessions, stops every agent process

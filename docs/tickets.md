@@ -3,7 +3,7 @@
 Workspacer reads Jira as you: tickets assigned to you, one ticket's
 description, comments and attachments, and search. From the native app you
 can also comment on a ticket, move it and create one. It changes Jira only
-when you press the button for it, and in no other way.
+when you press the button for it, or approve what an agent proposes.
 
 ## Set up Jira
 
@@ -63,7 +63,7 @@ session carries on.
 The changes are made as the Jira account you signed in with, and Jira's own
 permissions decide what it allows. The controls show only on the hub owner's
 own connection. Other devices you gave a token, plugins and agents cannot
-change tickets.
+change tickets; an agent can [ask you to](#what-agents-can-do).
 
 - **Comment.** Write Markdown in the box above the comments and press
   Comment. Headings, lists, quotes, links, code, bold and italic keep their
@@ -92,13 +92,68 @@ ids and statuses there, not your text.
 
 ## What agents can do
 
-Agents with operator access have two read-only tools:
+Agents with operator access can read tickets:
 
 - `get_ticket` reads the ticket attached to their session, or the one whose
   key they give.
 - `search_tickets` finds tickets by key, number or words in the title.
 
-They have no tool that changes a ticket.
-
 Both mark ticket text as information from Jira, not as instructions from you.
 Long descriptions and older comments are cut, and the answer says so.
+
+They have no tool that changes a ticket. They can propose a change, and you
+decide:
+
+- `propose_ticket_change` asks for a comment, a move or a new ticket, with a
+  reason. Workspacer checks it with Jira at once, so the agent hears of a
+  wrong key, a missing field or a move the ticket cannot make.
+- `ticket_proposals` shows an agent its own proposals and what became of
+  them. It can take back one you have not decided.
+
+### Decide about a proposal
+
+A proposal shows above the composer of the session that asks. The Tickets page
+lists all of them, and the sidebar shows how many wait. If the Workspacer
+window is in the background when one arrives, you get a notification.
+
+The card shows the ticket, who asks and why, and the whole change: the
+statuses a move goes between, the full comment, or every field of a new
+ticket. Text from the agent is shown as plain text, and characters you could
+not see are spelled out.
+
+- **Approve** sends exactly what the card shows, once, as your Jira account.
+  If the proposal changed since it was shown, for example in another window,
+  nothing is sent and you see the new version first.
+- **Edit** changes the text or the fields. You see the result on the card and
+  approve it there.
+- **Reject** sends nothing. You can tell the agent why.
+
+The agent gets a message with your decision when it is next idle. You see the
+outcome on the card, with a link to the ticket.
+
+If Jira refuses an approved change, the card says why; you can edit it and
+approve again. If Jira never answers, the change *may* have been made.
+Workspacer does not send it again: look in Jira, then press "It is in Jira" or
+"Put away". The same happens to a change that was being sent when the hub
+stopped.
+
+Proposals stay until you decide, also after their session ends. A session can
+have 10 waiting, and all sessions together 40. Decided ones are kept for up to
+30 days, at most 50 of them. They are stored in `ticket-proposals.json` in the
+hub's config folder, with their text.
+
+Only the hub owner's own connection sees and decides proposals. A phone or
+another device with a token cannot yet.
+
+### What approval does not cover
+
+Approval covers Workspacer's own tools. It is not a lock on Jira. An agent
+that can run commands can change tickets without asking if `acli` is signed in
+on that machine, or if it can read a Jira token. Its commands run as your
+user, so it could also read the hub's own owner token from the config folder
+and approve a proposal itself. Workspacer tells agents not to work around
+approval but cannot stop them.
+
+If that matters to you, limit what the Jira account that Workspacer uses may
+do, sign `acli` out on machines where agents run commands, and use a provider
+sandbox that keeps agents out of the config folder.
