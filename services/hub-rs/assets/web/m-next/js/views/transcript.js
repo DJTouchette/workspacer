@@ -5,7 +5,7 @@
 import { esc, ic, mark, spinner, fmtElapsed, when, oneLine, basename, modelName } from '../util.js';
 import { renderMarkdown, assistantBlocks } from '../markdown.js';
 import { parseCard, cardHtml } from '../card.js';
-import { parseFleetMessage, fleetCardHtml, resultCardHtml } from '../fleet.js';
+import { parseFleetMessage, fleetCardHtml, parseLinkUpdate, linkUpdateCardHtml, resultCardHtml } from '../fleet.js';
 import { sessions, childrenOf, childStatus, childActive, providerOf, titleOf, status, parentOf } from '../store.js';
 
 const EDIT = new Set(['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'patch', 'create_file', 'str_replace_based_edit_tool']);
@@ -240,7 +240,9 @@ export function transcriptBlocks(turns, ctx) {
       flushGroup(false);
       groupStart = t.timestamp || 0; groupEnd = groupStart;
       const fleet = !t.command && parseFleetMessage(t.content);
-      out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) }) : userHtml(t));
+      const link = !fleet && !t.command && parseLinkUpdate(t.content);
+      out.push(fleet ? fleetCardHtml(fleet, { openKey: `${s.sessionId}:${i}`, open, known: (id) => sessions.has(id) })
+        : link ? linkUpdateCardHtml(link, { openKey: `${s.sessionId}:${i}`, open }) : userHtml(t));
       continue;
     }
     sawAssistant = true;

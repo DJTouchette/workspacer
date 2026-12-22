@@ -16,3 +16,8 @@ agents act on: keep the method names and paths they cite current.
 
 `persisted-ts/` holds files written by the retired Electron app's TypeScript
 stores, kept so the Rust stores keep importing what those installs left on disk.
+
+`link-update-messages.json` holds the headers and closing instructions of the
+updates a session gets about its linked pull request
+(`services/sessions/link_updates.rs`); every client recognises them by header,
+as it does the fleet wakes.

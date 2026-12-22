@@ -5,7 +5,10 @@
 //! returns has been redacted: [`Reading::redacted`] masks credentials before
 //! any of it is rendered for a model or shown.
 use super::{SUMMARY_MESSAGE, clip};
-use crate::{client::Client, services::sessions::live_controls::summary::redact};
+use crate::{
+    client::Client,
+    services::sessions::{link_updates, live_controls::summary::redact},
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 use workspacer_kernel::methods;
@@ -121,11 +124,13 @@ const NOT_THE_USER: [&str; 14] = [
 
 /// Whether a `user_message`'s text is the user's own request: not empty, and
 /// not a fleet message (`[fleet] session:… says:`, a worker's wake), a
-/// supervisor notice, a Peer assistant's tell, a compaction summary, an
+/// supervisor notice, an update from a linked pull request, a Peer assistant's tell, a compaction summary, an
 /// interruption marker, or a provider's own context or notice.
 pub fn is_user_request(text: &str) -> bool {
     let text = text.trim_start();
-    !text.is_empty() && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
+    !text.is_empty()
+        && !NOT_THE_USER.iter().any(|marker| text.starts_with(marker))
+        && !link_updates::is_link_update(text)
 }
 
 /// The files one `tool_use` item edits: Claude's Edit, Write, MultiEdit and
@@ -537,6 +542,9 @@ mod tests {
             user("[fleet] Worker finished:\n- abc"),
             user("[supervisor] An agent is now blocked on a decision:"),
             user(
+                "[pull request] New review comments on o/r #3 https://github.com/o/r/pull/3 (1 new):\n\n- a.rs:1 (thread T)\n  rev:\n  > Rename it",
+            ),
+            user(
                 "[Message from the assistant on the linked hub \"desk\" (Peer tell depth 0 of at most 4)]",
             ),
             user("<task-notification>done</task-notification>"),
@@ -662,6 +670,7 @@ mod tests {
             assert!(!is_user_request(text), "{text}");
         }
         // The user's own words that merely mention them still count.
+        assert!(is_user_request("[pull request] please open one for this"));
         assert!(is_user_request(
             "Why did the session say it is being continued from a previous conversation?"
         ));

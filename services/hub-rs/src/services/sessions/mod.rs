@@ -21,6 +21,7 @@ pub mod discovery;
 pub(crate) mod fleet_hooks;
 pub mod image_preview;
 pub mod kept_sessions;
+pub(crate) mod link_updates;
 pub mod live_controls;
 pub mod live_streams;
 pub mod message_queue;

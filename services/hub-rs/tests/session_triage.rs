@@ -223,43 +223,49 @@ async fn done_many_and_restore_many_are_one_change_each() {
         row("asks", None, "input"),
         asking,
     ];
-    // The observer subscribes after `ready()`, possibly partway through a
-    // round of rows, so knowing the last row says nothing about the ones
-    // before it (macOS learned only `asks-w`). Publish a waiting sentinel
-    // until triage knows it: the observer is listening. Then publish every
-    // row once, in order, and wait for the last. Both probes name only a
-    // lineage that waits on the user, so they are always skipped and never
-    // change the document. (Probing with the real ids could apply a partial
-    // set, as it did on Windows.)
-    let mut sentinel = row("sentinel", None, "approval");
-    sentinel["pendingApproval"] = json!({"toolName":"Bash"});
-    let known = async |id: &str| {
-        let probe = client
-            .call(
-                "sessionTriage.doneMany",
-                json!({"sessionIds":[id],"ifVersion":0}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(probe["version"], 0, "{probe}");
-        assert_eq!(probe["applied"], json!([]), "{probe}");
-        probe["skipped"][0]["reason"] == "needsYou"
-    };
+    // Put triage where a subscription landing mid-pass leaves it: only the last
+    // row known.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             handle
-                .publish_wait(snapshot(sentinel.clone()))
+                .publish_wait(snapshot(rows[4].clone()))
                 .await
                 .unwrap();
-            if known("sentinel").await {
-                break;
+            let probe = client
+                .call("sessionTriage.doneMany", json!({"sessionIds":["asks-w"]}))
+                .await
+                .unwrap();
+            if probe["skipped"][0]["reason"] == "needsYou" {
+                return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        for row in &rows {
-            handle.publish_wait(snapshot(row.clone())).await.unwrap();
-        }
-        while !known("asks-w").await {
+    })
+    .await
+    .expect("triage learned the last row");
+    // The observer subscribes after `ready()`, possibly between two rows of one
+    // pass, so knowing the last row says nothing of the earlier ones: publish
+    // until every row is known. Nothing is set aside yet, so `restoreMany`
+    // never changes the document.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            for row in &rows {
+                handle.publish_wait(snapshot(row.clone())).await.unwrap();
+            }
+            let probe = client
+                .call(
+                    "sessionTriage.restoreMany",
+                    json!({"sessionIds":["a","a-w","b","asks","asks-w"],"ifVersion":0}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(probe["version"], 0, "{probe}");
+            assert_eq!(probe["applied"], json!([]), "{probe}");
+            let skipped = probe["skipped"].as_array().unwrap();
+            assert_eq!(skipped.len(), 5, "{probe}");
+            if skipped.iter().all(|s| s["reason"] != "unknown") {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

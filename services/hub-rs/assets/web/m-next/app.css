@@ -295,6 +295,9 @@ textarea:focus-visible, input:not([type="checkbox"], [type="radio"], [type="rang
 .fleet .fr-a .acts { margin-left: auto; display: flex; gap: 2px; color: var(--wks-muted); }
 .fleet .fr-m { font-size: var(--wks-caption); color: var(--wks-muted); }
 .fleet .fr-note { font-size: 13px; color: var(--wks-prose); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet .fr-c { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.fleet .fr-by { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.fleet .fr-m, .fleet .fr-nm { overflow-wrap: anywhere; }
 .disc, .more { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--wks-muted); min-height: 32px; }
 .more { color: var(--wks-accent); }
 .result { border: 1px solid var(--wks-border); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--wks-surface); }
