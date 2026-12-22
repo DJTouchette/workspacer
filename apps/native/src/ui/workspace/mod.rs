@@ -9,4 +9,5 @@ pub(super) mod project_links;
 pub(super) mod projects;
 pub(super) mod pull_request;
 pub(super) mod review;
+pub(super) mod ticket_writes;
 pub(super) mod tickets;

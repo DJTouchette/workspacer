@@ -491,6 +491,41 @@ impl Reply for crate::workspace::tickets::Ticket {
     }
 }
 
+/// `tickets.transitions`.
+impl Reply for crate::workspace::ticket_writes::Moves {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.projects`.
+impl Reply for crate::workspace::ticket_writes::Projects {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.issueTypes`.
+impl Reply for crate::workspace::ticket_writes::IssueTypes {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.createFields`.
+impl Reply for crate::workspace::ticket_writes::CreateForm {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.comment`, `tickets.transition` and `tickets.create`.
+impl Reply for crate::workspace::ticket_writes::Outcome {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// `tickets.attachment`, prepared by `tickets::prepare`.
 impl Reply for crate::workspace::tickets::AttachmentContent {
     fn parse(reply: &Value) -> Option<Self> {

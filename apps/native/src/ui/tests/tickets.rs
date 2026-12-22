@@ -3,6 +3,8 @@
 use super::*;
 use serde_json::json;
 
+mod writes;
+
 fn refresh(visual: &mut VisualTestContext) {
     visual.update(|window, _| window.refresh());
     visual.run_until_parked();

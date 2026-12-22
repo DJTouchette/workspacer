@@ -363,9 +363,13 @@ impl Workspace {
             let ticket = self
                 .render_launch_ticket(busy, cx)
                 .map(IntoElement::into_any_element);
+            let start_move = self
+                .render_start_move(busy, cx)
+                .map(IntoElement::into_any_element);
             identity
                 .into_iter()
                 .chain(ticket)
+                .chain(start_move)
                 .chain(worktree)
                 .chain(hosts)
                 .chain(chooser)

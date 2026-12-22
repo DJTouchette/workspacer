@@ -152,6 +152,10 @@ pub struct Settings {
     /// The folder work on each Jira project's tickets last started in, by hub
     /// identity and project key.
     pub ticket_projects: BTreeMap<String, BTreeMap<String, String>>,
+    /// The Jira project a ticket was last created in, by hub identity.
+    pub ticket_create_project: BTreeMap<String, String>,
+    /// "Start work" also moves the ticket to its in-progress status.
+    pub ticket_start_moves: bool,
     /// Models starred in the model menu, in the order starred: the menu's
     /// Favorites tab lists them first, and Ctrl/Cmd+1…9 picks them.
     pub favorite_models: Vec<FavoriteModel>,
@@ -200,6 +204,8 @@ impl Default for Settings {
             projects: BTreeMap::new(),
             isolated_worktrees: BTreeMap::new(),
             ticket_projects: BTreeMap::new(),
+            ticket_create_project: BTreeMap::new(),
+            ticket_start_moves: false,
             favorite_models: Vec::new(),
         }
     }

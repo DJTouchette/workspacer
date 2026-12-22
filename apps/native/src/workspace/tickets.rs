@@ -17,6 +17,16 @@ pub enum Category {
     Done,
 }
 
+impl Category {
+    pub fn parse(value: &Value) -> Self {
+        match value.as_str() {
+            Some("done") => Self::Done,
+            Some("inProgress") => Self::InProgress,
+            _ => Self::Todo,
+        }
+    }
+}
+
 /// One ticket as a list row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
@@ -45,11 +55,7 @@ impl Summary {
             url: text(value, "url", 2048),
             title: text(value, "title", 500),
             status: text(value, "status", 100),
-            category: match value["statusCategory"].as_str() {
-                Some("done") => Category::Done,
-                Some("inProgress") => Category::InProgress,
-                _ => Category::Todo,
-            },
+            category: Category::parse(&value["statusCategory"]),
             issue_type: text(value, "issueType", 100),
             priority: text(value, "priority", 100),
             assignee: text(value, "assignee", 200),
@@ -229,6 +235,10 @@ pub struct Tracker {
     pub problems: Vec<String>,
     /// Attachments can be fetched and previewed here.
     pub attachments: bool,
+    /// This connection may comment on, move and create tickets.
+    pub can_write: bool,
+    /// Why not, when the hub said.
+    pub write_problem: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -264,6 +274,8 @@ impl Trackers {
                     projects: strings(&t["projects"]),
                     problems: strings(&t["problems"]),
                     attachments: t["attachments"] == true,
+                    can_write: t["canWrite"] == true,
+                    write_problem: text(t, "writeProblem", 300),
                 })
                 .collect(),
         ))
