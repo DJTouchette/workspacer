@@ -1118,11 +1118,9 @@ impl ConvFold {
             match item.get("kind").and_then(|k| k.as_str()).unwrap_or("") {
                 "user_message" => {
                     self.flush_text();
-                    let text = item
-                        .get("text")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .trim();
+                    let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    // What the hub put before the user's words is for the agent.
+                    let text = workspacer_kernel::hub_blocks::user_words(text).trim();
                     if text.is_empty() || is_meta_noise(text) {
                         continue;
                     }
