@@ -154,7 +154,7 @@ impl App {
         // reads as "get me out", never as consent.
         if is_ctrl_c(&key) {
             self.cancel_wake();
-            self.should_quit = true;
+            self.request_quit();
             return;
         }
         if self
@@ -211,6 +211,9 @@ impl App {
         let Some(form) = self.spawn_form.as_mut() else {
             return;
         };
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return;
+        }
         match key.code {
             KeyCode::Esc => self.spawn_form = None,
             KeyCode::Enter => self.submit_spawn(),
@@ -270,6 +273,8 @@ impl App {
             provider_idx: 0,
             completions: Vec::new(),
             initial_prompt,
+            relaunch_of: None,
+            warning: None,
         });
     }
 
@@ -297,16 +302,36 @@ impl App {
             .get(form.provider_idx)
             .cloned()
             .unwrap_or_default();
-        let initial_prompt = form.initial_prompt.clone();
-        self.spawn_form = None;
-        if provider.is_claude() {
+        // Everything is checked before anything is given up: the form stays
+        // open (and a relaunch's row stays) when it cannot launch.
+        let profile = if provider.is_claude() {
             let Some(profile) = self.profiles.get(form.profile_idx).cloned() else {
                 self.set_toast("no profile selected");
                 return;
             };
-            self.spawn_agent_in(cwd, profile, initial_prompt, None);
+            Some(profile)
         } else {
-            self.spawn_managed_agent_in(provider, cwd, initial_prompt);
+            None
+        };
+        // A relaunch of a launch that is no longer a failed one (it turned
+        // up after all) would start a duplicate of a live agent.
+        if let Some(failed) = form.relaunch_of.as_deref() {
+            if self.failed_launch(failed).is_none() {
+                self.spawn_form = None;
+                self.set_toast("That launch started after all: the relaunch was not sent");
+                return;
+            }
+        }
+        let initial_prompt = form.initial_prompt.clone();
+        self.spawn_form = None;
+        // A relaunch replaces the failed launch's row: its text rides this
+        // form, so nothing is lost with it.
+        if let Some(failed) = form.relaunch_of.as_deref() {
+            self.drop_launch_row(failed);
+        }
+        match profile {
+            Some(profile) => self.spawn_agent_in(cwd, profile, initial_prompt, None),
+            None => self.spawn_managed_agent_in(provider, cwd, initial_prompt),
         }
     }
 
@@ -314,33 +339,78 @@ impl App {
     /// record its provider (so the model picker + permission-mode cycle pick the
     /// managed behaviour), and optionally seed a first prompt once it's up.
     pub(in crate::app) fn spawn_managed_agent_in(
-        &self,
+        &mut self,
         provider: Provider,
         cwd: String,
         initial_prompt: Option<String>,
     ) {
+        // The agent is shown, Starting, before the daemon answers; the first
+        // prompt rides the launch rather than a second call after it.
+        let proposed = self.show_starting(&cwd, &provider, true);
         let drv = self.driver();
+        // Over the hub bus the first message rides the launch request; to
+        // claudemon directly it is sent here once the launch is answered, so
+        // a launch not answered in time never had it sent.
+        let rides = drv.bus.is_some();
+        self.remember_launch(
+            &proposed,
+            &cwd,
+            &provider,
+            None,
+            initial_prompt.clone(),
+            rides,
+        );
         let tx = self.tx.clone();
+        let deadline = self.launch_deadline;
         tokio::spawn(async move {
-            match drv
-                .spawn_managed(provider.as_str(), &cwd, None, None, false)
-                .await
-            {
-                Ok(sid) => {
+            let launched = drv.spawn_managed_as(
+                provider.as_str(),
+                &cwd,
+                None,
+                None,
+                false,
+                Some(&proposed),
+                initial_prompt.as_deref().filter(|_| rides),
+            );
+            match within_launch_deadline(deadline, launched).await {
+                Ok(launch) => {
+                    let sid = launch.session_id;
                     let _ = tx.send(AppMsg::ManagedSpawned {
                         session_id: sid.clone(),
                         provider: provider.clone(),
                     });
                     let _ = tx.send(AppMsg::Toast(format!("Spawned {provider} agent")));
+                    // The roster first, so the confirmation finds the
+                    // daemon's own row (and its transport) already listed.
                     fetch_agents(&drv.claudemon, &tx).await;
-                    if let Some(prompt) = initial_prompt {
-                        // Managed adapters boot async; the message pipeline queues
-                        // until the agent is ready.
-                        let _ = drv.message(sid.as_str(), &prompt).await;
+                    // To claudemon directly, the first message is sent by the
+                    // app once it has the confirmation, ahead of anything
+                    // held for the launch (see `App::send_in_order`).
+                    let first_message = initial_prompt
+                        .clone()
+                        .filter(|text| !rides && !text.trim().is_empty());
+                    let _ = tx.send(AppMsg::Spawned {
+                        proposed,
+                        session_id: sid.clone(),
+                        first_message,
+                    });
+                    // After the confirmation, so the text lands in the chat
+                    // the view has moved to.
+                    let error = if rides { launch.message_error } else { None };
+                    if let (Some(error), Some(text)) = (error, initial_prompt) {
+                        let _ = tx.send(AppMsg::FirstMessageUnsent {
+                            session_id: sid,
+                            text,
+                            error,
+                        });
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(AppMsg::Toast(format!("Spawn failed: {e}")));
+                    let _ = tx.send(AppMsg::SpawnFailed {
+                        proposed,
+                        error: e.to_string(),
+                        timed_out: outcome_unknown(&e),
+                    });
                 }
             }
         });
@@ -350,7 +420,7 @@ impl App {
     /// prompt once it reaches its input prompt. Shared by the spawn modal and the
     /// respawn action.
     pub(in crate::app) fn spawn_agent_in(
-        &self,
+        &mut self,
         cwd: String,
         profile: profiles::Profile,
         initial_prompt: Option<String>,
@@ -371,16 +441,52 @@ impl App {
             None => self.driver(),
         };
         let tx = self.tx.clone();
+        // A fresh launch is shown, Starting, before the daemon answers. A
+        // resume already has its row.
+        let proposed = (!resume).then(|| {
+            let stream = drv.transport == crate::config::Transport::Stream;
+            let proposed = self.show_starting(&cwd, &Provider::default(), stream);
+            // Its first message is seeded once the launch is answered.
+            self.remember_launch(
+                &proposed,
+                &cwd,
+                &Provider::default(),
+                Some(&profile),
+                initial_prompt.clone(),
+                false,
+            );
+            proposed
+        });
+        let deadline = self.launch_deadline;
         tokio::spawn(async move {
-            let sid = match drv.spawn(cwd, &profile, resume_session_id).await {
+            let launched = within_launch_deadline(
+                deadline,
+                drv.spawn_as(cwd, &profile, resume_session_id, proposed.clone()),
+            )
+            .await;
+            let sid = match launched {
                 Ok(sid) => {
                     let verb = if resume { "Resumed" } else { "Spawned" };
                     let _ = tx.send(AppMsg::Toast(format!("{verb} agent")));
                     fetch_agents(&drv.claudemon, &tx).await;
+                    if let Some(proposed) = proposed {
+                        let _ = tx.send(AppMsg::Spawned {
+                            proposed,
+                            session_id: sid.clone(),
+                            first_message: None,
+                        });
+                    }
                     sid
                 }
                 Err(e) => {
-                    let _ = tx.send(AppMsg::Toast(format!("Spawn failed: {e}")));
+                    let _ = tx.send(match proposed {
+                        Some(proposed) => AppMsg::SpawnFailed {
+                            proposed,
+                            error: e.to_string(),
+                            timed_out: outcome_unknown(&e),
+                        },
+                        None => AppMsg::Toast(format!("Spawn failed: {e}")),
+                    });
                     return;
                 }
             };
@@ -400,6 +506,11 @@ impl App {
         let Some(agent) = self.target_agent() else {
             return;
         };
+        if self.failed_launch(agent.session_id.as_str()).is_some() {
+            let id = agent.session_id.to_string();
+            self.relaunch(&id);
+            return;
+        }
         // A respawn would launch a NEW process on THIS machine in a directory
         // that names the peer's filesystem — spawning stays local-only.
         if agent.is_remote() {
@@ -428,5 +539,76 @@ impl App {
         };
         self.set_toast("Resuming…");
         self.spawn_agent_in(cwd, profile, None, Some(session_id.into_string()));
+    }
+}
+
+/// A launch bounded by `deadline`: one the daemon never answers is marked as
+/// not confirmed rather than shown starting for good.
+async fn within_launch_deadline<T>(
+    deadline: std::time::Duration,
+    launch: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::time::timeout(deadline, launch)
+        .await
+        .unwrap_or_else(|_| Err(LaunchTimedOut(deadline.as_secs()).into()))
+}
+
+/// Whether a failed launch may have happened all the same: it was not
+/// answered in time, or its request went out and the answer never came (a bus
+/// disconnect). Only a refusal, or a failure before the request went out,
+/// says it did not.
+pub(in crate::app) fn outcome_unknown(error: &anyhow::Error) -> bool {
+    error.is::<LaunchTimedOut>() || error.is::<crate::bus::OutcomeUnknown>()
+}
+
+/// A launch not answered within its deadline: not a refusal, since the
+/// daemon may have started the agent all the same.
+#[derive(Debug)]
+pub(in crate::app) struct LaunchTimedOut(u64);
+
+impl std::fmt::Display for LaunchTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the launch was not answered within {} s", self.0)
+    }
+}
+
+impl std::error::Error for LaunchTimedOut {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a refusal, or a failure before the request went out, says a
+    /// launch did not start: a launch the deadline cut off, or whose answer
+    /// was lost, is unknown. Classified as the launch task meets them, after
+    /// the deadline wrapper, and through the context a caller may add.
+    #[tokio::test]
+    async fn a_launch_is_refused_only_when_the_hub_said_so() {
+        let short = std::time::Duration::from_millis(20);
+        let long = std::time::Duration::from_secs(5);
+        let cut_off =
+            within_launch_deadline(short, std::future::pending::<anyhow::Result<()>>()).await;
+        assert!(outcome_unknown(&cut_off.unwrap_err()));
+        let lost = within_launch_deadline(long, async {
+            Err::<(), _>(anyhow::Error::new(crate::bus::OutcomeUnknown(
+                "bus disconnected",
+            )))
+        })
+        .await
+        .unwrap_err()
+        .context("launch.spawn");
+        assert!(outcome_unknown(&lost), "{lost:#}");
+        let refused = within_launch_deadline(long, async {
+            Err::<(), _>(anyhow::anyhow!("no such provider"))
+        })
+        .await
+        .unwrap_err();
+        assert!(!outcome_unknown(&refused));
+        let unsent = within_launch_deadline(long, async {
+            Err::<(), _>(anyhow::anyhow!("bus write failed"))
+        })
+        .await
+        .unwrap_err();
+        assert!(!outcome_unknown(&unsent));
     }
 }

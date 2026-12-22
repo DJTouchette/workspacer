@@ -55,6 +55,24 @@ pub enum Request {
 }
 
 impl Policy for Request {
+    /// Hosts, the work queue, sharing and linked machines: none names a
+    /// session. A queued launch (`QueueSubmit`) starts a new one, under an
+    /// id the hub mints; a host action names a queue item, not a session.
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::Hosts
+            | Self::HostAction(HostAction::Cancel { .. } | HostAction::SetConfig(_))
+            | Self::QueueTargets { .. }
+            | Self::QueueSubmit(_)
+            | Self::Remote
+            | Self::RemoteAction(_)
+            | Self::PeerConfig
+            | Self::PeerAction(_)
+            | Self::PushDevices
+            | Self::PushTest(_) => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::Hosts => "hosts",

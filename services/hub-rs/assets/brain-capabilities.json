@@ -125,6 +125,7 @@
     "launch.handoffBrief",
     "launch.handoffSummaryBrief",
     "launch.models",
+    "launch.prewarm",
     "launch.providerReadiness",
     "launch.providers",
     "launch.spawn",

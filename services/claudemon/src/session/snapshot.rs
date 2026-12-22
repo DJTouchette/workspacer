@@ -65,6 +65,11 @@ pub struct SessionSnapshot<'a> {
     pub updated_at: OffsetDateTime,
     pub tool_calls: u64,
     pub user_prompts: u64,
+    /// `true` on a stopped Claude session proven never used
+    /// ([`SessionState::is_empty_stopped`]): there is nothing to resume.
+    /// Omitted otherwise, which is no claim that it was used.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub never_written: bool,
     pub last_event: Option<&'a str>,
     pub transcript_path: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +78,10 @@ pub struct SessionSnapshot<'a> {
     pub status_line: Option<&'a StatusLine>,
     pub provider: Provider,
     pub transport: Transport,
+    /// `true` when nothing recorded the transport and `transport` is only the
+    /// default. Omitted otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub transport_assumed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,7 +114,7 @@ pub struct SessionSnapshot<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_selection: Option<&'a ModelSelection>,
     /// `message_receipts`, `mcp_servers`, `active_hooks`, `fast_mode`,
-    /// `fast_mode_disabled_reason` as top-level keys.
+    /// `fast_mode_disabled_reason`, `resume_refused` as top-level keys.
     #[serde(flatten)]
     pub provider_status: &'a ProviderStatus,
     /// The window `usage.context_limit` resolved to, from the same owner
@@ -140,12 +149,14 @@ impl<'a> SessionSnapshot<'a> {
             updated_at: state.updated_at,
             tool_calls: state.tool_calls,
             user_prompts: state.user_prompts,
+            never_written: state.is_empty_stopped(),
             last_event: state.last_event.as_deref(),
             transcript_path: state.transcript_path.as_deref(),
             config_root: state.config_root.as_deref(),
             status_line: state.status_line.as_ref(),
             provider: state.provider.clone(),
             transport: state.transport.clone(),
+            transport_assumed: state.transport_assumed,
             permission_mode: state.permission_mode.as_deref(),
             stop_reason: state.stop_reason.as_deref(),
             plan: state.plan.as_ref(),
@@ -216,6 +227,9 @@ mod tests {
             "pending_card", // published as `pending`
             "pending_owner",
             "displaced_pending",
+            "first_prompt",
+            "conversation_on_record",
+            "looked_at",
             "live_subagents",
             "parent_turn_ended",
             "model_selection_epoch",

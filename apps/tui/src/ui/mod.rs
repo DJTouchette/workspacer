@@ -107,9 +107,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
     render_footer(f, root[2], app);
 
     // Modals float over everything when open.
-    if app.spawn_form.is_some() {
-        render_spawn_modal(f, f.area(), app);
-    }
     if app.palette.is_some() {
         render_palette(f, f.area(), app);
     }
@@ -130,6 +127,12 @@ pub fn render(f: &mut Frame, app: &mut App) {
     }
     if app.cleanup_chooser {
         render_cleanup(f, f.area(), app);
+    }
+    // The spawn form takes keys ahead of every overlay above (see
+    // `handle_key`), so it is drawn over them: a form a failed launch gives
+    // back while one is open must be the one seen.
+    if app.spawn_form.is_some() {
+        render_spawn_modal(f, f.area(), app);
     }
     if app.help {
         render_help(f, f.area(), app);

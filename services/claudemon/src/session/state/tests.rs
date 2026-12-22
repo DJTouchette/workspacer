@@ -270,9 +270,22 @@ fn empty_stopped_gates_only_unused_claude_sessions() {
     assert!(!s.is_empty_stopped(), "not stopped yet");
     s.apply(&make_event("SessionEnd"));
     assert!(
-        s.is_empty_stopped(),
-        "stopped claude session with no prompt and no tool call is empty"
+        !s.is_empty_stopped(),
+        "counts of zero are not proof: a stream session's were never counted"
     );
+    s.never_written = true;
+    assert!(
+        s.is_empty_stopped(),
+        "stopped, nothing recorded, and no transcript was ever written"
+    );
+    // Anything recorded outweighs a transcript that is gone.
+    s.conversation_on_record = true;
+    assert!(!s.is_empty_stopped());
+    s.conversation_on_record = false;
+    // A new life says nothing yet.
+    s.apply(&make_event("SessionStart"));
+    s.apply(&make_event("SessionEnd"));
+    assert!(!s.is_empty_stopped());
 
     // One real prompt → no longer empty, even after it stops.
     let mut used = SessionState::new("u".into(), Some("/w".into()));

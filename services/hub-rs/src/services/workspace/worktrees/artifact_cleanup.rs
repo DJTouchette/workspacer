@@ -56,6 +56,10 @@ pub struct CleanupState {
     pub maintenance_supported: bool,
     /// Session rows; each must be an object with a string `mode`.
     pub sessions: Vec<Value>,
+    /// Directories pre-warmed CLIs run in (`GET /sessions/prewarm/held`).
+    /// A pre-warm has no row, and holds no fence once listed: this is how
+    /// cleanup sees it, and each is treated as a live session's.
+    pub prewarms: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -134,7 +138,7 @@ pub async fn load_worktree_cleanup_state(
     daemon_url: &str,
 ) -> Result<CleanupState> {
     let daemon_url = daemon_url.trim_end_matches('/');
-    let (health, sessions) = tokio::try_join!(
+    let (health, sessions, prewarms) = tokio::try_join!(
         client
             .get(format!("{daemon_url}/health"))
             .timeout(STATE_TIMEOUT)
@@ -145,10 +149,26 @@ pub async fn load_worktree_cleanup_state(
             ))
             .timeout(STATE_TIMEOUT)
             .send(),
+        client
+            .get(format!("{daemon_url}/sessions/prewarm/held"))
+            .timeout(STATE_TIMEOUT)
+            .send(),
     )?;
     if !health.status().is_success() || !sessions.status().is_success() {
         bail!("Daemon state unavailable; cleanup skipped");
     }
+    // A daemon without the route holds no pre-warm without its worktree's
+    // fence (none, or an earlier build that kept the fence while held).
+    let prewarms = match prewarms.status() {
+        reqwest::StatusCode::NOT_FOUND => Vec::new(),
+        status if status.is_success() => {
+            let held = tokio::time::timeout(STATE_TIMEOUT, prewarms.json::<Value>())
+                .await
+                .map_err(|_| anyhow!("Daemon state unavailable; cleanup skipped"))??;
+            prewarm_dirs(&held)?
+        }
+        _ => bail!("Daemon state unavailable; cleanup skipped"),
+    };
     let maintenance_supported = health
         .headers()
         .get("X-Workspacer-Maintenance")
@@ -159,7 +179,19 @@ pub async fn load_worktree_cleanup_state(
     Ok(CleanupState {
         maintenance_supported,
         sessions: valid_sessions(sessions)?,
+        prewarms,
     })
+}
+
+/// The directories of `GET /sessions/prewarm/held`'s `[{session_id, cwd}]`.
+pub fn prewarm_dirs(held: &Value) -> Result<Vec<String>> {
+    held.as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .map(|row| row["cwd"].as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| anyhow!("Invalid daemon pre-warm state; cleanup skipped"))
 }
 
 fn valid_sessions(sessions: Value) -> Result<Vec<Value>> {
@@ -480,6 +512,18 @@ fn timestamp(value: &Value) -> Option<SystemTime> {
 /// Why the fleet still protects this worktree, if it does. Idle is live.
 fn inactivity_reason(cwd: &Path, state: &CleanupState, min_age: Duration) -> Option<&'static str> {
     const UNVERIFIABLE: &str = "A live session has no verifiable working directory";
+    for path in &state.prewarms {
+        if !Path::new(path).is_absolute() {
+            return Some(UNVERIFIABLE);
+        }
+        match paths::canonicalize(Path::new(path)) {
+            Ok(resolved) if overlaps(cwd, &resolved) => {
+                return Some("A pre-warmed session uses this worktree");
+            }
+            Ok(_) => {}
+            Err(_) => return Some(UNVERIFIABLE),
+        }
+    }
     for session in &state.sessions {
         let live = session["mode"] != "stopped";
         let raw: Vec<&str> = [

@@ -78,19 +78,7 @@ impl ProviderAdapter for CodexAdapter {
             store.set_transport(session_id, Transport::Stream);
         }
         if let Some(tid) = &resume_thread {
-            // Seed only when the conversation isn't already resident (a
-            // resume in the same daemon life would otherwise duplicate it).
-            let empty = conv
-                .snapshot(session_id)
-                .is_none_or(|(_, items)| items.is_empty());
-            if empty {
-                if let Some(path) = codex_rollout::rollout_for_thread(tid) {
-                    let items = codex_rollout::replay_conversation(&path);
-                    if !items.is_empty() {
-                        conv.push(session_id, items);
-                    }
-                }
-            }
+            seed_resumed_log(conv, session_id, tid);
         }
         spawn_session(
             store.clone(),
@@ -294,5 +282,24 @@ impl ProviderAdapter for CodexAdapter {
                 items,
             })
         }))
+    }
+}
+
+/// Give a resumed session its thread's whole rollout as its log, unless the
+/// log is already resident (a resume in the same daemon life would otherwise
+/// duplicate it). A stopped session's VIEW of a long rollout is only its tail
+/// and is never stored, so it cannot be what "resident" means here.
+pub(crate) fn seed_resumed_log(conv: &ConversationStore, session_id: &str, thread: &str) {
+    let empty = conv
+        .snapshot(session_id)
+        .is_none_or(|(_, items)| items.is_empty());
+    if !empty {
+        return;
+    }
+    if let Some(path) = codex_rollout::rollout_for_thread(thread) {
+        let items = codex_rollout::replay_conversation(&path);
+        if !items.is_empty() {
+            conv.push(session_id, items);
+        }
     }
 }

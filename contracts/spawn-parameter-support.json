@@ -292,6 +292,18 @@
       }
     },
     {
+      "name": "messageUuid",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "The caller's own UUID for the first message. The launch plan passes it to a managed launch's engine, which stamps it on the message's provider frame where the driver does that and only then names it in the receipt; a string only, it routes and grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::spawn_plan::resolve|request[\"first_message_uuid\"] = params[\"messageUuid\"].clone();"
+        ]
+      }
+    },
+    {
       "name": "model",
       "rust": {
         "observed": true,
@@ -464,6 +476,22 @@
         "evidenceKind": "implementation",
         "evidence": [
           "services::launch::spawn_plan::resolve|params[\"rows\"].as_u64().filter(|n|*n>0)"
+        ]
+      }
+    },
+    {
+      "name": "sessionId",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "A client-proposed id for a new session only: the launch coordinator removes the key, accepts a fresh lowercase hyphenated version 4 UUID that names nothing this hub or its engine has recorded, holds it against a second launch proposing it until this one settles, and refuses it beside resumeSessionId or a leased remote launch. A paired launch and a launch forwarded to another hub refuse it where they are routed. Adopts, resumes and replaces nothing; grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|map.remove(\"sessionId\")",
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|_proposed_id = Some(self.admit_proposed_id(&proposed).await?);",
+          "services::launch::agent_spawn::SpawnCoordinator::admit_proposed_id|self.proposing.reserve(id)",
+          "services::launch::agent_spawn::SpawnCoordinator::admit_proposed_id|uuid.get_version_num() == 4 && uuid.as_hyphenated().to_string() == id",
+          "services::launch::agent_spawn::SpawnCoordinator::admit_proposed_id|self.lifecycle.engine_knows(id).await?"
         ]
       }
     },

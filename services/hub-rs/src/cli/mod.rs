@@ -14,7 +14,10 @@ mod usage;
 use anyhow::Result;
 use clap::builder::TypedValueParser;
 use clap::{Args, Parser, Subcommand};
-pub use identity::{config_directory, load_or_create_host_token, load_or_create_host_token_after};
+pub use identity::{
+    config_directory, load_or_create_desktop_host_token_after, load_or_create_host_token,
+    load_or_create_host_token_after,
+};
 pub use serve::{ServePlan, plan_serve};
 use std::{io::Write, path::PathBuf};
 #[derive(Parser, Debug)]
@@ -103,6 +106,10 @@ pub struct ServeArgs {
     pub untokened: Option<crate::mcp::UntokenedAccess>,
     #[arg(long)]
     pub mcp_token: Option<String>,
+    /// Leave the hooks earlier versions put in Claude's settings files (yours
+    /// and each profile's) alone: they are removed neither at startup nor when
+    /// an agent is launched. It turns off nothing else: normal sessions use no
+    /// hooks, and a terminal-mode session gets its own for that launch only.
     #[arg(long,action=clap::ArgAction::Set,num_args=0..=1,default_missing_value="true",require_equals=true,default_value_t=false,value_parser=compat::boolean)]
     pub no_claudemon_init: bool,
     #[arg(long,action=clap::ArgAction::Set,num_args=0..=1,default_missing_value="true",require_equals=true,value_parser=compat::boolean)]

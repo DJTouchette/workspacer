@@ -370,6 +370,60 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    /// A data folder restored without its pairing identity refuses to start,
+    /// and the view says why in the hub's own words, with the way forward,
+    /// before anything opens the database.
+    #[cfg(feature = "rust-hub")]
+    #[test]
+    fn a_refused_identity_reaches_the_view_with_its_way_forward() {
+        let root = std::env::temp_dir().join(format!(
+            "wks-native-restored-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = root.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("config.yaml"), "{}\n").unwrap();
+        std::fs::write(config.join("tokens.json"), "[]").unwrap();
+        let database = root.join("state.db");
+        let host = EmbeddedBackend::start(Mode::Rust(RustOptions {
+            config_dir: config.clone(),
+            database: database.clone(),
+            data_dir: root.join("hub"),
+            home_dir: root.join("home"),
+            usage_poll_on_boot: Some(false),
+            claude_hooks: false,
+            preferred_mcp_port: None,
+            preferred_hub_port: None,
+            directory: root.clone(),
+            electron_import: Default::default(),
+        }))
+        .unwrap();
+        let status = host.status();
+        let controller = host.controller();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !matches!(&*status.borrow(), Status::Failed(_)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "failure was not published"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let view = controller.views.borrow().clone();
+        assert!(!view.shell.connected);
+        let notice = &view.shell.notice;
+        assert!(notice.starts_with("Backend failed: STATE LOSS"), "{notice}");
+        assert!(notice.contains("tokens.json"), "{notice}");
+        assert!(notice.contains("WORKSPACER_ALLOW_NEW_TOKEN=1"), "{notice}");
+        assert!(host.shutdown_blocking().is_err());
+        assert!(!config.join("remote-token").exists());
+        assert!(!database.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn backend_starts_without_ui_tokio_context_and_stops_without_a_window() {
         let host = EmbeddedBackend::start(Mode::Demo).unwrap();

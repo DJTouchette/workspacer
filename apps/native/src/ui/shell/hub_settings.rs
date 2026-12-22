@@ -57,7 +57,7 @@ fn switch_row(switch: Switch, label: &'static str, id: &'static str) -> Div {
 }
 
 impl Workspace {
-    fn hub_value(&self) -> Option<&HubSettings> {
+    pub(in crate::ui) fn hub_value(&self) -> Option<&HubSettings> {
         self.extras.hub_settings.as_deref()
     }
 
@@ -971,6 +971,31 @@ impl Workspace {
             .children(
                 self.hub_note(&["/agents/lookout/freshAfterIdleHours"], None)
                     .map(|note| note.debug_selector(|| "assistant-idle-status".into())),
+            )
+    }
+
+    /// Settings' "Pre-warm paused sessions": `sessions.prewarmResume`, a
+    /// switch with the hub's answer under it.
+    pub(in crate::ui) fn render_prewarm_resume(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(|| "prewarm-resume-switch".into())
+                    .child(self.hub_switch(
+                        "settings-prewarm-resume",
+                        |s| s.prewarm_resume,
+                        "/sessions/prewarmResume",
+                        "Pre-warm paused sessions",
+                        cx,
+                    )),
+            )
+            .children(
+                self.hub_note(&["/sessions/prewarmResume"], None)
+                    .map(|note| note.debug_selector(|| "prewarm-resume-status".into())),
             )
     }
 

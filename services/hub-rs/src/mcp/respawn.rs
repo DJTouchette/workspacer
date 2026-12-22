@@ -35,6 +35,11 @@ fn compose(input: &Value, snapshot: &Value, conversation: &Value, session: &str)
     }
     let task=original(conversation).ok_or_else(||anyhow::anyhow!("respawn_with: {source} has no first user message to clone — it was never given a task. Use spawn_agent to dispatch fresh."))?;
     let mut params = json!({"retrySourceSessionId":source,"provider":snapshot["provider"],"transport":snapshot["transport"],"cwd":first(&[text(input,"cwd"),text(snapshot,"cwd")]),"effort":first(&[text(input,"effort"),text(&snapshot["settings"],"effort")]),"parentSessionId":snapshot["parentSessionId"],"message":format!("{task}{HEADING}{amendment}")});
+    // A transport nothing recorded is only the default: leave the choice to
+    // the config, as for a new session.
+    if snapshot["transport_assumed"] == true {
+        params.as_object_mut().unwrap().remove("transport");
+    }
     let label = if text(snapshot, "label").trim().is_empty() {
         String::new()
     } else {
@@ -194,6 +199,20 @@ mod tests {
                 true
             );
         }
+    }
+    /// An old session whose transport nothing recorded reads as `pty`; its
+    /// successor follows the config instead of landing in a terminal.
+    #[test]
+    fn a_clone_names_only_a_transport_the_engine_recorded() {
+        let mut old = snapshot();
+        old["transport"] = "pty".into();
+        let clone = |snapshot: &Value| {
+            let input = json!({"sessionId":"old","amendment":"redo"});
+            compose(&input, snapshot, &conversation(), "manager").unwrap()
+        };
+        assert_eq!(clone(&old)["transport"], "pty");
+        old["transport_assumed"] = true.into();
+        assert!(clone(&old).get("transport").is_none());
     }
     #[test]
     fn missing_original_or_correction_cannot_become_a_new_task() {

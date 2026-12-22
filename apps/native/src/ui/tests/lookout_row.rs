@@ -8,7 +8,9 @@ use wks_native::{
     shell::navigation::{SessionSection, SidebarView},
 };
 
-fn status(value: serde_json::Value) -> Option<wks_native::sessions::lookout::LookoutStatus> {
+pub(super) fn status(
+    value: serde_json::Value,
+) -> Option<wks_native::sessions::lookout::LookoutStatus> {
     wks_native::wire::dto::lookout::status(&value)
 }
 

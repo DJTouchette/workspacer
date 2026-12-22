@@ -1,6 +1,6 @@
 use super::tail::{
-    needs_tail_pass, stopped_drain_finished, tail_one, tail_subagents, MAX_TAIL_READ_BYTES,
-    STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
+    needs_tail_pass, order_for_pass, stopped_drain_finished, tail_catching_up, tail_one, tail_pass,
+    tail_subagents, MAX_TAIL_READ_BYTES, STOPPED_DRAIN_SECS, STOPPED_MAX_DRAIN_SECS,
 };
 use super::tasks::parse_created_task_id;
 use super::*;
@@ -59,6 +59,7 @@ fn pushed_user_messages_lose_the_recorded_launch_preamble() {
     let user = |text: String| ConversationItem::UserMessage {
         text,
         uuid: None,
+        receipt_uuid: None,
         timestamp: None,
     };
     conv.push(
@@ -127,6 +128,110 @@ async fn replay_transcript_is_cached_until_the_file_changes() {
     assert!(grown.contains("pick this up LATER"));
 }
 
+#[tokio::test]
+async fn a_cached_replay_is_shared_not_copied() {
+    let (_dir, path) = transcript_fixture(&two_turn_rows());
+    let first = replay_transcript_shared(&path).await.unwrap();
+    let again = replay_transcript_shared(&path).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    // The owned form is a copy of the same items.
+    assert_eq!(
+        serde_json::to_string(&replay_transcript(&path).await.unwrap()).unwrap(),
+        serde_json::to_string(first.as_ref()).unwrap()
+    );
+}
+
+#[test]
+fn the_replay_cache_drops_the_least_recently_read_past_either_bound() {
+    use super::replay::{trim_replays, CachedReplay, MAX_CACHED_REPLAYS, MAX_CACHED_REPLAY_BYTES};
+    let entry = |name: usize, bytes: u64| CachedReplay {
+        key: (name.to_string(), bytes, std::time::UNIX_EPOCH),
+        bytes,
+        items: Arc::new(Vec::new()),
+    };
+    let names = |cache: &std::collections::VecDeque<CachedReplay>| -> Vec<String> {
+        cache.iter().map(|cached| cached.key.0.clone()).collect()
+    };
+    // By count: the oldest go.
+    let mut cache: std::collections::VecDeque<_> =
+        (0..MAX_CACHED_REPLAYS + 2).map(|n| entry(n, 1)).collect();
+    trim_replays(&mut cache);
+    assert_eq!(cache.len(), MAX_CACHED_REPLAYS);
+    assert_eq!(names(&cache)[0], "2");
+    // By bytes: three half-budget tails do not fit, two do.
+    let mut cache: std::collections::VecDeque<_> = (0..3)
+        .map(|n| entry(n, MAX_CACHED_REPLAY_BYTES / 2))
+        .collect();
+    trim_replays(&mut cache);
+    assert_eq!(names(&cache), ["1", "2"]);
+    // One entry over the budget on its own is still kept: it was just read.
+    let mut cache: std::collections::VecDeque<_> =
+        [entry(0, 1), entry(1, MAX_CACHED_REPLAY_BYTES + 1)].into();
+    trim_replays(&mut cache);
+    assert_eq!(names(&cache), ["1"]);
+}
+
+/// A stopped session's view reads its replay in place. Every answer must be
+/// the one a store holding the same items gives: clients page and resync by
+/// these sequences.
+#[test]
+fn a_replayed_log_answers_like_a_store_holding_the_same_items() {
+    let preamble = "Role note.";
+    let preambles = Preambles {
+        exact: vec![preamble.into()],
+        origins: vec![],
+    };
+    let items: Vec<ConversationItem> = (0..7)
+        .map(|n| ConversationItem::UserMessage {
+            text: if n % 3 == 0 {
+                format!("{preamble}\n\nask {n}")
+            } else {
+                format!("ask {n}")
+            },
+            uuid: None,
+            receipt_uuid: None,
+            timestamp: None,
+        })
+        .collect();
+    let store = ConversationStore::new();
+    store.set_launch_preambles("s1", preambles.clone());
+    store.push("s1", items.clone());
+    let log = ReplayedLog::new(Arc::new(items), preambles);
+    let text = |items: &[ConversationItem]| serde_json::to_string(items).unwrap();
+    let cursors = || std::iter::once(None).chain((0..10).map(Some));
+    for since in cursors() {
+        for before in cursors() {
+            for limit in [None, Some(1), Some(3), Some(100)] {
+                let want = store.snapshot_window("s1", since, before, limit).unwrap();
+                let got = log.snapshot_window("s1", since, before, limit);
+                assert_eq!(
+                    (
+                        got.seq,
+                        got.first_seq,
+                        got.window_first_seq,
+                        text(&got.items)
+                    ),
+                    (
+                        want.seq,
+                        want.first_seq,
+                        want.window_first_seq,
+                        text(&want.items)
+                    ),
+                    "since {since:?} before {before:?} limit {limit:?}"
+                );
+            }
+        }
+    }
+    let (seq, all) = log.snapshot("s1");
+    let (want_seq, want_all) = store.snapshot("s1").unwrap();
+    assert_eq!((seq, text(&all)), (want_seq, text(&want_all)));
+    assert!(!text(&all).contains(preamble), "preambles are taken off");
+    assert_eq!(
+        serde_json::to_string(&log.summary_source("s1")).unwrap(),
+        serde_json::to_string(&store.summary_source("s1")).unwrap()
+    );
+}
+
 #[test]
 fn stopped_backlog_drain_has_a_deadline_even_if_its_file_never_recovers() {
     assert!(!stopped_drain_finished(STOPPED_DRAIN_SECS, false));
@@ -155,6 +260,82 @@ fn drained_stopped_sessions_without_a_log_are_skipped_before_any_io() {
     store.register_managed("live", "/project", "claude");
     assert_eq!(store.list_where(|s| s.session_id == "live").len(), 1);
     assert!(store.list_where(|_| false).is_empty());
+}
+
+/// A transcript many reads long (a resumed PTY session's whole history) is
+/// read to its end in one pass, in order, and its plan is the last one in the
+/// file: nothing is skipped to get there.
+#[tokio::test]
+async fn a_pass_keeps_reading_a_transcript_that_is_behind() {
+    let dir = crate::testtmp::dir().join(format!("tail-catch-up-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let path = dir.join("long.jsonl");
+    let row = |content: &str| {
+        json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
+            + "\n"
+    };
+    let todo = |content: &str| {
+        json!({ "type": "assistant", "message": { "role": "assistant", "content": [{
+            "type": "tool_use", "id": format!("todo-{content}"), "name": "TodoWrite",
+            "input": { "todos": [{ "content": content, "status": "pending", "activeForm": content }] },
+        }] } })
+        .to_string()
+            + "\n"
+    };
+    let filler = "y".repeat(40 * 1024);
+    let rows = 4 * MAX_TAIL_READ_BYTES as usize / filler.len();
+    let mut body = todo("first plan");
+    for at in 0..rows {
+        body += &row(&format!("{at} {filler}"));
+    }
+    body += &todo("last plan");
+    body += &row("the end");
+    assert!(body.len() as u64 > 3 * MAX_TAIL_READ_BYTES);
+    std::fs::write(&path, &body).unwrap();
+
+    let store = SessionStore::new();
+    store.register_managed("long", "/project", "claude");
+    let conv = ConversationStore::new();
+    let path = path.to_string_lossy().to_string();
+
+    // With no time to spare a pass is one bounded read, as before.
+    tail_catching_up(&store, &conv, "long", &path, std::time::Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(conv.logs.get("long").unwrap().offset, MAX_TAIL_READ_BYTES);
+    assert!(conv.logs.get("long").unwrap().main_backlog);
+
+    tail_catching_up(
+        &store,
+        &conv,
+        "long",
+        &path,
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    let log = conv.logs.get("long").unwrap();
+    assert!(!log.main_backlog, "read to the end in the one pass");
+    assert_eq!(log.offset, body.len() as u64);
+    drop(log);
+    let (_, items) = conv.snapshot("long").unwrap();
+    let users: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users.len(), rows + 1);
+    assert!(users[0].starts_with("0 ") && users[rows - 1].starts_with(&format!("{} ", rows - 1)));
+    assert_eq!(users[rows], "the end");
+    let plan = store.get("long").unwrap().plan.expect("a plan was folded");
+    let plan = serde_json::to_string(&plan).unwrap();
+    assert!(
+        plan.contains("last plan") && !plan.contains("first plan"),
+        "the plan is the file's last: {plan}"
+    );
 }
 
 #[tokio::test]
@@ -307,6 +488,7 @@ fn summary_tracks_eviction_without_mistaking_coalescing_for_history_loss() {
             .map(|_| ConversationItem::UserMessage {
                 text: "task".into(),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             })
             .collect(),
@@ -1342,6 +1524,7 @@ fn a_user_message_is_never_folded_into_assistant_text() {
         vec![ConversationItem::UserMessage {
             text: "next question".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }],
     );
@@ -1417,6 +1600,7 @@ fn window_returns_the_newest_items_and_marks_older_ones() {
             vec![ConversationItem::UserMessage {
                 text: format!("m{i}"),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             }],
         );
@@ -1468,6 +1652,7 @@ fn first_seq_is_not_the_reconstruction_once_text_coalesces() {
         vec![ConversationItem::UserMessage {
             text: "go".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }],
     );
@@ -1527,6 +1712,7 @@ fn a_reset_clears_the_item_sequences_with_the_items() {
             vec![ConversationItem::UserMessage {
                 text: format!("m{i}"),
                 uuid: None,
+                receipt_uuid: None,
                 timestamp: None,
             }],
         );
@@ -1542,6 +1728,7 @@ fn a_reset_clears_the_item_sequences_with_the_items() {
         vec![ConversationItem::UserMessage {
             text: "after".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }],
     );
@@ -1568,6 +1755,7 @@ fn user_with(uuid: &str, text: &str) -> ConversationItem {
     ConversationItem::UserMessage {
         text: text.into(),
         uuid: Some(uuid.into()),
+        receipt_uuid: None,
         timestamp: None,
     }
 }
@@ -1598,6 +1786,7 @@ fn history_item_wire_shapes() {
         serde_json::to_value(ConversationItem::UserMessage {
             text: "hi".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         })
         .unwrap(),
@@ -1689,6 +1878,47 @@ fn truncate_before_user_resets_to_the_kept_prefix() {
     assert_eq!((seq, first_seq, items.len()), (2, 1, 2));
     conv.push("s", vec![assistant("after")]);
     assert_eq!(conv.snapshot("s").unwrap().0, 3);
+    // The kept items are numbered afresh with the sequence space; "after"
+    // folds into "one", which keeps its id.
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.item_ids, vec![1, 2]);
+}
+
+/// Item ids are the sequence an item was first pushed at, whatever folds
+/// into it later; a replay numbers one per item.
+#[test]
+fn item_ids_are_first_push_sequences() {
+    let conv = ConversationStore::new();
+    conv.push("s", vec![user_with("u1", "first")]);
+    conv.push("s", vec![assistant("a")]);
+    conv.push("s", vec![assistant("b")]);
+    conv.push("s", vec![assistant("c")]);
+    conv.push("s", vec![user_with("u2", "second"), assistant("d")]);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!(window.seq, 6);
+    assert_eq!(window.item_ids, vec![1, 2, 5, 6]);
+    // A narrower window names the same items the same way.
+    let tail = conv.snapshot_window("s", None, None, Some(2)).unwrap();
+    assert_eq!(tail.item_ids, vec![5, 6]);
+    // `before` pages back over the ids it covers.
+    let older = conv
+        .snapshot_window("s", None, tail.window_first_seq, Some(5))
+        .unwrap();
+    assert_eq!(older.item_ids, vec![1, 2]);
+    assert_eq!(older.items.len(), older.item_ids.len());
+
+    let replayed = ReplayedLog::new(
+        Arc::new(vec![assistant("x"), assistant("y"), assistant("z")]),
+        Default::default(),
+    );
+    assert_eq!(
+        replayed.snapshot_window("s", None, None, Some(2)).item_ids,
+        vec![2, 3]
+    );
+    assert_eq!(
+        replayed.snapshot_window("s", Some(1), None, None).item_ids,
+        vec![2, 3]
+    );
 }
 
 /// Transcript rows carry what the stream frames do: the user row's uuid,
@@ -1747,4 +1977,205 @@ async fn transcript_parent_names_the_entry_before_a_message() {
         items_before_user(&items, "a1").is_none(),
         "only user messages are fork points"
     );
+}
+
+/// `seq` restarts when a log is rebuilt and can pass through a number it
+/// held before, with other items behind it. The epoch is what tells the two
+/// apart: it changes with every rebuild and never within one life.
+#[test]
+fn a_rebuilt_log_counts_in_a_new_epoch_even_at_the_same_sequence() {
+    let conv = ConversationStore::new();
+    assert_eq!(conv.position("s"), None, "no live log, no position");
+    conv.push("s", vec![user_with("u1", "first")]);
+    conv.push("s", vec![assistant("one")]);
+    conv.push("s", vec![user_with("u2", "second")]);
+    conv.push("s", vec![assistant("two")]);
+    let (seq, epoch) = conv.position("s").unwrap();
+    assert_eq!(seq, 4);
+    let window = conv.snapshot_window("s", None, None, None).unwrap();
+    assert_eq!((window.seq, window.epoch), (4, Some(epoch)));
+
+    // Growing the log keeps its epoch; the deltas carry it.
+    let mut rx = conv.subscribe();
+    conv.push("s", vec![assistant("three")]);
+    assert_eq!(conv.position("s"), Some((5, epoch)));
+    assert_eq!(rx.try_recv().unwrap().epoch, epoch);
+
+    // A revert drops the second turn, and the thread then refills to the
+    // very sequence a reader held before: a different log all the same.
+    assert!(conv.truncate_before_user("s", "u2"));
+    let reset = rx.try_recv().unwrap();
+    assert!(reset.reset);
+    assert_ne!(reset.epoch, epoch);
+    conv.push("s", vec![user_with("u3", "other")]);
+    conv.push("s", vec![assistant("reply")]);
+    conv.push("s", vec![assistant("more")]);
+    let (again, reverted) = conv.position("s").unwrap();
+    assert_eq!(again, 5, "the same count as before the revert");
+    assert_ne!(reverted, epoch);
+    assert_eq!(reverted, reset.epoch, "one epoch for the rebuilt log");
+
+    // Forgotten and seen again: a new life, a new epoch.
+    conv.forget("s");
+    assert_eq!(conv.position("s"), None);
+    conv.push("s", vec![user_with("u1", "first")]);
+    let (_, reborn) = conv.position("s").unwrap();
+    assert!(reborn != epoch && reborn != reverted);
+
+    // A transcript rebuild (the tailer's reset) is a new epoch too.
+    conv.logs.get_mut("s").unwrap().reset_log();
+    assert_ne!(conv.position("s").unwrap(), (0, reborn));
+    assert_eq!(conv.position("s").unwrap().0, 0);
+
+    // A read-only replay is no live log: it names no epoch.
+    let replayed = ReplayedLog::new(Arc::new(vec![assistant("old")]), Default::default());
+    assert_eq!(replayed.snapshot_window("s", None, None, None).epoch, None);
+}
+
+/// A transcript several bounded reads long, for the pass tests.
+fn long_transcript(dir: &std::path::Path, name: &str) -> String {
+    let path = dir.join(format!("{name}.jsonl"));
+    let filler = "z".repeat(40 * 1024);
+    let rows = 3 * MAX_TAIL_READ_BYTES as usize / filler.len();
+    let mut body = String::new();
+    for at in 0..rows {
+        body += &(json!({ "type": "user", "message": { "role": "user", "content": format!("{at} {filler}") } })
+            .to_string()
+            + "\n");
+    }
+    std::fs::write(&path, &body).unwrap();
+    path.to_string_lossy().to_string()
+}
+
+fn pass_target(store: &SessionStore, id: &str, path: &str) -> crate::session::SessionState {
+    store.register_managed(id, "/project", "claude");
+    let mut state = store.get(id).unwrap();
+    state.transcript_path = Some(path.to_string());
+    state.transport = crate::session::Transport::Pty;
+    state
+}
+
+/// The catch-up budget is the pass's, not each session's: once it is spent,
+/// every session still gets its one bounded read and no more, however many
+/// are behind.
+#[tokio::test]
+async fn a_spent_pass_budget_leaves_each_session_one_read() {
+    let dir = crate::testtmp::dir().join(format!("tail-pass-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let targets: Vec<_> = (0..12)
+        .map(|i| {
+            let id = format!("behind-{i}");
+            let path = long_transcript(&dir, &id);
+            pass_target(&store, &id, &path)
+        })
+        .collect();
+
+    tail_pass(&store, &conv, targets.clone(), std::time::Instant::now(), 0).await;
+    for target in &targets {
+        let log = conv.logs.get(&target.session_id).unwrap();
+        assert_eq!(log.offset, MAX_TAIL_READ_BYTES, "{}", target.session_id);
+        assert!(log.main_backlog);
+    }
+
+    // With time to spare the same pass reads them all to the end.
+    tail_pass(
+        &store,
+        &conv,
+        targets.clone(),
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        0,
+    )
+    .await;
+    for target in &targets {
+        assert!(!conv.logs.get(&target.session_id).unwrap().main_backlog);
+    }
+}
+
+/// Sessions that are behind wait for the ones that are not.
+#[tokio::test]
+async fn a_pass_serves_sessions_that_are_not_behind_first() {
+    let dir = crate::testtmp::dir().join(format!("tail-order-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let path = long_transcript(&dir, "a");
+    let a = pass_target(&store, "a", &path);
+    tail_catching_up(&store, &conv, "a", &path, std::time::Instant::now())
+        .await
+        .unwrap();
+    assert!(conv.logs.get("a").unwrap().main_backlog);
+    // Two that are caught up: a short transcript read to its end.
+    let short = dir.join("short.jsonl");
+    std::fs::write(
+        &short,
+        json!({ "type": "user", "message": { "role": "user", "content": "hi" } }).to_string()
+            + "\n",
+    )
+    .unwrap();
+    let short = short.to_string_lossy().to_string();
+    let b = pass_target(&store, "b", &short);
+    let c = pass_target(&store, "c", &short);
+    for id in ["b", "c"] {
+        tail_catching_up(&store, &conv, id, &short, std::time::Instant::now())
+            .await
+            .unwrap();
+        assert!(!conv.logs.get(id).unwrap().main_backlog);
+    }
+
+    let mut targets = vec![a, b, c];
+    order_for_pass(&conv, &mut targets, 0);
+    let order: Vec<_> = targets.iter().map(|t| t.session_id.as_str()).collect();
+    assert_eq!(order, ["b", "c", "a"]);
+}
+
+/// A session this tailer has not read yet is behind (its first read starts
+/// at byte 0), unless its log is a stream driver's; and the sessions behind
+/// take turns at the front of the group from one pass to the next.
+#[tokio::test]
+async fn a_pass_counts_an_unread_transcript_as_behind_and_rotates_those_behind() {
+    let dir = crate::testtmp::dir().join(format!("tail-rotate-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    super::super::transcript::allow_root(&dir);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    let short = dir.join("short.jsonl");
+    std::fs::write(
+        &short,
+        json!({ "type": "user", "message": { "role": "user", "content": "hi" } }).to_string()
+            + "\n",
+    )
+    .unwrap();
+    let short = short.to_string_lossy().to_string();
+    let read = pass_target(&store, "read", &short);
+    tail_catching_up(&store, &conv, "read", &short, std::time::Instant::now())
+        .await
+        .unwrap();
+    let mut streamed = pass_target(&store, "streamed", &short);
+    streamed.transport = crate::session::Transport::Stream;
+    let x = pass_target(&store, "x", &short);
+    let y = pass_target(&store, "y", &short);
+    let z = pass_target(&store, "z", &short);
+
+    let order = |rotation: usize| {
+        let mut targets = vec![
+            x.clone(),
+            read.clone(),
+            y.clone(),
+            streamed.clone(),
+            z.clone(),
+        ];
+        order_for_pass(&conv, &mut targets, rotation);
+        targets
+            .iter()
+            .map(|t| t.session_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(0), ["read", "streamed", "x", "y", "z"]);
+    assert_eq!(order(1), ["read", "streamed", "y", "z", "x"]);
+    assert_eq!(order(2), ["read", "streamed", "z", "x", "y"]);
+    assert_eq!(order(3), order(0));
 }

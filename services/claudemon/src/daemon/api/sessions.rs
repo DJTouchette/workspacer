@@ -168,8 +168,15 @@ pub(super) async fn get_session(
                     .into_response();
                 }
                 let mut v = row.to_json();
+                let unused =
+                    tokio::task::spawn_blocking(move || crate::session::evidence::row_unused(&row))
+                        .await
+                        .unwrap_or(false);
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert("archived".into(), Value::Bool(archived));
+                    if unused {
+                        obj.insert("never_written".into(), Value::Bool(true));
+                    }
                 }
                 Json(v).into_response()
             }
@@ -280,6 +287,165 @@ mod tests {
         assert_eq!(sessions[0]["session_id"], "sess-1");
         // The additive provider field is surfaced on the wire.
         assert_eq!(sessions[0]["provider"], "codex");
+    }
+
+    /// A row from before the transport was kept reads as a terminal one, says
+    /// that nothing recorded it, and the guess is not written back.
+    #[tokio::test]
+    async fn an_unrecorded_transport_is_marked_and_stays_unrecorded() {
+        use crate::store::history::HistoryFacts;
+        let state = test_state();
+        let event = crate::session::HookEvent {
+            event: "UserPromptSubmit".into(),
+            session_id: "old-row".into(),
+            cwd: Some("/tmp/proj".into()),
+            timestamp: None,
+            payload: serde_json::Map::new(),
+        };
+        state.db.record_event(&event).unwrap();
+        let restored = SessionStore::new();
+        restored.hydrate(state.db.load_recent_sessions(10).unwrap());
+        let resident = ApiState {
+            store: restored.clone(),
+            db: state.db.clone(),
+            conv: ConversationStore::new(),
+        };
+        for state in [&state, &resident] {
+            let (_, body) = request(state.clone(), get("/sessions/old-row")).await;
+            let row: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["transport"], "pty");
+            assert_eq!(row["transport_assumed"], true, "{row}");
+        }
+        let rewrite = || {
+            let row = restored.get("old-row").unwrap();
+            let facts = HistoryFacts::from_state(&row);
+            state.db.record_history(&[(facts, true)]).unwrap();
+            state.db.history_row("old-row").unwrap().unwrap().transport
+        };
+        assert_eq!(rewrite(), None);
+        restored.set_transport("old-row", crate::session::state::Transport::Pty);
+        assert_eq!(rewrite().as_deref(), Some("pty"));
+        let (_, body) = request(resident, get("/sessions/old-row")).await;
+        let row: Value = serde_json::from_slice(&body).unwrap();
+        assert!(row.get("transport_assumed").is_none(), "{row}");
+    }
+
+    /// What a restarted engine lists: every session that was used, whatever
+    /// its row's counts say, and none that is proven never used. Rows a
+    /// stream session left behind before it was counted all say 0/0.
+    #[tokio::test]
+    async fn a_restarted_engine_lists_every_used_session_and_no_unused_one() {
+        use crate::session::state::{SessionMode, Transport};
+        use crate::store::history::HistoryFacts;
+        let root = crate::testtmp::dir().join(format!("listed-{}", uuid::Uuid::new_v4()));
+        let project = root.join("projects/-work-listed");
+        std::fs::create_dir_all(&project).unwrap();
+        let state = test_state();
+        let id = |name: &str| format!("listed-{name}");
+        let facts = |name: &str| {
+            let mut row = crate::session::SessionState::new(id(name), Some("/work/listed".into()));
+            row.transport = Transport::Stream;
+            row.mode = SessionMode::Stopped;
+            row.config_root = Some(root.to_string_lossy().into_owned());
+            HistoryFacts::from_state(&row)
+        };
+        let mut named = facts("named");
+        named.transcript_path = Some(
+            project
+                .join("listed-named.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let mut counted = facts("counted");
+        (counted.user_prompts, counted.tool_calls) = (2, 1);
+        let mut asked = facts("asked");
+        asked.first_prompt = Some("fix it".into());
+        let mut nowhere = facts("nowhere");
+        nowhere.config_root = None;
+        let rows = [
+            counted,
+            asked,
+            facts("written"),
+            facts("copied"),
+            nowhere,
+            facts("unused"),
+            // A SessionStart hook names the file before it exists.
+            named,
+        ];
+        state
+            .db
+            .record_history(&rows.map(|facts| (facts, true)))
+            .unwrap();
+        std::fs::write(project.join("listed-written.jsonl"), "{}\n").unwrap();
+        state
+            .db
+            .set_transcript_copy(
+                &id("copied"),
+                &crate::store::history::CopyRecord {
+                    copy: "/gone/copy.jsonl".into(),
+                    original: "/gone/original.jsonl".into(),
+                    size: 3,
+                    mtime_ms: 1,
+                    copied_at: 1,
+                },
+            )
+            .unwrap();
+
+        let store = SessionStore::new();
+        store.hydrate(state.db.load_recent_sessions(50).unwrap());
+        store.settle_restored().await;
+        let restarted = ApiState {
+            store: store.clone(),
+            db: state.db,
+            conv: ConversationStore::new(),
+        };
+        let list = |uri: &'static str| {
+            let restarted = restarted.clone();
+            async move {
+                let (_, body) = request(restarted, get(uri)).await;
+                let mut rows: Vec<Value> = serde_json::from_slice(&body).unwrap();
+                rows.sort_by_key(|row| row["session_id"].to_string());
+                rows
+            }
+        };
+        let ids = |rows: &[Value]| -> Vec<String> {
+            rows.iter()
+                .map(|row| row["session_id"].as_str().unwrap().replace("listed-", ""))
+                .collect()
+        };
+        let default = list("/sessions").await;
+        assert_eq!(
+            ids(&default),
+            ["asked", "copied", "counted", "nowhere", "written"]
+        );
+        assert!(default.iter().all(|row| row.get("never_written").is_none()));
+        let written = default.last().unwrap();
+        assert_eq!(written["user_prompts"], 0, "no count is invented");
+        let all = list("/sessions?include_empty=true").await;
+        let unused: Vec<Value> = all
+            .into_iter()
+            .filter(|row| row["never_written"] == true)
+            .collect();
+        assert_eq!(ids(&unused), ["named", "unused"]);
+
+        // Listing looks at the row, not the disk: the answer stands until
+        // the session lives again, and a new life withdraws it at once.
+        std::fs::write(project.join("listed-unused.jsonl"), "{}\n").unwrap();
+        assert_eq!(list("/sessions").await.len(), 5);
+        store.register_managed_as("listed-unused", "/work/listed", "claude", None, None);
+        assert_eq!(list("/sessions").await.len(), 6);
+
+        // Evicted from memory, the same answers come from history.
+        let evicted = ApiState {
+            store: SessionStore::new(),
+            ..restarted.clone()
+        };
+        for (name, unused) in [("counted", None), ("copied", None), ("named", Some(true))] {
+            let (_, body) = request(evicted.clone(), get(&format!("/sessions/{}", id(name)))).await;
+            let row: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["never_written"].as_bool(), unused, "{name}: {row}");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -591,7 +757,7 @@ mod tests {
             .store
             .register_managed("sess-1", "/tmp/proj", "claude");
         state.store.update_provider_status("sess-1", |s| {
-            s.record_receipt("u1", "started", 5);
+            s.record_receipt("u1", "started", 5, false);
             s.set_fast_mode("off", Some("free"));
             s.hook_started(crate::session::provider_status::ActiveHook {
                 id: "h".into(),
@@ -613,5 +779,83 @@ mod tests {
             json!([{ "id": "h", "name": "Stop", "event": "Stop", "started_at": 7 }])
         );
         assert!(body.get("mcp_servers").is_none());
+    }
+
+    /// A session the idle shutdown stopped still says so once a week in
+    /// memory is over and only its history row answers for it: that is what
+    /// the hub resumes it on. One that ended does not, nor one ended while it
+    /// was paused, before its eviction or after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_evicted_idle_stop_is_still_told_apart_from_an_end() {
+        use crate::daemon::api::test_support::post_json;
+        use crate::session::{PendingWrite, SessionMode};
+        use std::time::Duration;
+        async fn until<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+            for _ in 0..500 {
+                if let Some(value) = probe() {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("condition never held");
+        }
+        let state = test_state();
+        let (store, db) = (state.store.clone(), state.db.clone());
+        crate::daemon::history::spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut inputs = Vec::new();
+        for id in ["paused", "closed", "closed-late", "ended"] {
+            store.register_managed(id, "/w", "codex");
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let generation = store.claim_generation(id);
+            store.register_managed_input(id, tx);
+            store.set_managed_mode(id, SessionMode::Input, PendingWrite::Keep);
+            until(|| db.history_row(id).unwrap()).await;
+            inputs.push((id, rx, generation));
+        }
+        assert!(store.terminate_managed("ended"));
+        let mut stopped = store.stop_idle_sessions(Duration::ZERO);
+        stopped.sort();
+        assert_eq!(stopped, ["closed", "closed-late", "paused"]);
+        for (id, _, generation) in &inputs {
+            assert!(store.deregister_managed(id, *generation));
+        }
+        let reason = |id: &str| db.history_row(id).unwrap().unwrap().stop_reason;
+        until(|| reason("closed-late")).await;
+        let end = |id: &str| {
+            let end = post_json(
+                &format!("/sessions/{id}/signal"),
+                serde_json::json!({ "signal": "SIGTERM" }),
+            );
+            let state = state.clone();
+            async move { request(state, end).await.0.as_u16() }
+        };
+        assert_eq!(end("closed").await, 200);
+        assert_eq!(store.get("closed").unwrap().stop_reason, None);
+        until(|| reason("closed").is_none().then_some(())).await;
+        until(|| {
+            let ended = db.history_row("ended").unwrap().unwrap().ended_at;
+            ended.filter(|_| reason("paused").is_some())
+        })
+        .await;
+
+        let later = time::OffsetDateTime::now_utc().unix_timestamp()
+            + crate::session::state::ARCHIVE_AFTER_SECONDS
+            + 60;
+        assert_eq!(store.evict_stale_stopped_at(later), 4);
+        assert_eq!(end("closed-late").await, 200);
+        assert_eq!(end("ended").await, 404, "there is nothing left to end");
+        for (id, reason) in [
+            ("paused", Some("idle")),
+            ("closed", None),
+            ("closed-late", None),
+            ("ended", None),
+        ] {
+            let (status, body) = request(state.clone(), get(&format!("/sessions/{id}"))).await;
+            assert_eq!(status.as_u16(), 200);
+            let row: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["mode"], "stopped", "{row}");
+            assert_eq!(row["stop_reason"].as_str(), reason, "{id}: {row}");
+        }
     }
 }

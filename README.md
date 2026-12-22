@@ -107,14 +107,15 @@ prerequisites and everything the app does.
 The Electron app (last release v0.170.0) and its `/app` web client have been
 deleted from the repository.
 
-Claude sessions started from the app carry their hooks with each launch;
-nothing is merged into `~/.claude/settings.json` (entries an earlier version
-put there are removed at startup). Codex sessions are driven directly. The
+Normal Claude sessions use no hooks. Terminal mode (`claude.transport: pty`)
+does: each session gets its own at launch, and nothing is written into your
+Claude settings (entries an earlier version put there are removed at startup,
+for every Claude profile). Codex sessions are driven directly. The
 native app's New Agent starts Claude, Codex and Antigravity sessions, and any
 ACP agent you list under `acp.agents` in the hub's `config.yaml` (see
-[`docs/acp-agents.md`](docs/acp-agents.md)). For a standalone
-`claudemon`, the manual hook CLI still exists: `claudemon init` (`--dry-run`
-to preview).
+[`docs/acp-agents.md`](docs/acp-agents.md)). `claudemon init`,
+which writes hooks into your Claude settings for a standalone `claudemon`, is
+deprecated; `claudemon init --remove` takes them out again.
 
 Phone access is off until you turn it on in **Settings → Remote**, which
 shares the hub over Tailscale and creates pairing links.

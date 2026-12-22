@@ -107,6 +107,29 @@ impl Profiles {
     }
 }
 
+impl Profile {
+    /// The model this profile pins with `--model X` or `--model=X` (the
+    /// last one named), read the way the hub's spawn plan reads it: a pin
+    /// overrides the model a Claude launch through this profile asks for.
+    pub fn pinned_model(&self) -> Option<&str> {
+        let args = &self.extra_args;
+        let mut model = None;
+        for (index, arg) in args.iter().enumerate() {
+            let value = if arg == "--model" {
+                args.get(index + 1)
+                    .filter(|s| !s.starts_with("--"))
+                    .map(String::as_str)
+            } else {
+                arg.strip_prefix("--model=")
+            };
+            if let Some(value) = value.map(str::trim).filter(|s| !s.is_empty()) {
+                model = Some(value);
+            }
+        }
+        model
+    }
+}
+
 /// The folder a new profile named `name` gets when none is typed:
 /// `~/.claude-<name>` in lower-case letters, digits and dashes.
 pub fn suggested_config_dir(name: &str) -> String {

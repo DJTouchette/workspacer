@@ -10,6 +10,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use crate::session::state::Plan;
 use crate::session::transcript::path_is_allowed;
 
+use crate::session::launch_preamble::Preambles;
+
 use super::rows::{items_from_row, plan_from_row, ApiErrorMarking};
 use super::tasks::TaskFold;
 use super::ConversationItem;
@@ -25,12 +27,22 @@ const REPLAY_MAX_ITEMS: usize = 2000;
 /// restart never had), and to seed a resumed stream session, whose driver
 /// only narrates new turns. Read-only: nothing is stored or broadcast here.
 pub async fn replay_transcript(path: &str) -> std::io::Result<Vec<ConversationItem>> {
+    replay_transcript_shared(path)
+        .await
+        .map(Arc::unwrap_or_clone)
+}
+
+/// [`replay_transcript`] without the copy: the items as the replay cache
+/// holds them, for a reader that only projects a window out of them (see
+/// [`ReplayedLog`]).
+pub async fn replay_transcript_shared(path: &str) -> std::io::Result<Arc<Vec<ConversationItem>>> {
     if !path_is_allowed(std::path::Path::new(path)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("transcript path is outside every known transcript root: {path}"),
         ));
     }
+    let started = std::time::Instant::now();
     let mut file = tokio::fs::File::open(path).await?;
     let metadata = file.metadata().await?;
     let len = metadata.len();
@@ -39,16 +51,45 @@ pub async fn replay_transcript(path: &str) -> std::io::Result<Vec<ConversationIt
         .ok()
         .map(|mtime| (path.to_owned(), len, mtime));
     if let Some(items) = key.as_ref().and_then(cached_replay) {
+        tracing::debug!(
+            cache = "hit",
+            items = items.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "transcript replay"
+        );
         return Ok(items);
     }
     let start = len.saturating_sub(REPLAY_TAIL_BYTES);
     file.seek(SeekFrom::Start(start)).await?;
     let mut buf = Vec::new();
     (&mut file).take(len - start).read_to_end(&mut buf).await?;
-    let text = String::from_utf8_lossy(&buf);
+    let bytes = buf.len() as u64;
+    // Megabytes of JSON: parsed off the async workers, which are few and
+    // shared with every other request.
+    let items = tokio::task::spawn_blocking(move || parse_tail(&buf, start > 0))
+        .await
+        .map_err(std::io::Error::other)?;
+    // A miss re-reads and re-parses the tail: the cost worth seeing.
+    tracing::info!(
+        cache = "miss",
+        bytes,
+        items = items.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "transcript replay"
+    );
+    let items = Arc::new(items);
+    if let Some(key) = key {
+        remember_replay(key, bytes, items.clone());
+    }
+    Ok(items)
+}
+
+/// The newest [`REPLAY_MAX_ITEMS`] items of a transcript tail. `partial`:
+/// the tail starts mid-file, so its first line is a fragment of a row.
+fn parse_tail(buf: &[u8], partial: bool) -> Vec<ConversationItem> {
+    let text = String::from_utf8_lossy(buf);
     let mut lines = text.lines();
-    if start > 0 {
-        // Starting mid-file lands inside a row; drop that fragment.
+    if partial {
         lines.next();
     }
     let mut items = Vec::new();
@@ -60,38 +101,171 @@ pub async fn replay_transcript(path: &str) -> std::io::Result<Vec<ConversationIt
     if items.len() > REPLAY_MAX_ITEMS {
         items.drain(..items.len() - REPLAY_MAX_ITEMS);
     }
-    if let Some(key) = key {
-        remember_replay(key, &items);
-    }
-    Ok(items)
+    items
 }
 
 /// Recent [`replay_transcript`] results, keyed by (path, len, mtime). A
 /// stopped session's `/conversation` is asked for on every view, and its
 /// transcript has stopped changing: re-reading and re-parsing up to
-/// [`REPLAY_TAIL_BYTES`] per request was the whole cost. Kept small, since an
-/// entry holds up to [`REPLAY_MAX_ITEMS`] items; any growth misses the key.
-type ReplayKey = (String, u64, std::time::SystemTime);
-type ReplayCache = std::collections::VecDeque<(ReplayKey, Arc<Vec<ConversationItem>>)>;
-static REPLAYS: std::sync::LazyLock<std::sync::Mutex<ReplayCache>> =
+/// [`REPLAY_TAIL_BYTES`] per request was the whole cost. Any growth misses
+/// the key.
+///
+/// Sized for moving between a working set of stopped sessions, not one: the
+/// least recently read entry goes first, past [`MAX_CACHED_REPLAYS`] entries
+/// or [`MAX_CACHED_REPLAY_BYTES`] of transcript read (an entry's items are
+/// about the size of the tail they were parsed from).
+pub(crate) type ReplayKey = (String, u64, std::time::SystemTime);
+pub(super) struct CachedReplay {
+    pub(super) key: ReplayKey,
+    pub(super) bytes: u64,
+    pub(super) items: Arc<Vec<ConversationItem>>,
+}
+static REPLAYS: std::sync::LazyLock<std::sync::Mutex<std::collections::VecDeque<CachedReplay>>> =
     std::sync::LazyLock::new(Default::default);
-const MAX_CACHED_REPLAYS: usize = 4;
+pub(super) const MAX_CACHED_REPLAYS: usize = 16;
+pub(super) const MAX_CACHED_REPLAY_BYTES: u64 = 32 * 1024 * 1024;
 
-fn cached_replay(key: &ReplayKey) -> Option<Vec<ConversationItem>> {
-    let cache = REPLAYS.lock().unwrap_or_else(|p| p.into_inner());
-    cache
-        .iter()
-        .find(|(cached, _)| cached == key)
-        .map(|(_, items)| items.as_ref().clone())
+pub(crate) fn cached_replay(key: &ReplayKey) -> Option<Arc<Vec<ConversationItem>>> {
+    let mut cache = REPLAYS.lock().unwrap_or_else(|p| p.into_inner());
+    let at = cache.iter().position(|cached| cached.key == *key)?;
+    // Most recently read last.
+    let hit = cache.remove(at)?;
+    let items = hit.items.clone();
+    cache.push_back(hit);
+    Some(items)
 }
 
-fn remember_replay(key: ReplayKey, items: &[ConversationItem]) {
+pub(crate) fn remember_replay(key: ReplayKey, bytes: u64, items: Arc<Vec<ConversationItem>>) {
     let mut cache = REPLAYS.lock().unwrap_or_else(|p| p.into_inner());
-    cache.retain(|(cached, _)| cached.0 != key.0);
-    if cache.len() >= MAX_CACHED_REPLAYS {
+    cache.retain(|cached| cached.key.0 != key.0);
+    cache.push_back(CachedReplay { key, bytes, items });
+    trim_replays(&mut cache);
+}
+
+/// Drop the least recently read entries past either bound, never the newest.
+pub(super) fn trim_replays(cache: &mut std::collections::VecDeque<CachedReplay>) {
+    while cache.len() > 1
+        && (cache.len() > MAX_CACHED_REPLAYS
+            || cache.iter().map(|cached| cached.bytes).sum::<u64>() > MAX_CACHED_REPLAY_BYTES)
+    {
         cache.pop_front();
     }
-    cache.push_back((key, Arc::new(items.to_vec())));
+}
+
+/// A finished transcript served straight from its replay: what a throwaway
+/// [`super::ConversationStore`] holding these items would answer, without
+/// copying them all into one per request. Sequences run from 1, one per
+/// item, exactly as a single push numbers them.
+pub struct ReplayedLog {
+    items: Arc<Vec<ConversationItem>>,
+    preambles: Preambles,
+    /// These items are only the end of a longer transcript.
+    tail: bool,
+    /// The file they were replayed from, as it was just before the read
+    /// (see [`super::replay_stamp`]).
+    source: Option<ReplayKey>,
+}
+
+impl ReplayedLog {
+    pub fn new(items: Arc<Vec<ConversationItem>>, preambles: Preambles) -> Self {
+        Self {
+            items,
+            preambles,
+            tail: false,
+            source: None,
+        }
+    }
+
+    /// The same log, replayed from the file `source` names.
+    pub fn from_source(mut self, source: Option<ReplayKey>) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// The file these items were replayed from, when known.
+    pub fn source(&self) -> Option<&ReplayKey> {
+        self.source.as_ref()
+    }
+
+    /// The same log, marked as the end of a transcript whose earlier part
+    /// was not read (see [`Self::omits_older`]).
+    pub fn tail_of_longer(mut self) -> Self {
+        self.tail = true;
+        self
+    }
+
+    /// Whether history older than the first item exists and is not here. The
+    /// log's sequences still run from 1, so nothing in a window says so, and
+    /// no `before` cursor reaches it: a reader is told outright.
+    pub fn omits_older(&self) -> bool {
+        self.tail
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// The items as a log would hold them: launch preambles taken back off.
+    fn stripped(
+        &self,
+        session_id: &str,
+        mut items: Vec<ConversationItem>,
+    ) -> Vec<ConversationItem> {
+        self.preambles.strip_items(session_id, &mut items);
+        items
+    }
+
+    /// Every item, copied (a handoff brief reads the whole conversation).
+    pub fn snapshot(&self, session_id: &str) -> (u64, Vec<ConversationItem>) {
+        (
+            self.items.len() as u64,
+            self.stripped(session_id, self.items.as_ref().clone()),
+        )
+    }
+
+    /// As [`super::ConversationStore::snapshot_window`]; only the window is
+    /// copied.
+    pub fn snapshot_window(
+        &self,
+        session_id: &str,
+        since: Option<u64>,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> super::ConversationWindow {
+        let len = self.items.len();
+        // Item `i` carries sequence `i + 1`.
+        let index = |seq: u64| usize::try_from(seq).unwrap_or(usize::MAX).min(len);
+        let end = before.map_or(len, |before| index(before.saturating_sub(1)));
+        let start = since.map_or(0, index);
+        let start = match limit {
+            Some(limit) => start.max(end.saturating_sub(limit)),
+            None => start,
+        }
+        .min(end);
+        super::ConversationWindow {
+            seq: len as u64,
+            epoch: None,
+            first_seq: if len == 0 { 0 } else { 1 },
+            window_first_seq: (start < end).then_some(start as u64 + 1),
+            items: self.stripped(session_id, self.items[start..end].to_vec()),
+            // A replay folds nothing: each item is its own sequence.
+            item_ids: (start as u64 + 1..=end as u64).collect(),
+        }
+    }
+
+    pub fn summary_source(
+        &self,
+        session_id: &str,
+    ) -> crate::session::summary_source::SummarySource {
+        let (seq, items) = self.snapshot(session_id);
+        crate::session::summary_source::project(
+            session_id,
+            seq,
+            if items.is_empty() { 0 } else { 1 },
+            false,
+            items.iter().zip(1..),
+        )
+    }
 }
 
 /// Rebuild a transcript's task-tool state and its current plan, for a resumed

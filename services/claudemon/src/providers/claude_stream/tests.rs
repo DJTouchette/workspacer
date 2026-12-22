@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::evidence::SessionUse;
 use crate::session::state::PlanStatus;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicBool;
@@ -435,6 +436,55 @@ fn the_cli_reported_permission_mode_is_mirrored_on_the_session() {
         crate::session::snapshot::SessionSnapshot::from_state(&l.store.get("sid-e").unwrap(), None)
             .to_value();
     assert_eq!(wire["permission_mode"], "acceptEdits");
+}
+
+/// A message steered into a reply is echoed when it is sent, so its own
+/// answer directly follows that reply: a paragraph of its own, in the log
+/// and in what clients stream, never glued to it. One reply's text blocks
+/// and deltas still run together, and one after anything else starts clean.
+#[test]
+fn a_reply_right_after_another_starts_its_own_paragraph() {
+    let mut line = Line::new(false);
+    let mut deltas = line.conv.subscribe();
+    let start = |id: &str| json!({"type":"stream_event","event":{"type":"message_start","message":{"id":id}}});
+    let text = |text: &str| json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}});
+    let result = || json!({"type":"result","subtype":"success","is_error":false});
+    line.feed(start("m1"));
+    line.feed(text("one\n"));
+    // Steered in.
+    line.conv.push(
+        "sid-e",
+        vec![ConversationItem::UserMessage {
+            text: "reply ok".into(),
+            uuid: None,
+            receipt_uuid: None,
+            timestamp: None,
+        }],
+    );
+    for frame in [text("two"), text(" three"), result(), start("m2")] {
+        line.feed(frame);
+    }
+    for frame in [text("o"), text("k"), result()] {
+        line.feed(frame);
+    }
+    let texts: Vec<_> = line.conv.snapshot("sid-e").unwrap().1;
+    let texts: Vec<_> = texts
+        .iter()
+        .filter_map(|item| match item {
+            ConversationItem::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["one\n", "two three\n\nok"]);
+    let mut streamed = String::new();
+    while let Ok(delta) = deltas.try_recv() {
+        for item in delta.items {
+            if let ConversationItem::AssistantText { text, .. } = item {
+                streamed.push_str(&text);
+            }
+        }
+    }
+    assert_eq!(streamed, "one\ntwo three\n\nok");
 }
 
 #[test]
@@ -1391,7 +1441,9 @@ done
 
 /// A message sent while a turn runs (a steer) is echoed WITHOUT a uuid:
 /// the CLI files it under its own, so nothing can rewind or fork at it.
-/// A message that starts a turn keeps the uuid it was sent with.
+/// A message that starts a turn keeps the uuid it was sent with. The steer
+/// names its receipts instead, and only its receipt says the agent holds it
+/// behind the turn: the CLI queues the one that starts a turn just the same.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_steered_message_carries_no_uuid() {
@@ -1409,6 +1461,8 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*)
       n=$((n+1))
+      u=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+      printf '%s\n' "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$u\",\"state\":\"queued\"}"
       if [ "$n" = 1 ]; then
         printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-haiku-5-5"}}}'
       else
@@ -1452,7 +1506,12 @@ done
             .unwrap_or_default()
             .into_iter()
             .filter_map(|i| match i {
-                ConversationItem::UserMessage { text, uuid, .. } => Some((text, uuid)),
+                ConversationItem::UserMessage {
+                    text,
+                    uuid,
+                    receipt_uuid,
+                    ..
+                } => Some((text, uuid, receipt_uuid)),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -1473,7 +1532,15 @@ done
         users[0].1.is_some(),
         "a turn-starting message keeps its uuid"
     );
-    assert_eq!(users[1], ("steered".to_string(), None));
+    assert_eq!((users[1].0.as_str(), &users[1].1), ("steered", &None));
+    assert_eq!(users[0].2, None);
+    let receipts = store.get(sid).unwrap().provider_status.message_receipts;
+    let mid_turn = |uuid: &Option<String>| {
+        let mut named = receipts.iter().filter(|r| Some(&r.uuid) == uuid.as_ref());
+        named.next().map(|r| (r.state.as_str(), r.mid_turn))
+    };
+    assert_eq!(mid_turn(&users[0].1), Some(("queued", false)));
+    assert_eq!(mid_turn(&users[1].2), Some(("queued", true)));
     store.terminate_managed(sid);
 }
 
@@ -1645,6 +1712,7 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
     seed_resumed_history(&store, &conv, "resumed").await;
     let (seq, items) = conv.snapshot("resumed").expect("history seeded");
@@ -1660,6 +1728,127 @@ async fn resume_seeds_prior_history_once_from_the_transcript() {
     // Unknown sessions and missing transcripts are a quiet no-op.
     seed_resumed_history(&store, &conv, "never-seen").await;
     assert!(!conv.has_conversation("never-seen"));
+}
+
+/// A resume starts its CLI while the prior history is still being read, but
+/// the driver takes input only once that history is in the log: the message
+/// that resumes the session lands after it, never ahead of it or in its
+/// place (the seed only fills an empty log).
+///
+/// The seed is held here until the CLI is seen running, which is the order
+/// a long transcript gives: the driver must wait for it all the same.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_sessions_first_message_follows_its_seeded_history() {
+    use crate::session::conversation::tests::{transcript_fixture, two_turn_rows};
+    use std::os::unix::fs::PermissionsExt;
+    let (_transcript, path) = transcript_fixture(&two_turn_rows());
+    let dir =
+        ScratchDir(std::env::temp_dir().join(format!("claudemon-seed-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&dir.0).expect("scratch dir");
+    let log = dir.0.join("stdin.jsonl");
+    let logging = write_logging_stub(&dir.0, &log);
+    // The logging stub behind a wrapper that says when the SESSION's CLI
+    // (not the driver's `--version` probe) has started.
+    let started = dir.0.join("started");
+    let bin = dir.0.join("stub-claude-started");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.0 (Claude Code)'; exit 0 ;; esac\n: > '{}'\nexec '{}' \"$@\"\n",
+            started.display(),
+            logging.display()
+        ),
+    )
+    .expect("writing the stub CLI");
+    let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&bin, perms).unwrap();
+    let sid = "resumed-live";
+    let seed = super::driver::seed_hold::hold(sid);
+    let store = SessionStore::new();
+    let conv = ConversationStore::new();
+    store.hydrate(vec![crate::store::RestoredSession {
+        id: sid.into(),
+        cwd: Some(dir.0.to_string_lossy().into_owned()),
+        tool_calls: 0,
+        created_at: 1000,
+        last_event_at: 2000,
+        user_prompt_count: 1,
+        model: None,
+        requested_model: None,
+        requested_selection: None,
+        transcript_path: Some(path),
+        config_root: None,
+        provider: None,
+        transport: None,
+        conversation_on_record: false,
+    }]);
+    store.register_managed(sid, &dir.0.to_string_lossy(), "claude");
+    store.set_transport(sid, crate::session::state::Transport::Stream);
+    spawn_session(
+        store.clone(),
+        conv.clone(),
+        SpawnConfig {
+            session_id: sid.to_string(),
+            cwd: dir.0.to_string_lossy().to_string(),
+            bin: bin.to_string_lossy().to_string(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: Some(sid.to_string()),
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        },
+    );
+    // The CLI is up and its history is still unread: the driver has told it
+    // nothing yet (no handshake, no message) and takes no input.
+    assert!(
+        settles(|| started.exists()).await,
+        "the CLI starts beside the seed"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(
+        logged(&log).is_empty(),
+        "nothing reaches the CLI ahead of the history: {:?}",
+        logged(&log)
+    );
+    assert!(!conv.has_conversation(sid));
+    assert!(
+        !matches!(
+            store.submit_message(sid, "too early".into()),
+            crate::session::MessageOutcome::Sent
+        ),
+        "no input is taken before the history is in the log"
+    );
+    seed.add_permits(1);
+    // The handshake follows the seed; by then the history is there.
+    assert!(settles(|| !logged(&log).is_empty()).await);
+    let (seeded, items) = conv.snapshot(sid).expect("history seeded before input");
+    let history = serde_json::to_string(&items).unwrap();
+    assert!(history.contains("pick this up later"));
+    assert!(matches!(
+        store.submit_message(sid, "carry on from there".into()),
+        crate::session::MessageOutcome::Sent
+    ));
+    assert!(settles(|| conv.snapshot(sid).is_some_and(|(seq, _)| seq > seeded)).await);
+    let (_, after) = conv.snapshot(sid).unwrap();
+    assert_eq!(
+        serde_json::to_string(&after[..items.len()]).unwrap(),
+        history,
+        "the prior history stays first, untouched"
+    );
+    assert!(matches!(
+        &after[items.len()],
+        ConversationItem::UserMessage { text, .. } if text == "carry on from there"
+    ));
+    // The CLI was started for a resume of this very session.
+    assert!(settles(|| !logged(&log).is_empty()).await);
+    store.terminate_managed(sid);
 }
 
 /// Idle shutdown end to end through the real driver: the quiet session's
@@ -1970,6 +2159,7 @@ async fn resume_continues_the_prior_task_list() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
     let tasks = seed_resumed_history(&store, &conv, "resumed-tasks").await;
     let plan = store
@@ -2298,15 +2488,19 @@ mod replay {
         line: Line,
         next_ctl: u64,
         sent_now: Vec<Value>,
+        initialized: bool,
     }
 
     fn replay(yolo: bool, records: Vec<Record>) -> Replayed {
-        let mut line = Line::new(yolo);
+        replay_into(Line::new(yolo), yolo, records)
+    }
+
+    fn replay_into(mut line: Line, yolo: bool, records: Vec<Record>) -> Replayed {
         line.cur_mode = SessionMode::Input;
         let mut status = crate::providers::claude_status::ClaudeStatus::default();
         let yolo_live = Arc::new(AtomicBool::new(yolo));
         let (mut next_ctl, mut bg, mut idle) = (0, false, false);
-        replay_journal(
+        let initialized = replay_journal(
             records,
             &line.store,
             "sid-e",
@@ -2327,7 +2521,141 @@ mod replay {
             line,
             next_ctl,
             sent_now,
+            initialized,
         }
+    }
+
+    /// A resume starts its CLI while the history is still being read. An
+    /// engine that stops in between leaves a CLI under its shim that was
+    /// never sent the handshake: the journal is what tells the next engine
+    /// to send it, and not to send it twice to a CLI that had it.
+    #[test]
+    fn the_journal_says_whether_the_cli_was_ever_initialized() {
+        let handshake = json!({ "type": "control_request", "request_id": "wks-1",
+            "request": { "subtype": "initialize", "hooks": null } });
+        let interrupt = json!({ "type": "control_request", "request_id": "wks-2",
+            "request": { "subtype": "interrupt" } });
+        assert!(!replay(false, vec![]).initialized, "nothing was ever sent");
+        assert!(
+            !replay(
+                false,
+                vec![out(approval_request("cli-1")), sent(interrupt.clone())]
+            )
+            .initialized,
+            "another control request is not the handshake"
+        );
+        let r = replay(false, vec![sent(handshake), sent(interrupt)]);
+        assert!(r.initialized);
+        assert_eq!(r.next_ctl, 2, "numbering continues past what was sent");
+    }
+
+    /// What a reattaching driver writes to a CLI, given the journal the
+    /// previous engine left: the driver loop itself is run against a child
+    /// that records its stdin and says nothing.
+    #[cfg(unix)]
+    async fn written_on_reattach(records: Vec<Record>, stdin_unjournaled: bool) -> Vec<Value> {
+        let dir = crate::testtmp::dir().join(format!("reattach-init-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sink = dir.join("stdin.jsonl");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("cat > \"$1\"")
+            .arg("sh")
+            .arg(&sink)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let agent = crate::agent_shim::AgentProcess::spawn(&mut cmd, None)
+            .await
+            .unwrap();
+        let (store, conv) = (SessionStore::new(), ConversationStore::new());
+        let cfg = SpawnConfig {
+            session_id: "sid-reattach".into(),
+            cwd: dir.to_string_lossy().to_string(),
+            bin: "claude".into(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            resume: None,
+            fork_session: false,
+            resume_at: None,
+            extra_args: vec![],
+            env: HashMap::new(),
+            yolo: false,
+            facade: Facade::default(),
+        };
+        let (replayed, done) = tokio::sync::oneshot::channel();
+        let driver = tokio::spawn(async move {
+            drive(
+                &store,
+                &conv,
+                &cfg,
+                agent,
+                crate::session::conversation::TaskFold::default(),
+                Some(Reattach {
+                    records,
+                    replayed: Some(replayed),
+                    stdin_unjournaled,
+                    before: Default::default(),
+                }),
+                std::time::Instant::now().into(),
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), done)
+            .await
+            .expect("the replay finishes")
+            .expect("the driver reports it");
+        // Whatever the driver sends on reattach is queued before it reports
+        // the replay done; give the writer and the child time to land it.
+        let read = || -> Vec<Value> {
+            std::fs::read_to_string(&sink)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut lines = read();
+        while lines.is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            lines = read();
+        }
+        // And longer still, so a second copy would be seen.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let lines = read();
+        driver.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        lines
+    }
+
+    /// The reattaching driver itself, not just the journal's verdict: a CLI
+    /// the previous engine never spoke to is sent the handshake once, and a
+    /// CLI that had it is not sent another.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reattaching_driver_initializes_only_a_cli_that_never_was_and_only_once() {
+        let handshakes = |lines: &[Value]| {
+            lines
+                .iter()
+                .filter(|line| {
+                    line["type"] == "control_request" && line["request"]["subtype"] == "initialize"
+                })
+                .count()
+        };
+        let untold = written_on_reattach(vec![], false).await;
+        assert_eq!(handshakes(&untold), 1, "sent once: {untold:?}");
+
+        let handshake = json!({ "type": "control_request", "request_id": "wks-1",
+            "request": { "subtype": "initialize", "hooks": null } });
+        let told = written_on_reattach(vec![sent(handshake)], false).await;
+        assert_eq!(handshakes(&told), 0, "not sent again: {told:?}");
+
+        // A journal that lost a write to the CLI may have lost the handshake:
+        // no stdin records then prove nothing, and none is sent.
+        let unreliable = written_on_reattach(vec![], true).await;
+        assert_eq!(handshakes(&unreliable), 0, "not risked: {unreliable:?}");
     }
 
     #[test]
@@ -2409,6 +2737,117 @@ mod replay {
         );
     }
 
+    fn user(text: &str) -> Value {
+        json!({ "type": "user", "uuid": text, "message": { "role": "user",
+            "content": [ { "type": "text", "text": text } ] } })
+    }
+
+    fn tool(id: &str) -> Value {
+        json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": id, "name": "Bash", "input": {} } ] } })
+    }
+
+    /// The driver counts what no hook reports: messages sent, and the main
+    /// thread's own tool calls, once each.
+    #[test]
+    fn a_stream_sessions_prompts_and_tool_calls_are_counted() {
+        let mut child = tool("t-child");
+        child["parent_tool_use_id"] = json!("t-1");
+        // Shown as the plan, not a tool card: a tool call all the same.
+        let mut plan = tool("t-2");
+        plan["message"]["content"][0]["name"] = json!("TodoWrite");
+        let r = replay(
+            false,
+            vec![
+                sent(user("fix the login")),
+                out(tool("t-1")),
+                out(tool("t-1")),
+                out(child),
+                sent(user("/compact keep the plan")),
+                sent(user("and the logout")),
+                out(plan),
+                // A turn the CLI began itself: no message of ours.
+                out(json!({ "type": "user", "isReplay": true, "message": {
+                    "content": "<task-notification>done</task-notification>" } })),
+            ],
+        );
+        let used = r.line.store.session_use("sid-e");
+        assert_eq!((used.prompts, used.tool_calls), (2, 2));
+    }
+
+    /// A reattach replays the whole life. It starts from what came before
+    /// that life, not from the row, which has part of it already: what the
+    /// last engine counted is not counted again, and what the CLI did while
+    /// no engine ran is counted once.
+    #[test]
+    fn a_replayed_journal_counts_nothing_twice() {
+        // Under an id of its sender's, which the CLI repeats back.
+        let named = |replayed: bool| {
+            let mut frame = user("one");
+            frame["uuid"] = json!("0a1b2c3d-0000-4000-8000-000000000001");
+            if replayed {
+                frame["isReplay"] = json!(true);
+            }
+            frame
+        };
+        let journal = || {
+            vec![
+                sent(named(false)),
+                out(named(true)),
+                out(tool("t-1")),
+                sent(user("two")),
+                // While no engine was there.
+                out(tool("t-2")),
+            ]
+        };
+        let count = |row: (u64, u64), before: Option<Value>| {
+            let mut line = Line::new(false);
+            line.store.raise_use(
+                "sid-e",
+                &SessionUse {
+                    prompts: row.0,
+                    tool_calls: row.1,
+                    first_prompt: None,
+                },
+            );
+            let mut config = json!({});
+            if let Some(before) = before {
+                config["use_before"] = before;
+            }
+            line.totals.used = UseTally::from(recorded_use(&config));
+            let r = replay_into(line, false, journal());
+            let used = r.line.store.session_use("sid-e");
+            (used.prompts, used.tool_calls)
+        };
+        // Three prompts and four calls in earlier lives, then this one,
+        // whose first three frames the last engine had counted.
+        assert_eq!(count((5, 5), Some(json!([3, 4]))), (5, 6));
+        // A first life.
+        assert_eq!(count((2, 1), Some(json!([0, 0]))), (2, 2));
+        // A shim an older engine started counted nothing and says nothing.
+        assert_eq!(count((0, 0), None), (2, 2));
+    }
+
+    /// The first message is the session's first, on the first engine or a
+    /// later one's replay, unless there was a conversation before it.
+    #[test]
+    fn a_replay_keeps_the_first_prompt() {
+        let first = |fresh: bool| {
+            let mut line = Line::new(false);
+            line.totals.used =
+                UseTally::from(recorded_use(&json!({"use_before":[0, 0]}))).first_of(fresh);
+            let journal = vec![
+                sent(user("/compact")),
+                sent(user("fix the login")),
+                sent(user("and the logout")),
+            ];
+            let r = replay_into(line, false, journal);
+            r.line.store.session_use("sid-e").first_prompt
+        };
+        assert_eq!(first(true).as_deref(), Some("fix the login"));
+        assert_eq!(first(false), None, "a resumed conversation began earlier");
+    }
+
     #[test]
     fn a_user_message_in_flight_reads_as_working() {
         let r = replay(
@@ -2428,7 +2867,7 @@ fn the_initialize_reply_records_the_logins_models() {
     line.store.set_config_root("sid-e", "/profiles/work");
     line.controls.insert(
         "wks-1".into(),
-        PendingControl::Initialize(std::time::Instant::now()),
+        PendingControl::Initialize(std::time::Instant::now().into()),
     );
     line.feed(json!({ "type": "control_response", "response": {
         "subtype": "success", "request_id": "wks-1", "response": {

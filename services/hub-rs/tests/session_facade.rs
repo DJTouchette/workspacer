@@ -76,7 +76,7 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
         .find(|row| row.label == "session:claude")
         .unwrap();
     assert!(
-        !claude.request["argv"]
+        !claude.request["extra_args"]
             .to_string()
             .contains(&claude_token.token)
     );
@@ -100,11 +100,32 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
             .contains("private-owner-health")
     );
     assert!(
-        claude.request["argv"]
+        claude.request["extra_args"]
             .as_array()
             .unwrap()
             .contains(&json!("--strict-mcp-config"))
     );
+    // Other users can read a terminal's command line too: the credential is in
+    // the config file it names, never on it.
+    let mut terminal = spawn_plan::resolve(
+        &json!({"cwd":dir.path(),"transport":"pty"}),
+        &json!({}),
+        None,
+        dir.path(),
+        "terminal",
+        false,
+    )
+    .unwrap();
+    facade.prepare(&mut terminal, "four").await.unwrap();
+    let argv = terminal.request["argv"].to_string();
+    assert!(argv.contains("--mcp-config"), "{argv}");
+    let record = auth::load(&facade.tokens)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.label == "session:terminal")
+        .unwrap();
+    assert!(!argv.contains(&record.token), "{argv}");
+    facade.revoke("terminal", "four").await.unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -786,8 +807,8 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
         home: dir.path().join("unused-home"),
         instructions: String::new(),
     };
-    let strict = |plan: &spawn_plan::Plan| {
-        plan.request["argv"]
+    let strict = |plan: &spawn_plan::Plan, arguments: &str| {
+        plan.request[arguments]
             .as_array()
             .is_some_and(|argv| argv.contains(&json!("--strict-mcp-config")))
     };
@@ -801,17 +822,283 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
         (json!({"agents":{"ignoreExternalMcp":true}}), "claude", true),
         (json!({"agents":{"ignoreExternalMcp":true}}), "codex", false),
     ] {
-        let mut plan = spawn_plan::resolve(
-            &json!({"cwd":dir.path(),"provider":provider}),
-            &config,
+        for (transport, arguments) in [("stream", "extra_args"), ("pty", "argv")] {
+            let mut plan = spawn_plan::resolve(
+                &json!({"cwd":dir.path(),"provider":provider,"transport":transport}),
+                &config,
+                None,
+                dir.path(),
+                "session",
+                false,
+            )
+            .unwrap();
+            let case = format!("{config} {provider} {transport}");
+            assert_eq!(plan.strict_mcp, expected, "{case}");
+            facade.prepare(&mut plan, "one").await.unwrap();
+            assert_eq!(strict(&plan, arguments), expected, "{case}");
+        }
+    }
+}
+/// Preparation's file steps run side by side; a failed one still fails the
+/// launch before anything is handed to the provider. Multi-thread, as in the
+/// hub: the steps then run with the worker's other tasks moved off it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_preparation_step_fails_the_launch_and_adds_no_arguments() {
+    use workspacer_hub::services::{
+        launch::session_facade::Readiness, workspace::library::Library,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    // The session MCP directory cannot be made: a file has its name.
+    let directory = root.path().join("session-mcp");
+    std::fs::write(&directory, b"").unwrap();
+    let facade = SessionFacade {
+        endpoint: None,
+        expected_hub: String::new(),
+        readiness: Readiness::Disabled,
+        tokens: root.path().join("tokens.json"),
+        directory: directory.clone(),
+        home: root.path().join("home"),
+        instructions: String::new(),
+    };
+    Library::new(root.path().into())
+        .save(&json!({"scope":"global","id":"custom","kind":"mcp","mcp":{"type":"stdio","command":"fixture-mcp"}}))
+        .unwrap();
+    let resolve = || {
+        spawn_plan::resolve(&json!({"cwd":project,"provider":"claude","transport":"stream","mcpItemIds":["custom"]}),&json!({}),None,root.path(),"agent",false).unwrap()
+    };
+    let mut plan = resolve();
+    let before = plan.request.clone();
+    assert!(facade.prepare(&mut plan, "generation").await.is_err());
+    assert_eq!(plan.request, before);
+    // The same launch with a writable directory carries its MCP file.
+    std::fs::remove_file(&directory).unwrap();
+    let mut plan = resolve();
+    facade.prepare(&mut plan, "generation").await.unwrap();
+    let args = plan.request["extra_args"].as_array().unwrap();
+    let path = facade.directory.join("agent.json");
+    assert!(args.contains(&json!("--mcp-config")) && args.contains(&json!(path)));
+    assert!(path.is_file());
+}
+
+/// Preparation mints the session's credential and writes its MCP file side
+/// by side. When the write fails after the mint succeeded, the launch fails
+/// before the provider is asked, and the credential that was minted is
+/// revoked: nothing outlives a launch that never happened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_minted_beside_a_failed_mcp_write_is_revoked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use workspacer_hub::services::launch::agent_lifecycle::{LaunchEngine, Lifecycle, Operation};
+    struct Engine(AtomicUsize);
+    impl LaunchEngine for Engine {
+        fn sessions(&self) -> Operation<'_, serde_json::Value> {
+            Box::pin(async { Ok(json!([])) })
+        }
+        fn spawn<'a>(&'a self, plan: &'a spawn_plan::Plan) -> Operation<'a, serde_json::Value> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(json!({"session_id":plan.session_id})) })
+        }
+        fn stop<'a>(&'a self, _: &'a str) -> Operation<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/health", axum::routing::get(move || async move {
+            axum::Json(json!({"status":"ok","service":"workspacer-mcp-facade","hubConnected":true,"pluginCatalogReady":true,"listenAddr":address.to_string(),"hubUrl":"in-process"}))
+        }))).await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    // The session MCP directory cannot be made: a file has its name.
+    let directory = dir.path().join("mcp");
+    std::fs::write(&directory, b"").unwrap();
+    let facade = || SessionFacade {
+        endpoint: Some(format!("http://{address}/mcp").parse().unwrap()),
+        expected_hub: "in-process".into(),
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
+        tokens: tokens.clone(),
+        directory: directory.clone(),
+        home: dir.path().join("unused-home"),
+        instructions: String::new(),
+    };
+    let plan = || {
+        spawn_plan::resolve(
+            &json!({"cwd":dir.path(),"provider":"claude","transport":"stream"}),
+            &json!({}),
             None,
             dir.path(),
-            "session",
+            "agent",
             false,
         )
-        .unwrap();
-        assert_eq!(plan.strict_mcp, expected, "{config} {provider}");
-        facade.prepare(&mut plan, "one").await.unwrap();
-        assert_eq!(strict(&plan), expected, "{config} {provider}");
+        .unwrap()
+    };
+    // Preparation alone: the mint went through beside the write that failed.
+    let mut prepared = plan();
+    let before = prepared.request.clone();
+    assert!(facade().prepare(&mut prepared, "one").await.is_err());
+    assert_eq!(prepared.request, before, "a failed step adds no arguments");
+    let minted = auth::load(&tokens).unwrap();
+    assert_eq!(minted.len(), 1, "the credential step ran and succeeded");
+    assert_eq!(minted[0].label, "session:agent");
+    facade().revoke("agent", "one").await.unwrap();
+    assert!(auth::load(&tokens).unwrap().is_empty());
+
+    // The launch around it: the provider is never asked, and the credential
+    // its preparation minted is gone again.
+    let engine = Arc::new(Engine(AtomicUsize::new(0)));
+    let lifecycle = Lifecycle::open(
+        dir.path().join("journal.json"),
+        engine.clone(),
+        Arc::new(facade()),
+    )
+    .unwrap();
+    assert!(lifecycle.launch(plan()).await.is_err());
+    assert_eq!(engine.0.load(Ordering::SeqCst), 0);
+    assert!(
+        auth::load(&tokens).unwrap().is_empty(),
+        "a failed preparation revokes what it minted"
+    );
+
+    // With the directory writable the same launch goes through.
+    std::fs::remove_file(&directory).unwrap();
+    lifecycle.launch(plan()).await.unwrap();
+    assert_eq!(engine.0.load(Ordering::SeqCst), 1);
+    assert_eq!(auth::load(&tokens).unwrap().len(), 1);
+    assert!(directory.join("agent.json").is_file());
+    server.abort();
+    let _ = server.await;
+}
+
+/// A resume is not written to the launch journal until its preparation is
+/// done. A hub that dies in between has minted a credential the journal
+/// knows nothing about. The restart's reconcile sweeps it against the live
+/// set, and the session's earlier record still stands, so it resumes again.
+#[tokio::test]
+async fn a_crash_during_a_resumes_preparation_leaves_a_credential_the_restart_sweeps() {
+    use workspacer_hub::services::launch::agent_lifecycle::{
+        LaunchEngine, LaunchPreparation, Lifecycle, Operation, Phase,
+    };
+    struct Engine;
+    impl LaunchEngine for Engine {
+        // Nothing is live: after the restart, and before any launch here.
+        fn sessions(&self) -> Operation<'_, serde_json::Value> {
+            Box::pin(async { Ok(json!([])) })
+        }
+        fn spawn<'a>(&'a self, plan: &'a spawn_plan::Plan) -> Operation<'a, serde_json::Value> {
+            Box::pin(async move { Ok(json!({"session_id":plan.session_id})) })
+        }
+        fn stop<'a>(&'a self, _: &'a str) -> Operation<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
     }
+    /// The real preparation, in a hub that stops right after it.
+    struct DiesAfterPreparing(SessionFacade);
+    impl LaunchPreparation for DiesAfterPreparing {
+        fn prepare<'a>(
+            &'a self,
+            plan: &'a mut spawn_plan::Plan,
+            generation: &'a str,
+        ) -> Operation<'a, ()> {
+            Box::pin(async move {
+                self.0.prepare(plan, generation).await?;
+                std::future::pending().await
+            })
+        }
+        fn revoke<'a>(&'a self, session: &'a str, generation: &'a str) -> Operation<'a, ()> {
+            self.0.revoke(session, generation)
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/health", axum::routing::get(move || async move {
+            axum::Json(json!({"status":"ok","service":"workspacer-mcp-facade","hubConnected":true,"pluginCatalogReady":true,"listenAddr":address.to_string(),"hubUrl":"in-process"}))
+        }))).await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let journal = dir.path().join("journal.json");
+    let facade = || SessionFacade {
+        endpoint: Some(format!("http://{address}/mcp").parse().unwrap()),
+        expected_hub: "in-process".into(),
+        readiness: workspacer_hub::services::launch::session_facade::Readiness::Legacy,
+        tokens: tokens.clone(),
+        directory: dir.path().join("mcp"),
+        home: dir.path().join("unused-home"),
+        instructions: String::new(),
+    };
+    // No admission evidence: what a resume's plan looks like to the journal.
+    let plan = || {
+        spawn_plan::resolve(
+            &json!({"cwd":dir.path(),"provider":"codex"}),
+            &json!({}),
+            None,
+            dir.path(),
+            "agent",
+            false,
+        )
+        .unwrap()
+    };
+
+    // The session's first life: launched, then stopped, credential revoked.
+    let first = Lifecycle::open(journal.clone(), Arc::new(Engine), Arc::new(facade())).unwrap();
+    first.launch(plan()).await.unwrap();
+    let generation = first.records()["agent"].generation.clone();
+    assert!(first.stopped("agent", &generation).await.unwrap());
+    assert!(auth::load(&tokens).unwrap().is_empty());
+    let on_disk = std::fs::read(&journal).unwrap();
+    drop(first);
+
+    // The resume, in a hub that dies once preparation has minted.
+    let dying = Lifecycle::open(
+        journal.clone(),
+        Arc::new(Engine),
+        Arc::new(DiesAfterPreparing(facade())),
+    )
+    .unwrap();
+    let resume = tokio::spawn({
+        let dying = dying.clone();
+        let plan = plan();
+        async move { dying.launch(plan).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while auth::load(&tokens).is_ok_and(|records| records.is_empty()) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("preparation mints the resume's credential");
+    let minted = auth::load(&tokens).unwrap();
+    assert_eq!(minted.len(), 1);
+    assert_ne!(minted[0].metadata["generation"], json!(generation));
+    assert_eq!(
+        std::fs::read(&journal).unwrap(),
+        on_disk,
+        "the resume's attempt is not on disk: the earlier record stands"
+    );
+    resume.abort();
+
+    // The restart: the journal knows the stopped session only, the engine
+    // has nothing live, and the stray credential is swept.
+    let restarted = Lifecycle::open(journal.clone(), Arc::new(Engine), Arc::new(facade())).unwrap();
+    let record = restarted.record("agent").unwrap();
+    assert_eq!(record.generation, generation);
+    assert!(matches!(record.phase, Phase::Stopped));
+    restarted.reconcile().await.unwrap();
+    assert!(
+        auth::load(&tokens).unwrap().is_empty(),
+        "the credential of a launch nobody recorded is swept"
+    );
+    // And the session resumes.
+    restarted.launch(plan()).await.unwrap();
+    assert!(matches!(
+        restarted.record("agent").unwrap().phase,
+        Phase::Running
+    ));
+    assert_eq!(auth::load(&tokens).unwrap().len(), 1);
+    server.abort();
+    let _ = server.await;
 }

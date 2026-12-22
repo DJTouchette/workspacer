@@ -279,6 +279,8 @@ impl Sessions {
                 None,
                 entry.message_uuid.as_deref(),
                 &[],
+                // It waited for a turn to end: that wakes nothing.
+                false,
             )
             .await,
         )

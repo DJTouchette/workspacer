@@ -589,7 +589,8 @@ fn live_provider_status_projects_to_camel_case_and_stays_absent_when_unreported(
         "message_receipts":[{"uuid":"u1","state":"started","at":5}],
         "mcp_servers":[{"name":"w","status":"failed","error":"boom"}],
         "active_hooks":[{"id":"h","name":"Stop","event":"Stop","started_at":7}],
-        "fast_mode":"cooldown","fast_mode_disabled_reason":"free"}));
+        "fast_mode":"cooldown","fast_mode_disabled_reason":"free",
+        "resume_refused":true,"never_written":true}));
     assert_eq!(
         row["messageReceipts"],
         json!([{"uuid":"u1","state":"started","at":5}])
@@ -604,12 +605,16 @@ fn live_provider_status_projects_to_camel_case_and_stays_absent_when_unreported(
     );
     assert_eq!(row["fastMode"], "cooldown");
     assert_eq!(row["fastModeDisabledReason"], "free");
+    assert_eq!(row["resumeRefused"], true);
+    assert_eq!(row["neverWritten"], true);
     for moved in [
         "message_receipts",
         "mcp_servers",
         "active_hooks",
         "fast_mode",
         "fast_mode_disabled_reason",
+        "resume_refused",
+        "never_written",
     ] {
         assert!(row.get(moved).is_none(), "{moved} is not duplicated");
     }
@@ -620,6 +625,8 @@ fn live_provider_status_projects_to_camel_case_and_stays_absent_when_unreported(
         "activeHooks",
         "fastMode",
         "fastModeDisabledReason",
+        "resumeRefused",
+        "neverWritten",
     ] {
         assert!(bare.get(key).is_none(), "{key}");
     }

@@ -48,6 +48,9 @@ pub struct SessionsState {
     /// (`receipt` is the newest). Use `action_receipts`. Shared, as the
     /// view is cloned on every publish and a send carries its text.
     pub receipts: VecDeque<Arc<ActionReceipt>>,
+    /// The messages of the last [`MAX_RESUMES`](super::resumes::MAX_RESUMES)
+    /// resumes whose fate became known, oldest first.
+    pub resumes_settled: VecDeque<super::resumes::Settled>,
     /// When set, the conversation shows this subagent, not the selected
     /// session; the parent stays `selected`.
     pub child: Option<ChildTarget>,
@@ -230,6 +233,15 @@ crate::typed_slots!(SessionsState {
 pub const MAX_ACTION_RECEIPTS: usize = 32;
 
 impl SessionsState {
+    /// Messages still waiting on their echo, toward the cap on how many may
+    /// wait: an unconfirmed launch message no longer counts.
+    pub fn waiting_messages(&self) -> usize {
+        self.pending_messages
+            .iter()
+            .filter(|pending| !pending.unconfirmed)
+            .count()
+    }
+
     /// Record a settled action: the newest receipt, kept among the recent.
     pub fn push_receipt(&mut self, receipt: ActionReceipt) {
         if self.receipts.len() >= MAX_ACTION_RECEIPTS {
@@ -491,6 +503,22 @@ pub struct ActionReceipt {
     pub session: SessionId,
     pub action: Action,
     pub error: Option<String>,
+    /// The code of a refusal the hub typed ([`crate::kernel::refusal`]):
+    /// what was refused, to act on rather than the wording. `None` for an
+    /// untyped error (and from a hub older than the codes) or none at all.
+    pub refusal: Option<String>,
+    pub delivered: Delivered,
+}
+
+/// What the hub did to deliver a send, when more than hand it over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Delivered {
+    /// It resumed the stopped session it went to.
+    pub resumed: bool,
+    /// The session it went to instead of the one written to: a replaced
+    /// manager's successor, the Lookout's current conversation. On a refusal,
+    /// the one that refused it (`None` too from a hub that does not say).
+    pub went_to: Option<SessionId>,
 }
 
 #[derive(Clone, Debug)]
@@ -510,7 +538,58 @@ pub struct PendingMessage {
     /// The uuid the hub stamped on it (`messageUuid`, Claude stream).
     pub uuid: Option<String>,
     pub before: Option<crate::conversation::reading::Anchor>,
+    /// Sent with a launch or a resume (`launch.spawn {message}`), not by a
+    /// send: `number` is that launch's. The next user row is its echo
+    /// whatever the hub made of its text, so it can never outstay it.
+    pub launch: bool,
+    /// A launch's message: the hub has described its session since it took
+    /// the launch (seen it running, or announced that it stopped), so a row
+    /// that then reads stopped really did stop.
+    pub up: bool,
+    /// A launch's message: how many roster reads had begun when the hub
+    /// took it. A reading of "stopped" (or of no row at all) counts only
+    /// from a read begun after that; one already on its way then, or an
+    /// older snapshot, describes the session before this launch.
+    pub after_roster: Option<u64>,
+    /// A launch's message: the hub has listed its session since it took
+    /// the launch. A roster read that then leaves it out says it is gone
+    /// (one that never listed it may only predate it).
+    pub listed: bool,
+    /// A launch's message that resumed a stopped session. The hub's roster
+    /// can still say "stopped" for a while after it took the resume, so a
+    /// roster read alone never says this launch's session stopped.
+    pub resumed: bool,
+    /// A launch's message: the number of the first roster read, begun
+    /// after the hub took the launch, that left its session out or said it
+    /// was stopped (with no stop that already retires it), until a read
+    /// says it is there and not stopped.
+    pub doubt: Option<u64>,
+    /// A launch's message that a later read still doubted: the session is
+    /// stopped or gone, and nothing says this reached it. It stays (an echo
+    /// still retires it), says so, and no longer counts toward the cap on
+    /// messages waiting.
+    pub unconfirmed: bool,
+    /// A launch's message: when the hub took the launch. Doubt turns into
+    /// "not confirmed" only once [`UNCONFIRMED_AFTER`] has passed since.
+    pub taken_at: Option<std::time::Instant>,
+    /// When the bubble was shown. A launch's message the hub never took
+    /// holds its session at Starting only `FIRST_TURN_WITHIN` from here
+    /// (see `ControllerLoop::awaiting_first_turn`).
+    pub shown_at: std::time::Instant,
 }
+
+/// How long after the hub took a launch its session may still read
+/// stopped, or not be listed, in the hub's roster. The hub re-reads a row
+/// from its engine behind its answer, on one loop that also runs a
+/// credential reconcile and a history write every 5 s and a lagged-stream
+/// reseed, with engine phases bounded at 30 s: a minute is past any of
+/// those. Reads sooner than that (a refresh, a reconnect, the read after a
+/// send) never make a message "not confirmed".
+pub const UNCONFIRMED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// At most this many "not confirmed" launch messages are kept; the oldest
+/// beyond it goes.
+pub const MAX_UNCONFIRMED: usize = 8;
 
 /// A settled triage change.
 #[derive(Clone, Debug)]

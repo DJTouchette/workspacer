@@ -89,6 +89,12 @@ pub(crate) trait LookoutObserver: Send + Sync {
         let _ = id;
         false
     }
+    /// Whether `id` is one of the Lookout's conversations but not the
+    /// current one.
+    fn is_former(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
     /// The user (not an agent, not the hub) sends `text` to `target`. When
     /// `target` is the Lookout, returns the text to deliver (with what
     /// happened since it last looked prefixed) and the event seq it shows.
@@ -185,8 +191,8 @@ pub(crate) trait ManagerLineage: Send + Sync {
 pub(crate) enum TrackedSend {
     /// Accepted (or durably held): the `sessions.sendMessage` wire result.
     Accepted(Value),
-    /// Definitely not delivered.
-    Rejected(String),
+    /// Definitely not delivered: the engine's HTTP status and its words.
+    Rejected(u16, String),
     /// May have been delivered; never replayed automatically.
     Uncertain(String),
 }

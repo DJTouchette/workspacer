@@ -79,6 +79,16 @@ fn respawn_inherits_the_existing_rows_transport() {
         app.respawn_transport("stream-row"),
         crate::config::Transport::Stream
     );
+    // One nothing recorded only reads as pty: the config's choice again.
+    app.all_agents[0] = serde_json::from_value(serde_json::json!({
+        "session_id": "pty-row", "mode": "stopped", "transport": "pty",
+        "transport_assumed": true
+    }))
+    .unwrap();
+    assert_eq!(
+        app.respawn_transport("pty-row"),
+        crate::config::Transport::Stream
+    );
     // A row we've never seen has no transport to inherit — the config's
     // choice is the best guess there is.
     assert_eq!(
@@ -1595,6 +1605,7 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["an older message"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert_eq!(app.pending_echo.as_deref(), Some("hello there"));
 
@@ -1602,6 +1613,7 @@ async fn send_echo_survives_stale_refolds_and_retires_on_match() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["an older message", "hello there"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(app.pending_echo.is_none());
 }
@@ -1621,6 +1633,7 @@ async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&[&delivered]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(app.pending_echo.is_none(), "the delivered turn retires it");
     assert_eq!(app.turns().len(), 1);
@@ -1640,12 +1653,57 @@ async fn send_failure_restores_the_composer_and_drops_the_echo() {
     assert!(app.pending_echo.is_some());
 
     app.apply_msg(AppMsg::SendFailed {
+        session_id: "s1".into(),
         text: "ship it".into(),
         error: "connection refused".into(),
     });
     assert!(app.pending_echo.is_none());
     assert_eq!(app.input, "ship it", "the message comes back to retry");
     assert_eq!(app.toast(), Some("Failed: connection refused"));
+}
+
+/// A failed send's text goes back to its own session's composer, never to
+/// the one open now, and leaves the open chat's echo alone.
+#[tokio::test]
+async fn a_failed_send_goes_back_to_its_own_session_only() {
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s1", "/repo", "input"),
+        agent_cwd("s2", "/other", "input"),
+    ]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "for s1".into();
+    app.send_input();
+    assert!(app.pending_echo.is_some());
+    app.input = "typing".into();
+    app.apply_msg(AppMsg::SendFailed {
+        session_id: "s2".into(),
+        text: "for s2".into(),
+        error: "connection refused".into(),
+    });
+    assert_eq!(app.input, "typing", "not into another chat's composer");
+    assert_eq!(app.drafts.get("s2").map(String::as_str), Some("for s2"));
+    assert!(app.pending_echo.is_some(), "s1's echo is not s2's");
+}
+
+/// A first message handed back unsent takes its echo with it.
+#[tokio::test]
+async fn an_unsent_first_message_retires_its_echo() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s1", "/repo", "input")]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "first".into();
+    app.send_input();
+    assert!(app.pending_echo.is_some());
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "s1".into(),
+        text: "first".into(),
+        error: "gone".into(),
+    });
+    assert!(app.pending_echo.is_none());
+    assert_eq!(app.input, "first");
 }
 
 #[tokio::test]
@@ -1663,6 +1721,7 @@ async fn a_transcript_refold_invalidates_the_memoized_render() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["fresh"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(
         app.transcript_cache.is_none(),
@@ -1695,6 +1754,7 @@ async fn a_streamed_token_does_not_invalidate_the_committed_render() {
         seq: 2,
         reset: false,
         items: vec![serde_json::json!({ "kind": "assistant_text", "text": "wor" })],
+        epoch: None,
     })));
     assert_eq!(
         app.commits(),
@@ -1711,6 +1771,7 @@ async fn a_streamed_token_does_not_invalidate_the_committed_render() {
         items: vec![serde_json::json!({
             "kind": "tool_use", "id": "t1", "name": "Bash", "input": {}
         })],
+        epoch: None,
     })));
     assert!(
         app.commits() > before,
@@ -1742,6 +1803,7 @@ async fn a_sequencing_gap_resyncs_once_while_the_fetch_is_in_flight() {
             seq,
             reset: false,
             items: vec![serde_json::json!({ "kind": "assistant_text", "text": "x" })],
+            epoch: None,
         }))
     };
     // seq 9 can't follow seq 1 with one item — that's the gap.
@@ -1759,6 +1821,7 @@ async fn a_sequencing_gap_resyncs_once_while_the_fetch_is_in_flight() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&["fresh"]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(!app.resyncing.contains_key("s1"));
     assert!(app.begin_resync("s1"), "a later gap can resync again");
@@ -2034,4 +2097,1634 @@ async fn a_rename_reaches_disk_and_the_toast_says_so() {
         Some("backend"),
         "the rename did not survive a reload"
     );
+}
+
+/// A window snapshot whose first item is not the log's first: `older` texts
+/// stand for retained history above it.
+fn window(texts: &[&str], window_first_seq: u64) -> Box<serde_json::Value> {
+    let items: Vec<serde_json::Value> = texts
+        .iter()
+        .map(|t| serde_json::json!({ "kind": "user_message", "text": t }))
+        .collect();
+    Box::new(serde_json::json!({
+        "items": items,
+        "seq": window_first_seq + texts.len() as u64 - 1,
+        "first_seq": 1,
+        "window_first_seq": window_first_seq,
+    }))
+}
+
+#[tokio::test]
+async fn a_chat_opens_on_one_page_and_scrolling_up_at_the_top_asks_for_more() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+
+    // The first page starts past the log's first item: there is more above.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newer"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(app.chat_has_older());
+    app.chat_follow = false;
+    app.chat_scroll = 3;
+    app.chat_total = 20;
+
+    // Not at the top yet: an upward scroll only scrolls.
+    press(&mut app, 'k');
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(app.older_loading.is_none());
+
+    app.chat_scroll = 0;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.older_loading,
+        Some(("s1".to_string(), CONVERSATION_PAGE * 2)),
+        "the read is repeated with twice the limit"
+    );
+    assert_eq!(
+        app.conv_limit("s1"),
+        CONVERSATION_PAGE,
+        "the session's limit is raised only once that read lands"
+    );
+
+    // A second press while that read is out asks for nothing more.
+    press(&mut app, 'k');
+    assert_eq!(
+        app.older_loading,
+        Some(("s1".to_string(), CONVERSATION_PAGE * 2))
+    );
+
+    // The wider snapshot lands: the view keeps its distance from the bottom,
+    // and a snapshot reaching the first item ends the paging.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+    assert_eq!(app.chat_restore, Some(20));
+    assert!(app.older_loading.is_none());
+    assert!(!app.chat_has_older());
+    app.chat_restore = None;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.conv_limit("s1"),
+        CONVERSATION_PAGE * 2,
+        "nothing older to ask for"
+    );
+}
+
+#[tokio::test]
+async fn a_whole_read_or_an_old_daemon_offers_no_older_page() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    // No window fields at all: an old daemon that ignored `limit`.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: snapshot(&["all of it"]),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(!app.chat_has_older());
+    app.chat_follow = false;
+    press(&mut app, 'k');
+    assert!(app.older_loading.is_none());
+}
+
+/// A snapshot of a live log: one window, with the epoch its `seq` counts in.
+fn live(texts: &[&str], seq: u64, epoch: u64) -> Box<serde_json::Value> {
+    let items: Vec<serde_json::Value> = texts
+        .iter()
+        .map(|t| serde_json::json!({ "kind": "user_message", "text": t }))
+        .collect();
+    Box::new(serde_json::json!({
+        "items": items, "seq": seq, "first_seq": 1, "window_first_seq": 1, "epoch": epoch,
+    }))
+}
+
+/// Re-opening a chat reads its snapshot again. When that names the position
+/// the fold already holds, the fold (and the render memoized for it) is kept.
+#[tokio::test]
+async fn a_snapshot_the_fold_already_holds_is_not_refolded() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    let held = app.commits();
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert_eq!(app.commits(), held, "the same position re-folds nothing");
+
+    // More items, another log life, or a daemon naming no epoch: all re-fold.
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one", "two"], 2, 7),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    let grown = app.commits();
+    assert!(grown > held);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["other", "log"], 2, 8),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    let rebuilt = app.commits();
+    assert!(
+        rebuilt > grown,
+        "the same seq in another epoch is another log"
+    );
+    assert_eq!(app.turns().len(), 1);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: snapshot(&["other", "log"]),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(
+        app.commits() > rebuilt,
+        "no epoch named: nothing to compare"
+    );
+}
+
+/// A reset frame starts the fold over in the frame's log life, so a snapshot
+/// of the old life at the same count is not mistaken for current.
+#[tokio::test]
+async fn a_reset_delta_moves_the_fold_to_its_log_life() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+        session_id: "s1".into(),
+        seq: 1,
+        reset: true,
+        items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
+        epoch: Some(9),
+    })));
+    let held = app.commits();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: live(&["one"], 1, 7),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(
+        app.commits() > held,
+        "the old life's snapshot is adopted, not skipped"
+    );
+}
+
+/// The id the app is showing a launch under, read off its Starting row.
+fn starting_id(app: &App) -> String {
+    let rows: Vec<_> = app.all_agents.iter().filter(|a| a.starting).collect();
+    assert_eq!(rows.len(), 1, "exactly one Starting row");
+    rows[0].session_id.to_string()
+}
+
+#[tokio::test]
+async fn a_launch_is_shown_starting_and_focused_before_the_daemon_answers() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+
+    let id = starting_id(&app);
+    assert_eq!(
+        app.open_agent_id(),
+        Some(id.as_str()),
+        "the new agent is focused"
+    );
+    let row = app.all_agents.iter().find(|a| a.session_id == id).unwrap();
+    assert_eq!(row.display_state(), "starting");
+    assert_eq!(row.cwd_str(), "/w");
+    assert!(
+        app.terms.is_empty() && app.no_terminal.is_empty(),
+        "nothing is attached to a session the daemon has not confirmed"
+    );
+    // A terminal asked for early is not opened, and not ruled out either.
+    app.ensure_terminal(id.clone());
+    assert!(app.terms.is_empty() && !app.no_terminal.contains(id.as_str()));
+
+    // A roster poll that does not list it yet keeps the row.
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd("s0", "/repo", "input")]));
+    assert_eq!(starting_id(&app), id);
+
+    // The daemon lists it, then the launch is confirmed: one row, the daemon's.
+    app.apply_msg(AppMsg::Agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd(&id, "/w", "input"),
+    ]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed: id.clone(),
+        session_id: id.as_str().into(),
+        first_message: None,
+    });
+    assert!(app.launching.is_empty() && app.starting.is_empty());
+    assert_eq!(
+        app.all_agents.iter().filter(|a| a.session_id == id).count(),
+        1
+    );
+    assert_eq!(app.open_agent_id(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn a_launch_the_hub_renamed_moves_to_the_real_id() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd("real", "/w", "input")]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed: proposed.clone(),
+        session_id: "real".into(),
+        first_message: None,
+    });
+    assert_eq!(
+        app.open_agent_id(),
+        Some("real"),
+        "the view follows the real id"
+    );
+    assert!(
+        !app.all_agents.iter().any(|a| a.session_id == proposed),
+        "nothing is left under the proposed id"
+    );
+    assert!(!app.workspaces.contains_key(proposed.as_str()));
+    assert!(!app.jumplist.contains(&proposed));
+    assert_eq!(app.all_agents.len(), 1);
+}
+
+/// A refused launch stays listed, marked, until the user relaunches or
+/// dismisses it; nothing opens over what they are doing.
+#[tokio::test]
+async fn a_refused_launch_keeps_its_row_marked() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    app.close_chat();
+
+    app.apply_msg(AppMsg::SpawnFailed {
+        proposed: proposed.clone(),
+        error: "no such provider".into(),
+        timed_out: false,
+    });
+    assert!(
+        matches!(app.view, View::List),
+        "the user stays where they were"
+    );
+    assert!(app.spawn_form.is_none());
+    assert!(app.launching.is_empty());
+    let row = app
+        .all_agents
+        .iter()
+        .find(|a| a.session_id == proposed)
+        .expect("still listed");
+    assert_eq!(row.display_state(), "launch failed");
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("/w") && t.contains("no such provider")));
+    // Nothing is read from or sent to it.
+    assert!(app.is_launch_row(&proposed));
+}
+
+#[tokio::test]
+async fn a_resume_is_not_shown_under_a_new_row() {
+    let mut app = test_app();
+    let mut stopped = agent_cwd("s1", "/repo", "stopped");
+    stopped.transport = serde_json::from_value(serde_json::json!("stream")).unwrap();
+    app.set_agents(vec![stopped]);
+    app.seen_live.insert("s1".into());
+    app.set_agents(app.local_agents.clone());
+    let before = app.all_agents.len();
+    app.spawn_agent_in(
+        "/repo".into(),
+        crate::profiles::Profile::default_profile(),
+        None,
+        Some("s1".into()),
+    );
+    assert_eq!(app.all_agents.len(), before);
+    assert!(app.launching.is_empty());
+}
+
+/// A first message the hub could not confirm comes back to the user in its
+/// session's composer, never sent again on its own.
+#[tokio::test]
+async fn an_unconfirmed_first_message_is_kept_in_its_chats_composer() {
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("m1", "/w", "input"),
+    ]);
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.open_agent_id(), Some("s0"));
+
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "m1".into(),
+        text: "do the thing".into(),
+        error: "do not retry automatically: gone".into(),
+    });
+    assert!(
+        app.input.is_empty(),
+        "another chat's composer is left alone"
+    );
+    assert!(app.toast().is_some_and(|t| t.contains("not confirmed")));
+
+    app.selected = 2;
+    app.open_agent();
+    assert_eq!(app.open_agent_id(), Some("m1"));
+    assert_eq!(app.input, "do the thing", "its own chat gets it back");
+    assert!(app.drafts.is_empty());
+}
+
+/// Every chat has its own composer: text typed into one is kept when the
+/// user leaves it (for another chat or the list), never carried into
+/// another agent's composer, and a first message handed back while text is
+/// typed in its chat joins that text instead of waiting unseen.
+#[tokio::test]
+async fn each_chat_keeps_its_own_composer() {
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("m1", "/w", "input"),
+    ]);
+    app.selected = 1;
+    app.open_agent();
+    app.input = "for s0".into();
+
+    app.selected = 2;
+    app.open_agent();
+    assert_eq!(app.open_agent_id(), Some("m1"));
+    assert!(app.input.is_empty(), "s0's text does not follow into m1");
+    app.input = "for m1".into();
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "m1".into(),
+        text: "do the thing".into(),
+        error: "gone".into(),
+    });
+    assert_eq!(
+        app.input, "do the thing\n\nfor m1",
+        "handed back beside what is typed"
+    );
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("this chat's composer")));
+
+    // Closing the chat keeps its text for when it is opened again.
+    app.close_chat();
+    assert!(app.input.is_empty());
+    app.selected = 1;
+    app.open_agent();
+    assert_eq!(app.input, "for s0");
+    // A hand-back to a chat not shown waits as its draft, and says so.
+    app.apply_msg(AppMsg::FirstMessageUnsent {
+        session_id: "m1".into(),
+        text: "again".into(),
+        error: "gone".into(),
+    });
+    assert_eq!(app.input, "for s0");
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("that chat's composer")));
+    app.selected = 2;
+    app.open_agent();
+    assert_eq!(app.input, "again\n\ndo the thing\n\nfor m1");
+}
+
+/// A claudemon stand-in that records the request line of every call. A
+/// spawn is never answered (the launch stays in flight for as long as the
+/// test wants); anything else is answered `{}`.
+async fn recording_claudemon() -> (Claudemon, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let mut got = 0;
+            while !buf[..got].windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf[got..]).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            let head = String::from_utf8_lossy(&buf[..got]).to_string();
+            let line = head.lines().next().unwrap_or_default().to_string();
+            let _ = tx.send(line.clone());
+            if line.contains("/spawn") {
+                held.push(stream);
+                continue;
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await;
+        }
+    });
+    (Claudemon::new(format!("http://{addr}")), rx)
+}
+
+/// Every request line recorded so far, after giving spawned tasks a moment.
+async fn requests(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(Some(line)) =
+        tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await
+    {
+        out.push(line);
+    }
+    out
+}
+
+fn key(app: &mut App, code: crossterm::event::KeyCode) {
+    app.handle_key(crossterm::event::KeyEvent::new(
+        code,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+}
+
+/// The confirmation of a launch the user is already typing into keeps them
+/// in insert mode, with what they typed and where they had scrolled.
+#[tokio::test]
+async fn confirming_a_launch_being_typed_into_keeps_the_composer() {
+    for renamed in [false, true] {
+        let mut app = test_app();
+        app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+        let proposed = starting_id(&app);
+        app.insert_mode = true;
+        app.input = "hel".into();
+        app.chat_follow = false;
+        app.chat_scroll = 5;
+
+        let actual = if renamed {
+            "real".to_string()
+        } else {
+            proposed.clone()
+        };
+        app.apply_msg(AppMsg::Agents(vec![agent_cwd(&actual, "/w", "input")]));
+        app.apply_msg(AppMsg::Spawned {
+            proposed: proposed.clone(),
+            session_id: actual.as_str().into(),
+            first_message: None,
+        });
+        assert_eq!(app.open_agent_id(), Some(actual.as_str()));
+        assert!(app.insert_mode, "still typing (renamed: {renamed})");
+        assert_eq!(app.input, "hel");
+        assert_eq!((app.chat_scroll, app.chat_follow), (5, false));
+        // The next keystroke is text, not a normal-mode command.
+        key(&mut app, crossterm::event::KeyCode::Char('l'));
+        assert_eq!(app.input, "hell");
+    }
+}
+
+/// A launch the hub renamed while it sat in an unfocused split keeps its
+/// tile, under the real id.
+#[tokio::test]
+async fn a_renamed_launch_in_an_unfocused_split_keeps_its_tile() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    app.tiles = vec![proposed.clone(), "s0".into()];
+    app.tile_focus = 1;
+    app.focus_agent("s0".into());
+    app.apply_msg(AppMsg::Agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("real", "/w", "input"),
+    ]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed,
+        session_id: "real".into(),
+        first_message: None,
+    });
+    assert_eq!(app.tiles, vec!["real".to_string(), "s0".to_string()]);
+    assert_eq!(app.open_agent_id(), Some("s0"));
+}
+
+/// Nothing about a proposed id reaches the daemon before the launch is
+/// answered: no transcript read, no message. A message typed meanwhile is
+/// held and sent to the id the launch is confirmed under.
+#[tokio::test]
+async fn a_launch_in_flight_is_not_asked_about_and_a_message_waits_for_it() {
+    let mut app = test_app();
+    let (cm, mut rx) = recording_claudemon().await;
+    app.claudemon = cm;
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    assert_eq!(app.chat_mode, ChatMode::Transcript, "a stream row");
+
+    app.insert_mode = true;
+    app.input = "hello".into();
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.input.is_empty());
+    assert_eq!(app.pending_echo.as_deref(), Some("hello"));
+    // Other paths that would read or act on it.
+    app.maybe_load_transcript();
+    app.insert_mode = false;
+    app.signal("SIGINT", "Interrupted");
+    app.cycle_permission_mode();
+    app.dispatch("ok", async { Ok(()) });
+
+    let early = requests(&mut rx).await;
+    assert!(
+        early.iter().all(|l| !l.contains(&proposed)),
+        "nothing names the proposed id but the spawn: {early:?}"
+    );
+    assert!(early.iter().all(|l| !l.contains("/message")));
+
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd("real", "/w", "input")]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed,
+        session_id: "real".into(),
+        first_message: None,
+    });
+    let after = requests(&mut rx).await;
+    assert!(
+        after
+            .iter()
+            .any(|l| l.starts_with("POST /sessions/real/message")),
+        "the held message goes to the real id: {after:?}"
+    );
+    assert!(app.launch_held.is_empty());
+}
+
+/// A launch nobody answers is taken back once its deadline passes.
+#[tokio::test]
+async fn an_unanswered_launch_is_taken_back_at_its_deadline() {
+    let mut app = test_app();
+    let (cm, _requests) = recording_claudemon().await;
+    app.claudemon = cm;
+    let (tx, mut msgs) = tokio::sync::mpsc::unbounded_channel();
+    app.tx = tx;
+    app.launch_deadline = std::time::Duration::from_millis(100);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match msgs.recv().await {
+                Some(msg @ AppMsg::SpawnFailed { .. }) => return msg,
+                Some(_) => continue,
+                None => panic!("channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("the launch gives up");
+    assert!(matches!(
+        failed,
+        AppMsg::SpawnFailed {
+            timed_out: true,
+            ..
+        }
+    ));
+    app.apply_msg(failed);
+    assert!(app.launching.is_empty());
+    let row = app
+        .all_agents
+        .iter()
+        .find(|a| a.session_id == proposed)
+        .expect("its row waits for it");
+    assert_eq!(row.display_state(), "may still start");
+    assert!(app.toast().is_some_and(|t| t.contains("not answered")));
+}
+
+/// An open chat holding a windowed first page, scrolled to its top, with a
+/// scroll-up read out.
+fn app_paging_up() -> App {
+    let mut app = test_app();
+    app.set_agents(vec![agent_stream("s1")]);
+    app.selected = 1;
+    app.open_agent();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newer"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    app.resyncing.clear();
+    app.chat_follow = false;
+    app.chat_scroll = 0;
+    app.chat_total = 20;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.older_loading,
+        Some(("s1".to_string(), CONVERSATION_PAGE * 2))
+    );
+    app
+}
+
+/// Lines appended while the wider read was out are counted: the view's
+/// distance from the bottom is taken when the read lands.
+#[tokio::test]
+async fn a_scroll_up_read_anchors_on_the_transcript_as_it_is_when_it_lands() {
+    let mut app = app_paging_up();
+    app.chat_scroll = 2;
+    app.chat_total = 26; // six lines streamed in meanwhile
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.chat_restore, Some(24));
+}
+
+/// A read with the old limit that was already out does not end the scroll-up
+/// read, and once the wider snapshot is held a narrower one is not adopted.
+#[tokio::test]
+async fn a_narrower_read_neither_ends_paging_nor_replaces_a_wider_window() {
+    let mut app = app_paging_up();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newer", "newest"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(
+        app.older_loading.is_some(),
+        "the page-sized read is not the one asked for"
+    );
+    assert!(app.chat_restore.is_none());
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer", "newest"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert!(app.older_loading.is_none());
+    assert!(!app.chat_has_older());
+    let held = app.commits();
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newest"], 42),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert_eq!(app.commits(), held, "the narrower snapshot is dropped");
+    assert!(
+        !app.chat_has_older(),
+        "the wider window is still the one held"
+    );
+}
+
+/// A scroll-up read that fails says so, frees the read slot and leaves the
+/// session's limit where it was.
+#[tokio::test]
+async fn a_failed_scroll_up_read_is_reported_and_changes_no_limit() {
+    let mut app = app_paging_up();
+    app.apply_msg(AppMsg::TranscriptFailed {
+        session_id: "s1".into(),
+        limit: CONVERSATION_PAGE * 2,
+        error: "connection refused".into(),
+    });
+    assert!(app.older_loading.is_none());
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("connection refused")));
+    // The slot is free: the next scroll-up asks again at once.
+    press(&mut app, 'k');
+    assert!(app.older_loading.is_some());
+}
+
+/// Paging stops doubling at its cap.
+#[tokio::test]
+async fn paging_up_is_capped() {
+    let mut app = app_paging_up();
+    app.older_loading = None;
+    app.resyncing.clear();
+    app.conv_limits
+        .insert("s1".into(), crate::app::CONVERSATION_LIMIT_MAX);
+    press(&mut app, 'k');
+    assert!(app.older_loading.is_none(), "nothing wider is asked for");
+    assert_eq!(app.conv_limit("s1"), crate::app::CONVERSATION_LIMIT_MAX);
+}
+
+/// A terminal launch still being answered can neither be attached to nor
+/// typed into from the palette: its keystrokes would go to an id the daemon
+/// may not know. Once confirmed, attach works.
+#[tokio::test]
+async fn a_launch_in_flight_cannot_be_attached_to_or_inserted_into() {
+    let mut app = test_app();
+    let (cm, mut rx) = recording_claudemon().await;
+    app.claudemon = cm;
+    app.transport = crate::config::Transport::Pty;
+    app.spawn_agent_in(
+        "/w".into(),
+        crate::profiles::Profile::default_profile(),
+        None,
+        None,
+    );
+    let proposed = starting_id(&app);
+    assert_eq!(app.chat_mode, ChatMode::Terminal, "a terminal row");
+    assert_eq!(app.open_session_id().as_deref(), Some(proposed.as_str()));
+
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(!app.term_attached(), "attach waits for the launch");
+    assert!(app.toast().is_some_and(|t| t.contains("still starting")));
+    app.toast = None;
+    app.run_palette_action(PaletteAction::Insert("a snippet".into()));
+    assert!(app.toast().is_some_and(|t| t.contains("still starting")));
+    // Even attached by some other path, no keystroke is sent under it.
+    app.term_attached = true;
+    key(&mut app, crossterm::event::KeyCode::Char('y'));
+    assert!(!app.term_attached);
+    let early = requests(&mut rx).await;
+    assert!(
+        early.iter().all(|l| !l.contains(&proposed)),
+        "nothing names the proposed id but the spawn: {early:?}"
+    );
+
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd(&proposed, "/w", "input")]));
+    app.apply_msg(AppMsg::Spawned {
+        proposed: proposed.clone(),
+        session_id: proposed.as_str().into(),
+        first_message: None,
+    });
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.term_attached(), "attached once the launch is confirmed");
+}
+
+/// A scroll-up read that lands after another chat took the scroll-up slot
+/// still raises its session's limit, so later reads of it are adopted (a
+/// narrower one would be dropped, and the chat would freeze at the next
+/// delta gap).
+#[tokio::test]
+async fn a_wider_read_landing_after_another_chat_paged_raises_its_limit() {
+    let mut app = app_paging_up();
+    app.set_agents(vec![agent_stream("s1"), agent_stream("s2")]);
+    app.focus_agent("s2".into());
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s2".into(),
+        snapshot: window(&["b"], 40),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    app.chat_follow = false;
+    app.chat_scroll = 0;
+    press(&mut app, 'k');
+    assert_eq!(
+        app.older_loading,
+        Some(("s2".to_string(), CONVERSATION_PAGE * 2))
+    );
+
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+    // A later read of s1, at its limit, is adopted and frees its slot.
+    let held = app.folds.get("s1").map(|f| f.commits());
+    assert!(app.begin_resync("s1"));
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer", "newest"], 1),
+        limit: Some(app.conv_limit("s1")),
+    });
+    assert!(!app.resyncing.contains_key("s1"));
+    assert!(
+        app.folds.get("s1").map(|f| f.commits()) > held,
+        "the read is adopted"
+    );
+    // A narrower read that is dropped still frees the slot.
+    assert!(app.begin_resync("s1"));
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["newest"], 3),
+        limit: Some(CONVERSATION_PAGE),
+    });
+    assert!(!app.resyncing.contains_key("s1"));
+}
+
+/// Limits grow only while a chat is read: closing it, or its log being
+/// rebuilt, starts its reads from one page again.
+#[tokio::test]
+async fn read_limits_reset_when_the_chat_closes_or_its_log_is_rebuilt() {
+    let mut app = app_paging_up();
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 2),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 2);
+    app.close_chat();
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(!app.read_limits.contains_key("s1"));
+
+    app.selected = 1;
+    app.open_agent();
+    // A scroll-up read asked after reopening.
+    app.wide_reads.insert("s1".into(), CONVERSATION_PAGE * 4);
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 4),
+    });
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE * 4);
+    app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+        session_id: "s1".into(),
+        seq: 1,
+        reset: true,
+        items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
+        epoch: Some(9),
+    })));
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+    assert!(!app.read_limits.contains_key("s1"));
+}
+
+/// A wide read asked before the chat was closed (or its log rebuilt) that
+/// lands afterwards is stale: it neither raises the limits back nor is
+/// adopted.
+#[tokio::test]
+async fn a_wide_read_from_before_a_reset_is_dropped() {
+    for rebuilt in [false, true] {
+        let mut app = app_paging_up();
+        if rebuilt {
+            app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+                session_id: "s1".into(),
+                seq: 1,
+                reset: true,
+                items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
+                epoch: Some(9),
+            })));
+        } else {
+            app.close_chat();
+        }
+        let held = app.folds.get("s1").map(|f| f.commits());
+        app.apply_msg(AppMsg::Transcript {
+            session_id: "s1".into(),
+            snapshot: window(&["older", "newer"], 1),
+            limit: Some(CONVERSATION_PAGE * 2),
+        });
+        assert_eq!(
+            app.conv_limit("s1"),
+            CONVERSATION_PAGE,
+            "rebuilt: {rebuilt}"
+        );
+        assert!(!app.read_limits.contains_key("s1"));
+        assert_eq!(app.folds.get("s1").map(|f| f.commits()), held);
+        assert!(!app.resyncing.contains_key("s1"), "its slot is free");
+    }
+}
+
+// ── failed launches: kept where the user was, relaunched on request ─────────
+
+fn ctrl(app: &mut App, c: char) {
+    app.handle_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char(c),
+        crossterm::event::KeyModifiers::CONTROL,
+    ));
+}
+
+/// The launch in flight (there is one).
+fn in_flight(app: &App) -> String {
+    assert_eq!(app.launching.len(), 1, "one launch in flight");
+    app.launching.iter().next().unwrap().clone()
+}
+
+fn refuse(app: &mut App, proposed: &str, timed_out: bool) {
+    app.apply_msg(AppMsg::SpawnFailed {
+        proposed: proposed.to_string(),
+        error: if timed_out {
+            "the launch was not answered within 360 s".into()
+        } else {
+            "no such provider".into()
+        },
+        timed_out,
+    });
+}
+
+fn a_profile() -> crate::profiles::Profile {
+    crate::profiles::Profile::default_profile()
+}
+
+/// A launch that fails while the user types into its chat leaves them there,
+/// in insert mode, with everything meant for it in the composer: its first
+/// message, a message held for it, and what they were typing. The rest of
+/// what they type lands there too, never as commands, and Enter keeps it.
+#[tokio::test]
+async fn a_failed_launch_keeps_its_text_where_the_user_was_typing() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("the prompt".into()));
+    let proposed = starting_id(&app);
+    app.insert_mode = true;
+    app.input = "held".into();
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert_eq!(
+        app.launch_held.get(&proposed).map(String::as_str),
+        Some("held")
+    );
+    app.input = "half a".into();
+
+    refuse(&mut app, &proposed, false);
+    assert_eq!(
+        app.open_agent_id(),
+        Some(proposed.as_str()),
+        "still in its chat"
+    );
+    assert!(app.insert_mode, "still typing");
+    assert!(app.spawn_form.is_none(), "nothing opens over it");
+    assert_eq!(app.input, "the prompt\n\nheld\n\nhalf a");
+    assert!(
+        app.pending_echo.is_none(),
+        "the held message is back, not echoed"
+    );
+    assert_eq!(app.chat_mode, ChatMode::Transcript);
+
+    let before = app.all_agents.len();
+    for c in " thought: q x S c".chars() {
+        press(&mut app, c);
+    }
+    assert_eq!(app.input, "the prompt\n\nheld\n\nhalf a thought: q x S c");
+    assert!(!app.should_quit && app.spawn_form.is_none());
+    assert_eq!(app.all_agents.len(), before);
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert_eq!(
+        app.input, "the prompt\n\nheld\n\nhalf a thought: q x S c",
+        "nothing to send to: Enter keeps it"
+    );
+    assert!(app.toast().is_some_and(|t| t.contains("launch failed")));
+}
+
+/// A chord half typed when a launch fails does not complete afterwards.
+#[tokio::test]
+async fn a_failed_launch_clears_a_pending_chord() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let proposed = starting_id(&app);
+    let leader = app.keymap.leader();
+    app.pending_keys.push(leader);
+    app.count = Some(3);
+    refuse(&mut app, &proposed, false);
+    assert!(app.pending_keys.is_empty() && app.count.is_none());
+}
+
+/// Relaunching is `S` on the row: the form opens then, prefilled and holding
+/// the text, and replaces the row only when submitted. Dismissing is `X`
+/// (twice while it holds text). "New agent" is always a blank form.
+#[tokio::test]
+async fn relaunch_and_dismiss_are_explicit_and_a_new_agent_is_blank() {
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("the prompt".into()));
+    let proposed = starting_id(&app);
+    refuse(&mut app, &proposed, false);
+    assert!(!app.insert_mode);
+    assert_eq!(app.input, "the prompt");
+
+    press(&mut app, 'c');
+    let blank = app.spawn_form.clone().expect("new agent");
+    assert!(blank.initial_prompt.is_none() && blank.relaunch_of.is_none());
+    key(&mut app, crossterm::event::KeyCode::Esc);
+
+    press(&mut app, 'S');
+    let form = app.spawn_form.clone().expect("the relaunch form");
+    assert_eq!(form.cwd, "/w");
+    assert_eq!(
+        app.spawn_provider_choices().get(form.provider_idx),
+        Some(&Provider::Codex)
+    );
+    assert_eq!(form.initial_prompt.as_deref(), Some("the prompt"));
+    assert_eq!(form.relaunch_of.as_deref(), Some(proposed.as_str()));
+    assert!(form.warning.is_none(), "a refusal started nothing");
+    key(&mut app, crossterm::event::KeyCode::Esc);
+    assert!(app.failed_launch(&proposed).is_some(), "Esc leaves the row");
+    assert_eq!(app.input, "the prompt");
+
+    press(&mut app, 'S');
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.failed_launch(&proposed).is_none());
+    assert!(!app.all_agents.iter().any(|a| a.session_id == proposed));
+    assert!(!app.drafts.contains_key(&proposed));
+    let again = in_flight(&app);
+    assert_eq!(
+        app.launches[&again].form.initial_prompt.as_deref(),
+        Some("the prompt")
+    );
+
+    refuse(&mut app, &again, false);
+    press(&mut app, 'X');
+    assert!(
+        app.failed_launch(&again).is_some(),
+        "it holds text: asked first"
+    );
+    assert!(app.toast().is_some_and(|t| t.contains("X again")));
+    press(&mut app, 'X');
+    assert!(app.failed_launch(&again).is_none());
+    assert!(!app.all_agents.iter().any(|a| a.session_id == again));
+    assert!(matches!(app.view, View::List));
+    assert!(app.input.is_empty() && !app.drafts.contains_key(&again));
+
+    // With nothing in it, one X.
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let empty = in_flight(&app);
+    refuse(&mut app, &empty, false);
+    press(&mut app, 'X');
+    assert!(app.failed_launch(&empty).is_none());
+}
+
+/// A launch's first message is never lost and never sent twice, whatever
+/// becomes of the launch. Sent by this client after the launch (Claude's
+/// paste, a managed launch to claudemon directly), a launch not answered
+/// never had it sent, so it is put in the composer. Riding the launch
+/// request over the bus, a launch that may have gone through may have
+/// delivered it: it is shown as such and kept out of the composer.
+#[tokio::test]
+async fn a_launch_prompt_is_never_lost_or_sent_twice() {
+    // Claude, refused: back in the composer.
+    let mut app = test_app();
+    app.spawn_agent_in("/c".into(), a_profile(), Some("claude prompt".into()), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, false);
+    assert_eq!(app.input, "claude prompt");
+
+    // Claude, timed out, then listed under the proposed id: the chat becomes
+    // the agent's, its composer holding the prompt, unsent.
+    let mut app = test_app();
+    app.spawn_agent_in("/c".into(), a_profile(), Some("claude prompt".into()), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, true);
+    assert_eq!(app.input, "claude prompt");
+    app.apply_msg(AppMsg::Agents(vec![agent_cwd(&p, "/c", "input")]));
+    assert!(app.launches.is_empty());
+    assert_eq!(app.open_agent_id(), Some(p.as_str()));
+    assert_eq!(app.input, "claude prompt");
+    assert!(app.toast().is_some_and(|t| t.contains("not sent")));
+
+    // Timed out and never listed: after a while it reads "not confirmed",
+    // the prompt still in its composer.
+    let mut app = test_app();
+    app.spawn_agent_in("/c".into(), a_profile(), Some("claude prompt".into()), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, true);
+    let failure = app.launches.get_mut(&p).unwrap().failure.as_mut().unwrap();
+    failure.at = std::time::Instant::now() - LAUNCH_SETTLE - std::time::Duration::from_secs(1);
+    app.apply_msg(AppMsg::Agents(Vec::new()));
+    let row = app.all_agents.iter().find(|a| a.session_id == p).unwrap();
+    assert_eq!(row.display_state(), "not confirmed");
+    assert_eq!(app.input, "claude prompt");
+
+    // Managed, over the bus: the prompt rode the timed-out request. It is
+    // not in the composer, but shown. An agent under another id is not it;
+    // under its own id it takes the chat, the message still shown there as
+    // possibly delivered, and `p` puts it in the composer.
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/m", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode along".into()));
+    let p = in_flight(&app);
+    app.launches.get_mut(&p).unwrap().prompt_rides = true;
+    refuse(&mut app, &p, true);
+    assert_eq!(app.input, "", "not where Enter would send it again");
+    assert_eq!(
+        app.failed_launch(&p)
+            .and_then(|(_, f)| f.prompt_maybe_sent.as_deref()),
+        Some("rode along")
+    );
+    let mut minted = agent_cwd("real", "/m", "input");
+    minted.provider = Provider::Codex;
+    let mut s0 = agent_cwd("s0", "/m", "input");
+    s0.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![s0.clone(), minted]));
+    assert!(app.failed_launch(&p).is_some(), "not matched by directory");
+    let mut late = agent_cwd(&p, "/m", "input");
+    late.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![s0, late]));
+    assert!(app.launches.is_empty());
+    assert_eq!(app.open_agent_id(), Some(p.as_str()));
+    assert_eq!(app.input, "");
+    assert!(app.toast().is_some_and(|t| t.contains("may have arrived")));
+    assert_eq!(
+        app.unconfirmed_first.get(&p).map(String::as_str),
+        Some("rode along")
+    );
+    app.insert_mode = false;
+    app.chat_mode = ChatMode::Transcript;
+    press(&mut app, 'p');
+    assert_eq!(app.input, "rode along", "p puts it in the composer");
+    assert!(app.unconfirmed_first.is_empty());
+
+    // `p` before the launch turns up: it may still have arrived.
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode along".into()));
+    let p = in_flight(&app);
+    app.launches.get_mut(&p).unwrap().prompt_rides = true;
+    refuse(&mut app, &p, true);
+    app.insert_mode = false;
+    app.chat_mode = ChatMode::Transcript;
+    press(&mut app, 'p');
+    assert_eq!(app.input, "rode along");
+    assert!(app.toast().is_some_and(|t| t.contains("may have arrived")));
+    let mut late = agent_cwd(&p, "/m", "input");
+    late.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![late]));
+    assert!(app.launches.is_empty());
+    assert!(
+        app.toast()
+            .is_some_and(|t| t.contains("may have arrived") && !t.contains("not sent")),
+        "{:?}",
+        app.toast()
+    );
+    // A refused bus launch delivered nothing: the prompt comes back.
+    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("refused one".into()));
+    let p = in_flight(&app);
+    app.launches.get_mut(&p).unwrap().prompt_rides = true;
+    refuse(&mut app, &p, false);
+    assert_eq!(app.input, "refused one");
+}
+
+/// A fake claudemon that answers a managed spawn with `real`, and a
+/// `/message` only unless `stall_messages`. Records each request as its line
+/// and body.
+async fn spawning_claudemon(
+    stall_messages: bool,
+) -> (Claudemon, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let mut got = 0;
+            let head_end = loop {
+                if let Some(at) = buf[..got].windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+                match stream.read(&mut buf[got..]).await {
+                    Ok(0) | Err(_) => break got,
+                    Ok(n) => got += n,
+                }
+            };
+            let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+            let length: usize = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap_or(0))
+                })
+                .unwrap_or(0);
+            while got < head_end + length {
+                match stream.read(&mut buf[got..]).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            let line = head.lines().next().unwrap_or_default().to_string();
+            let body = String::from_utf8_lossy(&buf[head_end..got]).to_string();
+            let _ = tx.send(format!("{line} {body}"));
+            if stall_messages && line.contains("/message") {
+                held.push(stream);
+                continue;
+            }
+            let reply: &[u8] = if line.contains("/spawn") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\nConnection: close\r\n\r\n{\"session_id\":\"real\"}"
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+            };
+            let _ = stream.write_all(reply).await;
+        }
+    });
+    (Claudemon::new(format!("http://{addr}")), rx)
+}
+
+/// Managed, to claudemon directly: the first message is not part of the
+/// launch, so a slow first message never makes an answered launch look
+/// unanswered. The confirmation carries it, for the app to send.
+#[tokio::test]
+async fn a_direct_managed_launch_is_confirmed_before_its_slow_first_message() {
+    let mut app = test_app();
+    let (cm, mut rx) = spawning_claudemon(true).await;
+    app.claudemon = cm;
+    let (tx, mut msgs) = tokio::sync::mpsc::unbounded_channel();
+    app.tx = tx;
+    app.launch_deadline = std::time::Duration::from_millis(100);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("first".into()));
+    let p = in_flight(&app);
+    assert!(!app.launches[&p].prompt_rides, "no bus here");
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match msgs.recv().await {
+                Some(msg @ (AppMsg::Spawned { .. } | AppMsg::SpawnFailed { .. })) => return msg,
+                Some(_) => {}
+                None => panic!("channel closed"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let AppMsg::Spawned {
+        proposed,
+        session_id,
+        first_message,
+    } = answered
+    else {
+        panic!("the launch was answered: {answered:?}");
+    };
+    assert_eq!(proposed, p);
+    assert_eq!(session_id.as_str(), "real");
+    assert_eq!(first_message.as_deref(), Some("first"));
+    assert!(requests(&mut rx)
+        .await
+        .iter()
+        .all(|l| !l.contains("/message")));
+}
+
+/// The first message a confirmation carries goes before the one held for
+/// the launch, in that order.
+#[tokio::test]
+async fn a_launchs_first_message_is_sent_before_the_one_held_for_it() {
+    let mut app = test_app();
+    let (cm, mut rx) = spawning_claudemon(false).await;
+    app.claudemon = cm;
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    app.launch_held.insert(p.clone(), "second".into());
+    app.apply_msg(AppMsg::Spawned {
+        proposed: p.clone(),
+        session_id: p.as_str().into(),
+        first_message: Some("first".into()),
+    });
+    let sent: Vec<String> = requests(&mut rx)
+        .await
+        .into_iter()
+        .filter(|l| l.contains("/message"))
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].contains("\"first\"") && sent[1].contains("\"second\""),
+        "{sent:?}"
+    );
+}
+
+/// A launch that timed out is matched only by its own id: an agent that
+/// turns up in its directory under another id is not taken for it. Under its
+/// own id it takes the chat, with what was typed there. One that never turns
+/// up reads "not confirmed" after a while.
+#[tokio::test]
+async fn a_timed_out_launch_is_matched_only_by_its_own_id() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    app.insert_mode = true;
+    app.input = "typed".into();
+    refuse(&mut app, &p, true);
+    assert!(app.insert_mode);
+
+    // Relaunch says it may start a duplicate.
+    app.insert_mode = false;
+    press(&mut app, 'S');
+    let form = app.spawn_form.take().expect("the relaunch form");
+    assert!(form.warning.is_some_and(|w| w.contains("duplicate")));
+
+    let mut elsewhere = agent_cwd("minted", "/w", "input");
+    elsewhere.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![elsewhere.clone()]));
+    assert!(app.failed_launch(&p).is_some(), "another id is not it");
+    assert_eq!(app.input, "typed");
+
+    let mut late = agent_cwd(&p, "/w", "input");
+    late.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![elsewhere.clone(), late]));
+    assert!(app.launches.is_empty());
+    assert_eq!(app.open_agent_id(), Some(p.as_str()));
+    assert_eq!(app.input, "typed", "its composer stayed with it");
+    assert_eq!(
+        app.managed_providers.get(p.as_str()),
+        Some(&Provider::Codex)
+    );
+
+    // Never listed under its id: "not confirmed" once it has settled.
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, true);
+    app.apply_msg(AppMsg::Agents(vec![elsewhere.clone()]));
+    let row = app.all_agents.iter().find(|a| a.session_id == p).unwrap();
+    assert_eq!(row.display_state(), "may still start");
+    let failure = app.launches.get_mut(&p).unwrap().failure.as_mut().unwrap();
+    failure.at = std::time::Instant::now() - LAUNCH_SETTLE - std::time::Duration::from_secs(1);
+    app.apply_msg(AppMsg::Agents(vec![elsewhere]));
+    let row = app.all_agents.iter().find(|a| a.session_id == p).unwrap();
+    assert_eq!(row.display_state(), "not confirmed");
+}
+
+/// A relaunch is never sent for a launch that started after all: adoption
+/// closes the relaunch form, and a form left open for a launch that is no
+/// longer a failed one refuses to submit.
+#[tokio::test]
+async fn a_relaunch_is_never_sent_for_a_launch_that_started() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), Some("hi".into()));
+    let p = in_flight(&app);
+    refuse(&mut app, &p, true);
+    press(&mut app, 'S');
+    assert!(app.spawn_form.is_some());
+    let mut late = agent_cwd(&p, "/w", "input");
+    late.provider = Provider::Codex;
+    app.apply_msg(AppMsg::Agents(vec![late]));
+    let form = app
+        .spawn_form
+        .as_ref()
+        .expect("left open: keys still land in it");
+    assert!(form
+        .warning
+        .as_deref()
+        .is_some_and(|w| w.contains("started after all")));
+    assert!(app.toast().is_some_and(|t| t.contains("relaunch form")));
+    assert!(app.launching.is_empty() && app.launches.is_empty());
+    press(&mut app, 'q');
+    assert!(
+        !app.should_quit && app.spawn_form.is_some(),
+        "typed, not run"
+    );
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.spawn_form.is_none());
+    assert!(app.launching.is_empty(), "nothing relaunched");
+    assert!(app.toast().is_some_and(|t| t.contains("not sent")));
+
+    // A form whose launch is no longer a failed one does not submit.
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, true);
+    press(&mut app, 'S');
+    app.launches.remove(&p);
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app.spawn_form.is_none());
+    assert!(app.launching.is_empty(), "nothing launched");
+    assert!(app.toast().is_some_and(|t| t.contains("not sent")));
+}
+
+/// A relaunch that cannot launch leaves the failed launch's row where it
+/// was, with its text: the form stays open and says why.
+#[tokio::test]
+async fn a_relaunch_that_cannot_launch_keeps_the_row() {
+    let mut app = test_app();
+    app.spawn_agent_in("/c".into(), a_profile(), Some("kept".into()), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, false);
+    press(&mut app, 'S');
+    assert!(app.spawn_form.is_some());
+    app.profiles.clear();
+    key(&mut app, crossterm::event::KeyCode::Enter);
+    assert!(app
+        .toast()
+        .is_some_and(|t| t.contains("no profile selected")));
+    assert!(app.spawn_form.is_some(), "the form stays open");
+    assert!(app.failed_launch(&p).is_some(), "the row stays");
+    assert_eq!(app.input, "kept");
+}
+
+/// A launch the hub renamed never overwrites text the real id already
+/// holds: what was typed for the launch is appended to it.
+#[tokio::test]
+async fn a_renamed_launch_appends_its_text_to_the_real_ids() {
+    // Its chat open: the real id's draft comes first in the composer.
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    assert_eq!(app.composer_for.as_deref(), Some(p.as_str()));
+    app.input = "mine".into();
+    app.drafts.insert("real".into(), "there".into());
+    app.apply_msg(AppMsg::Spawned {
+        proposed: p.clone(),
+        session_id: "real".into(),
+        first_message: None,
+    });
+    assert_eq!(app.composer_for.as_deref(), Some("real"));
+    assert_eq!(app.input, "there\n\nmine");
+    assert!(!app.drafts.contains_key("real"));
+
+    // Its chat not open: the drafts are joined.
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    app.input = "mine".into();
+    app.close_chat();
+    assert_eq!(app.drafts.get(&p).map(String::as_str), Some("mine"));
+    app.drafts.insert("real".into(), "there".into());
+    app.apply_msg(AppMsg::Spawned {
+        proposed: p.clone(),
+        session_id: "real".into(),
+        first_message: None,
+    });
+    assert_eq!(
+        app.drafts.get("real").map(String::as_str),
+        Some("there\n\nmine")
+    );
+}
+
+/// A first message that may have gone with a launch is text the launch
+/// holds: dismissing it asks twice even with an empty composer.
+#[tokio::test]
+async fn dismissing_a_launch_whose_first_message_may_have_gone_asks_twice() {
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/m".into(), Some("rode".into()));
+    let p = in_flight(&app);
+    app.launches.get_mut(&p).unwrap().prompt_rides = true;
+    refuse(&mut app, &p, true);
+    assert_eq!(app.input, "");
+    press(&mut app, 'X');
+    assert!(app.failed_launch(&p).is_some(), "asked first");
+    assert!(app.toast().is_some_and(|t| t.contains("X again")));
+    press(&mut app, 'X');
+    assert!(app.failed_launch(&p).is_none());
+}
+
+/// In the list, X dismisses a failed launch's row, and stops nothing.
+#[tokio::test]
+async fn x_in_the_list_dismisses_a_failed_launch_and_stops_nothing() {
+    let mut app = test_app();
+    let (cm, mut rx) = recording_claudemon().await;
+    app.claudemon = cm;
+    app.set_agents(vec![agent_cwd("live", "/repo", "input")]);
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, false);
+    app.view = View::List;
+    let at = app.agents.iter().position(|a| a.session_id == p).unwrap();
+    app.selected = at + 1;
+    press(&mut app, 'X');
+    assert!(app.failed_launch(&p).is_none(), "dismissed from the list");
+
+    let at = app
+        .agents
+        .iter()
+        .position(|a| a.session_id == "live")
+        .unwrap();
+    app.selected = at + 1;
+    press(&mut app, 'X');
+    assert!(requests(&mut rx)
+        .await
+        .iter()
+        .all(|l| !l.contains("signal")));
+}
+
+/// `:q` asks like `q` does, and a second `:q` in a row is the second press.
+#[tokio::test]
+async fn a_repeated_colon_q_confirms_the_quit() {
+    let colon_q = |app: &mut App| {
+        press(app, ':');
+        press(app, 'q');
+        key(app, crossterm::event::KeyCode::Enter);
+    };
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.drafts.insert("s0".into(), "unsent".into());
+    colon_q(&mut app);
+    assert!(!app.should_quit);
+    assert!(app.toast().is_some_and(|t| t.contains("1 unsent draft")));
+    colon_q(&mut app);
+    assert!(app.should_quit);
+
+    // Anything in between disarms it.
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.drafts.insert("s0".into(), "unsent".into());
+    colon_q(&mut app);
+    press(&mut app, 'j');
+    colon_q(&mut app);
+    assert!(!app.should_quit);
+    // As does a cancelled command line.
+    press(&mut app, ':');
+    key(&mut app, crossterm::event::KeyCode::Esc);
+    colon_q(&mut app);
+    assert!(!app.should_quit);
+}
+
+/// In the composer a Ctrl/Alt chord is never typed: one bound globally
+/// runs (Ctrl-C quits), any other does nothing.
+#[tokio::test]
+async fn ctrl_chords_in_the_composer_are_bindings_not_text() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let mut app = test_app();
+    app.set_agents(vec![
+        agent_cwd("s0", "/repo", "input"),
+        agent_cwd("s1", "/other", "input"),
+    ]);
+    // s1 then s0: jumping back, or to the alternate chat, would go to s1.
+    app.focus_agent("s1".into());
+    app.focus_agent("s0".into());
+    app.insert_mode = true;
+    press(&mut app, 'a');
+    ctrl(&mut app, 'x');
+    assert_eq!(app.input, "a", "an unbound chord is ignored");
+    assert!(!app.should_quit);
+    // AltGr (Ctrl+Alt on Windows consoles) is text, shifted or not.
+    for (c, mods) in [
+        ('@', KeyModifiers::CONTROL | KeyModifiers::ALT),
+        (
+            '|',
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ),
+    ] {
+        app.handle_key(crossterm::event::KeyEvent::new(KeyCode::Char(c), mods));
+    }
+    assert_eq!(app.input, "a@|");
+    // A chord that would move to another chat does nothing here.
+    ctrl(&mut app, 'o');
+    ctrl(&mut app, '6');
+    assert_eq!(app.open_agent_id(), Some("s0"));
+    assert!(app.insert_mode);
+    app.input = "a".into();
+    ctrl(&mut app, 'c');
+    assert_eq!(app.input, "a", "not typed");
+    assert!(
+        app.toast().is_some_and(|t| t.contains("unsent")),
+        "it asked to quit"
+    );
+    ctrl(&mut app, 'c');
+    assert!(app.should_quit);
+}
+
+/// Quitting with failed launches or unsent text asks first; with nothing
+/// to lose it quits at once.
+#[tokio::test]
+async fn quitting_with_unsent_text_or_failed_launches_asks_first() {
+    let mut app = test_app();
+    press(&mut app, 'q');
+    assert!(app.should_quit, "nothing to lose");
+
+    let mut app = test_app();
+    app.set_agents(vec![agent_cwd("s0", "/repo", "input")]);
+    app.drafts.insert("s0".into(), "unsent".into());
+    press(&mut app, 'q');
+    assert!(!app.should_quit);
+    assert!(app.toast().is_some_and(|t| t.contains("1 unsent draft")));
+    press(&mut app, 'j');
+    press(&mut app, 'q');
+    assert!(!app.should_quit, "another key in between disarms it");
+    press(&mut app, 'q');
+    assert!(app.should_quit);
+
+    let mut app = test_app();
+    app.spawn_managed_agent_in(Provider::Codex, "/w".into(), None);
+    let p = in_flight(&app);
+    refuse(&mut app, &p, false);
+    ctrl(&mut app, 'c');
+    assert!(!app.should_quit);
+    assert!(app.toast().is_some_and(|t| t.contains("1 failed launch")));
+    ctrl(&mut app, 'c');
+    assert!(app.should_quit);
+}
+
+/// A draft is kept while its session is merely hidden (stopped, with "show
+/// all" turned off), and goes when the session is gone from the roster.
+#[tokio::test]
+async fn drafts_go_only_with_their_session() {
+    let mut app = test_app();
+    app.show_all_sessions = true;
+    app.set_agents(vec![agent_cwd("old", "/repo", "stopped")]);
+    assert_eq!(app.all_agents.len(), 1);
+    app.drafts.insert("old".into(), "typed".into());
+    app.toggle_stopped();
+    app.set_agents(vec![agent_cwd("old", "/repo", "stopped")]);
+    assert!(app.all_agents.is_empty(), "hidden");
+    assert!(app.drafts.contains_key("old"), "but its draft is kept");
+    app.set_agents(Vec::new());
+    assert!(!app.drafts.contains_key("old"));
+}
+
+/// Only the read a scroll-up asked for is taken as that read: one of any
+/// other width is stale. And a reset frees the read slot, so scrolling up
+/// right after it asks again.
+#[tokio::test]
+async fn only_the_asked_wide_read_is_adopted_and_a_reset_frees_the_slot() {
+    let mut app = app_paging_up();
+    let held = app.folds.get("s1").map(|f| f.commits());
+    app.apply_msg(AppMsg::Transcript {
+        session_id: "s1".into(),
+        snapshot: window(&["older", "newer"], 1),
+        limit: Some(CONVERSATION_PAGE * 4),
+    });
+    assert_eq!(app.folds.get("s1").map(|f| f.commits()), held);
+    assert_eq!(app.conv_limit("s1"), CONVERSATION_PAGE);
+
+    let mut app = app_paging_up();
+    assert!(app.resyncing.contains_key("s1"));
+    app.apply_msg(AppMsg::ConvDelta(Box::new(crate::claudemon::ConvDelta {
+        session_id: "s1".into(),
+        seq: 1,
+        reset: true,
+        items: vec![serde_json::json!({ "kind": "user_message", "text": "rebuilt" })],
+        epoch: Some(9),
+    })));
+    assert!(!app.resyncing.contains_key("s1"));
 }

@@ -3,7 +3,7 @@
 //! Admission (remote dispatch, workflows, worktrees and plugin ownership) must
 //! precede this module. A `LaunchPreparation` implementation is mandatory: the
 //! coordinator cannot silently launch without the configured facade/skills.
-use crate::services::{launch::spawn_plan::Plan, platform::atomic_json};
+use crate::services::{launch::spawn_plan::Plan, platform::atomic_bytes};
 use anyhow::{Result, anyhow, bail};
 use claudemon::daemon::embedded::{Command, EmbeddedClient};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 use workspacer_kernel::ProjectPath;
+
+mod prewarm;
+pub use prewarm::{MAX_CLOSED, MAX_PREWARMS, Owner as PrewarmOwner, PREWARM_TTL};
 
 fn has_label(metadata: &Value) -> bool {
     metadata["label"]
@@ -41,10 +44,25 @@ pub trait LaunchEngine: Send + Sync + 'static {
     fn sessions(&self) -> Operation<'_, Value> {
         Box::pin(async { bail!("engine session reconciliation is unavailable") })
     }
+    /// The engine's row for one session, in memory or in its history.
+    fn session<'a>(&'a self, _session: &'a str) -> Operation<'a, Value> {
+        Box::pin(async { bail!("engine session lookup is unavailable") })
+    }
     fn spawn<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value>;
     fn stop<'a>(&'a self, session: &'a str) -> Operation<'a, ()>;
     fn message<'a>(&'a self, _session: &'a str, _content: &'a str) -> Operation<'a, ()> {
         Box::pin(async { bail!("initial message delivery is unavailable") })
+    }
+    /// Start `plan`'s CLI ahead of its first message, held until a spawn
+    /// presents `plan.request["warm"]` (see `agent_lifecycle::prewarm`).
+    fn prewarm<'a>(&'a self, _plan: &'a Plan) -> Operation<'a, Value> {
+        Box::pin(async { Ok(json!({"prewarmed": false, "reason": "engine"})) })
+    }
+    /// Stop the pre-warmed CLI of `session` started with `token`, unless a
+    /// spawn has claimed it. A token the engine does not hold (yet) is
+    /// remembered there, so that pre-warm is refused if it arrives later.
+    fn discard_prewarm<'a>(&'a self, _session: &'a str, _token: &'a str) -> Operation<'a, ()> {
+        Box::pin(async { Ok(()) })
     }
 }
 impl LaunchEngine for EmbeddedClient {
@@ -60,6 +78,16 @@ impl LaunchEngine for EmbeddedClient {
             .await
         })
     }
+    fn session<'a>(&'a self, session: &'a str) -> Operation<'a, Value> {
+        Box::pin(async move {
+            self.request(Command::Request {
+                method: "GET".into(),
+                path: format!("/sessions/{session}"),
+                payload: None,
+            })
+            .await
+        })
+    }
     fn spawn<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
         Box::pin(async move {
             self.request(Command::Request {
@@ -68,6 +96,27 @@ impl LaunchEngine for EmbeddedClient {
                 payload: Some(plan.request.clone()),
             })
             .await
+        })
+    }
+    fn prewarm<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
+        Box::pin(async move {
+            self.request(Command::Request {
+                method: "POST".into(),
+                path: "/sessions/prewarm".into(),
+                payload: Some(plan.request.clone()),
+            })
+            .await
+        })
+    }
+    fn discard_prewarm<'a>(&'a self, session: &'a str, token: &'a str) -> Operation<'a, ()> {
+        Box::pin(async move {
+            self.request(Command::Request {
+                method: "POST".into(),
+                path: "/sessions/prewarm/discard".into(),
+                payload: Some(json!({"session_id": session, "token": token})),
+            })
+            .await?;
+            Ok(())
         })
     }
     fn message<'a>(&'a self, session: &'a str, content: &'a str) -> Operation<'a, ()> {
@@ -131,6 +180,8 @@ pub struct Lifecycle {
     operations: tokio::sync::Mutex<()>,
     closing: std::sync::atomic::AtomicBool,
     stopping: tokio::sync::Notify,
+    /// The resume pre-warms held, per client (see [`prewarm`]).
+    warm: Mutex<prewarm::Warms>,
 }
 /// Launch's facts on a session row: its lifecycle phase and launch settings.
 impl crate::services::sessions::snapshots::SnapshotEnricher for Lifecycle {
@@ -158,6 +209,7 @@ impl Lifecycle {
             operations: tokio::sync::Mutex::new(()),
             closing: std::sync::atomic::AtomicBool::new(false),
             stopping: tokio::sync::Notify::new(),
+            warm: Mutex::new(Default::default()),
         }))
     }
     /// Serializes explicit session teardown with launch and resume.
@@ -184,6 +236,34 @@ impl Lifecycle {
     pub fn contains(&self, session: &str) -> bool {
         self.rows.lock().unwrap().contains_key(session)
     }
+    /// Whether the execution engine holds a row for `session`, live or
+    /// stopped. An inventory that cannot be read is an error, never "no".
+    pub async fn engine_knows(&self, session: &str) -> Result<bool> {
+        let inventory = self
+            .phase("engine inventory", self.engine.sessions())
+            .await?;
+        let rows = inventory
+            .as_array()
+            .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
+        Ok(rows.iter().any(|row| row["session_id"] == session))
+    }
+    /// Whether `session` ran in a terminal, as the engine that ran it
+    /// recorded: a resume that names no transport of one this hub did not
+    /// launch stays in one. A row nothing recorded a transport for only
+    /// reads as `pty`, and leaves the choice to the config.
+    pub async fn ran_in_a_terminal(&self, session: &str) -> bool {
+        let Ok(id) = uuid::Uuid::parse_str(session) else {
+            return false;
+        };
+        let id = id.to_string();
+        self.phase("engine session", self.engine.session(&id))
+            .await
+            .is_ok_and(|row| {
+                row["provider"] == "claude"
+                    && row["transport"] == "pty"
+                    && row["transport_assumed"] != true
+            })
+    }
     pub fn session_ids(&self) -> Vec<String> {
         self.rows.lock().unwrap().keys().cloned().collect()
     }
@@ -191,11 +271,48 @@ impl Lifecycle {
         &self,
         change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
     ) -> Result<()> {
-        let mut rows = self.rows.lock().unwrap();
-        let mut next = rows.clone();
+        self.commit(change, true)
+    }
+    /// Apply `change` to the records, all or nothing. `durable` also rewrites
+    /// the journal file (fsync, rename) before the change is visible; without
+    /// it the change is in memory only and rides the next durable write.
+    ///
+    /// Every caller holds `operations`, so no other change can interleave:
+    /// the records lock is released across the file write, and readers keep
+    /// seeing the previous state until the write has landed.
+    fn commit(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
+        durable: bool,
+    ) -> Result<()> {
+        debug_assert!(
+            self.operations.try_lock().is_err(),
+            "launch records change only under the operations lock"
+        );
+        let started = std::time::Instant::now();
+        let mut next = self.rows.lock().unwrap().clone();
         change(&mut next)?;
-        atomic_json(&self.path, &serde_json::to_value(&next)?, true)?;
-        *rows = next;
+        if durable {
+            // Off the async worker: the journal is megabytes and each write
+            // is an fsync, during which this hub's other requests would wait.
+            let mut bytes = 0;
+            let written = crate::services::platform::blocking(|| {
+                let mut document = serde_json::to_vec(&next)?;
+                document.push(b'\n');
+                bytes = document.len();
+                atomic_bytes(&self.path, &document, true)
+            });
+            tracing::info!(
+                phase = "journal write",
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                records = next.len(),
+                bytes,
+                ok = written.is_ok(),
+                "agent launch"
+            );
+            written?;
+        }
+        *self.rows.lock().unwrap() = next;
         Ok(())
     }
     /// Persist only daemon-confirmed live controls for the exact launch generation.
@@ -416,20 +533,66 @@ impl Lifecycle {
         })
     }
     pub async fn finish_dispatch(&self, session: &str, operation: &str) -> Result<()> {
+        self.settle_dispatch(session, operation, None, true).await
+    }
+    /// The bookkeeping that follows an accepted launch, in one journal write:
+    /// attach the committed task receipt (`binding`, as [`Self::bind_dispatch`])
+    /// and, with `finish`, drop the admission evidence recovery replays from.
+    /// Nothing is written when neither changes the record: a resume carries
+    /// no admission evidence at all.
+    pub async fn settle_dispatch(
+        &self,
+        session: &str,
+        operation: &str,
+        binding: Option<&Value>,
+        finish: bool,
+    ) -> Result<()> {
+        const EVIDENCE: [&str; 2] = ["dispatchAdmission", "workflowReservationToken"];
         let _operation = self.operations.lock().await;
-        self.update(|rows| {
+        {
+            let rows = self.rows.lock().unwrap();
             let row = rows
-                .get_mut(session)
+                .get(session)
                 .ok_or_else(|| anyhow!("launch metadata unavailable"))?;
             if row.metadata["launchOperationId"] != operation {
                 bail!("launch generation changed before admission completion");
             }
-            let metadata = row
-                .metadata
-                .as_object_mut()
-                .ok_or_else(|| anyhow!("invalid launch metadata"))?;
-            metadata.remove("dispatchAdmission");
-            metadata.remove("workflowReservationToken");
+            let binds = binding.is_some_and(|binding| {
+                ["taskId", "dispatchId"]
+                    .iter()
+                    .any(|key| binding.get(*key).is_some())
+            });
+            let finishes = finish && EVIDENCE.iter().any(|key| row.metadata.get(*key).is_some());
+            if !binds && !finishes {
+                if finish && !row.metadata.is_object() {
+                    bail!("invalid launch metadata");
+                }
+                return Ok(());
+            }
+        }
+        self.update(|rows| {
+            let row = rows
+                .get_mut(session)
+                .ok_or_else(|| anyhow!("launch metadata unavailable"))?;
+            if let Some(binding) = binding {
+                for key in ["taskId", "dispatchId"] {
+                    if let Some(value) = binding.get(key) {
+                        row.metadata[key] = value.clone();
+                        if let Some(receipt) = row.receipt.as_mut() {
+                            receipt[key] = value.clone();
+                        }
+                    }
+                }
+            }
+            if finish {
+                let metadata = row
+                    .metadata
+                    .as_object_mut()
+                    .ok_or_else(|| anyhow!("invalid launch metadata"))?;
+                for key in EVIDENCE {
+                    metadata.remove(key);
+                }
+            }
             Ok(())
         })
     }
@@ -487,6 +650,7 @@ impl Lifecycle {
     pub async fn close(&self) {
         self.request_close();
         let _operation = self.operations.lock().await;
+        self.discard_prewarm(None).await;
     }
     async fn launch_owned(&self, mut plan: Plan) -> Result<Value> {
         let _operation = self.operations.lock().await;
@@ -515,37 +679,69 @@ impl Lifecycle {
         let endpoint = plan.endpoint;
         let provider = plan.provider.clone();
         let cwd = plan.request["cwd"].clone();
-        let generation = uuid::Uuid::new_v4().to_string();
-        self.update(|rows| {
-            if rows.get(&session).is_some_and(|r| {
-                matches!(r.phase, Phase::Preparing | Phase::Running) || r.revocation_pending
-            }) {
-                bail!("session launch already active or awaiting credential revocation");
-            }
-            rows.insert(
-                session.clone(),
-                LaunchRecord {
-                    generation: generation.clone(),
-                    provider: plan.provider.clone(),
-                    cwd: plan.request["cwd"].as_str().unwrap().into(),
-                    metadata: plan.metadata.clone(),
-                    phase: Phase::Preparing,
-                    revocation_pending: true,
-                    receipt: None,
-                    engine_attempted: false,
-                    definitive_rejection: false,
-                },
-            );
-            Ok(())
-        })?;
+        // A resume pre-warmed for exactly this launch is already prepared and
+        // its CLI already running: it keeps that generation's credential.
+        let warm = self.adopt_prewarm(&plan).await;
+        let generation = warm.as_ref().map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            |warm| warm.generation().to_owned(),
+        );
+        // What a restart replays from a launch that never reached the engine
+        // is its admission evidence (`recover_tracking` releases the workflow
+        // reservation and settles the task). A launch carrying none, a resume,
+        // leaves nothing to recover: its credential is swept against the live
+        // set and the session's earlier record still stands on disk. So only
+        // a launch with evidence pays a journal write here; every launch is
+        // written before the engine is asked (below).
+        let evidence = ["dispatchAdmission", "workflowReservationToken"]
+            .iter()
+            .any(|key| plan.metadata.get(*key).is_some());
+        let committed = self.commit(
+            |rows| {
+                if rows.get(&session).is_some_and(|r| {
+                    matches!(r.phase, Phase::Preparing | Phase::Running) || r.revocation_pending
+                }) {
+                    bail!("session launch already active or awaiting credential revocation");
+                }
+                rows.insert(
+                    session.clone(),
+                    LaunchRecord {
+                        generation: generation.clone(),
+                        provider: plan.provider.clone(),
+                        cwd: plan.request["cwd"].as_str().unwrap().into(),
+                        metadata: plan.metadata.clone(),
+                        phase: Phase::Preparing,
+                        revocation_pending: true,
+                        receipt: None,
+                        engine_attempted: false,
+                        definitive_rejection: false,
+                    },
+                );
+                Ok(())
+            },
+            evidence,
+        );
+        if let Err(error) = committed {
+            // Taken from the hub's set above: nothing else would retire it.
+            self.retire_warm(warm).await;
+            return Err(error);
+        }
         let mut engine_started = false;
         let mut engine_attempted = false;
         let result = async {
-            self.phase(
-                "preparation",
-                self.preparation.prepare(&mut plan, &generation),
-            )
-            .await?;
+            match &warm {
+                Some(warm) => {
+                    plan.request = warm.request(&plan.request);
+                    tracing::info!(session = %session, "agent launch adopts its pre-warm");
+                }
+                None => {
+                    self.phase(
+                        "preparation",
+                        self.preparation.prepare(&mut plan, &generation),
+                    )
+                    .await?
+                }
+            }
             // Preparation may add arguments and environment, but must not switch
             // the identity or endpoint whose attribution was preregistered.
             validate(&plan)?;
@@ -640,6 +836,13 @@ impl Lifecycle {
                 } else {
                     Ok(())
                 };
+                if let Some(warm) = warm.as_ref().filter(|_| !engine_started) {
+                    // Never accepted, so not claimed (an engine refusal comes
+                    // before its claim, and discards it there too) or, after
+                    // a lost answer, claimed by a spawn the stop above ends:
+                    // a discard by its token takes it only if still held.
+                    self.discard_engine_warm(warm).await;
+                }
                 let revoke = tokio::time::timeout(
                     std::time::Duration::from_secs(5),
                     self.preparation.revoke(&session, &generation),
@@ -685,6 +888,9 @@ impl Lifecycle {
             .as_array()
             .ok_or_else(|| anyhow!("daemon session inventory must be an array"))?;
         let mut active = std::collections::BTreeSet::new();
+        // A pre-warm's credential is in use by its CLI, though no session is
+        // live yet.
+        active.extend(self.prewarmed_sessions());
         for row in rows {
             let id = row["session_id"]
                 .as_str()

@@ -80,6 +80,9 @@ pub(in crate::ui) struct Extras {
     pub approval_details: bool,
     pub selected_options: Vec<std::collections::BTreeSet<usize>>,
     pub notice: String,
+    /// The session this window last asked the hub to rename, until its
+    /// answer: a refusal replaces this window's "Name saved".
+    pub rename_sent: Option<String>,
     /// Title-island notices the user closed, by slot and text: a slot that
     /// changes, or later repeats the same text, shows again.
     pub dismissed_notices: Vec<(&'static str, String)>,
@@ -151,7 +154,7 @@ pub(in crate::ui) struct Extras {
     pub electron_import_error: String,
     pub keep_running: std::rc::Rc<std::cell::Cell<bool>>,
     pub upload_receipt: u64,
-    pub attachments: HashMap<String, Vec<(String, String)>>,
+    pub attachments: HashMap<String, super::sessions::attachments::DraftAttachments>,
     /// Uploaded size by hub path, from each `files.upload` result: decides
     /// whether an image is small enough to send as real image input.
     pub attachment_sizes: HashMap<String, u64>,
@@ -169,13 +172,15 @@ pub(in crate::ui) struct Extras {
     /// The list's visible height as last drawn, for scrolling a row into
     /// view (the list draws only the rows near it, so it scrolls itself).
     pub slash_list_height: gpui::Pixels,
-    pub sent_drafts: HashMap<String, String>,
+    /// Each session's draft out as a send, until its receipt.
+    pub sent_drafts: HashMap<String, crate::ui::sessions::sent::SentDraft>,
+    /// Where the composer's caret or selection started when last seen
+    /// (UTF-16): where the next change to it begins.
+    pub composer_from: usize,
     pub answer_watches: Vec<gpui::Subscription>,
-    pub sent_attachments: HashMap<String, Vec<(String, String)>>,
-    /// Passages quoted from the chat for each session's next message, the
-    /// ones a send in flight carried, and the selection Quote would take.
+    /// Passages quoted from the chat for each session's next message,
+    /// and the selection Quote would take.
     pub quotes: HashMap<String, Vec<String>>,
-    pub sent_quotes: HashMap<String, Vec<String>>,
     pub quote_pick: Option<quotes::QuotePick>,
     pub history_page: usize,
     pub history_scroll: gpui::ScrollHandle,
@@ -291,9 +296,34 @@ pub(in crate::ui) struct Extras {
     /// Archive changes sent to the hub and not yet confirmed: shown at once,
     /// settled by the hub's document or by the request's receipt.
     pub archive_pending: std::collections::BTreeMap<String, bool>,
+    /// A session [`Self::notice`] is about, by that notice's words, for the
+    /// button that opens it.
+    pub notice_session: Option<(String, wks_native::kernel::SessionId)>,
     /// An ended session opened from History's Resume: its transcript shows
     /// and the composer's next message resumes it, as for a paused one.
     pub resume_open: Option<String>,
+    /// Stopped sessions whose conversation was read and found empty: they
+    /// have nothing to resume ([`Workspace::nothing_to_resume`]).
+    pub no_conversation: std::collections::HashSet<String>,
+    /// Sessions whose resume the provider refused as having no conversation
+    /// ("No conversation found"): nothing to resume, whatever a read says.
+    pub no_resume: std::collections::HashSet<String>,
+    /// Of those, the ones whose refused agent has not exited yet, and
+    /// whether it was seen at rest since: shown stopped meanwhile
+    /// ([`Workspace::end_refused`]).
+    pub refused_live: std::collections::BTreeMap<String, bool>,
+    /// The resume this window has out (one launch at a time): its session,
+    /// and the draft it took until its receipt.
+    pub resume_out: Option<(String, crate::ui::sessions::sent::SentDraft)>,
+    /// The drafts of the resumes the hub took, by the number they went out
+    /// as, until the controller says what became of each
+    /// ([`Workspace::settle_resumes`]).
+    pub resumed: std::collections::BTreeMap<u64, crate::ui::sessions::sent::SentDraft>,
+    /// The paused session opened to resume, or whose composer took focus:
+    /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
+    pub prewarm_asked: Option<String>,
+    /// The session last told to the controller as the one to keep warm.
+    pub prewarm_sent: Option<String>,
     /// One write at a time per session; later clicks update the desired value.
     pub archive_inflight: std::collections::BTreeMap<String, bool>,
     pub archive_receipt: u64,
@@ -426,10 +456,9 @@ impl Extras {
             slash_menu_height: gpui::Pixels::ZERO,
             slash_list_height: gpui::Pixels::ZERO,
             sent_drafts: HashMap::new(),
+            composer_from: 0,
             answer_watches: Vec::new(),
-            sent_attachments: HashMap::new(),
             quotes: HashMap::new(),
-            sent_quotes: HashMap::new(),
             quote_pick: None,
             history_page: 0,
             history_scroll: gpui::ScrollHandle::new(),
@@ -508,7 +537,16 @@ impl Extras {
             title_sent: None,
             title_sent_after: 0,
             archive_pending: Default::default(),
+            notice_session: None,
             resume_open: None,
+            no_conversation: Default::default(),
+            no_resume: Default::default(),
+            refused_live: Default::default(),
+            resume_out: None,
+            resumed: Default::default(),
+            rename_sent: None,
+            prewarm_asked: None,
+            prewarm_sent: None,
             archive_inflight: Default::default(),
             archive_receipt: 0,
             archive_migrating: Default::default(),
@@ -1227,6 +1265,26 @@ impl Workspace {
         self.permission = Permission::Ask;
         self.load_models(true, cx);
     }
+    /// The hub's answer to this window's rename: a refusal says, in one
+    /// message, that the name is saved here only, replacing "Name saved".
+    pub(in crate::ui) fn note_rename_receipts(&mut self, cx: &mut Context<Self>) {
+        let Some(sent) = self.extras.rename_sent.clone() else {
+            return;
+        };
+        let answer = self
+            .receipts
+            .fresh
+            .iter()
+            .rfind(|r| matches!(r.action, Action::Rename(_)) && r.session.as_str() == sent);
+        if let Some(receipt) = answer {
+            if let Some(error) = &receipt.error {
+                self.extras.notice = error.clone();
+                cx.notify();
+            }
+            self.extras.rename_sent = None;
+        }
+    }
+
     /// Save the Session details name for this device; empty restores the
     /// agent's own title.
     pub(in crate::ui) fn save_session_name(&mut self, cx: &mut Context<Self>) {
@@ -1257,6 +1315,7 @@ impl Workspace {
                 && self.selected_session().is_some_and(|s| s.label != name)
             {
                 self.act(Action::Rename(name), cx);
+                self.extras.rename_sent = Some(id.to_string());
             }
         }
         cx.notify();

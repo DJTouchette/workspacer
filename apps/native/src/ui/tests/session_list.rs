@@ -174,6 +174,71 @@ fn failed_selection_does_not_leave_navigation_pending(cx: &mut TestAppContext) {
     });
 }
 
+/// `perf::OPEN` runs from the pick to that conversation's settled content;
+/// re-picking the open one waits on nothing.
+#[gpui::test]
+fn opening_a_conversation_is_timed_until_its_content_arrives(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.command(Command::Select("a".into()), cx);
+            assert!(!this.open_wait.1.pending(), "already open");
+            this.command(Command::Select("b".into()), cx);
+            assert!(this.open_wait.1.pending());
+            // The switch is published first, still loading.
+            let mut loading = state("b");
+            loading.conversation.loading = true;
+            this.update_view(Arc::new(loading), window, cx);
+            assert!(this.open_wait.1.pending(), "no content yet");
+            // Another conversation's content is not what was waited on.
+            this.update_view(Arc::new(state("a")), window, cx);
+            assert!(this.open_wait.1.pending());
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert!(!this.open_wait.1.pending(), "recorded once it settled");
+        })
+    });
+}
+
+/// Only content ends the wait as an open: a failed read, a dropped
+/// connection and a pick the controller ignores are not timed as one.
+#[gpui::test]
+fn an_open_that_brings_no_content_is_not_timed(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            // Content is timed, once.
+            this.command(Command::Select("b".into()), cx);
+            this.update_view(Arc::new(state("b")), window, cx);
+            assert_eq!(this.opens_timed, 1);
+            this.update_view(Arc::new(state("a")), window, cx);
+
+            // The read failed: the view settles with a notice and no rows.
+            this.command(Command::Select("b".into()), cx);
+            let mut failed = state("b");
+            failed.shell.notice = "Conversation unavailable: hub busy".into();
+            this.update_view(Arc::new(failed), window, cx);
+            assert!(!this.open_wait.1.pending());
+            assert_eq!(this.opens_timed, 1, "not recorded as an open");
+
+            // The connection dropped while it was loading.
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.command(Command::Select("b".into()), cx);
+            let mut lost = state("b");
+            lost.shell.connected = false;
+            this.update_view(Arc::new(lost), window, cx);
+            assert!(!this.open_wait.1.pending());
+            assert_eq!(this.opens_timed, 1);
+
+            // A session the controller has no row for is never selected.
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.command(Command::Select("gone".into()), cx);
+            assert!(!this.open_wait.1.pending(), "nothing to wait on");
+        })
+    });
+}
+
 #[gpui::test]
 fn keyboard_session_selection_uses_one_explicit_command(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -363,6 +428,51 @@ fn enter_saves_the_session_name_on_this_device(cx: &mut TestAppContext) {
         assert_eq!(saved.map(String::as_str), Some("Release prep"));
         assert_eq!(this.extras.notice, "Name saved");
         assert_eq!(this.screen, Screen::Session, "saving keeps the page open");
+    });
+}
+
+/// A rename the hub refuses gets one message in place of "Name saved",
+/// saying the name is kept on this device only.
+#[gpui::test]
+fn a_refused_hub_rename_replaces_name_saved(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(state("a")), window, cx);
+            this.extras
+                .name
+                .update(cx, |input, cx| input.set_value("Release prep", window, cx));
+            this.save_session_name(cx);
+            assert_eq!(this.extras.notice, "Name saved");
+        })
+    });
+    let mut renamed = false;
+    while let Ok(command) = commands.try_effect() {
+        renamed |= matches!(
+            command,
+            Command::Act {
+                action: Action::Rename(_),
+                ..
+            }
+        );
+    }
+    assert!(renamed, "the hub is asked too");
+    let refusal = "Name saved on this device only; the hub could not rename it: unknown session";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = state("a");
+            view.sessions.push_receipt(ActionReceipt {
+                number: 1,
+                session: "a".into(),
+                action: Action::Rename("Release prep".into()),
+                error: Some(refusal.into()),
+                refusal: None,
+                delivered: Default::default(),
+            });
+            this.update_view(Arc::new(view), window, cx);
+            assert_eq!(this.extras.notice, refusal);
+            assert!(this.extras.rename_sent.is_none());
+        })
     });
 }
 

@@ -1,5 +1,34 @@
 //! Engine-owned conversation fragments and status lines on the shared bus.
 //! Ready is a broker-committed generation barrier, not a subscribe acknowledgement.
+//!
+//! Ready says where the session's log stood at the barrier, when the engine
+//! can say; every fragment past that point follows on this topic.
+//!
+//! - With a live log it carries `seq` and `epoch`: the sequence of the log's
+//!   last item and the log life that sequence counts in. A sequence restarts
+//!   when a log is rebuilt (a revert, a new transcript), so `seq` alone does
+//!   not identify a position; the pair does.
+//! - With no live log it carries `seq: 0`, and `idle_epoch` when the engine
+//!   can name what a conversation read would serve at the barrier: a replay
+//!   of a file, named by the session row's facts (resident, stopped, spawn
+//!   generation, recorded transcript, provider, transport) and the file's
+//!   (path, length, mtime). A read with no live log that replayed a file
+//!   carries the same name for what it served, so equal names mean equal
+//!   replies. A read that replayed nothing, and a ready for a session no read
+//!   has replayed a file for (or that the engine's bounded memo dropped),
+//!   carry none.
+//!
+//! The client rule: after a completed read and a ready for the same session,
+//! whichever came first, the reader skips reading again only when
+//!
+//! - both carry `epoch`, and they are equal, and so are their `seq`; or
+//! - neither carries `epoch`, both carry `idle_epoch`, and they are equal.
+//!
+//! Then nothing was appended between the two, and whatever is appended next
+//! follows the ready (for a log that begins later, as its first, `reset`,
+//! fragment). In every other case, including a missing name on either side
+//! or a read that carried `epoch` against a ready that did not, it reads
+//! again.
 use crate::services::sessions::row::SessionRow;
 use crate::{Handle, protocol::Event};
 use anyhow::{Result, bail};
@@ -30,10 +59,35 @@ pub struct Delivery {
     kind: Kind,
     data: Value,
 }
+/// A log's last sequence and the epoch it counts in. The epoch is what makes
+/// "same `seq`" mean "same log": a rebuilt log (a revert, a new transcript)
+/// restarts its sequence and can pass through the same number again.
+type Position = (u64, Option<u64>);
+/// Where a log stood just before `delta`: what the ready that a fragment
+/// brings with it names. A reset starts the log over, so it stood at 0 —
+/// in the fragment's own epoch, which is the rebuilt log's.
+fn stood_before(delta: &ConversationDelta) -> Position {
+    let before = if delta.reset {
+        0
+    } else {
+        delta.seq.saturating_sub(delta.items.len() as u64)
+    };
+    (before, Some(delta.epoch))
+}
 trait Source: Send + Sync + 'static {
     fn conversations(&self) -> Result<broadcast::Receiver<ConversationDelta>>;
     fn status_lines(&self) -> Result<broadcast::Receiver<StatusLineUpdate>>;
     fn available(&self) -> bool;
+    /// Where `session`'s live log stands, read after [`Self::conversations`]
+    /// was subscribed: the sequence of its last item and the epoch that
+    /// sequence counts in (`(0, None)`: no live log). `None`: unknown.
+    fn position(&self, session: &str) -> Option<Position>;
+    /// The name of what a read of `session` with no live log would serve now
+    /// (see the module doc), `None` while it has a live log or when the
+    /// engine cannot say.
+    fn idle_epoch(&self, _session: &str) -> Option<u64> {
+        None
+    }
 }
 struct EngineSource(EmbeddedClient);
 impl Source for EngineSource {
@@ -48,6 +102,13 @@ impl Source for EngineSource {
             *self.0.status().borrow(),
             claudemon::daemon::embedded::Status::Ready(_)
         )
+    }
+    fn position(&self, session: &str) -> Option<Position> {
+        let position = self.0.conversation_position(session).ok()?;
+        Some(position.map_or((0, None), |(seq, epoch)| (seq, Some(epoch))))
+    }
+    fn idle_epoch(&self, session: &str) -> Option<u64> {
+        self.0.conversation_idle_epoch(session).ok()?
     }
 }
 struct Demand {
@@ -231,10 +292,22 @@ impl LiveStreams {
                     return None;
                 }
                 demand.active = true;
+                let mut ready = json!({"session_id":delivery.session,"ready":true});
+                // Both or neither: a reader may skip its read only when the
+                // log it read stands at this sequence in this epoch.
+                if let Some(seq) = delivery.data["seq"].as_u64() {
+                    ready["seq"] = json!(seq);
+                    if let Some(epoch) = delivery.data["epoch"].as_u64() {
+                        ready["epoch"] = json!(epoch);
+                    } else if let Some(idle) = delivery.data["idle_epoch"].as_u64() {
+                        // No live log at the barrier: which such stretch.
+                        ready["idle_epoch"] = json!(idle);
+                    }
+                }
                 Some(Event::new(
                     format!("{PREFIX}{}", delivery.session),
                     "brain",
-                    json!({"session_id":delivery.session,"ready":true}),
+                    ready,
                 ))
             }
             Kind::Delta if demand.active => Some(Event::new(
@@ -245,7 +318,15 @@ impl LiveStreams {
             _ => None,
         }
     }
-    fn pending_ready(&self, id: &str, generation: u64) -> Option<Delivery> {
+    /// `seq`: where the live log stood, such that every fragment past it is
+    /// still to come through [`Self::run`]'s loop (so behind this ready).
+    fn pending_ready(
+        &self,
+        id: &str,
+        generation: u64,
+        position: Option<Position>,
+        idle_epoch: Option<u64>,
+    ) -> Option<Delivery> {
         let mut state = self.state.lock().unwrap();
         if state.closed || !state.subscribed {
             return None;
@@ -263,7 +344,11 @@ impl LiveStreams {
             session: id.into(),
             generation,
             kind: Kind::Ready,
-            data: Value::Null,
+            data: position.map_or(Value::Null, |(seq, epoch)| {
+                // An idle name speaks only for a barrier with no live log.
+                let idle = idle_epoch.filter(|_| epoch.is_none());
+                json!({"seq":seq,"epoch":epoch,"idle_epoch":idle})
+            }),
         })
     }
     fn invalidate_stream(&self) {
@@ -300,7 +385,18 @@ impl LiveStreams {
             .map(|(id, d)| (id.clone(), d.generation))
             .collect();
         for (id, generation) in wanted {
-            if let Some(delivery) = self.pending_ready(&id, generation) {
+            // Asked here, in the loop that also forwards the fragments: the
+            // engine stream is already subscribed (a ready is only pending
+            // then), so anything pushed after this answer is forwarded after
+            // this ready.
+            let position = self.source.position(&id);
+            // Asked after the position: a log that began in between leaves
+            // this name standing, and its first fragment follows the ready.
+            let idle = match position {
+                Some((_, None)) => self.source.idle_epoch(&id),
+                _ => None,
+            };
+            if let Some(delivery) = self.pending_ready(&id, generation, position, idle) {
                 self.send(hub, delivery).await?;
             }
         }
@@ -355,7 +451,9 @@ impl LiveStreams {
               Ok(delta)=>{
                let generation=self.state.lock().unwrap().wanted.get(&delta.session_id).map(|d|d.generation);
                if let Some(generation)=generation {
-                if let Some(ready)=self.pending_ready(&delta.session_id,generation){self.send(&hub,ready).await?;}
+                // This fragment goes out right behind its ready: the log stood
+                // just short of it (a reset starts the log over).
+                if let Some(ready)=self.pending_ready(&delta.session_id,generation,Some(stood_before(&delta)),None){self.send(&hub,ready).await?;}
                 let delivery=Delivery{session:delta.session_id.clone(),generation,kind:Kind::Delta,data:serde_json::to_value(delta)?};self.send(&hub,delivery).await?;
                }
               },
@@ -386,6 +484,12 @@ mod tests {
         status: broadcast::Sender<StatusLineUpdate>,
         initial: Mutex<Vec<ConversationDelta>>,
         starts: AtomicUsize,
+        /// What the engine would answer for a session's live log sequence.
+        seqs: Mutex<BTreeMap<String, u64>>,
+        /// A session's log epoch when it is not [`EPOCH`].
+        epochs: Mutex<BTreeMap<String, u64>>,
+        /// Sessions with no live log, and what the engine calls that stretch.
+        idle: Mutex<BTreeMap<String, u64>>,
     }
     impl FixtureSource {
         fn new(capacity: usize, initial: Vec<ConversationDelta>) -> Arc<Self> {
@@ -396,6 +500,9 @@ mod tests {
                 status,
                 initial: Mutex::new(initial),
                 starts: AtomicUsize::new(0),
+                seqs: Mutex::default(),
+                epochs: Mutex::default(),
+                idle: Mutex::default(),
             })
         }
     }
@@ -414,11 +521,25 @@ mod tests {
         fn available(&self) -> bool {
             true
         }
+        fn idle_epoch(&self, session: &str) -> Option<u64> {
+            self.idle.lock().unwrap().get(session).copied()
+        }
+        fn position(&self, session: &str) -> Option<Position> {
+            if self.idle.lock().unwrap().contains_key(session) {
+                return Some((0, None));
+            }
+            let seq = self.seqs.lock().unwrap().get(session).copied()?;
+            let epoch = self.epochs.lock().unwrap().get(session).copied();
+            Some((seq, Some(epoch.unwrap_or(EPOCH))))
+        }
     }
+    /// The one log life these fixtures speak for.
+    const EPOCH: u64 = 5;
     fn delta(id: &str, seq: u64, text: &str) -> ConversationDelta {
         ConversationDelta {
             session_id: id.into(),
             seq,
+            epoch: EPOCH,
             reset: seq == 1,
             items: vec![ConversationItem::AssistantText {
                 text: text.into(),
@@ -434,6 +555,19 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+    /// End `id`'s ready, as a hidden interval does. Call it after changing
+    /// what the source answers: the demand starts over under a new
+    /// generation, so an answer the loop asked for before the change, and
+    /// still holds, is dropped instead of announced.
+    fn end_ready(service: &LiveStreams, id: &str) {
+        let mut state = service.state.lock().unwrap();
+        state.next += 1;
+        let generation = state.next;
+        let demand = state.wanted.get_mut(id).unwrap();
+        demand.generation = generation;
+        demand.active = false;
+        demand.ready_queued = false;
     }
     async fn next(events: &mut broadcast::Receiver<Event>) -> Event {
         tokio::time::timeout(Duration::from_secs(3), events.recv())
@@ -564,7 +698,7 @@ mod tests {
         service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
         let old = service.state.lock().unwrap().wanted["s1"].generation;
-        let old_ready = service.pending_ready("s1", old).unwrap();
+        let old_ready = service.pending_ready("s1", old, None, None).unwrap();
         service.set_demand("sessions.conversation.s1", false);
         service.set_demand("sessions.conversation.s1", true);
         service.state.lock().unwrap().subscribed = true;
@@ -572,7 +706,9 @@ mod tests {
         assert_ne!(old, replacement);
         assert!(service.accept_delivery(old_ready).is_none());
         assert!(!service.state.lock().unwrap().wanted["s1"].active);
-        let current = service.pending_ready("s1", replacement).unwrap();
+        let current = service
+            .pending_ready("s1", replacement, None, None)
+            .unwrap();
         assert_eq!(
             service.accept_delivery(current).unwrap().data.unwrap()["ready"],
             true
@@ -582,6 +718,106 @@ mod tests {
         assert!(service.state.lock().unwrap().wanted.is_empty());
         service.set_demand("sessions.conversation.s1", true);
         assert!(service.state.lock().unwrap().wanted.is_empty());
+    }
+    /// With no live log, ready carries the engine's name for what a read would
+    /// serve, so a consumer whose read carried the same need not read again.
+    /// A live log's ready never carries the name.
+    #[tokio::test]
+    async fn ready_names_the_stretch_with_no_live_log() {
+        let source = FixtureSource::new(8, vec![]);
+        source.idle.lock().unwrap().insert("s1".into(), 41);
+        source.seqs.lock().unwrap().insert("s2".into(), 3);
+        let (_hub, _service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s1","ready":true,"seq":0,"idle_epoch":41})
+        );
+        client
+            .topics(
+                [
+                    "sessions.conversation.s1".into(),
+                    "sessions.conversation.s2".into(),
+                ]
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s2","ready":true,"seq":3,"epoch":EPOCH})
+        );
+    }
+    /// Ready says where the engine's live log stood, so a consumer whose own
+    /// read ended there need not read again. Asked from the forwarding loop
+    /// once the stream is subscribed; a fragment that brings its own ready
+    /// puts the log just short of itself.
+    #[tokio::test]
+    async fn ready_carries_where_the_live_log_stood() {
+        let source = FixtureSource::new(8, vec![]);
+        source.seqs.lock().unwrap().insert("s1".into(), 7);
+        let (hub, service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s1","ready":true,"seq":7,"epoch":EPOCH})
+        );
+        // The engine's answer is unknown for s2: ready as it always was.
+        client
+            .topics(
+                [
+                    "sessions.conversation.s1".into(),
+                    "sessions.conversation.s2".into(),
+                ]
+                .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s2","ready":true})
+        );
+        // A hidden interval ended s2's ready. The next one comes with the
+        // next fragment (stamped just short of it) or from the loop's own
+        // pass (stamped with the engine's answer): the same sequence.
+        source.seqs.lock().unwrap().insert("s2".into(), 10);
+        source.epochs.lock().unwrap().insert("s2".into(), EPOCH + 1);
+        end_ready(&service, "s2");
+        let _ = source.delta.send(ConversationDelta {
+            session_id: "s2".into(),
+            seq: 12,
+            // Another log than s1's: the ready names this one's epoch,
+            // whichever way it comes.
+            epoch: EPOCH + 1,
+            reset: false,
+            items: vec![
+                ConversationItem::AssistantText {
+                    text: "a".into(),
+                    timestamp: None,
+                },
+                ConversationItem::AssistantText {
+                    text: "b".into(),
+                    timestamp: None,
+                },
+            ],
+        });
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s2","ready":true,"seq":10,"epoch":EPOCH + 1})
+        );
+        assert_eq!(next(&mut events).await.data.unwrap()["seq"], 12);
+        client.close();
+        until(|| source.delta.receiver_count() == 0).await;
+        tokio::task::spawn_blocking(move || hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
     }
     #[tokio::test]
     async fn disconnect_releases_demand_and_new_subscriber_gets_a_new_ready() {
@@ -783,6 +1019,127 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+    /// A fragment that rebuilds the log (`reset`) and brings its own ready:
+    /// the log starts over, so the ready stands at 0 in the NEW epoch, and
+    /// a reader holding the old log at any sequence cannot mistake it.
+    #[tokio::test]
+    async fn a_reset_fragment_brings_a_ready_at_the_start_of_its_new_epoch() {
+        let source = FixtureSource::new(8, vec![]);
+        source.seqs.lock().unwrap().insert("s1".into(), 3);
+        let (hub, service, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut events).await.data.unwrap(),
+            json!({"session_id":"s1","ready":true,"seq":3,"epoch":EPOCH})
+        );
+        // A hidden interval ended that ready; the log is then rebuilt, and
+        // the engine answers for the rebuilt log from here on.
+        source.epochs.lock().unwrap().insert("s1".into(), EPOCH + 7);
+        end_ready(&service, "s1");
+        let rebuilt = |text: &str| ConversationItem::AssistantText {
+            text: text.into(),
+            timestamp: None,
+        };
+        let _ = source.delta.send(ConversationDelta {
+            session_id: "s1".into(),
+            // The same count the old log stood at.
+            seq: 3,
+            epoch: EPOCH + 7,
+            reset: true,
+            items: vec![rebuilt("a"), rebuilt("b"), rebuilt("c")],
+        });
+        // The ready comes with the fragment (the log stood at 0) or from
+        // the loop's own pass (the engine's answer, the rebuilt log whole):
+        // in the new epoch either way, never the old log's.
+        let ready = next(&mut events).await.data.unwrap();
+        assert_eq!(ready["ready"], true);
+        assert_eq!(ready["epoch"], EPOCH + 7);
+        assert!(ready["seq"] == 0 || ready["seq"] == 3, "{ready}");
+        let fragment = next(&mut events).await.data.unwrap();
+        assert_eq!(fragment["reset"], true);
+        assert_eq!(fragment["seq"], 3);
+        assert_eq!(fragment["epoch"], EPOCH + 7);
+        client.close();
+        until(|| source.delta.receiver_count() == 0).await;
+        tokio::task::spawn_blocking(move || hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    /// What the ready a fragment brings names, by itself: just short of the
+    /// fragment, or the start of a log the fragment rebuilds.
+    #[test]
+    fn a_fragments_ready_stands_just_before_it_or_at_the_start_of_a_rebuilt_log() {
+        let mut fragment = delta("s1", 12, "one item");
+        fragment.epoch = 40;
+        fragment.reset = false;
+        assert_eq!(stood_before(&fragment), (11, Some(40)));
+        fragment.reset = true;
+        assert_eq!(stood_before(&fragment), (0, Some(40)));
+        // Never below zero, whatever a fragment claims.
+        fragment.reset = false;
+        fragment.seq = 0;
+        assert_eq!(stood_before(&fragment), (0, Some(40)));
+    }
+    /// A lagged stream is invalidated and subscribed again: the ready that
+    /// follows says where the engine's log stands NOW, in its epoch, so a
+    /// reader whose own read ended short of it reads again for what the lag
+    /// dropped.
+    #[tokio::test]
+    async fn the_ready_after_a_lag_names_where_the_log_stands_now() {
+        let source = FixtureSource::new(
+            1,
+            vec![
+                delta("s1", 1, "old-one"),
+                delta("s1", 2, "old-two"),
+                delta("s1", 3, "old-three"),
+            ],
+        );
+        source.seqs.lock().unwrap().insert("s1".into(), 3);
+        let (hub, _, client, mut events) = rig(source.clone(), shown(), None).await;
+        client
+            .topics(["sessions.conversation.s1".into()].into())
+            .await
+            .unwrap();
+        until(|| source.starts.load(Ordering::SeqCst) >= 2).await;
+        let mut readies = 0;
+        // Every ready, before the lag was noticed or after it, stands at
+        // the engine's answer: none is stamped from a dropped fragment.
+        loop {
+            let event = tokio::time::timeout(Duration::from_millis(400), events.recv()).await;
+            let Ok(Ok(event)) = event else { break };
+            let data = event.data.unwrap();
+            if data["ready"] == true {
+                assert_eq!(
+                    data,
+                    json!({"session_id":"s1","ready":true,"seq":3,"epoch":EPOCH})
+                );
+                readies += 1;
+            }
+        }
+        assert!(readies >= 1, "the resubscribed stream announced itself");
+        source.delta.send(delta("s1", 4, "after the lag")).unwrap();
+        loop {
+            let data = next(&mut events).await.data.unwrap();
+            if data["ready"] == true {
+                assert_eq!(data["epoch"], EPOCH);
+                continue;
+            }
+            assert_eq!(
+                (data["seq"].clone(), data["reset"].clone()),
+                (json!(4), json!(false))
+            );
+            break;
+        }
+        drop(client);
+        tokio::task::spawn_blocking(move || hub.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+    }
     #[tokio::test]
     async fn upstream_layout_curates_hidden_history_and_new_visibility_gets_ready() {
         let source = FixtureSource::new(8, vec![]);
@@ -805,6 +1162,8 @@ mod tests {
         until(|| source.delta.receiver_count() == 1).await;
         source.delta.send(delta("s1", 1, "hidden")).unwrap();
         source.delta.send(delta("unknown", 1, "unknown")).unwrap();
+        // Both were taken while the layout still hid them.
+        until(|| source.delta.is_empty()).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(80), events.recv())
                 .await

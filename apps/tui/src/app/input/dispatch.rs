@@ -6,11 +6,13 @@ use super::*;
 
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
+        // A second press confirms only when nothing came between.
+        self.armed_before = self.armed.take();
         // The help overlay swallows input: any key dismisses it (Ctrl-C still
         // quits, so a stuck overlay can never trap the user).
         if self.help {
             if is_ctrl_c(&key) {
-                self.should_quit = true;
+                self.request_quit();
             } else {
                 self.help = false;
             }
@@ -230,7 +232,7 @@ impl App {
         let count = self.count.take();
         let n = count.unwrap_or(1);
         match action {
-            Quit => self.should_quit = true,
+            Quit => self.request_quit(),
             Back => self.close_chat(),
             Refresh => self.on_changed(),
             Help => self.help = true,
@@ -284,8 +286,13 @@ impl App {
                 }
             }
             Attach => {
-                if self.open_session_id().is_some() {
-                    self.term_attached = true;
+                // Not to a launch still being answered: its keystrokes would
+                // go to an id the daemon may not know, or may confirm under
+                // another.
+                if let Some(sid) = self.open_session_id() {
+                    if !self.blocked_by_launch(&sid) {
+                        self.term_attached = true;
+                    }
                 }
             }
             InsertMode => {
@@ -305,13 +312,33 @@ impl App {
             }
             ScrollUp => {
                 self.chat_follow = false;
+                // Scrolling up against the top of a windowed transcript asks
+                // the daemon for the history above it.
+                if self.chat_scroll == 0 {
+                    self.load_older();
+                }
                 self.chat_scroll = self.chat_scroll.saturating_sub(n);
             }
             Approve => self.approve("yes", "Approved"),
             Deny => self.approve("no", "Denied"),
             ApproveAlways => self.approve("always", "Approved (always)"),
             Interrupt => self.signal("SIGINT", "Interrupted"),
-            Stop => self.signal("SIGTERM", "Stopped"),
+            Stop => {
+                // On a failed launch's row there is nothing to stop: X
+                // dismisses the row instead.
+                let failed = self
+                    .target_session()
+                    .filter(|sid| self.failed_launch(sid).is_some());
+                match failed {
+                    Some(sid) => {
+                        self.dismiss_launch(&sid);
+                    }
+                    // In the list X only dismisses failed launches: an
+                    // agent is stopped from its chat.
+                    None if matches!(self.view, View::List) => {}
+                    None => self.signal("SIGTERM", "Stopped"),
+                }
+            }
             SplitRight => self.split_pane(SplitDir::Columns),
             SplitDown => self.split_pane(SplitDir::Rows),
             FocusNextPane => self.focus_pane(1),
@@ -326,11 +353,17 @@ impl App {
             CleanupSidebar => self.open_cleanup(),
             UndoCleanup => self.undo_cleanup(),
             OpenFilter => self.open_filter(),
-            OpenCmdline => self.cmdline = Some(String::new()),
+            OpenCmdline => {
+                self.cmdline = Some(String::new());
+                // `:q` repeated is a second press: opening the line for it
+                // must not disarm the first.
+                self.keep_quit_armed();
+            }
             OpenSearch => self.open_search(),
             SwitchModel => self.open_model_picker(),
             CyclePermissionMode => self.cycle_permission_mode(),
             Handoff => self.open_handoff_picker(),
+            UseFirstMessage => self.use_first_message(),
         }
     }
 
@@ -343,6 +376,25 @@ impl App {
             KeyCode::Backspace => {
                 self.input.pop();
             }
+            // Ctrl/Alt chords are never text: a global one that keeps the
+            // user in this composer (Ctrl-C asks to quit, Ctrl-K opens the
+            // palette) runs; any other is ignored. Ctrl+Alt together is
+            // AltGr on Windows consoles (`@ { } [ ] \ | ~ €`): text.
+            KeyCode::Char(_)
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && !key
+                        .modifiers
+                        .contains(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let chord = Chord::from_event(&key);
+                if let Some(action @ (Action::Quit | Action::Palette)) =
+                    self.keymap.action(Context::Global, chord)
+                {
+                    self.dispatch_action(action);
+                }
+            }
             KeyCode::Char(c) => self.input.push(c),
             _ => {}
         }
@@ -354,7 +406,7 @@ impl App {
         let Some(sid) = self.target_session() else {
             return;
         };
-        if self.blocked_by_offline_hub(&sid) {
+        if self.blocked(&sid) {
             return;
         }
         // `driver_for`: remote sessions signal via `hub:<peer>/sessions.signal`.
@@ -375,7 +427,7 @@ impl App {
             return;
         }
         if let Some((sid, qs)) = self.target_questions() {
-            if self.blocked_by_offline_hub(&sid) {
+            if self.blocked(&sid) {
                 return;
             }
             self.input.clear();
@@ -396,15 +448,88 @@ impl App {
             return;
         };
         let sid = agent.session_id.clone();
+        if let Some((_, failure)) = self.failed_launch(sid.as_str()) {
+            // Nothing to send to: the text stays where it is.
+            let what = failure.label();
+            self.set_toast(format!(
+                "{what} — S relaunches it with this text, X dismisses it"
+            ));
+            return;
+        }
+        if self.launching.contains(sid.as_str()) {
+            self.hold_for_launch(sid.as_str(), text);
+            return;
+        }
         if self.blocked_by_offline_hub(sid.as_str()) {
             return;
         }
         self.input.clear();
+        self.send_chat(sid, text);
+    }
+
+    /// Keep a message typed into a chat whose launch is not answered yet: it
+    /// is echoed now and sent once the launch is confirmed (to the id it is
+    /// confirmed under), or handed back if it is refused. One at a time; a
+    /// second stays in the composer.
+    fn hold_for_launch(&mut self, proposed: &str, text: String) {
+        if self.launch_held.contains_key(proposed) {
+            self.set_toast("still starting — one message is already waiting to be sent");
+            return;
+        }
+        self.input.clear();
+        if !text.starts_with('/') {
+            self.pending_echo = Some(text.clone());
+            self.invalidate_transcript_cache();
+        }
+        self.launch_held.insert(proposed.to_string(), text);
+        self.set_toast("Will send once the agent is up");
+    }
+
+    /// Send `text` to `sid` as a chat message, with an optimistic echo when
+    /// that chat is the one shown.
+    /// A launch's first message, then a message held for it, from one task
+    /// so the agent gets them in that order. A first message that fails is
+    /// handed back with the held one after it, rather than sending the held
+    /// one alone ahead of it.
+    pub(in crate::app) fn send_in_order(
+        &mut self,
+        sid: SessionId,
+        first: String,
+        held: Option<String>,
+    ) {
+        let drv = self.driver_for(sid.as_str());
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = drv.message(sid.as_str(), &first).await {
+                let text = match held {
+                    Some(held) => crate::app::session::join_text(first, held),
+                    None => first,
+                };
+                let _ = tx.send(AppMsg::FirstMessageUnsent {
+                    session_id: sid,
+                    text,
+                    error: e.to_string(),
+                });
+                return;
+            }
+            if let Some(held) = held {
+                if let Err(e) = drv.message(sid.as_str(), &held).await {
+                    let _ = tx.send(AppMsg::SendFailed {
+                        session_id: sid,
+                        text: held,
+                        error: e.to_string(),
+                    });
+                }
+            }
+        });
+    }
+
+    pub(in crate::app) fn send_chat(&mut self, sid: SessionId, text: String) {
         // Optimistic echo: render the message as a pending user turn now; the
         // refold that includes it (or a failure) retires it. Slash commands
         // don't echo — the daemon records them as filtered meta
         // (<command-name>…), so no refold could ever retire theirs.
-        if !text.starts_with('/') {
+        if !text.starts_with('/') && self.chat_session_id().as_deref() == Some(sid.as_str()) {
             self.pending_echo = Some(text.clone());
             self.invalidate_transcript_cache();
         }
@@ -412,6 +537,7 @@ impl App {
         let drv = self.driver_for(sid.as_str());
         let cm = self.claudemon.clone();
         let tx = self.tx.clone();
+        let limit = self.conv_limit(sid.as_str());
         tokio::spawn(async move {
             let remote = drv.hub.is_some();
             match drv.message(sid.as_str(), &text).await {
@@ -433,11 +559,13 @@ impl App {
                             .await;
                         }
                     } else {
-                        crate::app::tasks::fetch_transcript(&cm, &tx, sid.into_string()).await;
+                        crate::app::tasks::fetch_transcript(&cm, &tx, sid.into_string(), limit)
+                            .await;
                     }
                 }
                 Err(e) => {
                     let _ = tx.send(AppMsg::SendFailed {
+                        session_id: sid,
                         text,
                         error: e.to_string(),
                     });

@@ -412,7 +412,7 @@ async fn run(
             frame=connection.recv()=>match frame {
                 Ok(frame) if frame.op=="event"=>{if let Some(event)=frame.event{let _=events.send(event);}},
                 Ok(frame) if frame.op=="result" || frame.op=="error"=>{
-                    if let Some(reply)=pending.remove(&frame.id){let _=reply.send(if frame.op=="error" {Err(anyhow!(frame.error))} else {Ok(frame.result.unwrap_or(Value::Null))});}
+                    if let Some(reply)=pending.remove(&frame.id){let _=reply.send(if frame.op=="error" {Err(frame.failed())} else {Ok(frame.result.unwrap_or(Value::Null))});}
                 }
                 Ok(_)=>(),Err(reason)=>break reason,
             },

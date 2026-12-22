@@ -521,6 +521,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "Please fix the Flaky Parser test".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
@@ -548,6 +549,7 @@ mod tests {
             config_root: None,
             provider: Some("claude".into()),
             transport: Some("stream".into()),
+            conversation_on_record: false,
         }]);
 
         let (status, body) = request(state.clone(), get("/search?q=flaky%20parser")).await;

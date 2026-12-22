@@ -31,6 +31,13 @@ pub fn config_directory() -> Result<PathBuf> {
         ".config/workspacer"
     }))
 }
+/// What a missing identity is judged against, beside its own lock.
+const IDENTITY_LOCK: &str = ".remote-token.lock";
+/// The configuration a person (or an installer, or an Electron 0.170.0
+/// sharing the folder) may write into a desktop data folder before its
+/// first start. See [`load_or_create_desktop_host_token_after`].
+const DESKTOP_SEEDED: &[&str] = &["config.yaml", "config.yaml.lock"];
+
 pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<String> {
     load_or_create_host_token_after(
         directory,
@@ -41,10 +48,44 @@ pub fn load_or_create_host_token(directory: &Path, allow_new: bool) -> Result<St
 /// As [`load_or_create_host_token`], judging a missing token against what the
 /// directory held before this process wrote into it (`before`), not against
 /// files this same start has written since.
+///
+/// A `config.yaml` counts as existing state here: a server deployment's
+/// bootstrap seeds it on every boot, so it cannot tell a fresh volume from a
+/// wiped one, and the first identity there is provisioned explicitly.
 pub fn load_or_create_host_token_after(
     directory: &Path,
     allow_new: bool,
     before: &crate::state_loss::Snapshot,
+) -> Result<String> {
+    host_token(directory, allow_new, before, &[IDENTITY_LOCK], SERVE_WAYS)
+}
+/// The ways forward a refused identity names, as the process that refused
+/// can take them: `serve` and `token init-host` take flags, the desktop
+/// app's embedded backend only its environment.
+const SERVE_WAYS: &str = "Restore remote-token from a backup and start again, supply --token, or start over with a new identity (everything paired must pair again) with --allow-new-token or WORKSPACER_ALLOW_NEW_TOKEN=1";
+const DESKTOP_WAYS: &str = "Restore remote-token from a backup and start again, or start over with a new identity (everything paired must pair again) by starting the app with WORKSPACER_ALLOW_NEW_TOKEN=1";
+/// [`load_or_create_host_token_after`] for the desktop app's own data
+/// folder, where nothing re-seeds a configuration: a `config.yaml` written
+/// before the first start (by hand, an installer, a test harness) is no
+/// evidence that an identity ever existed, so that start mints one. Every
+/// start that had an identity also left files this still counts
+/// (`hub-port`, `tokens.json`, `vapid.json`, ...), so a folder restored
+/// without its token still refuses.
+pub fn load_or_create_desktop_host_token_after(
+    directory: &Path,
+    allow_new: bool,
+    before: &crate::state_loss::Snapshot,
+) -> Result<String> {
+    let mut neutral = vec![IDENTITY_LOCK];
+    neutral.extend_from_slice(DESKTOP_SEEDED);
+    host_token(directory, allow_new, before, &neutral, DESKTOP_WAYS)
+}
+fn host_token(
+    directory: &Path,
+    allow_new: bool,
+    before: &crate::state_loss::Snapshot,
+    neutral: &[&str],
+    ways: &str,
 ) -> Result<String> {
     std::fs::create_dir_all(directory)?;
     let _lock = auth::StoreLock::take(&directory.join(".remote-token"))?;
@@ -58,16 +99,24 @@ pub fn load_or_create_host_token_after(
     // Preserve the CLI's read-error refusal; the diagnostic helper itself
     // follows legacy Suspected's missing/unreadable-root -> false contract.
     std::fs::read_dir(directory)?;
-    let previous = crate::state_loss::suspected_before(
+    let evidence = crate::state_loss::evidence_before(
         Some(before),
         directory,
         std::ffi::OsStr::new("remote-token"),
-        &[std::ffi::OsStr::new(".remote-token.lock")],
+        &neutral.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(),
     );
-    if previous && !allow_new {
+    if !evidence.is_empty() && !allow_new {
         bail!(
-            "STATE LOSS: remote-token is missing but this configuration directory contains existing state; restore the pairing credential, supply --token, or explicitly use --allow-new-token"
+            "STATE LOSS: remote-token is missing but this configuration directory contains existing state ({} holds {}). Phones, browsers and linked hubs paired with the old identity can no longer connect. {ways}",
+            directory.display(),
+            crate::state_loss::describe(&evidence),
         )
+    }
+    if !evidence.is_empty() {
+        eprintln!(
+            "STATE LOSS: remote-token was missing beside existing state in {}; minting a new identity as explicitly allowed. Everything paired with the old one must pair again.",
+            directory.display()
+        );
     }
     use base64::Engine;
     use rand::RngCore;

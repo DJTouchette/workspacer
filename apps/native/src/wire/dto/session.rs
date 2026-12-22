@@ -344,11 +344,24 @@ pub struct ActionReply {
     /// The images reached the agent only as file paths.
     #[serde(default, deserialize_with = "super::decode::exactly_true")]
     pub images_as_markers: bool,
+    /// The message resumed the stopped session it went to.
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    pub resumed: bool,
+    /// It went to `session_id`, not the session written to.
+    #[serde(default, deserialize_with = "super::decode::exactly_true")]
+    redirected: bool,
+    #[serde(default, deserialize_with = "lenient")]
+    session_id: Option<String>,
 }
 
 impl ActionReply {
     pub fn parse(reply: &Value) -> Self {
         super::decode::object(reply)
+    }
+
+    /// The session a routed message went to instead of the one written to.
+    pub fn went_to(&self) -> Option<&str> {
+        self.session_id.as_deref().filter(|_| self.redirected)
     }
 
     /// The hub held it for later (`queued: true` or `disposition: "queued"`).
@@ -520,6 +533,10 @@ pub struct SessionPatch {
     pub subagents: Option<Value>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Value>,
+    /// Whether its latest life was refused a resume, as folded: a roster
+    /// read may still say so of the life before.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub resume_refused: Option<bool>,
 }
 
 impl SessionPatch {
@@ -580,8 +597,22 @@ impl SessionPatch {
             pending_questions,
             tool_calls,
             subagents,
-            workflows
+            workflows,
+            resume_refused
         );
+    }
+
+    /// The hub took a resume of a session whose held row still says it
+    /// ended: it reads Starting until the hub's next row. This client's own
+    /// guess, never the hub's word that the session is up
+    /// ([`Session::reported_up`]).
+    pub fn resume_taken(session: SessionId) -> Self {
+        Self {
+            session_id: Some(session),
+            mode: Some(SessionMode::Unknown),
+            starting: Some(true),
+            ..Default::default()
+        }
     }
 
     /// The session row this patch projects, as [`Session::merge`] folds it.

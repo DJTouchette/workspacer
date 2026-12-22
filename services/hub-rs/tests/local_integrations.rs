@@ -63,3 +63,31 @@ fn existing_pairing_identity_wins_and_experimental_identity_is_preserved() {
     assert!(configure_local_integrations(&mut options).is_err());
     assert!(!lost.path().join("remote-token").exists());
 }
+
+/// The native app's first start on a data folder whose configuration was
+/// written beforehand (`wks-native --rust-local-dir` with a seeded
+/// `config/config.yaml`) mints its identity instead of refusing.
+#[test]
+fn a_first_start_beside_a_preseeded_config_mints_its_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("config.yaml"),
+        "sessions:\n  prewarmResume: false\n",
+    )
+    .unwrap();
+    let mut options = Options::default();
+    options.config_dir = Some(directory.path().into());
+    configure_local_integrations(&mut options).unwrap();
+    assert_eq!(options.token.len(), 32);
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("remote-token"))
+            .unwrap()
+            .trim(),
+        options.token
+    );
+    // The seeded file is left as it was.
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("config.yaml")).unwrap(),
+        "sessions:\n  prewarmResume: false\n"
+    );
+}

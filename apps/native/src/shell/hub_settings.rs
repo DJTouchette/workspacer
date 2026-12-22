@@ -125,6 +125,8 @@ pub fn hub_settings(config: &Value) -> Value {
         "managerProvider": manager,
         "pollUsageOnBoot": config["usage"]["pollOnBoot"] != false,
         "checkProviderOnStartup": config["agents"]["checkProviderOnStartup"] != false,
+        // Off unless exactly true, like the hub's `prewarm_resume`.
+        "prewarmResume": config["sessions"]["prewarmResume"] == true,
         // On unless it is exactly false, like the hub's `lookout_summaries`.
         "lookoutSummaries": config["agents"]["lookout"]["summaries"] != false,
         // The assistant's own folder ("": the hub's default) and when it
@@ -172,6 +174,9 @@ pub struct HubSettings {
     pub manager_provider: Provider,
     pub poll_usage_on_boot: bool,
     pub check_provider_on_startup: bool,
+    /// `sessions.prewarmResume`: opening a paused Claude session starts its
+    /// CLI ahead of the message that resumes it.
+    pub prewarm_resume: bool,
     /// `agents.lookout.summaries`: the hub keeps running lineage summaries
     /// with the summary model.
     pub lookout_summaries: bool,
@@ -279,6 +284,7 @@ mod tests {
                 "managerProvider": "claude",
                 "pollUsageOnBoot": true,
                 "checkProviderOnStartup": true,
+                "prewarmResume": false,
                 "lookoutSummaries": true,
                 "pullRequestAutoLink": true,
                 "pullRequestNotifyAgent": true,
@@ -350,6 +356,20 @@ mod tests {
         assert_eq!(set["lookoutSummaries"], false);
         assert_eq!(set["pullRequestAutoLink"], true);
         assert_eq!(set["pullRequestNotifyAgent"], false);
+        // Pre-warm is off unless exactly true.
+        assert_eq!(set["prewarmResume"], false);
+        for (value, on) in [
+            (json!(true), true),
+            (json!("yes"), false),
+            (json!(1), false),
+        ] {
+            let read = hub_settings(&json!({"sessions": {"prewarmResume": value}}));
+            assert_eq!(read["prewarmResume"], on);
+            assert_eq!(
+                <HubSettings as crate::requests::Reply>::parse(&read).map(|s| s.prewarm_resume),
+                Some(on)
+            );
+        }
         let assistant = hub_settings(&json!({"agents": {"lookout": {
             "cwd": " /srv/juno ", "freshAfterIdleHours": 24}}}));
         assert_eq!(assistant["lookoutCwd"], "/srv/juno");

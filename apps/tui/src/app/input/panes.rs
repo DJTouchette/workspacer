@@ -88,7 +88,10 @@ impl App {
         self.insert_mode = false;
         self.term_attached = false;
         self.pending_echo = None;
-        self.invalidate_transcript_cache();
+        // The composer is the shown chat's own.
+        self.switch_composer();
+        // The render memo is keyed by session: the renderer parks this chat's
+        // lines and takes the next one's back if its fold has not changed.
         let Some(tab) = self.active_tab().cloned() else {
             return;
         };
@@ -98,7 +101,9 @@ impl App {
         let transcript_only = tab.kind == TabKind::Claude
             && (self.no_terminal.contains(tab.session_id.as_str())
                 || self.is_stream_session(&tab.session_id)
-                || self.is_remote_session(&tab.session_id));
+                || self.is_remote_session(&tab.session_id)
+                // A failed launch: no terminal, and its chat says why.
+                || self.failed_launch(&tab.session_id).is_some());
         if transcript_only {
             self.chat_mode = ChatMode::Transcript;
             self.load_transcript(tab.session_id);
@@ -134,6 +139,10 @@ impl App {
         let Some(id) = self.open_agent_id().map(|s| s.to_string()) else {
             return;
         };
+        // Its tab would sit in a workspace the confirmation may move.
+        if self.blocked_by_launch(&id) {
+            return;
+        }
         // A shell would spawn on THIS machine in a directory that names the
         // peer's filesystem — hidden rather than failing on use.
         if self.is_remote_session(&id) {
@@ -208,6 +217,12 @@ impl App {
         let Some(sid) = self.open_session_id() else {
             return;
         };
+        // Attach is refused during a launch; should a view still be attached
+        // to one, nothing is typed into an id the daemon may not know.
+        if self.blocked_by_launch(&sid) {
+            self.term_attached = false;
+            return;
+        }
         let Some(bytes) = crate::terminal::encode_key(&key) else {
             return;
         };

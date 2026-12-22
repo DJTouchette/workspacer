@@ -69,6 +69,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::LAUNCH_HANDOFF_BRIEF,
     methods::LAUNCH_HANDOFF_SUMMARY_BRIEF,
     methods::LAUNCH_MODELS,
+    methods::LAUNCH_PREWARM,
     methods::LAUNCH_PROVIDERS,
     methods::LAUNCH_SPAWN,
     methods::LAYOUT_GET,
@@ -403,6 +404,8 @@ pub mod methods {
     pub const LAUNCH_HANDOFF_SUMMARY_BRIEF: &str = "launch.handoffSummaryBrief";
     /// `launch.models`
     pub const LAUNCH_MODELS: &str = "launch.models";
+    /// `launch.prewarm`
+    pub const LAUNCH_PREWARM: &str = "launch.prewarm";
     /// `launch.providers`
     pub const LAUNCH_PROVIDERS: &str = "launch.providers";
     /// `launch.spawn`

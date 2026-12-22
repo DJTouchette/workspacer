@@ -205,6 +205,12 @@ impl Paired {
             !owner_id.is_empty() && params["parentSessionId"] == owner_id,
             "paired dispatch requires authenticated parent attribution"
         );
+        // A paired worker's session is named here (`paired:<uuid>`): an id
+        // the client proposed would be dropped, so it is refused instead.
+        anyhow::ensure!(
+            params.get("sessionId").is_none_or(Value::is_null),
+            "sessionId cannot be proposed for a paired launch; its reply names the session"
+        );
         let owner = self
             .workflow
             .owner_snapshot(&owner_id)

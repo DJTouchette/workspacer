@@ -24,6 +24,15 @@
 //! - [`ENGINE_FILE`]: opaque JSON the engine wrote before starting the shim:
 //!   everything it needs to drive the agent again after a restart.
 //! - [`LOG_FILE`]: the shim's own diagnostics.
+//! - [`PREWARM_FILE`]: present while the agent is a pre-warm no engine has
+//!   adopted yet (an empty file the engine writes before starting the shim
+//!   and removes once it adopts the agent). While it is there, losing the
+//!   engine kills the agent outright (SIGKILL, or terminating its job)
+//!   instead of winding it down: at once when its engine's connection
+//!   drops, and once no engine has been connected for the shim's pre-warm
+//!   window (an engine that died before it ever connected). A CLI that
+//!   took no turn must exit without writing to its session. A shim that
+//!   honours the mark says so in [`ShimInfo::prewarm`].
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -35,6 +44,7 @@ pub const JOURNAL_FILE: &str = "journal";
 pub const SHIM_FILE: &str = "shim.json";
 pub const ENGINE_FILE: &str = "engine.json";
 pub const LOG_FILE: &str = "shim.log";
+pub const PREWARM_FILE: &str = "prewarm";
 
 /// Which pipe a journal record or output frame belongs to. A terminal
 /// agent's output (the PTY master) is [`Stream::Stdout`], its input
@@ -116,13 +126,34 @@ pub enum FromShim {
         /// A terminal agent's current window size, `[cols, rows]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size: Option<[u16; 2]>,
+        /// Something was written to the agent's stdin that the journal does
+        /// not hold (its append failed), so the replay's stdin records are
+        /// not everything the agent was sent. Absent from a shim that
+        /// predates the field, which reads as false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdin_unjournaled: bool,
+        /// Something the agent wrote to stdout is missing from the journal
+        /// (its append failed), so the replay's stdout records are not
+        /// everything the agent said: an answer it gave may be absent.
+        /// Absent from a shim that predates the field, which reads as false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdout_unjournaled: bool,
     },
     /// A journal record. During replay this includes stdin records; once
     /// live, only stdout and stderr. `at` is the record's journal offset.
     Out { s: Stream, at: u64, d: String },
     /// Replay is complete; everything after this is live. `at` is the
-    /// journal offset the live stream continues from.
-    Live { at: u64 },
+    /// journal offset the live stream continues from. The two flags are the
+    /// welcome's, as they stand now: a journal write can fail while the
+    /// replay is being sent, after the welcome went out. Absent (false) from
+    /// a shim that predates them.
+    Live {
+        at: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdin_unjournaled: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stdout_unjournaled: bool,
+    },
     /// The agent exited and every byte it wrote has been sent.
     Exited {
         code: Option<i32>,
@@ -145,6 +176,13 @@ pub struct ShimInfo {
     /// What a hello must carry, when the transport needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// This shim honours [`PREWARM_FILE`]. False from a shim that predates
+    /// it: losing its engine would wind a pre-warmed agent down (and let it
+    /// write to its session) instead of killing it, so an engine must not
+    /// run a pre-warm under it. Not a protocol change: everything else such
+    /// a shim does is the same.
+    #[serde(default)]
+    pub prewarm: bool,
 }
 
 pub fn encode_bytes(data: &[u8]) -> String {
@@ -245,6 +283,61 @@ pub mod journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The journal-loss report is optional both ways: a shim that predates
+    /// it reads as "nothing lost", and a shim that lost nothing says nothing
+    /// an older engine could trip on.
+    #[test]
+    fn a_welcome_reports_lost_journal_writes_only_when_there_are_some() {
+        let old: FromShim =
+            serde_json::from_str(r#"{"t":"welcome","proto":1,"shim_pid":2,"child_pid":3,"end":0}"#)
+                .unwrap();
+        assert!(matches!(
+            old,
+            FromShim::Welcome {
+                stdin_unjournaled: false,
+                stdout_unjournaled: false,
+                ..
+            }
+        ));
+        let quiet = FromShim::Welcome {
+            proto: 1,
+            shim_pid: 2,
+            child_pid: 3,
+            end: 0,
+            size: None,
+            stdin_unjournaled: false,
+            stdout_unjournaled: false,
+        };
+        let quiet_line = serde_json::to_string(&quiet).unwrap();
+        assert!(!quiet_line.contains("stdin_unjournaled"));
+        assert!(!quiet_line.contains("stdout_unjournaled"));
+        let lost = FromShim::Welcome {
+            proto: 1,
+            shim_pid: 2,
+            child_pid: 3,
+            end: 0,
+            size: None,
+            stdin_unjournaled: true,
+            stdout_unjournaled: false,
+        };
+        let line = serde_json::to_string(&lost).unwrap();
+        assert!(line.contains(r#""stdin_unjournaled":true"#));
+        assert!(!line.contains("stdout_unjournaled"));
+        assert_eq!(serde_json::from_str::<FromShim>(&line).unwrap(), lost);
+        let unheard = FromShim::Welcome {
+            proto: 1,
+            shim_pid: 2,
+            child_pid: 3,
+            end: 0,
+            size: None,
+            stdin_unjournaled: false,
+            stdout_unjournaled: true,
+        };
+        let line = serde_json::to_string(&unheard).unwrap();
+        assert!(line.contains(r#""stdout_unjournaled":true"#));
+        assert_eq!(serde_json::from_str::<FromShim>(&line).unwrap(), unheard);
+    }
 
     #[test]
     fn messages_round_trip_as_tagged_lines() {

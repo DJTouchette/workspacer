@@ -49,6 +49,45 @@ fn plain_id(value: &str) -> bool {
         && value != "."
         && value != ".."
 }
+/// Client-proposed session ids of launches in flight. Admission checks what
+/// the hub and engine already know, but a launch records its session only
+/// once it reaches the lifecycle, after its worktree and lineage: until
+/// then this set is what makes a second proposal of the same id a refusal.
+#[derive(Clone, Default)]
+struct ProposedIds(Arc<Mutex<std::collections::HashSet<String>>>);
+
+impl ProposedIds {
+    /// Claim `id` until the returned guard drops; `None` while another
+    /// launch holds it.
+    fn reserve(&self, id: &str) -> Option<ProposedId> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(id.to_owned())
+            .then(|| ProposedId {
+                ids: self.clone(),
+                id: id.to_owned(),
+            })
+    }
+}
+
+/// One launch's claim on its proposed id, released when the launch settles:
+/// success (the lifecycle knows the id by then), failure, or a dropped call.
+struct ProposedId {
+    ids: ProposedIds,
+    id: String,
+}
+
+impl Drop for ProposedId {
+    fn drop(&mut self) {
+        self.ids
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
+    }
+}
+
 pub struct SpawnCoordinator {
     config: Arc<Config>,
     profiles: Profiles,
@@ -60,6 +99,8 @@ pub struct SpawnCoordinator {
     worktrees: Arc<Worktrees>,
     /// Fleet's manager replacement journal, behind Launch's port.
     replacements: Mutex<Option<Arc<dyn LaunchLineage>>>,
+    /// Client-proposed session ids whose launches have not settled yet.
+    proposing: ProposedIds,
     launch_integrations: Mutex<Option<(crate::Handle, Arc<crate::plugins::launch::Preparation>)>>,
     /// The recorded Lookout's session, behind Fleet's port: no launch is
     /// ever its child.
@@ -78,6 +119,9 @@ enum Role {
     User,
     Lookout,
     Rejoin,
+    /// `launch.prewarm`: resolve a resume exactly as `launch.spawn` would,
+    /// then pre-warm it instead of launching it, for this client.
+    Prewarm(crate::services::launch::agent_lifecycle::PrewarmOwner),
 }
 /// Names the recorded Lookout's session, if there is one.
 pub type LookoutSession = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -125,6 +169,7 @@ impl SpawnCoordinator {
             workflow,
             worktrees,
             replacements: Mutex::new(None),
+            proposing: ProposedIds::default(),
             launch_integrations: Mutex::new(None),
             lookout_session: Mutex::new(None),
             references: Mutex::new(None),
@@ -150,6 +195,58 @@ impl SpawnCoordinator {
         params: Value,
     ) -> Result<Value> {
         self.spawn_admitted(params, Some(caller), None, None, Role::User)
+            .await
+    }
+    /// `launch.prewarm`: with `launch.spawn`'s params for resuming a paused
+    /// Claude stream session (no message), start its CLI now so the message
+    /// that resumes it does not wait for the CLI to boot; the `launch.spawn`
+    /// that follows with the same params adopts it. `{cancel: true,
+    /// resumeSessionId?}` discards it instead. Off unless
+    /// `sessions.prewarmResume` is on. Answers `{prewarmed, reason?}` or
+    /// `{discarded}`. Each client (bus connection) holds its own: its next
+    /// pre-warm replaces only its own, and its cancel discards only its own.
+    pub async fn prewarm_for(
+        self: &Arc<Self>,
+        caller: crate::Caller,
+        params: Value,
+    ) -> Result<Value> {
+        self.prewarm_sanitized_by(caller.connection_id, params)
+            .await
+    }
+    /// [`Self::prewarm_for`] for params already sanitized. A pre-warm never
+    /// takes a launch integration, the one thing the caller decides.
+    pub async fn prewarm_sanitized(self: &Arc<Self>, params: Value) -> Result<Value> {
+        self.prewarm_sanitized_by(0, params).await
+    }
+    /// [`Self::prewarm_sanitized`] for client `owner`.
+    pub async fn prewarm_sanitized_by(
+        self: &Arc<Self>,
+        owner: crate::services::launch::agent_lifecycle::PrewarmOwner,
+        mut params: Value,
+    ) -> Result<Value> {
+        let map = params
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("launch.prewarm parameters must be an object"))?;
+        if map.remove("cancel").is_some_and(|c| c == true) {
+            let session = match map.get("resumeSessionId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.clone()),
+                Some(_) => bail!("resumeSessionId must be a string"),
+            };
+            return Ok(
+                json!({"discarded": self.lifecycle.discard_prewarm_by(owner, session.as_deref()).await}),
+            );
+        }
+        if !crate::services::shell::config::prewarm_resume(&self.config.get()) {
+            return Ok(json!({"prewarmed": false, "reason": "off"}));
+        }
+        if text(&params, "resumeSessionId").is_empty() {
+            return Ok(json!({"prewarmed": false, "reason": "unsupported"}));
+        }
+        if params.get("message").is_some_and(|m| !m.is_null()) {
+            bail!("launch.prewarm carries no message");
+        }
+        self.spawn_admitted(params, None, None, None, Role::Prewarm(owner))
             .await
     }
     /// `launch.fork {sessionId, atMessageId?, label?}`: launch a NEW stream
@@ -279,6 +376,10 @@ impl SpawnCoordinator {
         if admission.provider() == "acp" {
             bail!("ACP agents launch only on the hub whose config lists them, not from a peer");
         }
+        // The lease names this launch's session; nothing else may.
+        if input.get("sessionId").is_some_and(|id| !id.is_null()) {
+            bail!("sessionId cannot be proposed for a leased remote launch");
+        }
         let mut params = json!({"provider":admission.provider(),"cwd":admission.cwd(),"transport":"stream","manager":false,"trackTask":false,"toolScope":"operator"});
         // Remote provenance is deliberately not a local parent authority. Shared
         // caller sanitization has already attenuated model and permission fields.
@@ -359,10 +460,14 @@ impl SpawnCoordinator {
         }
         let active = Active(self.clone());
         tokio::spawn(async move {
+            // The whole of what a `launch.spawn` caller waits for; the
+            // lifecycle's own phases log beside it under the same message.
+            let started = std::time::Instant::now();
             let result = active
                 .0
                 .spawn_owned(params, caller, remote, fork, role)
                 .await;
+            launch_timing("spawn total", started, result.is_ok());
             drop(active);
             result
         })
@@ -443,8 +548,42 @@ impl SpawnCoordinator {
         });
         row.is_some_and(|row| row["hub"].as_str().is_none_or(str::is_empty))
     }
+    /// A client-proposed id for a NEW session: exactly the form this hub
+    /// mints (a version 4 UUID, lowercase and hyphenated, so one session has
+    /// one spelling), and naming nothing this hub or its engine has seen. An
+    /// id is never a way to adopt, replace or resume a session.
+    async fn admit_proposed_id(&self, id: &str) -> Result<ProposedId> {
+        let fresh = uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_version_num() == 4 && uuid.as_hyphenated().to_string() == id
+        });
+        if !fresh {
+            bail!("sessionId must be a new version 4 UUID in lowercase hyphenated form");
+        }
+        // Taken before anything is looked up, and held until this launch
+        // settles: a second launch proposing the same id is refused here,
+        // before it has a worktree, lineage metadata or a reservation.
+        let Some(reserved) = self.proposing.reserve(id) else {
+            bail!("sessionId is already in use; propose a new one");
+        };
+        let known = self.lifecycle.contains(id)
+            || self.workflow.owner_snapshot(id).is_some()
+            || self
+                .replacements
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|state| state.metadata(id).is_some())
+            || self.lifecycle.engine_knows(id).await?;
+        if known {
+            bail!("sessionId is already in use; propose a new one");
+        }
+        Ok(reserved)
+    }
     fn has_fleet_ancestor(&self, parent: &str) -> bool {
-        let records = self.lifecycle.records();
+        // Most launches name no parent: nothing to walk, nothing to copy.
+        if parent.is_empty() {
+            return false;
+        }
         let replacements = self.replacements.lock().unwrap().clone();
         // This coordinator's own lifecycle and replacement state, in the
         // order `Services` registers them.
@@ -466,8 +605,9 @@ impl SpawnCoordinator {
                 .workflow
                 .owner_snapshot(&next)
                 .or_else(|| {
-                    records.get(&next).map(|record| {
-                        let mut row = record.metadata.clone();
+                    // One record per step, never the whole journal.
+                    self.lifecycle.record(&next).map(|record| {
+                        let mut row = record.metadata;
                         row["sessionId"] = json!(next);
                         row
                     })
@@ -492,6 +632,18 @@ impl SpawnCoordinator {
         false
     }
     fn resolve(&self, params: &Value, config: &Value, id: &str, fork: bool) -> Result<Plan> {
+        let started = std::time::Instant::now();
+        let plan = self.resolve_untimed(params, config, id, fork);
+        launch_timing("resolve", started, plan.is_ok());
+        plan
+    }
+    fn resolve_untimed(
+        &self,
+        params: &Value,
+        config: &Value,
+        id: &str,
+        fork: bool,
+    ) -> Result<Plan> {
         let profile = self.profiles.get(text(params, "profileId"));
         let parent = text(params, "parentSessionId");
         // A fork is never more permissive than its source: the lineage-based
@@ -575,12 +727,23 @@ impl SpawnCoordinator {
     ) -> Result<Value> {
         let lookout = role == Role::Lookout;
         let rejoin = role == Role::Rejoin;
+        let prewarm = match role {
+            Role::Prewarm(owner) => Some(owner),
+            _ => None,
+        };
         let map = params
             .as_object_mut()
             .ok_or_else(|| anyhow!("spawn parameters must be an object"))?;
         // Internal claims originate only from this operation, never wire JSON.
         map.remove("workflowReservationToken");
         map.remove("projectCwd");
+        // The id a client proposes for the session it is about to launch,
+        // so it can show the thread before this call answers.
+        let proposed = match map.remove("sessionId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) => Some(id),
+            Some(_) => bail!("sessionId must be a string"),
+        };
         // A wire `lookout` key is no spawn key and reaches nothing: the role
         // rides out of band, and a resume keeps it.
         let previous = self.lifecycle.record(text(&params, "resumeSessionId"));
@@ -599,6 +762,31 @@ impl SpawnCoordinator {
             return Err(crate::services::sessions::peer_lookout::refusal(
                 methods::LAUNCH_SPAWN,
             ));
+        }
+        // Only a plain resume is pre-warmed: nothing that admits, reserves
+        // or creates anything before the launch, and never the assistant.
+        if prewarm.is_some()
+            && (lookout
+                || remote.is_some()
+                || fork.is_some()
+                // A session another hub dispatched here answers to that hub.
+                || previous
+                    .as_ref()
+                    .is_some_and(|prior| prior.metadata.get("remoteOrigin").is_some())
+                || [
+                    "worktree",
+                    "template",
+                    "workflowStepId",
+                    "launchIntegrationId",
+                ]
+                .iter()
+                .any(|key| {
+                    params
+                        .get(*key)
+                        .is_some_and(|v| !v.is_null() && v != false && v != "")
+                }))
+        {
+            return Ok(json!({"prewarmed": false, "reason": "unsupported"}));
         }
         if lookout && (remote.is_some() || fork.is_some()) {
             bail!("the assistant launches only on its own hub, never as a fork");
@@ -641,6 +829,16 @@ impl SpawnCoordinator {
                 }
             }
             resume_selection(&mut params, &previous.metadata);
+        }
+        // The planner's own fallback is stream, so a resume that names no
+        // transport asks what the session ran in. One that names it (the
+        // native app and the phone pages always say stream) decides.
+        let resumed = text(&params, "resumeSessionId").to_owned();
+        if !resumed.is_empty()
+            && text(&params, "transport").is_empty()
+            && self.lifecycle.ran_in_a_terminal(&resumed).await
+        {
+            params["transport"] = json!("pty");
         }
         // Every launcher (spawn_agent, dispatch_workflow_step, respawn_with, a
         // job, a resume of an older child) passes here: none makes a child of
@@ -752,17 +950,32 @@ impl SpawnCoordinator {
         }
         let config = self.config.get();
         let operation = uuid::Uuid::new_v4().to_string();
+        // Held to the end of this launch, whichever way it leaves.
+        let mut _proposed_id = None;
         let id = if let Some(remote) = &remote {
+            if proposed.is_some() {
+                bail!("sessionId cannot be proposed for a leased remote launch");
+            }
             remote.session_id().to_owned()
         } else if text(&params, "resumeSessionId").is_empty() {
-            uuid::Uuid::new_v4().to_string()
+            match proposed {
+                Some(proposed) => {
+                    _proposed_id = Some(self.admit_proposed_id(&proposed).await?);
+                    proposed
+                }
+                None => uuid::Uuid::new_v4().to_string(),
+            }
         } else {
+            if proposed.is_some() {
+                bail!("sessionId names a new session; a resume keeps the id it resumes");
+            }
             text(&params, "resumeSessionId").into()
         };
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
         // Validate provider/profile/model before any checkout or reservation.
         let preliminary = self.resolve(&params, &config, &id, fork.is_some())?;
+        let resolved = params.clone();
         if let Some(remote) = &remote
             && preliminary.provider != remote.provider()
         {
@@ -828,7 +1041,9 @@ impl SpawnCoordinator {
             if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::result_contracts::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             if params["worktree"]==true{
+                let started=std::time::Instant::now();
                 let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
+                launch_timing("worktree",started,created.is_ok());
                 if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
                 let result=match created{Ok(created)=>{reservation=created.reservation;created.result},Err(error)=>json!({"ok":false,"error":error.to_string()})};
                 if result["ok"]==true{execution=text(&result,"path").into();}
@@ -840,7 +1055,9 @@ impl SpawnCoordinator {
             if let Some(template)=&template{params["message"]=json!(dispatch_templates::render(text(template,"body"),&params["templateParams"],&execution,&project)?);}
             // Resolve again after slow setup: a template or workflow claim may
             // have changed the params.
-            let mut plan=self.resolve(&params,&config,&id,fork.is_some())?;plan.request["cwd"]=json!(execution);
+            // Nothing ran between the two when no worktree was made and no
+            // integration was awaited, so unchanged params resolve the same.
+            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some())?};plan.request["cwd"]=json!(execution);
             if lookout {
                 let name = crate::services::shell::config::lookout_name(&config);
                 spawn_plan::lookout_role(&mut plan, &name)?;
@@ -891,6 +1108,14 @@ impl SpawnCoordinator {
             plan.metadata["launchOperationId"]=json!(operation);
             if let Some(admission)=&admission { plan.metadata["workflowReservationToken"]=json!(admission.token); }
             plan.metadata["projectCwd"]=remote.as_ref().map(|r|json!(r.repo_cwd())).or_else(||previous.as_ref().and_then(|prior|prior.metadata.get("projectCwd")).cloned()).or_else(||fork.as_ref().filter(|f|f.cwd==project).and_then(|f|f.project.clone()).map(|p|json!(p))).unwrap_or(json!(project));if let Some(worktree)=&worktree{plan.metadata["worktree"]=worktree.clone();}
+            // A pre-warm stops here: nothing is remembered, journaled or
+            // published until the launch that adopts it.
+            if let Some(owner) = prewarm {
+                return self
+                    .lifecycle
+                    .prewarm_by(owner, plan, crate::services::launch::agent_lifecycle::PREWARM_TTL)
+                    .await;
+            }
             // Attached before the process starts, under the id it will run
             // as: its first snapshot carries them, and a launch that cannot
             // record them does not start.
@@ -915,6 +1140,7 @@ impl SpawnCoordinator {
                 }
             if let Some(worktree)=worktree{receipt["worktree"]=worktree;}
             if template.is_some(){let message=text(&params,"message");let (echo,truncated)=truncate(message,16_000);receipt["renderedMessage"]=json!(echo);if truncated{receipt["renderedMessageTruncated"]=json!(true);}}
+            let mut bound:Option<Value>=None;
             if params["trackTask"]==false{receipt["taskTracking"]=json!(false);}
             else if text(&params,"resumeSessionId").is_empty(){
                 let mut input=tracking;
@@ -926,10 +1152,7 @@ impl SpawnCoordinator {
                 match accepted{
                     Ok(Some(ids))=>{
                         for(key,value)in ids.as_object().unwrap(){receipt[key]=value.clone();}
-                        if let Err(error)=self.lifecycle.bind_dispatch(&id,&operation,&ids).await {
-                            receipt["dispatchMetadataUnavailable"]=json!(true);
-                            receipt["dispatchHistoryError"]=json!(error.to_string());
-                        }
+                        bound=Some(ids);
                     },
                     Ok(None)=>(),
                     Err(error)=>{
@@ -942,8 +1165,10 @@ impl SpawnCoordinator {
                 }
             }
             if let Some(admission)=&admission&& let Err(error)=self.workflow.release_workflow_dispatch(&admission.task_id,&admission.token){receipt["workflowAdmissionPending"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
-            if receipt["workflowAdmissionPending"]!=true && receipt["dispatchMetadataUnavailable"]!=true
-                && let Err(error)=self.lifecycle.finish_dispatch(&id,&operation).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
+            // One journal write binds the task receipt and drops the admission
+            // evidence, after the reservation is released: a restart in between
+            // still finds the evidence and replays this bookkeeping.
+            if let Err(error)=self.lifecycle.settle_dispatch(&id,&operation,bound.as_ref(),receipt["workflowAdmissionPending"]!=true).await {receipt["dispatchMetadataUnavailable"]=json!(true);receipt["dispatchHistoryError"]=json!(error.to_string());}
             Ok(receipt)
         }.await;
         // A session that certainly never started is about nothing. One that
@@ -991,6 +1216,15 @@ impl SpawnCoordinator {
         result
     }
 }
+/// One `agent launch` timing line, shaped like `Lifecycle::phase`'s.
+fn launch_timing(phase: &str, started: std::time::Instant, ok: bool) {
+    tracing::info!(
+        phase,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        ok,
+        "agent launch"
+    );
+}
 fn truncate(value: &str, max: usize) -> (String, bool) {
     // The retiring Go receipt limits []rune (Unicode scalar values), not UTF-16
     // units or UTF-8 bytes. The engine always receives the full rendered prompt.
@@ -1036,6 +1270,23 @@ fn resume_selection(params: &mut Value, previous: &Value) {
         if let Some(skip) = settings["bypassAvailable"].as_bool() {
             params["skipPermissions"] = json!(skip);
         }
+    }
+}
+
+#[cfg(test)]
+mod proposed_id_tests {
+    use super::ProposedIds;
+
+    #[test]
+    fn a_proposed_id_is_held_by_one_launch_until_it_settles() {
+        let ids = ProposedIds::default();
+        let first = ids.reserve("a").expect("the first launch takes the id");
+        assert!(ids.reserve("a").is_none(), "a second is refused meanwhile");
+        let other = ids.reserve("b").expect("another id is its own claim");
+        drop(first);
+        assert!(ids.reserve("a").is_some(), "released when the launch ends");
+        drop(other);
+        assert!(ids.0.lock().unwrap().is_empty());
     }
 }
 

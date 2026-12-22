@@ -30,6 +30,17 @@ pub enum Request {
 pub const EARLIER_PART_ITEMS: usize = 400;
 
 impl Policy for Request {
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::History { session } => vec![session.as_str()],
+            Self::SubagentHistory { session, .. } => vec![session.as_str()],
+            Self::Earlier { session, parts } => std::iter::once(session)
+                .chain(parts)
+                .map(|id| id.as_str())
+                .collect(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::History { .. } => "history",
@@ -44,7 +55,7 @@ impl Request {
     pub async fn run(&self, backend: &Backend) -> Result<Value> {
         match self {
             Self::History { session } => {
-                history_document(backend.conversation(session, None).await?)
+                history_document(backend.conversation(session, None, false).await?)
             }
             Self::Earlier { session, parts } => {
                 let mut read = Vec::new();
@@ -52,7 +63,7 @@ impl Request {
                     let snapshot: crate::conversation::transcript::ConversationSnapshot =
                         serde_json::from_value(
                             backend
-                                .conversation(part.as_str(), Some(EARLIER_PART_ITEMS))
+                                .conversation(part.as_str(), Some(EARLIER_PART_ITEMS), false)
                                 .await?,
                         )?;
                     let mut transcript = crate::conversation::transcript::Transcript::default();

@@ -2484,6 +2484,16 @@ fn a_bypassed_row_keeps_bypass_and_no_other_widens() {
     }
 }
 
+#[test]
+fn a_row_with_no_recorded_transport_leaves_it_to_the_config() {
+    let mut row = kept_row("kept", "claude");
+    row["transport"] = json!("pty");
+    let spawn = |row: &Value| resume::row_launch(row, "claude").unwrap();
+    assert_eq!(spawn(&row)["transport"], "pty");
+    row["transport_assumed"] = json!(true);
+    assert!(spawn(&row).get("transport").is_none());
+}
+
 #[tokio::test]
 async fn a_thread_whose_provider_cannot_resume_is_refused_with_the_alternatives() {
     let (lookout, _, reviver, _) = resumable();

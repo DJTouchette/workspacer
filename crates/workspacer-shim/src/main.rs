@@ -20,6 +20,13 @@
 //!   timeout, so a crashed engine that never comes back leaks nothing.
 //! - After the agent is gone and the engine has released it (or the orphan
 //!   timeout passed), the shim deletes its state directory and socket.
+//! - An agent marked as an unadopted pre-warm ([`PREWARM_FILE`] in its state
+//!   directory) is killed outright as soon as its engine goes, and once no
+//!   engine has been connected for the pre-warm window (`--prewarm-secs`,
+//!   default 60 s, never longer than the orphan timeout) — which covers an
+//!   engine that died before it ever connected — rather than wound down: it
+//!   took no turn, and a CLI that exits on its own writes to its session on
+//!   the way out.
 //! - With `--pty` the agent runs on a terminal the shim allocates (it leads
 //!   a session of its own with that terminal as its controlling tty) instead
 //!   of pipes; its output is the stdout stream, its input stdin.
@@ -43,11 +50,16 @@ mod shim {
 
     use workspacer_shim::{
         decode_bytes, encode_bytes, journal, to_line, FromShim, ShimInfo, Stream, ToShim,
-        JOURNAL_FILE, LOG_FILE, PROTOCOL, SHIM_FILE,
+        JOURNAL_FILE, LOG_FILE, PREWARM_FILE, PROTOCOL, SHIM_FILE,
     };
 
     /// Default when the engine passes no `--orphan-secs`.
     const DEFAULT_ORPHAN: Duration = Duration::from_secs(30 * 60);
+    /// Default when the engine passes no `--prewarm-secs`: how long an
+    /// agent still marked as an unadopted pre-warm may go with no engine
+    /// connected. Longer than an engine takes to connect to a shim it just
+    /// started (its launch, connect and handshake limits).
+    const DEFAULT_PREWARM_WINDOW: Duration = Duration::from_secs(60);
     /// How long the agent gets after an orphan timeout closes its stdin.
     const ORPHAN_GRACE: Duration = Duration::from_secs(3);
     /// Between SIGTERM and SIGKILL.
@@ -61,6 +73,8 @@ mod shim {
         dir: PathBuf,
         socket: PathBuf,
         orphan: Duration,
+        /// See [`DEFAULT_PREWARM_WINDOW`].
+        prewarm: Duration,
         pty: Option<(u16, u16)>,
         program: OsString,
         args: Vec<OsString>,
@@ -79,9 +93,10 @@ mod shim {
             Some("--version") => return Ok(Cli::Version),
             Some("run") => false,
             Some("daemon") => true,
-            _ => return Err("usage: wks-shim run --dir <dir> --socket <path> [--orphan-secs <n>] [--pty <cols>x<rows>] -- <program> [args...]".into()),
+            _ => return Err("usage: wks-shim run --dir <dir> --socket <path> [--orphan-secs <n>] [--prewarm-secs <n>] [--pty <cols>x<rows>] -- <program> [args...]".into()),
         };
         let (mut dir, mut socket, mut orphan, mut pty) = (None, None, DEFAULT_ORPHAN, None);
+        let mut prewarm = DEFAULT_PREWARM_WINDOW;
         loop {
             let flag = argv.next().ok_or("missing `--` before the agent command")?;
             let mut value = || argv.next().ok_or(format!("{flag:?} needs a value"));
@@ -96,6 +111,14 @@ mod shim {
                         .and_then(|s| s.parse::<u64>().ok())
                         .ok_or("--orphan-secs takes a whole number of seconds")?;
                     orphan = Duration::from_secs(secs);
+                }
+                Some("--prewarm-secs") => {
+                    let secs = value()?;
+                    let secs = secs
+                        .to_str()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .ok_or("--prewarm-secs takes a whole number of seconds")?;
+                    prewarm = Duration::from_secs(secs);
                 }
                 Some("--pty") => {
                     let size = value()?;
@@ -115,6 +138,7 @@ mod shim {
             dir: dir.ok_or("--dir is required")?,
             socket: socket.ok_or("--socket is required")?,
             orphan,
+            prewarm,
             pty,
             program,
             args: argv.collect(),
@@ -228,6 +252,15 @@ mod shim {
         stdin: Option<mpsc::Sender<StdinOp>>,
         /// A terminal agent's window size.
         size: Option<(u16, u16)>,
+        /// A write to the agent's stdin went out without its journal record
+        /// (see [`FromShim::Welcome`]'s `stdin_unjournaled`).
+        stdin_unjournaled: bool,
+        /// Something the agent wrote to stdout went out without its journal
+        /// record (see [`FromShim::Welcome`]'s `stdout_unjournaled`).
+        stdout_unjournaled: bool,
+        /// A failed write could not be taken back: the journal may end in
+        /// part of a record, so nothing more is appended to it.
+        journal_broken: bool,
     }
 
     struct Shared {
@@ -236,6 +269,8 @@ mod shim {
         shim_pid: u32,
         child_pid: i32,
         orphan: Duration,
+        /// See [`DEFAULT_PREWARM_WINDOW`].
+        prewarm: Duration,
         /// The agent's process: its terminal, and on Windows its job.
         agent: sys::Agent,
         /// What a client must present in its hello, where the transport is
@@ -291,6 +326,7 @@ mod shim {
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0),
                 token: token.clone(),
+                prewarm: true,
             };
             let tmp = args.dir.join(format!("{SHIM_FILE}.tmp"));
             {
@@ -312,6 +348,7 @@ mod shim {
                 shim_pid,
                 child_pid,
                 orphan: args.orphan,
+                prewarm: args.prewarm.min(args.orphan),
                 agent,
                 token,
                 state: Mutex::new(State {
@@ -326,6 +363,9 @@ mod shim {
                     finishing: false,
                     stdin: None,
                     size: args.pty,
+                    stdin_unjournaled: false,
+                    stdout_unjournaled: false,
+                    journal_broken: false,
                 }),
                 changed: Condvar::new(),
             });
@@ -379,6 +419,23 @@ mod shim {
                 if state.finishing && state.exit.is_some() {
                     break;
                 }
+                // An unadopted pre-warm with no engine: one whose engine
+                // went is killed as the connection drops, but an engine
+                // that died before it ever connected leaves only this.
+                if state.client.is_none()
+                    && !state.stopping
+                    && state.detached_since.elapsed() >= shared.prewarm
+                    && shared.dir.join(PREWARM_FILE).exists()
+                {
+                    drop(state);
+                    log(format_args!(
+                        "no engine for {:?}; an unadopted pre-warm",
+                        shared.prewarm
+                    ));
+                    kill_unadopted(&shared);
+                    state = shared.lock();
+                    continue;
+                }
                 if state.client.is_none()
                     && !state.stopping
                     && state.detached_since.elapsed() >= shared.orphan
@@ -388,7 +445,9 @@ mod shim {
                         shared.orphan
                     ));
                     drop(state);
-                    begin_stop(&shared, ORPHAN_GRACE);
+                    if !kill_unadopted(&shared) {
+                        begin_stop(&shared, ORPHAN_GRACE);
+                    }
                     state = shared.lock();
                     continue;
                 }
@@ -427,14 +486,53 @@ mod shim {
 
     /// Append one record; returns its offset. The header and payload go out
     /// in one write, so a record is never split by another thread's.
+    ///
+    /// A write can land in part before it fails (a full disk): the file is
+    /// cut back to the last whole record, or every later record would be
+    /// read from the wrong offset. If even that fails the journal is given
+    /// up: nothing more is appended, and both directions are reported as
+    /// incomplete to every later client.
     fn append(state: &mut State, stream: Stream, data: &[u8]) -> io::Result<u64> {
         let at = state.end;
+        if state.journal_broken {
+            return Err(io::Error::other(
+                "the journal was given up after a failed write",
+            ));
+        }
         let mut record = Vec::with_capacity(journal::HEADER + data.len());
         record.extend_from_slice(&journal::header(stream, data.len()));
         record.extend_from_slice(data);
-        state.journal.write_all(&record)?;
+        if let Err(error) = write_record(&mut state.journal, &record) {
+            if state.journal.set_len(at).is_err() {
+                state.journal_broken = true;
+                state.stdin_unjournaled = true;
+                state.stdout_unjournaled = true;
+            }
+            return Err(error);
+        }
         state.end += record.len() as u64;
         Ok(at)
+    }
+
+    /// Write one journal record.
+    #[cfg(not(debug_assertions))]
+    fn write_record(journal: &mut File, record: &[u8]) -> io::Result<()> {
+        journal.write_all(record)
+    }
+
+    /// Write one journal record. In a debug build a test can have a record
+    /// holding the bytes of `WKS_SHIM_TEST_FAIL_APPEND` land half written
+    /// and fail as a full disk would.
+    #[cfg(debug_assertions)]
+    fn write_record(journal: &mut File, record: &[u8]) -> io::Result<()> {
+        if let Ok(marker) = std::env::var("WKS_SHIM_TEST_FAIL_APPEND") {
+            let marker = marker.as_bytes();
+            if !marker.is_empty() && record.windows(marker.len()).any(|w| w == marker) {
+                journal.write_all(&record[..record.len() / 2])?;
+                return Err(io::Error::from_raw_os_error(28));
+            }
+        }
+        journal.write_all(record)
     }
 
     fn spawn_output(
@@ -458,7 +556,12 @@ mod shim {
                 let at = match append(&mut state, stream, data) {
                     Ok(at) => at,
                     Err(error) => {
-                        // Still forwarded live; a later replay will miss it.
+                        // Still forwarded live; a later replay will miss it,
+                        // and a later engine must be told so: an answer the
+                        // agent gave may be what is missing.
+                        if stream == Stream::Stdout {
+                            state.stdout_unjournaled = true;
+                        }
                         log(format_args!("journal write failed: {error}"));
                         state.end
                     }
@@ -618,13 +721,19 @@ mod shim {
 
         // Take over from any earlier client before replaying, so its frames
         // stop and the journal end we report is final for phase one.
-        let (id, end, size) = {
+        let (id, end, size, stdin_unjournaled, stdout_unjournaled) = {
             let mut state = shared.lock();
             if let Some(old) = state.client.take() {
                 let _ = old.stream.shutdown(std::net::Shutdown::Both);
             }
             state.next_client += 1;
-            (state.next_client, state.end, state.size)
+            (
+                state.next_client,
+                state.end,
+                state.size,
+                state.stdin_unjournaled,
+                state.stdout_unjournaled,
+            )
         };
         send(
             &mut stream,
@@ -634,6 +743,8 @@ mod shim {
                 child_pid: shared.child_pid as u32,
                 end,
                 size: size.map(|(cols, rows)| [cols, rows]),
+                stdin_unjournaled,
+                stdout_unjournaled,
             },
         )?;
         if from > end {
@@ -659,7 +770,14 @@ mod shim {
             }
             let mut tail = journal::Reader::new(reader_into_inner(reader)?, end, state.end);
             replay(&mut stream, &mut tail)?;
-            send(&mut stream, &FromShim::Live { at: state.end })?;
+            send(
+                &mut stream,
+                &FromShim::Live {
+                    at: state.end,
+                    stdin_unjournaled: state.stdin_unjournaled,
+                    stdout_unjournaled: state.stdout_unjournaled,
+                },
+            )?;
             if let Some((code, signal)) = state.exit {
                 send(&mut stream, &FromShim::Exited { code, signal })?;
             }
@@ -704,6 +822,9 @@ mod shim {
                         continue;
                     };
                     if let Err(error) = append(&mut state, Stream::Stdin, &data) {
+                        // The agent still gets it: a later engine must be
+                        // told its replay of what was sent is incomplete.
+                        state.stdin_unjournaled = true;
                         log(format_args!("journal write failed: {error}"));
                     }
                     let _ = stdin.send(StdinOp::Write(data));
@@ -724,8 +845,27 @@ mod shim {
             state.client = None;
             state.detached_since = Instant::now();
             shared.changed.notify_all();
+            drop(state);
+            kill_unadopted(shared);
         }
         result
+    }
+
+    /// An agent still marked as an unadopted pre-warm ([`PREWARM_FILE`]) is
+    /// killed outright and the shim finishes. Returns whether it was one.
+    /// Killed, not wound down: a CLI that exits on its own (stdin closed,
+    /// SIGTERM) writes a record to its session's transcript, and this one
+    /// never took a turn.
+    fn kill_unadopted(shared: &Arc<Shared>) -> bool {
+        if !shared.dir.join(PREWARM_FILE).exists() {
+            return false;
+        }
+        log(format_args!(
+            "an unadopted pre-warm lost its engine; killing the agent"
+        ));
+        sys::kill(shared);
+        begin_stop(shared, Duration::ZERO);
+        true
     }
 
     /// The phase-one reader's file, positioned right after its last record.

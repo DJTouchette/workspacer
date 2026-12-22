@@ -18,6 +18,7 @@ pub mod provider_status;
 pub mod question_card;
 pub mod questions;
 pub mod requests;
+pub mod resumes;
 pub mod search;
 pub mod session;
 pub mod session_controller;

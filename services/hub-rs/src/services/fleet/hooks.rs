@@ -137,7 +137,9 @@ impl ManagerLineage for Lineage {
             .await?;
             Ok(match &result.outcome {
                 SendOutcome::Accepted => TrackedSend::Accepted(result.wire()),
-                SendOutcome::Rejected { reason, .. } => TrackedSend::Rejected(reason.clone()),
+                SendOutcome::Rejected { status, reason } => {
+                    TrackedSend::Rejected(*status, reason.clone())
+                }
                 SendOutcome::Uncertain(reason) => TrackedSend::Uncertain(reason.clone()),
             })
         })

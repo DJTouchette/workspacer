@@ -56,13 +56,24 @@ pub struct MessageReceipt {
     /// `queued`, `started`, `completed` or `cancelled`.
     pub state: String,
     pub at: Option<i64>,
+    /// It was sent into a turn already running. An engine too old to say
+    /// leaves it false.
+    pub mid_turn: bool,
 }
 
 impl MessageReceipt {
-    /// The words on the user's bubble.
+    /// The agent took it up: not while it waits, nor once it was cancelled.
+    pub fn read(&self) -> bool {
+        matches!(self.state.as_str(), "started" | "completed")
+    }
+
+    /// The words on the user's bubble. The CLI queues every message it
+    /// reads, also one it starts at once (a resume's sits there while the
+    /// CLI loads): "Queued by the agent" is said only of one sent while a
+    /// turn was running, which holds it until it starts.
     pub fn label(&self) -> Option<&'static str> {
         Some(match self.state.as_str() {
-            "queued" => "Queued by the agent",
+            "queued" if self.mid_turn => "Queued by the agent",
             "started" => "Started",
             "completed" => "Completed",
             "cancelled" => "Cancelled",
@@ -81,6 +92,12 @@ pub struct Status {
     pub fast_mode: Option<String>,
     pub fast_mode_disabled_reason: Option<String>,
     pub receipts: Vec<MessageReceipt>,
+    /// The provider found no conversation to resume in the session's latest
+    /// life: what it was sent was never read.
+    pub resume_refused: bool,
+    /// The engine proved the stopped session was never used: there is no
+    /// conversation to resume. False from an engine that does not say.
+    pub never_written: bool,
 }
 
 fn text(value: &Value, names: &[&str]) -> Option<String> {
@@ -165,6 +182,16 @@ impl Status {
             None if full => self.fast_mode_disabled_reason = None,
             None => {}
         }
+        match field(row, &["resumeRefused", "resume_refused"]) {
+            Some(refused) => self.resume_refused = *refused == true,
+            None if full => self.resume_refused = false,
+            None => {}
+        }
+        match field(row, &["neverWritten", "never_written"]) {
+            Some(unused) => self.never_written = *unused == true,
+            None if full => self.never_written = false,
+            None => {}
+        }
         match field(row, &["messageReceipts", "message_receipts"]) {
             Some(receipts) => {
                 self.receipts = receipts
@@ -176,6 +203,7 @@ impl Status {
                             uuid: text(r, &["uuid"])?,
                             state: text(r, &["state"])?,
                             at: r["at"].as_i64(),
+                            mid_turn: r["mid_turn"] == true,
                         })
                     })
                     .take(MAX_RECEIPTS)
@@ -315,6 +343,46 @@ mod tests {
         status.merge(&json!({"compacting":false}), true);
         assert!(status.hooks.is_empty() && status.fast_mode.is_none());
         assert!(status.mcp_servers.is_none() && status.receipts.is_empty());
+    }
+
+    /// The CLI queues a message it is about to start too, so a resume's own
+    /// message is "queued" while the CLI loads. Only one sent into a running
+    /// turn says so, and it says so until it starts: whatever order the
+    /// receipts come in, or whether the running turn has one at all.
+    #[test]
+    fn only_a_message_sent_mid_turn_reads_queued_by_the_agent() {
+        let status = |list: Value| {
+            let mut status = Status::default();
+            status.merge(&json!({ "messageReceipts": list }), true);
+            status
+        };
+        let label =
+            |list: Value, uuid: &str| status(list).receipt(uuid).and_then(MessageReceipt::label);
+        let queued = Some("Queued by the agent");
+        let held = json!({"uuid":"held","state":"queued","at":2,"mid_turn":true});
+        // The message it waited behind started since: its receipt moved to
+        // the end.
+        let started = json!({"uuid":"first","state":"started","at":3});
+        assert_eq!(label(json!([held, started]), "held"), queued);
+        // That receipt aged out, or the turn never had one (an agent's
+        // result, a schedule).
+        assert_eq!(label(json!([held]), "held"), queued);
+        assert_eq!(label(json!([started, held]), "held"), queued);
+        // A resume's or an idle session's own message, even behind the
+        // receipts of an earlier life.
+        let own = json!({"uuid":"own","state":"queued","at":4});
+        let killed = json!({"uuid":"killed","state":"started","at":1});
+        assert_eq!(label(json!([own]), "own"), None);
+        assert_eq!(label(json!([killed, own]), "own"), None);
+        assert_eq!(label(json!([own, held]), "own"), None);
+        for (state, says) in [
+            ("started", "Started"),
+            ("completed", "Completed"),
+            ("cancelled", "Cancelled"),
+        ] {
+            let row = json!([{"uuid":"held","state":state,"at":5,"mid_turn":true}]);
+            assert_eq!(label(row, "held"), Some(says));
+        }
     }
 
     #[test]

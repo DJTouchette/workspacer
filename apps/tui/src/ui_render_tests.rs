@@ -223,6 +223,8 @@ fn every_overlay_changes_what_is_drawn() {
         provider_idx: 0,
         completions: Vec::new(),
         initial_prompt: None,
+        relaunch_of: None,
+        warning: None,
     });
     assert_ne!(base, joined(&mut spawn), "spawn modal did not render");
 
@@ -489,6 +491,8 @@ fn overlays() -> Vec<Overlay> {
                 provider_idx: 0,
                 completions: Vec::new(),
                 initial_prompt: None,
+                relaunch_of: None,
+                warning: None,
             })
         }),
         ("rename", |a: &mut App| {
@@ -791,4 +795,252 @@ fn rendering_survives_an_empty_fleet() {
     let s = screen(&mut app);
     assert!(!s[0].trim().is_empty(), "header still draws with no agents");
     assert!(!s[(H - 1) as usize].trim().is_empty(), "footer still draws");
+}
+
+/// Older history arriving above the view must not move what the user is
+/// reading: the renderer keeps the distance from the bottom.
+#[test]
+fn older_history_arriving_keeps_the_view_on_the_same_lines() {
+    let page = |from: usize, to: usize, window_first: u64| {
+        let items: Vec<serde_json::Value> = (from..to)
+            .map(|i| serde_json::json!({ "kind": "user_message", "text": format!("line {i}") }))
+            .collect();
+        serde_json::json!({
+            "items": items, "seq": to as u64, "first_seq": 1,
+            "window_first_seq": window_first,
+        })
+    };
+    let mut app = test_app();
+    app.all_agents = vec![serde_json::from_value(serde_json::json!({
+        "session_id": "s1", "mode": "input", "transport": "stream",
+    }))
+    .unwrap()];
+    app.agents = app.all_agents.clone();
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    app.workspaces.insert(
+        "s1".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "s1".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.seed_fold("s1", &page(60, 100, 60));
+    app.chat_follow = false;
+    app.chat_scroll = 0;
+    let before = screen(&mut app);
+    assert!(
+        before.iter().any(|row| row.contains("earlier messages")),
+        "a windowed transcript says there is more above: {before:#?}"
+    );
+    let shown = |rows: &[String]| -> Vec<String> {
+        rows.iter()
+            .filter(|row| row.contains("line "))
+            .map(|row| row.trim().trim_matches('│').trim().to_string())
+            .collect()
+    };
+    let first_before = shown(&before).first().cloned().expect("a line is shown");
+
+    // What `AppMsg::Transcript` does for a scroll-up read, then the draw.
+    app.chat_restore = Some(app.chat_total - app.chat_scroll);
+    app.seed_fold("s1", &page(1, 100, 1));
+    app.transcript_cache = None;
+    let after = screen(&mut app);
+    assert!(
+        shown(&after).contains(&first_before),
+        "the line at the top of the view is still on screen: {after:#?}"
+    );
+    assert!(app.chat_scroll > 0, "the view sits below the new history");
+    assert!(!after.iter().any(|row| row.contains("earlier messages")));
+}
+
+/// Coming back to a chat whose fold has not changed reuses the lines wrapped
+/// for it the last time it was shown.
+#[test]
+fn a_chat_shown_again_reuses_its_wrapped_lines() {
+    let mut app = test_app();
+    let stream = |id: &str| -> Agent {
+        serde_json::from_value(serde_json::json!({
+            "session_id": id, "mode": "input", "transport": "stream",
+        }))
+        .unwrap()
+    };
+    app.all_agents = vec![stream("s1"), stream("s2")];
+    app.agents = app.all_agents.clone();
+    for id in ["s1", "s2"] {
+        app.workspaces.insert(
+            id.into(),
+            crate::app::Workspace {
+                tabs: vec![crate::app::Tab {
+                    title: "claude".into(),
+                    session_id: id.into(),
+                    kind: crate::app::TabKind::Claude,
+                }],
+                active: 0,
+            },
+        );
+        app.seed_fold(
+            id,
+            &serde_json::json!({ "items": [{ "kind": "user_message", "text": format!("hello from {id}") }] }),
+        );
+    }
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    assert!(joined(&mut app).contains("hello from s1"));
+    // Mark s1's memo so a rebuild would be visible as the mark going away.
+    app.transcript_cache
+        .as_mut()
+        .unwrap()
+        .lines
+        .push(ratatui::text::Line::from("kept render"));
+
+    app.view = crate::app::View::Agent { id: "s2".into() };
+    let second = joined(&mut app);
+    assert!(second.contains("hello from s2") && !second.contains("kept render"));
+    assert_eq!(app.transcript_parked.len(), 1, "s1's lines are parked");
+
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    assert!(
+        joined(&mut app).contains("kept render"),
+        "s1 is drawn from the lines kept for it"
+    );
+
+    // A fold that changed while parked is wrapped afresh.
+    app.view = crate::app::View::Agent { id: "s2".into() };
+    joined(&mut app);
+    app.seed_fold(
+        "s1",
+        &serde_json::json!({ "items": [{ "kind": "user_message", "text": "changed" }] }),
+    );
+    app.view = crate::app::View::Agent { id: "s1".into() };
+    let fresh = joined(&mut app);
+    assert!(fresh.contains("changed") && !fresh.contains("kept render"));
+}
+
+/// The spawn form takes keys ahead of every other overlay, so it must be
+/// drawn over them too: the form the user's keys reach is the one they see.
+#[test]
+fn a_spawn_form_is_drawn_over_every_overlay_that_cannot_take_keys_from_it() {
+    for (name, open) in overlays() {
+        if matches!(
+            name,
+            "none" | "help" | "spawn" | "side" | "whichkey" | "runs"
+        ) {
+            continue;
+        }
+        let mut app = app_with_agents();
+        open(&mut app);
+        app.spawn_form = Some(crate::app::SpawnForm {
+            cwd: "/tmp/alpha".into(),
+            profile_idx: 0,
+            provider_idx: 0,
+            completions: Vec::new(),
+            initial_prompt: Some("the prompt".into()),
+            relaunch_of: Some("p".into()),
+            warning: Some("may start a duplicate".into()),
+        });
+        let drawn = joined(&mut app);
+        assert!(
+            drawn.contains("may start a duplicate"),
+            "the relaunch form is hidden under {name}:\n{drawn}"
+        );
+    }
+}
+
+/// A failed launch's chat says what happened to it, in which directory, and
+/// (when its first message rode the request) that the message may have been
+/// delivered, above the composer that holds the rest.
+#[test]
+fn a_failed_launchs_chat_says_why_and_where_its_first_message_stands() {
+    let mut app = test_app();
+    let row: Agent = serde_json::from_value(serde_json::json!({
+        "session_id": "p", "cwd": "/w", "mode": "unknown", "transport": "stream", "starting": true,
+    }))
+    .unwrap();
+    app.all_agents = vec![row];
+    app.agents = app.all_agents.clone();
+    app.workspaces.insert(
+        "p".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "p".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    let form = crate::app::SpawnForm {
+        cwd: "/w".into(),
+        profile_idx: 0,
+        provider_idx: 0,
+        completions: Vec::new(),
+        initial_prompt: None,
+        relaunch_of: None,
+        warning: None,
+    };
+    app.launches.insert(
+        "p".into(),
+        crate::app::Launch {
+            form,
+            cwd: "/w".into(),
+            provider: crate::types::Provider::Codex,
+            prompt_rides: true,
+            failure: Some(crate::app::LaunchFailure {
+                reason: "not answered within 360 s".into(),
+                timed_out: true,
+                at: std::time::Instant::now(),
+                given_up: false,
+                prompt_maybe_sent: Some("the first message".into()),
+                first_may_have_arrived: true,
+            }),
+        },
+    );
+    app.input = "typed for it".into();
+    app.composer_for = Some("p".into());
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "p".into() };
+    let drawn = joined(&mut app);
+    for want in [
+        "Not confirmed: it may still start in /w",
+        "not answered within 360 s",
+        "may have been delivered",
+        "the first message",
+        "S relaunches it",
+        "p puts it in the composer",
+        "typed for it",
+    ] {
+        assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
+    }
+}
+
+/// An agent that started after all keeps the first message that may have
+/// gone with its launch in sight, under its composer, one key from it.
+#[test]
+fn an_adopted_chat_shows_the_first_message_that_may_not_have_arrived() {
+    let mut app = test_app();
+    app.all_agents = vec![agent("p", "input")];
+    app.agents = app.all_agents.clone();
+    app.workspaces.insert(
+        "p".into(),
+        crate::app::Workspace {
+            tabs: vec![crate::app::Tab {
+                title: "claude".into(),
+                session_id: "p".into(),
+                kind: crate::app::TabKind::Claude,
+            }],
+            active: 0,
+        },
+    );
+    app.unconfirmed_first
+        .insert("p".into(), "the first message\nsecond line".into());
+    app.chat_mode = crate::app::ChatMode::Transcript;
+    app.view = crate::app::View::Agent { id: "p".into() };
+    let drawn = joined(&mut app);
+    let want = "first message (may not have arrived), p to use: the first";
+    assert!(drawn.contains(want), "missing {want:?}:\n{drawn}");
 }

@@ -51,17 +51,28 @@ pub(super) async fn fetch_projects(bus: &BusClient, tx: &UnboundedSender<AppMsg>
 /// the steady state is the delta feed, not this. The fold does the folding, so
 /// the raw payload travels and the transport-specific coalescing is decided
 /// there (the fold knows its session's transport).
+///
+/// Only the newest `limit` items are read: a chat opens on its tail, and a
+/// long conversation's whole history is neither parsed nor wrapped until the
+/// user scrolls up to it (see `App::load_older`).
 pub(super) async fn fetch_transcript(
     cm: &Claudemon,
     tx: &UnboundedSender<AppMsg>,
     session_id: String,
+    limit: usize,
 ) {
-    if let Ok(v) = cm.conversation(&session_id).await {
-        let _ = tx.send(AppMsg::Transcript {
+    let _ = tx.send(match cm.conversation_window(&session_id, limit).await {
+        Ok(v) => AppMsg::Transcript {
             session_id: session_id.into(),
             snapshot: Box::new(v),
-        });
-    }
+            limit: Some(limit),
+        },
+        Err(error) => AppMsg::TranscriptFailed {
+            session_id: session_id.into(),
+            limit,
+            error: error.to_string(),
+        },
+    });
 }
 
 /// Fetch a session's conversation and emit its searchable lines for the content
@@ -108,6 +119,12 @@ pub(super) fn bracketed_paste(text: &str) -> Vec<u8> {
     v
 }
 
+/// How long [`seed_prompt`] waits for the agent's prompt, and the first and
+/// longest gaps between its checks.
+const SEED_WAIT: Duration = Duration::from_secs(16);
+const SEED_FIRST_STEP: Duration = Duration::from_millis(50);
+const SEED_LAST_STEP: Duration = Duration::from_millis(400);
+
 /// Seed a prompt into a freshly-spawned agent: wait until it reaches its input
 /// prompt (claudemon reports mode `input`), then paste — without submitting, so
 /// the user reviews and presses enter.
@@ -119,13 +136,24 @@ pub(super) async fn seed_prompt(
 ) {
     // The agent has to reach its prompt before a paste means anything. If it
     // never does, the paste goes nowhere — say so rather than claiming success.
+    //
+    // The prompt is pasted for review, never submitted, so it cannot ride the
+    // launch as a first message: the wait is the mechanism. It starts short,
+    // because an agent is usually ready well inside the old fixed 400 ms step,
+    // and backs off to that step over the same 16 s overall.
     let mut ready = false;
-    for _ in 0..40 {
+    let deadline = tokio::time::Instant::now() + SEED_WAIT;
+    let mut step = SEED_FIRST_STEP;
+    loop {
         if cm.session_mode(sid).await == Some(SessionMode::Input) {
             ready = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(step).await;
+        step = (step * 2).min(SEED_LAST_STEP);
     }
     let toast = if !ready {
         "Agent never reached its prompt — the text was not seeded".to_string()
@@ -225,6 +253,8 @@ mod tests {
             provider_idx: 0,
             completions: Vec::new(),
             initial_prompt: None,
+            relaunch_of: None,
+            warning: None,
         }
     }
 
