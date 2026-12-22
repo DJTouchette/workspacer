@@ -663,7 +663,15 @@ impl PlatformTextSystem for NoopTextSystem {
         Ok((raster_bounds.size, Vec::new()))
     }
 
-    fn layout_line(&self, text: &str, font_size: Pixels, _runs: &[FontRun]) -> LineLayout {
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        // Workspacer patch: DirectWrite slices the text by these lengths and
+        // aborts the app when they pass its end; fail on every platform.
+        let styled: usize = runs.iter().map(|run| run.len).sum();
+        assert!(
+            styled <= text.len(),
+            "font runs cover {styled} bytes of a {} byte line: {text:?}",
+            text.len()
+        );
         let mut position = px(0.);
         let metrics = self.font_metrics(FontId(0));
         let em_width = font_size
