@@ -524,7 +524,8 @@ impl Jira<'_> {
             .ok_or_else(|| anyhow!("Jira sent no ticket for {key}"))?;
         // acli's view may leave comments and attachments out: ask for them.
         if let Transport::Acli(acli) = self.transport {
-            if fields(&value).get("comment").is_none()
+            ticket.comments_unread = fields(&value).get("comment").is_none();
+            if ticket.comments_unread
                 && let Ok(out) = acli
                     .run(args(&[
                         "jira", "workitem", "comment", "list", "--key", key, "--limit", "100",
@@ -533,6 +534,7 @@ impl Jira<'_> {
                     .await
                 && let Ok(value) = parse_json(&out)
             {
+                ticket.comments_unread = false;
                 ticket.comments = list_items(&value, &["comments", "values"])
                     .iter()
                     .map(comment)
@@ -672,6 +674,7 @@ impl Jira<'_> {
             {
                 Err(anyhow!(NotFound(error_message(&body))))
             }
+            400 => Err(anyhow!(BadRequest(error_message(&body)))),
             404 => {
                 bail!("Jira returned 404 for {url}; check tickets.jira.site (and tickets.jira.api)")
             }
@@ -693,7 +696,7 @@ impl Jira<'_> {
         }
     }
 
-    fn summary(&self, issue: &Value) -> Option<Summary> {
+    pub(super) fn summary(&self, issue: &Value) -> Option<Summary> {
         let key = key(issue["key"].as_str()?).ok()?;
         let site = self.site_of(issue);
         Some(summary(issue, key, &site))
@@ -735,6 +738,7 @@ impl Jira<'_> {
                 .filter_map(|s| summary_at(s, &site))
                 .collect(),
             comments_truncated: total > comments.len(),
+            comments_unread: false,
             comments,
             attachments: f["attachment"]
                 .as_array()
@@ -816,6 +820,19 @@ impl std::fmt::Display for Throttled {
 
 impl std::error::Error for Throttled {}
 
+/// Jira refused the request itself: a search that names a ticket it does not
+/// have, or that the user cannot see, is one.
+#[derive(Debug)]
+pub(super) struct BadRequest(String);
+
+impl std::fmt::Display for BadRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Jira returned 400 Bad Request: {}", self.0)
+    }
+}
+
+impl std::error::Error for BadRequest {}
+
 /// Jira said 404 (or acli said the ticket does not exist).
 #[derive(Debug)]
 struct NotFound(String);
@@ -855,16 +872,16 @@ fn same_origin(site: &str, link: &str) -> bool {
     site.origin() == link.origin() && link.path().starts_with(site.path().trim_end_matches('/'))
 }
 
-fn args(parts: &[&str]) -> Vec<String> {
+pub(super) fn args(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
-fn parse_json(out: &str) -> Result<Value> {
+pub(super) fn parse_json(out: &str) -> Result<Value> {
     serde_json::from_str(out.trim()).map_err(|_| anyhow!("acli returned output that is not JSON"))
 }
 
 /// The array in `value` itself or under one of `keys`.
-fn list_items(value: &Value, keys: &[&str]) -> Vec<Value> {
+pub(super) fn list_items(value: &Value, keys: &[&str]) -> Vec<Value> {
     if let Some(items) = value.as_array() {
         return items.clone();
     }
@@ -898,7 +915,7 @@ pub(super) fn error_message(body: &str) -> String {
 
 /// An issue's fields: under `fields` in Jira's REST shape, or the object
 /// itself when a CLI flattens them.
-fn fields(issue: &Value) -> &Value {
+pub(super) fn fields(issue: &Value) -> &Value {
     if issue["fields"].is_object() {
         &issue["fields"]
     } else {
@@ -911,7 +928,7 @@ pub(super) fn text(value: &Value, key: &str) -> String {
 }
 
 /// A user field: an object with `displayName`, or plain text.
-fn person(value: &Value) -> String {
+pub(super) fn person(value: &Value) -> String {
     match value {
         Value::String(name) => name.trim().to_owned(),
         Value::Object(_) => ["displayName", "name", "emailAddress"]
@@ -985,7 +1002,7 @@ fn summary_at(issue: &Value, site: &str) -> Option<Summary> {
     Some(summary(issue, key, site))
 }
 
-fn comment(value: &Value) -> Comment {
+pub(super) fn comment(value: &Value) -> Comment {
     Comment {
         id: match &value["id"] {
             Value::Number(n) => n.to_string(),

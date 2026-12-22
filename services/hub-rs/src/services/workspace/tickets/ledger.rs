@@ -17,9 +17,12 @@ use std::{
 /// this many changes are made.
 const MAX_CHANGES: usize = 2_000;
 const MAX_REQUESTS: usize = 200;
+const MAX_EXPECTED: usize = 200;
+/// How far from the time a comment was sent Jira may date it and still be
+/// taken for it: two clocks, and an answer that was lost.
+const EXPECTED_WITHIN: i64 = 60 * 60 * 1000;
 
 /// One change a watch saw on a ticket.
-#[allow(dead_code)] // See [`Ledger::ours`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change<'a> {
     /// A comment, by the tracker's id.
@@ -28,7 +31,8 @@ pub(crate) enum Change<'a> {
     /// (epoch ms: the watch's read before this one). The tracker gives a
     /// move no id, so it is told by where it led and when.
     Status { name: &'a str, since: i64 },
-    /// The ticket is new.
+    /// The ticket is new. No watch looks for new tickets yet.
+    #[allow(dead_code)]
     Created,
 }
 
@@ -50,6 +54,36 @@ struct Entry {
     made: Made,
 }
 
+/// A comment or move on its way, or one whose answer never came. It is not
+/// known to have been made, but if it shows up it is ours: a watch may read
+/// the ticket before Jira's answer to the write arrives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Expected {
+    ticket: String,
+    at: i64,
+    #[serde(flatten)]
+    what: Expect,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "expect", rename_all = "camelCase")]
+pub(super) enum Expect {
+    /// By [`text_print`], never the text itself.
+    Comment {
+        print: String,
+    },
+    Status {
+        name: String,
+    },
+}
+
+/// A comment's text as a fingerprint, the same however its lines are broken
+/// and its spaces run.
+pub(super) fn text_print(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    super::write::hex(&words.join(" "))
+}
+
 /// One submit that was sent, by the id its form gave it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Sent {
@@ -67,6 +101,8 @@ struct File {
     changes: Vec<Entry>,
     #[serde(default)]
     requests: Vec<Sent>,
+    #[serde(default)]
+    expected: Vec<Expected>,
 }
 
 #[derive(Default)]
@@ -130,9 +166,18 @@ impl Ledger {
 
     /// Whether this hub made `change` on the ticket at `url` (its page). For
     /// the ticket watch, which marks its own reads.
-    #[allow(dead_code)] // The ticket watch is the next phase.
     pub(crate) fn ours(&self, url: &str, change: Change) -> bool {
-        self.state()
+        let state = self.state();
+        if let Change::Status { name, since } = change
+            && state.file.expected.iter().any(|e| {
+                e.ticket == url
+                    && e.at >= since
+                    && matches!(&e.what, Expect::Status { name: to } if to == name)
+            })
+        {
+            return true;
+        }
+        state
             .file
             .changes
             .iter()
@@ -145,6 +190,48 @@ impl Ledger {
                 (Made::Created, Change::Created) => true,
                 _ => false,
             })
+    }
+
+    /// Whether a comment is still expected on the ticket at `url`: only then
+    /// is it worth asking who wrote one.
+    pub(crate) fn expects_comment(&self, url: &str) -> bool {
+        self.state()
+            .file
+            .expected
+            .iter()
+            .any(|e| e.ticket == url && matches!(e.what, Expect::Comment { .. }))
+    }
+
+    /// Whether a comment by the signed-in account, dated `at` (epoch ms) by
+    /// Jira, is one this hub sent without learning its id.
+    pub(crate) fn expected(&self, url: &str, body: &str, at: i64) -> bool {
+        let seen = text_print(body);
+        self.state().file.expected.iter().any(|e| {
+            e.ticket == url
+                && (e.at - at).abs() <= EXPECTED_WITHIN
+                && matches!(&e.what, Expect::Comment { print } if *print == seen)
+        })
+    }
+
+    /// A comment or move is about to be sent; [`Ledger::answered`] ends it.
+    pub(super) fn expect(&self, ticket: &str, at: i64, what: Expect) {
+        self.update(|file| {
+            file.expected.push(Expected {
+                ticket: ticket.to_owned(),
+                at,
+                what,
+            });
+            bound(&mut file.expected, MAX_EXPECTED);
+        });
+    }
+
+    /// Jira said what became of it: it is recorded by its id, or was not
+    /// made. Nothing is ended when the answer was lost.
+    pub(super) fn answered(&self, ticket: &str, at: i64, what: &Expect) {
+        self.update(|file| {
+            file.expected
+                .retain(|e| !(e.ticket == ticket && e.at == at && e.what == *what));
+        });
     }
 
     pub(super) fn begin(&self, id: &str, print: &str) -> Begin {

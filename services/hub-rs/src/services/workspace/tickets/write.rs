@@ -11,10 +11,10 @@
 //! ([`Outcome`]); no answer after the request may have left is
 //! [`Outcome::Uncertain`], for the user to look into, never a retry.
 use super::{
-    Service,
+    Service, adf,
     forms::{self, Answers, Presence, Unfilled},
     jira::{self, Api, Jira, Transport},
-    ledger::{Begin, Made},
+    ledger::{self, Begin, Expect, Made},
 };
 use crate::Caller;
 use anyhow::{Result, anyhow, bail};
@@ -120,22 +120,46 @@ enum Effect {
     Create,
 }
 
+impl Prepared {
+    /// How a watch would see this on the ticket before (or without) Jira's
+    /// answer to it.
+    fn expect(&self) -> Option<Expect> {
+        match &self.effect {
+            // As Jira gives it back, not as it was typed.
+            Effect::Comment { .. } => Some(Expect::Comment {
+                print: ledger::text_print(&adf::body(&self.body["body"])),
+            }),
+            Effect::Move { status, .. } => Some(Expect::Status {
+                name: status.clone(),
+            }),
+            Effect::Create => None,
+        }
+    }
+}
+
 /// Refuses every caller but the server's owner on their own connection. A
 /// session's token has operator scope, so scope alone would let an agent
 /// write to Jira without the user.
-pub(super) fn owner(caller: &Caller, method: &str) -> Result<()> {
+pub(crate) fn owner(caller: &Caller, method: &str) -> Result<()> {
     if owns(caller) {
         return Ok(());
     }
     bail!("{method} requires the server owner");
 }
 
-pub(super) fn owns(caller: &Caller) -> bool {
+pub(crate) fn owns(caller: &Caller) -> bool {
     caller.authenticated_host
         && caller.trusted
         && caller.scope == "operator"
         && !caller.federated
         && caller.plugin_id.is_empty()
+}
+
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn rejected(message: impl Into<String>) -> Outcome {
@@ -250,11 +274,7 @@ impl Write {
 
     /// The same change always has the same print.
     fn print(&self) -> String {
-        let bytes = serde_json::to_vec(self).unwrap_or_default();
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        hex(serde_json::to_vec(self).unwrap_or_default())
     }
 
     /// Where the user can look at (or do) this in Jira.
@@ -527,8 +547,27 @@ impl Service {
                     Ok(prepared) => {
                         self.ledger.sending(running.request, print);
                         let at = chrono::Utc::now().timestamp_millis();
+                        let expect = prepared.expect();
+                        if let Some(expect) = &expect {
+                            self.ledger.expect(&prepared.url, at, expect.clone());
+                        }
                         let outcome = jira.send(&self.writer, &prepared).await;
                         self.record(&outcome, &prepared.effect, at);
+                        // Still expected without an answer, or without the
+                        // new comment's id.
+                        let known = match &outcome {
+                            Outcome::Uncertain { .. } => false,
+                            Outcome::Done { comment_id, .. } => {
+                                comment_id.is_some()
+                                    || !matches!(prepared.effect, Effect::Comment { .. })
+                            }
+                            _ => true,
+                        };
+                        if let Some(expect) = &expect
+                            && known
+                        {
+                            self.ledger.answered(&prepared.url, at, expect);
+                        }
                         outcome
                     }
                 }

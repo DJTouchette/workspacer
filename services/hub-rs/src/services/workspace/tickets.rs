@@ -28,6 +28,7 @@
 //! - `tickets.create {project, issueType, title, description?, parent?,
 //!   fields?, requestId}`
 pub(crate) mod adf;
+pub(crate) mod changes;
 mod forms;
 pub(crate) mod jira;
 pub(crate) mod ledger;
@@ -91,6 +92,12 @@ impl Service {
             home: None,
             fixed: Some((settings, Arc::new(transport))),
         }
+    }
+
+    /// Tests: a config to read the switches from.
+    #[cfg(test)]
+    pub(crate) fn set_config(&mut self, config: Arc<crate::services::shell::config::Config>) {
+        self.config = Some(config);
     }
 
     fn settings(&self) -> Settings {
@@ -599,6 +606,6 @@ fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod write_tests;

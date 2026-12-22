@@ -89,6 +89,9 @@ pub(crate) struct Ticket {
     pub comments: Vec<Comment>,
     /// The tracker had more comments than it sent.
     pub comments_truncated: bool,
+    /// The comments could not be read, which is not the same as none.
+    #[serde(skip)]
+    pub comments_unread: bool,
     pub attachments: Vec<Attachment>,
 }
 

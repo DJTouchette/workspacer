@@ -6,6 +6,7 @@ use super::{
     model::StatusCategory,
 };
 use anyhow::{Result, bail};
+use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -14,7 +15,7 @@ use std::{
 };
 
 #[derive(Clone, Debug)]
-pub(super) struct Seen {
+pub(crate) struct Seen {
     pub method: String,
     pub path: String,
     pub query: String,
@@ -23,7 +24,7 @@ pub(super) struct Seen {
     pub body: Value,
 }
 
-pub(super) type Reply = Arc<dyn Fn(&Seen) -> (u16, Value) + Send + Sync>;
+pub(crate) type Reply = Arc<dyn Fn(&Seen) -> (u16, Value) + Send + Sync>;
 
 fn settings(site: &str, projects: &[&str]) -> Settings {
     Settings {
@@ -34,7 +35,7 @@ fn settings(site: &str, projects: &[&str]) -> Settings {
 }
 
 /// A REST Jira that records every request and answers with `reply`.
-pub(super) async fn rest(
+pub(crate) async fn rest(
     api: Api,
     projects: &[&str],
     reply: Reply,
@@ -60,7 +61,8 @@ pub(super) async fn rest(
             };
             let (status, value) = reply(&request);
             log.lock().unwrap().push(request);
-            match value {
+            let wait = value["retryAfter"].as_str().map(str::to_owned);
+            let mut response = match value {
                 // Raw bytes for attachment content.
                 Value::String(bytes) if status == 299 => (
                     axum::http::StatusCode::OK,
@@ -73,6 +75,12 @@ pub(super) async fn rest(
                     serde_json::to_vec(&value).unwrap(),
                 ),
             }
+            .into_response();
+            if let Some(wait) = wait {
+                let wait = wait.parse().unwrap();
+                response.headers_mut().insert("retry-after", wait);
+            }
+            response
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -106,7 +114,7 @@ fn someone() -> crate::Caller {
     }
 }
 
-pub(super) fn decoded(query: &str, key: &str) -> String {
+pub(crate) fn decoded(query: &str, key: &str) -> String {
     url::form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
