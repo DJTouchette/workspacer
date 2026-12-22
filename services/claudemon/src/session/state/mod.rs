@@ -265,6 +265,17 @@ pub struct SessionState {
     /// still mid-turn and spends no tokens meanwhile.
     #[serde(default)]
     pub resting_until: Option<i64>,
+    /// Unix ms the previous turn ended, once a message sent from the prompt
+    /// begins the next one. A queued message follows within milliseconds, so
+    /// a client may never see the session at rest in between: a change of
+    /// this value while it works says one turn ended and another began. A
+    /// message that steers a running turn never changes it.
+    #[serde(default)]
+    pub previous_turn_ended_at: Option<i64>,
+    /// When the session last came to rest (unix ms); taken by the message
+    /// that begins the next turn.
+    #[serde(skip)]
+    pub rested_at: Option<i64>,
     /// Live background tasks visible on the WIRE — any type: async subagents,
     /// `run_in_background` shells (a dev server, a poll loop), workflows. Fed
     /// by the stream driver's `background_tasks_changed` frames
@@ -415,6 +426,8 @@ impl SessionState {
             plan: None,
             subagents: Vec::new(),
             compacting: false,
+            previous_turn_ended_at: None,
+            rested_at: None,
             resting_until: None,
             last_compact_at: None,
             compaction_count: 0,
@@ -803,7 +816,29 @@ impl SessionState {
         self.mode == SessionMode::Stopped && self.is_unused()
     }
 
+    /// The mode was `before` and may have changed: note a turn's end.
+    pub(crate) fn note_rest(&mut self, before: SessionMode) {
+        if super::checkpoints::is_working(before) && self.mode == SessionMode::Input {
+            let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+            self.rested_at = Some(now as i64);
+        }
+    }
+
+    /// A message reaches the agent now. At the prompt it begins a turn; the
+    /// one before it is over, even if the prompt came back only just now.
+    pub(crate) fn note_message(&mut self) {
+        if self.mode == SessionMode::Input {
+            self.previous_turn_ended_at = self.rested_at.take().or(self.previous_turn_ended_at);
+        }
+    }
+
     pub fn apply(&mut self, event: &HookEvent) {
+        let before = self.mode;
+        self.apply_event(event);
+        self.note_rest(before);
+    }
+
+    fn apply_event(&mut self, event: &HookEvent) {
         super::claude_subagents::hook(self, event);
         // A child's tool hooks are metadata, not the parent's pending feed or
         // transcript identity. Subagent lifecycle hooks themselves name parent.
@@ -853,6 +888,7 @@ impl SessionState {
 
             HookEventKind::UserPromptSubmit => {
                 self.user_prompts = self.user_prompts.saturating_add(1);
+                self.note_message();
                 self.release_hook_pending(SessionMode::Responding);
                 // A fresh user turn supersedes any prior turn's background work.
                 self.live_subagents = 0;
