@@ -127,6 +127,8 @@ struct Controls {
     /// Tickets, pull requests and links attached to sessions, which
     /// `sessions.search` also finds.
     references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
+    /// The sessions' linked pull requests, dropped with the session.
+    links: Option<Arc<crate::services::workspace::pull_requests::links::Links>>,
 }
 impl Controls {
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
@@ -430,6 +432,10 @@ impl Controls {
         if let Some(store) = self.references.clone() {
             let owned = id.to_owned();
             tokio::task::spawn_blocking(move || store.forget(&owned)).await??;
+        }
+        if let Some(links) = self.links.clone() {
+            let owned = id.to_owned();
+            tokio::task::spawn_blocking(move || links.forget(&owned)).await??;
         }
         if let Some(open) = self.open.clone() {
             let owned = id.to_owned();
@@ -1027,6 +1033,7 @@ fn controls(services: &crate::services::Services) -> Option<Arc<Controls>> {
         config: services.host.config_dir.clone().unwrap_or_default(),
         utilities: services.provider_utilities.clone(),
         references: services.session_references(),
+        links: services.pull_requests.as_ref().map(|s| s.links.clone()),
     }))
 }
 /// Registers the handoff briefs, which are Launch's (`launch::install`
@@ -1309,6 +1316,7 @@ mod tests {
             config: dir.path().into(),
             utilities: None,
             references: None,
+            links: None,
         };
         for invalid in ["../../outside".to_owned(), String::new(), "a".repeat(129)] {
             let target = || parse(json!({"sessionId":invalid.clone()}));
@@ -1633,6 +1641,7 @@ mod history_tests {
             config: dir.path().into(),
             utilities: None,
             references: None,
+            links: None,
         };
         let http = reqwest::Client::new();
         let hook = |event: &str, id: &str| {
@@ -1768,7 +1777,16 @@ mod history_tests {
                 .any(|r| r["sessionId"] == "live")
         );
 
-        // Forget: a live session is refused with a clear reason.
+        // Forget: a live session is refused with a clear reason, and keeps
+        // its explicit unlink.
+        use crate::services::workspace::pull_requests::links::{Link, Links};
+        let links = Arc::new(Links::memory());
+        links.set("live", Link::unlinked())?;
+        links.set("done", Link::unlinked())?;
+        let controls = Controls {
+            links: Some(links.clone()),
+            ..controls
+        };
         let refused = controls
             .forget(parse(json!({"sessionId":"live"}))?)
             .await
@@ -1776,13 +1794,17 @@ mod history_tests {
             .to_string();
         assert!(refused.contains("still running"), "{refused}");
         assert!(open.ids().contains("live"));
-        // A stopped one is deleted from History, the sidebar and the archive.
+        assert!(links.get("live").is_some());
+        // A stopped one is deleted from History, the sidebar and the archive,
+        // and its pull request link goes too.
         open.set(json!({"sessionId":"done","open":true})).ok();
         let receipt = controls.forget(parse(json!({"sessionId":"done"}))?).await?;
         assert_eq!(receipt["ok"], true);
         assert_eq!(receipt["sessionId"], "done");
         assert!(archive.get()["archived"].get("done").is_none());
         assert!(!open.ids().contains("done"));
+        assert!(links.get("done").is_none());
+        assert!(links.get("live").is_some());
         let page = controls.history(parse(json!({}))?).await?;
         assert!(
             page["sessions"]
