@@ -447,7 +447,7 @@ fn standalone_smoke(parent_pipe: bool) {
     let settings = home.join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let left_behind = json!({"theme":"dark","hooks":{"Stop":[{"hooks":[
-        {"type":"command","command":"curl http://127.0.0.1:7890/hook # claudemon-hook"}]}]}})
+        {"type":"command","command":"curl -s -X POST http://127.0.0.1:7890/hook -H \"content-type: application/json\" -d @- # claudemon-hook"}]}]}})
     .to_string();
     std::fs::write(&settings, &left_behind).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_workspacer-rust"));
@@ -509,12 +509,21 @@ fn standalone_smoke(parent_pipe: bool) {
     let banner: Value =
         serde_json::from_str(&banner).expect("launcher stdout should contain only JSON banner");
     assert_eq!(banner["service"], "workspacer-rust");
-    // Serve strips the hooks an earlier version left, unless told not to.
-    let settings = std::fs::read_to_string(&settings).unwrap();
+    // Serve strips the hooks an earlier version left, unless told not to. The
+    // start does not wait for it.
     if parent_pipe {
-        assert_eq!(settings, left_behind);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), left_behind);
     } else {
-        assert!(!settings.contains("claudemon-hook") && settings.contains("dark"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let settings = std::fs::read_to_string(&settings).unwrap();
+            if !settings.contains("claudemon-hook") {
+                assert!(settings.contains("dark"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{settings}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     assert!(banner["busUrl"].as_str().unwrap().starts_with("ws://"));
     assert_eq!(

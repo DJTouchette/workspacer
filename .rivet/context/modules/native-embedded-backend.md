@@ -62,7 +62,8 @@ not return from Application::run, and GPUI allows only 100ms for async quit work
 Native launches and resumes use stream transport, also for a session that ran
 in a terminal. The local owner (unless `--no-claude-hooks`) strips legacy
 claudemon entries from the settings of every configured Claude profile at
-startup; it never adds any. Stream sessions use no hooks; terminal ones get
+startup, without waiting for it, and a launch strips its own profile's file
+first; it never adds any. Stream sessions use no hooks; terminal ones get
 theirs per launch, whatever that flag says.
 
 Use the native UI/protocol suite, claudemon lifecycle tests and shared Rust

@@ -11,6 +11,7 @@ pub mod oneshot;
 // and fails when the fixture drifts. See the module doc.
 #[cfg(test)]
 mod routes_contract;
+mod settings_file;
 pub mod spawn;
 mod worktree_admission;
 pub use worktree_admission::{WorktreeAdmission, WorktreeMaintenance};
@@ -226,17 +227,17 @@ async fn run_controlled(
     }
     if let Some(settings) = crate::agent_shim::configure(&cfg.db_path) {
         reattach_shims(&settings, &db, &store, &conv).await;
-        // Before this engine launches a terminal agent of its own.
-        let (dir, shims) = (
-            cfg.db_path.with_file_name("claude-settings"),
-            settings.state_root.clone(),
-        );
-        match tokio::task::spawn_blocking(move || init::prune_launch_settings(&dir, &shims)).await?
-        {
-            Ok(0) => {}
-            Ok(count) => tracing::info!(count, "deleted unused launch settings files"),
-            Err(err) => tracing::debug!(?err, "launch settings files left in place"),
-        }
+    }
+    // Before this engine launches a terminal agent of its own. Shims or not:
+    // an engine without them still finds the records of one that had them.
+    let (dir, shims) = (
+        cfg.db_path.with_file_name("claude-settings"),
+        cfg.db_path.with_file_name("agent-shims"),
+    );
+    match tokio::task::spawn_blocking(move || init::prune_launch_settings(&dir, &shims)).await? {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "deleted unused launch settings files"),
+        Err(err) => tracing::debug!(?err, "launch settings files left in place"),
     }
 
     // Persistence runs out-of-band: subscribe to the raw-hook broadcast and

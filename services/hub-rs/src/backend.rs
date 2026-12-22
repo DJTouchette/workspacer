@@ -116,6 +116,48 @@ fn usage_poll_setting(raw: &str, explicit_environment: bool) -> Option<bool> {
     config.get("usage")?.get("pollOnBoot")?.as_bool()
 }
 
+/// Take the hooks earlier versions merged into Claude's settings files back
+/// out: `path` (the default account's) and each configured profile's. Normal
+/// Claude sessions use no hooks and terminal ones carry theirs per launch, so
+/// nothing waits for this, a launch excepted, which cleans (or waits for) the
+/// file its own child reads. A thread per file, and none of tokio's: one on a
+/// dead network mount may never return, and must hold up neither the start,
+/// the other files nor the shutdown. Being cut off by the exit is safe, a file
+/// is replaced whole or not at all.
+fn clean_claude_settings(
+    path: std::path::PathBuf,
+    config: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) {
+    fn detached(work: impl FnOnce() + Send + 'static) {
+        let thread = std::thread::Builder::new().name("claude-settings".into());
+        if let Err(error) = thread.spawn(work) {
+            eprintln!("legacy hook cleanup did not start: {error}; continuing");
+        }
+    }
+    fn clean(file: &std::path::Path) {
+        match claudemon::daemon::init::clean_settings(file) {
+            Ok(cleaned) => {
+                if cleaned.changed {
+                    tracing::info!(path = %file.display(), "stripped legacy claudemon hooks");
+                }
+                for left in cleaned.left {
+                    eprintln!("legacy hook cleanup: {}: {left}", file.display());
+                }
+            }
+            Err(error) => eprintln!("legacy hook cleanup failed: {error:#}; continuing"),
+        }
+    }
+    detached(move || clean(&path));
+    if let (Some(config), Some(home)) = (config, home) {
+        detached(move || {
+            for file in crate::services::accounts::profiles::claude_settings_files(&config, &home) {
+                detached(move || clean(&file));
+            }
+        });
+    }
+}
+
 pub struct Backend {
     hub: Option<Hub>,
     engine: Option<EmbeddedDaemon>,
@@ -167,48 +209,19 @@ impl Backend {
         let engine = self.engine.as_mut().expect("engine owner present");
         engine.ready().await?;
         stage("engine");
-        // Normal Claude sessions use no hooks and terminal ones carry theirs
-        // per launch; this only strips the entries an earlier version merged
-        // into Claude's settings files, the default one's and each configured
-        // profile's. It and hub startup do not depend on each other.
-        let hooks = options.claude_hook_settings.clone().map(|path| {
-            let mut files = vec![path];
-            if let (Some(config), Some(home)) = (&options.config_dir, &options.home_dir) {
-                files.extend(crate::services::accounts::profiles::claude_settings_files(
-                    config, home,
-                ));
-            }
-            async move {
-                let strip = async {
-                    for file in files {
-                        if let Err(error) =
-                            claudemon::daemon::init::strip_legacy_global_at(file).await
-                        {
-                            eprintln!("legacy hook cleanup failed: {error:#}; continuing");
-                        }
-                    }
-                };
-                // A settings file on a dead network mount must not hold up
-                // the start.
-                let limit = std::time::Duration::from_secs(10);
-                if tokio::time::timeout(limit, strip).await.is_err() {
-                    eprintln!("legacy hook cleanup timed out; continuing");
-                }
-                stage("hooks");
-            }
-        });
+        // Launches clean the file their own child reads, unless told not to.
+        let clean = options.claude_hook_settings.clone();
+        claudemon::daemon::init::set_clean_at_launch(clean.is_some());
+        if let Some(path) = clean {
+            clean_claude_settings(path, options.config_dir.clone(), options.home_dir.clone());
+        }
         options.engine = Some(engine.client());
         let chores_engine = engine.client();
         let (chores_config, chores_home) = (options.config_dir.clone(), options.home_dir.clone());
         let wait_for_facade = options.mcp_listen.is_some();
         self.hub = Some(Hub::start(options)?);
         let hub = self.hub.as_ref().unwrap();
-        let (ready, _) = tokio::join!(hub.ready(), async {
-            if let Some(hooks) = hooks {
-                hooks.await;
-            }
-        });
-        ready?;
+        hub.ready().await?;
         stage("hub");
         if wait_for_facade {
             let handle = self.hub.as_ref().unwrap().handle();

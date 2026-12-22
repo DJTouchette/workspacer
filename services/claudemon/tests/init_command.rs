@@ -53,3 +53,51 @@ fn init_warns_still_works_and_remove_undoes_it() {
         .contains("deprecated"));
     assert_eq!(read(), theirs);
 }
+
+/// `--remove` also cleans the folder `CLAUDE_CONFIG_DIR` names, and one file
+/// it must leave alone does not stop the other.
+#[test]
+#[cfg(unix)] // The home folder is not read from the environment on Windows.
+fn remove_cleans_the_config_dir_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, profile) = (dir.path().join("home"), dir.path().join("profile"));
+    let files = [home.join(".claude"), profile.clone()].map(|folder| {
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join("settings.json")
+    });
+    let ours = "curl -s -X POST http://127.0.0.1:7890/hook -H 'content-type: application/json' -d @- # claudemon-hook";
+    let with = json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": ours}]}]}});
+    let write = |file: &Path| {
+        let _ = std::fs::remove_file(file);
+        std::fs::write(file, with.to_string()).unwrap();
+    };
+    let remove = || {
+        Command::new(env!("CARGO_BIN_EXE_claudemon"))
+            .args(["init", "--remove"])
+            .env("HOME", &home)
+            .env("CLAUDE_CONFIG_DIR", &profile)
+            .output()
+            .unwrap()
+    };
+    files.iter().for_each(|file| write(file));
+    let out = remove();
+    assert!(out.status.success(), "{out:?}");
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), r#"{"hooks":{}}"#);
+    }
+
+    use std::os::unix::fs::PermissionsExt;
+    files.iter().for_each(|file| write(file));
+    std::fs::set_permissions(&files[0], std::fs::Permissions::from_mode(0o444)).unwrap();
+    let out = remove();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("read-only"));
+    assert_eq!(
+        std::fs::read_to_string(&files[0]).unwrap(),
+        with.to_string()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&files[1]).unwrap(),
+        r#"{"hooks":{}}"#
+    );
+}

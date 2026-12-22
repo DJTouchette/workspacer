@@ -85,6 +85,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 api_port,
                 db_path: db_path.unwrap_or_else(crate::store::default_db_path),
             };
+            crate::daemon::init::set_clean_at_launch(true);
             crate::daemon::run(cfg).await
         }
         Command::Init {

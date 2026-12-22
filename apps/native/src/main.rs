@@ -32,10 +32,10 @@ struct Args {
     #[cfg(feature = "rust-hub")]
     #[arg(long, conflicts_with_all = ["bus", "demo", "token_file", "services_dir", "database"])]
     rust_local_dir: Option<PathBuf>,
-    /// Skip the startup cleanup that removes the hooks earlier versions left
-    /// in Claude's settings files (yours and each profile's). It turns off
-    /// nothing else: normal sessions use no hooks, and a terminal-mode
-    /// session gets its own for that launch only.
+    /// Leave the hooks earlier versions put in Claude's settings files (yours
+    /// and each profile's) alone: they are removed neither at startup nor when
+    /// an agent is launched. It turns off nothing else: normal sessions use no
+    /// hooks, and a terminal-mode session gets its own for that launch only.
     #[cfg(feature = "rust-hub")]
     #[arg(long)]
     no_claude_hooks: bool,
