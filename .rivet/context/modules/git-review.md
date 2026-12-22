@@ -202,6 +202,9 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
   git with hooks, filters and fsmonitor off through `GIT_CONFIG_PARAMETERS`.
   Other providers are refused, because nothing verified keeps them from
   loading the checkout's configuration. Claude may still read `CLAUDE.md`.
+- `launch.models` starts a provider CLI in the folder it is given, and OpenCode
+  or Pi would load plugins there, so in a review worktree it asks from the
+  home folder. Keep any new probe that runs a CLI out of the checkout too.
 - claudemon takes no turn checkpoints in a review worktree: `git add` there
   could run filters.
 - The watch tells a reviewer only about new commits and the end. `needs()` in

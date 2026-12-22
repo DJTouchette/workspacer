@@ -66,6 +66,8 @@ in every session started from its folder, Workspacer
   `.claude` settings and hooks and its `.mcp.json` are left out;
 - starts Codex with the folder untrusted, so its `.codex` configuration and
   its `AGENTS.md` are left out;
+- asks a command-line agent for its models from your home folder, not from
+  the checkout;
 - takes no checkpoints of file changes;
 - offers no other agent than Claude or Codex, and starts with "Ask" access
   whatever your default is;
