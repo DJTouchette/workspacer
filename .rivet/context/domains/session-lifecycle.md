@@ -230,6 +230,18 @@ for this reason (`Workspace::hub_resumes`) and resumes every other paused
 session itself. A linked machine's manager is resumed by name: its hub takes
 ours for a Peer.
 
+A typed refusal (`error` frame `code`) also carries `sessionId`: the session it
+was routed to, which may be the successor of the one written to. Native then
+names and opens that one.
+
+Native settles a resumed message only on what the hub said since it took the
+resume (`Workspace::watch_resumes`). The Starting row is native's own patch, and
+the roster can say `stopped` (and `resumeRefused`) from the life before for a
+while. So a stop counts once the hub has reported the session running, or from
+a roster read begun `UNCONFIRMED_AFTER` (60 s) later; that one gives the message
+back without claiming it was unread. Transcript times are compared with the
+row's `lastActivity` (same host), never with this machine's clock.
+
 A resume inherits the launch record's model selection (`contextWindow`,
 `effort`, `modelIdentity`, `exactModel`, for the same model only) and, when
 the caller states no access at all, its permission mode

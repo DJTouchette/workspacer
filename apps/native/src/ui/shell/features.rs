@@ -299,6 +299,9 @@ pub(in crate::ui) struct Extras {
     /// Archive changes sent to the hub and not yet confirmed: shown at once,
     /// settled by the hub's document or by the request's receipt.
     pub archive_pending: std::collections::BTreeMap<String, bool>,
+    /// A session [`Self::notice`] is about, by that notice's words, for the
+    /// button that opens it.
+    pub notice_session: Option<(String, wks_native::kernel::SessionId)>,
     /// An ended session opened from History's Resume: its transcript shows
     /// and the composer's next message resumes it, as for a paused one.
     pub resume_open: Option<String>,
@@ -535,6 +538,7 @@ impl Extras {
             title_sent: None,
             title_sent_after: 0,
             archive_pending: Default::default(),
+            notice_session: None,
             resume_open: None,
             no_conversation: Default::default(),
             no_resume: Default::default(),

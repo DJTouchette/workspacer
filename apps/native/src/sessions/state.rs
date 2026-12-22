@@ -29,6 +29,10 @@ use crate::sessions::{
 pub struct SessionsState {
     pub roster: Arc<Vec<Session>>,
     pub selected: Option<SessionId>,
+    /// When the newest roster read that landed was begun, by whose sessions
+    /// it lists: a linked machine's name, or "" for the connected hub's own.
+    /// See [`Self::read_since`].
+    pub roster_begun: BTreeMap<String, std::time::Instant>,
     /// The roster is being (re-)read.
     pub loading: bool,
     pub pending_messages: Vec<PendingMessage>,
@@ -437,6 +441,13 @@ impl SessionsState {
         adopted
     }
 
+    /// The row held for `session` is at least as new as a roster read begun
+    /// at or after `since`.
+    pub fn read_since(&self, session: &str, since: std::time::Instant) -> bool {
+        let host = crate::topology::federation::host_of(session).unwrap_or_default();
+        self.roster_begun.get(host).is_some_and(|at| *at >= since)
+    }
+
     /// [`Self::adopt_archive_document`] for a `sessionOpen` document (an
     /// older hub's `{ok:false}` never reads as an empty open set).
     pub fn adopt_open_document(&mut self, document: &Value) -> bool {
@@ -513,7 +524,8 @@ pub struct Delivered {
     /// It resumed the stopped session it went to.
     pub resumed: bool,
     /// The session it went to instead of the one written to: a replaced
-    /// manager's successor, the Lookout's current conversation.
+    /// manager's successor, the Lookout's current conversation. On a refusal,
+    /// the one that refused it (`None` too from a hub that does not say).
     pub went_to: Option<SessionId>,
 }
 

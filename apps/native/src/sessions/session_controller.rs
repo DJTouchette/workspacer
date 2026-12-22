@@ -747,6 +747,9 @@ impl ControllerLoop {
                     .and_then(|shown| self.sessions.get(&shown.session))
                     .cloned();
                 self.fleet_landed = self.fleet_reads;
+                let begun = self.last_fleet.into_std();
+                let begun_by = &mut self.view.sessions.roster_begun;
+                begun_by.insert(String::new(), begun);
                 // What the hub listed (or said of since the read was asked),
                 // for a launch bubble whose session has left the roster:
                 // read from the reply, not the rows kept here regardless.
@@ -928,10 +931,24 @@ impl ControllerLoop {
         let error = result
             .and_then(|v| Ack::parse(&v).check("Request refused"))
             .err();
-        let refusal = error
+        let typed = error
             .as_ref()
-            .and_then(|e| crate::kernel::Refusal::of(e.as_ref()))
-            .map(|r| r.code.clone());
+            .and_then(|e| crate::kernel::Refusal::of(e.as_ref()));
+        let refusal = typed.map(|r| r.code.clone());
+        // The session that refused it, when that is not the one written to
+        // (a linked machine's hub names its own by its bare id).
+        let refused_by = typed
+            .and_then(|r| r.session.as_deref())
+            .map(
+                |id| match crate::topology::federation::host_of(session.as_str()) {
+                    Some(host) => crate::topology::federation::qualify(
+                        host,
+                        crate::topology::federation::bare(id),
+                    ),
+                    None => SessionId::from(id),
+                },
+            )
+            .filter(|id| *id != session);
         let error = error.map(|e| e.to_string());
         if error.is_some() {
             self.view
@@ -956,7 +973,10 @@ impl ControllerLoop {
                 resumed: reply.resumed,
                 went_to: reply.went_to().map(SessionId::from),
             })
-            .unwrap_or_default();
+            .unwrap_or(crate::sessions::state::Delivered {
+                resumed: false,
+                went_to: refused_by,
+            });
         if delivered.went_to.is_some() {
             // It is echoed there, never here.
             self.view

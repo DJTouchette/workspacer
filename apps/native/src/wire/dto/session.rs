@@ -597,6 +597,19 @@ impl SessionPatch {
         );
     }
 
+    /// The hub took a resume of a session whose held row still says it
+    /// ended: it reads Starting until the hub's next row. This client's own
+    /// guess, never the hub's word that the session is up
+    /// ([`Session::reported_up`]).
+    pub fn resume_taken(session: SessionId) -> Self {
+        Self {
+            session_id: Some(session),
+            mode: Some(SessionMode::Unknown),
+            starting: Some(true),
+            ..Default::default()
+        }
+    }
+
     /// The session row this patch projects, as [`Session::merge`] folds it.
     pub fn row(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)

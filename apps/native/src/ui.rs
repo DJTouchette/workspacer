@@ -1591,9 +1591,8 @@ impl Workspace {
                 // The hub took the resume but not its message: the draft
                 // comes back the way a refusal returns it, ahead of anything
                 // typed since, rather than replacing that.
-                resume_restored = receipt.error.is_none()
-                    && receipt.unsent_message.is_some()
-                    && !sent.draft.is_empty();
+                resume_restored =
+                    receipt.error.is_none() && receipt.unsent_message.is_some() && !sent.is_empty();
                 match &receipt.error {
                     // The provider has no conversation to resume: the
                     // session reads Ended, and the draft comes back.
@@ -1752,6 +1751,8 @@ impl Workspace {
             // Unchanged (a launch that landed with what was typed in its
             // composer), it is left as it is: the caret stays put.
             if self.composer.read(cx).value().as_ref() != draft.as_str() {
+                // The caret was in the other session's text.
+                self.extras.composer_from = 0;
                 self.composer
                     .update(cx, |input, cx| input.set_value(draft, window, cx));
             }
@@ -2658,7 +2659,8 @@ impl Workspace {
                 .then_some(&self.view.conversation.transcript.rows);
             let message = request.message.clone();
             let sent = sessions::sent::SentDraft::new(message.clone(), message).cleared();
-            kept::Resume::new(id, sent, shown)
+            let row = self.view.sessions.roster.iter().find(|s| s.id == *id);
+            kept::Resume::new(id, row, sent, shown)
         });
         match request
             .params()

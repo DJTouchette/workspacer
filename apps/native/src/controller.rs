@@ -285,7 +285,8 @@ pub(crate) struct ControllerLoop {
     /// over its reply so it cannot roll them back.
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
-    pub(crate) peer_seeds: BTreeSet<String>,
+    /// (by when each was begun).
+    pub(crate) peer_seeds: BTreeMap<String, Instant>,
     pub(crate) conversation_pending: bool,
     /// The read in flight is a linked machine's poll from this cursor: only
     /// what changed after it, folded onto the transcript held.
@@ -464,7 +465,7 @@ impl ControllerLoop {
             fleet_whole: true,
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
-            peer_seeds: BTreeSet::new(),
+            peer_seeds: BTreeMap::new(),
             conversation_pending: false,
             conversation_since: None,
             remote_was_busy: false,

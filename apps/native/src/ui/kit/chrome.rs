@@ -513,7 +513,9 @@ impl Workspace {
         if show_feature {
             let tone = notice_tone(&feature);
             let dismiss = Some(feature.clone());
-            let action = self.diagnose_notice("diagnose-feature", &feature, tone, cx);
+            let action = self
+                .notice_opens(&feature, cx)
+                .or_else(|| self.diagnose_notice("diagnose-feature", &feature, tone, cx));
             let row = self.island_notice(
                 "feature",
                 feature.clone(),

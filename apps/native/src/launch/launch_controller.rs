@@ -1055,12 +1055,7 @@ impl ControllerLoop {
                     // A resume of the same id: the held row still
                     // says it ended. The hub accepted the restart, so
                     // it reads Starting until the next snapshot.
-                    self.upsert_patch(&SessionPatch {
-                        session_id: Some(id.clone()),
-                        mode: Some(SessionMode::Unknown),
-                        starting: Some(true),
-                        ..Default::default()
-                    });
+                    self.upsert_patch(&SessionPatch::resume_taken(id.clone()));
                 }
                 self.keep_created_row(row);
                 // The first message of the user's own launch shows as theirs

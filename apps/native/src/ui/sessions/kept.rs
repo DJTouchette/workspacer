@@ -67,6 +67,19 @@ pub(in crate::ui) fn resumable_refusal(
 pub(in crate::ui) const RESUME_FROM_HISTORY: &str =
     "This session has ended. Use History › Resume to continue it.";
 
+/// What a refused message says when the hub routed it to another session,
+/// the one that took this one's place (`None` when it is not listed), and
+/// that one has ended.
+pub(in crate::ui) fn routed_to_ended(session: Option<&Session>) -> String {
+    match session {
+        Some(session) => format!(
+            "{} took this one's place and has ended. Open it to resume it; your message is still here.",
+            session.title()
+        ),
+        None => "The session that took this one's place has ended. Use History › Resume to continue that one; your message is still here.".into(),
+    }
+}
+
 /// Bound on the sessions remembered as having nothing to resume.
 const MAX_NO_CONVERSATION: usize = 4096;
 
@@ -75,9 +88,9 @@ const MAX_NO_CONVERSATION: usize = 4096;
 pub(in crate::ui) const RESUME_STOPPED: &str =
     "The session stopped before it read your message. It is back in the composer.";
 
-/// A session is on the roster as running well within this of the hub taking
-/// its resume.
-const SEEN_LIVE_BY_MS: i64 = 5_000;
+/// The same, when nothing the hub said settles whether it was read: its
+/// words do not claim that it was not.
+pub(in crate::ui) const RESUME_UNSURE: &str = "The session has stopped, and nothing shows whether it read your message. The message is back in the composer: check the conversation before you send it again.";
 
 /// Bound on the resumes watched at once.
 const MAX_RESUMES: usize = 64;
@@ -101,6 +114,19 @@ fn is_genuine(row: &Row) -> bool {
     match row.role.as_str() {
         "Assistant" => !is_error(row),
         "Tool" | "Questions" => true,
+        _ => false,
+    }
+}
+
+/// Something only a turn writes, where [`is_genuine`] is strict: a thought,
+/// a command's output, a compaction, or the turn's own error (a rate limit,
+/// an interrupt). Under a message, it says that message was read. Not a
+/// notice of the driver's, which may come before the provider reads a line.
+fn is_answer(row: &Row) -> bool {
+    match row.role.as_str() {
+        "Assistant" => !is_refusal(row),
+        "Tool" | "Tool result" | "Tool error" | "Questions" | "Plan" | "Thinking"
+        | "Compaction" | "Command output" | "Command error" => true,
         _ => false,
     }
 }
@@ -135,14 +161,38 @@ pub(in crate::ui) struct Resume {
     /// `message` is what the resume carried, as its echo shows it; empty
     /// when the session was resumed with nothing to say.
     pub sent: SentDraft,
-    /// When the hub took it, epoch milliseconds; until then its receipt is
-    /// awaited.
-    pub taken: Option<i64>,
-    /// The session has been out of stopped since the hub took it.
-    live: bool,
+    /// When the hub took it; until then its receipt is awaited.
+    pub taken: Option<std::time::Instant>,
+    /// The hub reported the session running since it took it: what the
+    /// roster says from then on is of the life it started. (A row that says
+    /// stopped before that may be the one from before the resume, and one
+    /// that says Starting is this client's own.)
+    up: bool,
+    /// Never seen up, but a roster read begun
+    /// [`wks_native::sessions::state::UNCONFIRMED_AFTER`] after the hub took
+    /// it has landed: the row is of that life by then too, one too short to
+    /// be seen running.
+    late: bool,
+    /// The row named the last resume refused, before this one: until the
+    /// hub reports the session up without it, that is not this one's.
+    refused_before: bool,
     floor: Floor,
-    /// When it went out, epoch milliseconds.
-    at: i64,
+    /// The session's last activity before the resume, by its own host's
+    /// clock, as the times in its transcript are: a row dated later is the
+    /// resume's. Never held to this machine's clock, which may differ.
+    before: Option<i64>,
+}
+
+/// Where a resume's message is in the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// Right above this row, and whether it is certain that what follows is
+    /// this resume's and not an earlier life's.
+    Above(usize, bool),
+    /// It is not there.
+    Missing,
+    /// The same words are there, from this resume or from before it.
+    Unplaced,
 }
 
 /// What a resume's conversation says of it so far.
@@ -162,10 +212,11 @@ enum Verdict {
 }
 
 impl Resume {
-    /// The resume going out on `session`, with `rows` shown (`None` when
-    /// its conversation is not on screen or not read yet).
+    /// The resume going out on `session`, `row` in the roster, with `rows`
+    /// shown (`None` when its conversation is not on screen or not read yet).
     pub(in crate::ui) fn new(
         session: &str,
+        row: Option<&Session>,
         sent: SentDraft,
         rows: Option<&VecDeque<Arc<Row>>>,
     ) -> Self {
@@ -180,14 +231,39 @@ impl Resume {
             session: session.to_owned(),
             sent,
             floor,
-            at: timing::now_ms(),
+            refused_before: row.is_some_and(|row| row.status.resume_refused),
+            before: row
+                .filter(|row| row.stopped())
+                .and_then(|row| row.telemetry.last_activity_ms),
             ..Default::default()
         }
     }
 
     #[cfg(all(test, feature = "ui-tests"))]
     pub(in crate::ui) fn seen_live(&mut self) {
-        self.live = true;
+        self.up = true;
+    }
+
+    /// The hub's row for its session, `late` when it is certainly not from
+    /// before the resume. Says whether that row names this resume refused.
+    fn hear(&mut self, session: &Session, late: bool) -> bool {
+        let refused = session.status.resume_refused;
+        if session.reported_up() {
+            self.up = true;
+            self.refused_before &= refused;
+        } else if !self.up {
+            self.refused_before |= refused;
+        }
+        self.late |= late;
+        // The engine clears the word as a stream life starts, so one still
+        // there by then is this life's.
+        let current = self.late && session.stopped() && session.transport.is_stream();
+        refused && ((self.up && !self.refused_before) || current)
+    }
+
+    /// The session it started has stopped.
+    fn over(&self, session: &Session) -> bool {
+        (self.up || self.late) && session.stopped()
     }
 
     fn echoes(&self, row: &Row) -> bool {
@@ -198,10 +274,10 @@ impl Resume {
                 || (!draft.is_empty() && row.text.contains(draft)))
     }
 
-    /// The first row under the resumed message, and whether it is certain
-    /// that what follows is this resume's and not an earlier life's.
-    fn after_echo(&self, rows: &VecDeque<Arc<Row>>) -> Option<(usize, bool)> {
-        let floor = match &self.floor {
+    /// The first row after what was shown when the resume went out, when
+    /// that is still to be found.
+    fn floor(&self, rows: &VecDeque<Arc<Row>>) -> Option<usize> {
+        match &self.floor {
             Floor::Empty => Some(0),
             // Rows keep their keys while the conversation stays read; one
             // read from scratch numbers them anew.
@@ -215,41 +291,51 @@ impl Resume {
                 .or_else(|| anchor.locate(rows))
                 .map(|ix| ix + 1),
             Floor::Unread => None,
-        };
+        }
+    }
+
+    /// Where the resumed message is among `rows`.
+    fn place(&self, rows: &VecDeque<Arc<Row>>) -> Place {
         let silent = self.sent.message.trim().is_empty();
-        if let Some(floor) = floor {
+        if let Some(floor) = self.floor(rows) {
             if silent {
-                return Some((floor, true));
+                return Place::Above(floor, true);
             }
-            let echo = rows.iter().skip(floor).position(|row| self.echoes(row))?;
-            return Some((floor + echo + 1, true));
+            let echo = rows.iter().skip(floor).position(|row| self.echoes(row));
+            return echo.map_or(Place::Missing, |echo| Place::Above(floor + echo + 1, true));
         }
         // No telling where it began. The last row that matches may be the
         // same words from before ("continue"), so its own time, or that of
         // a row under it, has to place it.
         let from = if silent {
             // A refusal at the very end holds now as well.
-            rows.iter().rposition(|row| is_refusal(row))?
+            rows.iter().rposition(|row| is_refusal(row))
         } else {
-            rows.iter().rposition(|row| self.echoes(row))?
+            rows.iter().rposition(|row| self.echoes(row))
         };
-        let times = || rows.iter().skip(from).filter_map(|row| row.timestamp_ms);
-        if times().any(|at| at < self.at) {
-            return None;
+        let Some(from) = from else {
+            return Place::Missing;
+        };
+        let mut times = rows
+            .iter()
+            .skip(from)
+            .filter_map(|row| row.timestamp_ms)
+            .peekable();
+        let timed = times.peek().is_some();
+        match self.before {
+            Some(before) if times.any(|at| at <= before) => return Place::Missing,
+            // Its host's clock, and nothing of that host's to hold it to.
+            None if timed => return Place::Unplaced,
+            _ => {}
         }
-        Some((from + usize::from(!silent), times().next().is_some()))
+        Place::Above(from + usize::from(!silent), timed)
     }
 
     fn verdict(&self, rows: &VecDeque<Arc<Row>>, session: &Session) -> Verdict {
-        let Some((from, certain)) = self.after_echo(rows) else {
-            // Its message may have scrolled out of a long conversation's
-            // tail: work since says it was read.
-            let since = |row: &&Arc<Row>| row.timestamp_ms.is_some_and(|at| at >= self.at);
-            return if rows.iter().filter(since).any(|row| is_genuine(row)) {
-                Verdict::Took
-            } else {
-                Verdict::Absent
-            };
+        let (from, certain) = match self.place(rows) {
+            Place::Above(from, certain) => (from, certain),
+            Place::Unplaced => return Verdict::Unknown,
+            Place::Missing => return self.verdict_without_echo(rows),
         };
         match rows
             .iter()
@@ -262,13 +348,46 @@ impl Resume {
             None if self.sent.message.trim().is_empty() => Verdict::Absent,
             // The engine shows a message as it writes it, with no time. One
             // with a time was read back from the provider's own transcript,
-            // and one with a receipt was read by its CLI.
+            // one with a receipt was read by its CLI, and one with anything
+            // of the agent's under it had its turn.
             None => Verdict::Echoed {
-                delivered: rows.get(from - 1).is_some_and(|row| {
-                    row.timestamp_ms.is_some()
-                        || session.status.receipt(row.receipt_uuid()).is_some()
-                }),
+                delivered: rows.iter().skip(from).any(|row| is_answer(row))
+                    || rows.get(from - 1).is_some_and(|row| {
+                        row.timestamp_ms.is_some()
+                            || session.status.receipt(row.receipt_uuid()).is_some()
+                    }),
             },
+        }
+    }
+
+    /// The message is not among `rows`: it may have scrolled out of a long
+    /// conversation's tail, and then work since says it was read.
+    fn verdict_without_echo(&self, rows: &VecDeque<Arc<Row>>) -> Verdict {
+        let floor = self.floor(rows);
+        let earlier = |row: &Arc<Row>| {
+            row.timestamp_ms
+                .zip(self.before)
+                .is_some_and(|(at, before)| at <= before)
+        };
+        let from =
+            floor.unwrap_or_else(|| rows.iter().rposition(earlier).map_or(0, |last| last + 1));
+        // Certain to be the resume's: under what was shown before it, or
+        // dated by its host after the life before.
+        let since = |row: &&Arc<Row>| {
+            floor.is_some() || (self.before.is_some() && row.timestamp_ms.is_some())
+        };
+        let rows = || rows.iter().skip(from);
+        match rows()
+            .filter(since)
+            .find(|row| is_refusal(row) || is_genuine(row))
+        {
+            Some(row) if is_refusal(row) => Verdict::Refused,
+            Some(_) => Verdict::Took,
+            None if rows().filter(since).any(|row| is_answer(row)) => {
+                Verdict::Echoed { delivered: true }
+            }
+            None if rows().any(|row| is_answer(row)) => Verdict::Unknown,
+            None => Verdict::Absent,
         }
     }
 }
@@ -491,6 +610,7 @@ impl Workspace {
     pub(in crate::ui) fn hub_resume_out(&mut self, session: &Session) {
         let resume = Resume::new(
             session.id.as_str(),
+            Some(session),
             Default::default(),
             self.rows_of(session),
         );
@@ -515,8 +635,11 @@ impl Workspace {
         if receipt.delivered.resumed {
             let resume = out.filter(|_| went_to.is_none()).unwrap_or_else(|| {
                 // Its conversation is not the one shown.
+                let id = went_to.unwrap_or(&receipt.session);
+                let roster = &self.view.sessions.roster;
                 Resume::new(
-                    went_to.unwrap_or(&receipt.session).as_str(),
+                    id.as_str(),
+                    roster.iter().find(|s| s.id == *id),
                     Default::default(),
                     None,
                 )
@@ -553,7 +676,7 @@ impl Workspace {
         if resumes.len() >= MAX_RESUMES {
             resumes.remove(0);
         }
-        resume.taken = Some(timing::now_ms());
+        resume.taken = Some(std::time::Instant::now());
         // The draft left the composer with its receipt.
         resume.sent = resume.sent.cleared();
         resumes.push(resume);
@@ -580,25 +703,39 @@ impl Workspace {
     /// draft is let go). Being at work proves nothing: the engine marks
     /// every send Responding before the CLI has read a line, and its
     /// refusal comes after. Neither do rows from the session's earlier
-    /// life. The engine's own word for the refusal settles one that is not
+    /// life, nor a roster row that may be from before the resume: only one
+    /// the hub gave since counts ([`Resume::hear`]), and nothing is judged
+    /// while the hub, or the session's own machine, is out of reach. The
+    /// engine's own word for the refusal settles one that is not
     /// on screen too. A session that stops with nothing to say the provider
     /// read the message (its CLI died, or an engine too old to give that
-    /// word dropped the refusal with its log) gives the draft back as well.
+    /// word dropped the refusal with its log) gives the draft back as well,
+    /// and says the message was not read only when that is certain.
     pub(in crate::ui) fn watch_resumes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extras.resumes.is_empty() {
             return;
         }
+        let view = self.view.clone();
+        let heard = |session: &str| {
+            view.shell.connected
+                && wks_native::topology::federation::host_of(session).is_none_or(|host| {
+                    let links = &view.topology.peers.links;
+                    links.get(host).is_some_and(|link| link.connected)
+                })
+        };
         let mut refused = Vec::new();
         for (ix, resume) in self.extras.resumes.iter_mut().enumerate() {
-            let roster = &self.view.sessions.roster;
+            let roster = &view.sessions.roster;
             let Some(taken) = resume.taken else { continue };
             let Some(session) = roster.iter().find(|s| s.id.as_str() == resume.session) else {
                 continue;
             };
-            // A life too short to be seen is over by then too.
-            resume.live |= !session.stopped() || timing::now_ms() - taken > SEEN_LIVE_BY_MS;
-            // Before that the word may be the life's before.
-            if resume.live && session.status.resume_refused {
+            if !heard(&resume.session) {
+                continue;
+            }
+            let settled = taken + wks_native::sessions::state::UNCONFIRMED_AFTER;
+            let late = view.sessions.read_since(&resume.session, settled);
+            if resume.hear(session, late) {
                 refused.push(ix);
             }
         }
@@ -609,22 +746,20 @@ impl Workspace {
         if self.view.sessions.child.is_some() || self.view.conversation.loading {
             return;
         }
-        let Some(ix) = self
-            .extras
-            .resumes
-            .iter()
-            .position(|r| r.taken.is_some() && self.view.is_selected(&r.session))
-        else {
+        let Some(ix) = self.extras.resumes.iter().position(|r| {
+            r.taken.is_some() && self.view.is_selected(&r.session) && heard(&r.session)
+        }) else {
             return;
         };
         let Some(session) = self.selected_session().cloned() else {
             return;
         };
         let resume = &self.extras.resumes[ix];
-        let over = resume.live && session.stopped();
+        let over = resume.over(&session);
         // `None` until it is read: an empty view says nothing before.
         let read = self.shown_read(&session);
-        match resume.verdict(&self.view.conversation.transcript.rows, &session) {
+        let verdict = resume.verdict(&self.view.conversation.transcript.rows, &session);
+        match verdict {
             Verdict::Refused => {
                 let resume = self.extras.resumes.remove(ix);
                 self.no_conversation_found(&resume.session, &resume.sent, window, cx);
@@ -636,13 +771,21 @@ impl Workspace {
             Verdict::Echoed { delivered: true } if over => {
                 self.extras.resumes.remove(ix);
             }
-            Verdict::Echoed { .. } | Verdict::Absent if over && read.is_some() => {
+            Verdict::Echoed { .. } | Verdict::Absent | Verdict::Unknown
+                if over && read.is_some() =>
+            {
                 let resume = self.extras.resumes.remove(ix);
                 if session.provider == Provider::Claude && read == Some((false, true)) {
                     // It never wrote a transcript: there was none to resume.
                     self.no_conversation_found(&resume.session, &resume.sent, window, cx);
-                } else if !resume.sent.draft.is_empty() {
-                    self.extras.notice = RESUME_STOPPED.into();
+                } else if !resume.sent.is_empty() {
+                    let unread = resume.up && verdict != Verdict::Unknown;
+                    self.extras.notice = if unread {
+                        RESUME_STOPPED
+                    } else {
+                        RESUME_UNSURE
+                    }
+                    .into();
                     self.restore_sent_draft(&resume.session, &resume.sent, window, cx);
                     cx.notify();
                 }
@@ -725,6 +868,33 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The way to the session the notice `text` is about, resumed from there
+    /// ([`Self::open_to_resume`]).
+    pub(in crate::ui) fn notice_opens(
+        &self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let (_, id) = self
+            .extras
+            .notice_session
+            .as_ref()
+            .filter(|n| n.0 == text)?;
+        let roster = &self.view.sessions.roster;
+        let session = roster.iter().find(|s| s.id == *id)?.clone();
+        Some(
+            self.quiet_button("notice-open-session", "Open", IconName::ArrowRight, true)
+                .debug_selector(|| "notice-open-session".into())
+                .py_1()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.extras.notice.clear();
+                    this.extras.notice_session = None;
+                    this.open_to_resume(&session, window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// The session's status label, with an open session that stopped (the
     /// app's or host's closing) reading as paused rather than ended.
     /// The session ended a turn no client of this hub has opened since, and
@@ -799,6 +969,18 @@ impl Workspace {
         if !resumable_refusal(receipt) {
             return false;
         }
+        // Refused by another session, the one the hub routed it to: that is
+        // the one to resume, by name, and this one never is.
+        if let Some(target) = receipt.delivered.went_to.as_ref() {
+            if next.is_selected(receipt.session.as_str()) {
+                let roster = &next.sessions.roster;
+                let session = roster.iter().find(|s| s.id == *target);
+                self.extras.notice = routed_to_ended(session);
+                self.extras.notice_session =
+                    session.map(|s| (self.extras.notice.clone(), s.id.clone()));
+            }
+            return false;
+        }
         // Text alone: a message with images was not resumable from here
         // before either (a resume carries path markers, not uploads).
         let (Action::Send(text) | Action::SendNow(text)) = &receipt.action else {
@@ -856,7 +1038,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let request = resume_request(session, sent.message.clone());
-        let resume = Resume::new(session.id.as_str(), sent, self.rows_of(session));
+        let resume = Resume::new(
+            session.id.as_str(),
+            Some(session),
+            sent,
+            self.rows_of(session),
+        );
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))

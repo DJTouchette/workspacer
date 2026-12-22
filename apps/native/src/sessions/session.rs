@@ -408,6 +408,17 @@ impl Session {
         !self.stopped() && (self.starting_flag || self.reading() == ModeReading::Starting)
     }
 
+    /// A row reports it running, in a mode the engine gives only a live
+    /// session. Starting is not one: this client shows that itself once a
+    /// resume is taken ([`crate::wire::dto::session::SessionPatch::resume_taken`]).
+    pub fn reported_up(&self) -> bool {
+        !self.stopped()
+            && !matches!(
+                self.reading(),
+                ModeReading::Unreported | ModeReading::Starting
+            )
+    }
+
     /// Mid-turn, or waiting on the user's decision: a message sent now is
     /// read inside the running turn (steered) rather than starting one, and
     /// the hub's queue holds anything that should wait for the turn to end.

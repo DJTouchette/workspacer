@@ -10,6 +10,7 @@
 //! roster greys them as unreachable until the link is back.
 use anyhow::Result;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::controller::*;
 use crate::kernel::{events, methods};
@@ -64,10 +65,11 @@ impl ControllerLoop {
         if !self.view.shell.connected
             || !federation::peer_name(&host)
             || !self.view.may_call(methods::SESSIONS_SNAPSHOTS)
-            || !self.peer_seeds.insert(host.clone())
+            || self.peer_seeds.contains_key(&host)
         {
             return;
         }
+        self.peer_seeds.insert(host.clone(), Instant::now());
         let backend = self.backend.clone();
         let epoch = self.epoch;
         let method = format!("hub:{host}/{}", methods::SESSIONS_SNAPSHOTS);
@@ -80,13 +82,17 @@ impl ControllerLoop {
     /// Replace `host`'s rows with its roster. A failed read keeps them: the
     /// machine may only be slow, and its link state says whether it is gone.
     pub(crate) fn peer_fleet_read(&mut self, host: String, result: Result<Value>) -> bool {
-        self.peer_seeds.remove(&host);
+        let begun = self.peer_seeds.remove(&host);
         let Some(rows) = result
             .ok()
             .and_then(|reply| crate::wire::dto::session::roster_rows(reply, MAX_SESSIONS))
         else {
             return false;
         };
+        if let Some(begun) = begun {
+            let begun = begun.into_std();
+            self.view.sessions.roster_begun.insert(host.clone(), begun);
+        }
         let selected = self.view.sessions.selected.clone();
         self.sessions.retain(|id, _| {
             federation::host_of(id.as_str()) != Some(host.as_str()) || selected.as_ref() == Some(id)

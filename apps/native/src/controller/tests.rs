@@ -2338,6 +2338,61 @@ mod republish_tests {
         }
     }
 
+    /// A refusal names the session the hub routed the message to, on the
+    /// receipt, when that is not the one written to; a linked machine's
+    /// under its own key here. A hub that names none leaves it out.
+    #[tokio::test]
+    async fn a_refusal_says_which_session_the_message_was_routed_to() {
+        for (written_to, session, routed) in [
+            ("a", Some("b"), Some("b")),
+            ("a", Some("a"), None),
+            ("a", None, None),
+            ("hub:box/a", Some("b"), Some("hub:box/b")),
+            ("hub:box/a", Some("a"), None),
+        ] {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            let refused = anyhow::Error::new(crate::kernel::Refusal {
+                code: crate::kernel::refusal::ENDED.into(),
+                message: "session has ended".into(),
+                session: session.map(str::to_owned),
+            });
+            let send = Action::Send("carry on".into());
+            ctl.action_settled(7, written_to.into(), send, Err(refused));
+            let receipt = ctl.view.sessions.receipt.as_ref().expect("answered");
+            assert_eq!(receipt.refusal.as_deref(), Some("ended"));
+            assert_eq!(receipt.delivered.went_to, routed.map(SessionId::from));
+            assert!(!receipt.delivered.resumed);
+        }
+    }
+
+    /// The roster is as new as the read that landed, from when it was asked
+    /// for: not one still on its way, nor one that failed, and a linked
+    /// machine's rows by that machine's own.
+    #[tokio::test]
+    async fn the_roster_is_as_new_as_the_read_that_landed() {
+        let mut ctl = controller_loop();
+        ctl.event(Event::Connected).await;
+        ctl.fleet_pending = false;
+        let before = std::time::Instant::now();
+        ctl.fetch_fleet();
+        let asked = std::time::Instant::now();
+        assert!(!ctl.view.sessions.read_since("a", before), "on its way");
+        ctl.fleet_read(Err(anyhow!("timed out"))).await;
+        assert!(!ctl.view.sessions.read_since("a", before), "failed");
+        ctl.fleet_read(Ok(json!([]))).await;
+        assert!(ctl.view.sessions.read_since("a", before));
+        assert!(!ctl.view.sessions.read_since("a", asked), "not its arrival");
+        assert!(!ctl.view.sessions.read_since("hub:box/a", before));
+        let begun = tokio::time::Instant::now();
+        ctl.peer_seeds.insert("box".into(), begun);
+        ctl.peer_fleet_read("box".into(), Err(anyhow!("timed out")));
+        assert!(!ctl.view.sessions.read_since("hub:box/a", before));
+        ctl.peer_seeds.insert("box".into(), begun);
+        ctl.peer_fleet_read("box".into(), Ok(json!([])));
+        assert!(ctl.view.sessions.read_since("hub:box/a", before));
+    }
+
     /// The user picks another session while a new one is starting: its
     /// placeholder row stays through a roster read that cannot list it yet,
     /// as the launch shown (not only as a row just made), and the receipt

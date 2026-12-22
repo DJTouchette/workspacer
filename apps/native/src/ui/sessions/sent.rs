@@ -34,6 +34,15 @@ impl SentDraft {
         }
     }
 
+    /// It carried nothing to give back: no words, attachments, quotes or
+    /// references.
+    pub(in crate::ui) fn is_empty(&self) -> bool {
+        self.draft.is_empty()
+            && self.attachments.is_empty()
+            && self.quotes.is_empty()
+            && self.refs.is_empty()
+    }
+
     /// The draft left the composer: whatever it holds now is new.
     pub(in crate::ui) fn cleared(mut self) -> Self {
         self.shown = None;

@@ -47,6 +47,7 @@ mod project_registry;
 mod pull_requests;
 mod question_sets;
 mod quoting;
+mod resumed_messages;
 mod scrolling;
 mod session_cleanup;
 mod session_controls;

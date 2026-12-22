@@ -4,7 +4,7 @@
 //! in `unknown`) reads Starting. This device keeps no list of its own.
 use super::*;
 
-fn fleet(sessions: Vec<Session>, selected: &str) -> View {
+pub(super) fn fleet(sessions: Vec<Session>, selected: &str) -> View {
     let mut view = View::default();
     view.shell.connected = true;
     view.sessions.selected = Some(selected.into());
@@ -13,7 +13,7 @@ fn fleet(sessions: Vec<Session>, selected: &str) -> View {
     view
 }
 
-fn open_set(open: &[&str], ended: &[&str]) -> wks_native::sessions::sets::OpenSet {
+pub(super) fn open_set(open: &[&str], ended: &[&str]) -> wks_native::sessions::sets::OpenSet {
     let ids = |ids: &[&str]| {
         ids.iter()
             .map(|id| (id.to_string(), serde_json::json!(1)))
@@ -25,7 +25,7 @@ fn open_set(open: &[&str], ended: &[&str]) -> wks_native::sessions::sets::OpenSe
     .unwrap()
 }
 
-fn session(id: &str, state: &str) -> Session {
+pub(super) fn session(id: &str, state: &str) -> Session {
     Session {
         id: id.into(),
         label: id.to_uppercase(),
@@ -38,7 +38,7 @@ fn session(id: &str, state: &str) -> Session {
     }
 }
 
-fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
+pub(super) fn show(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, view: View) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
     });
@@ -419,7 +419,7 @@ fn resuming_a_paused_claude_auto_session_keeps_auto_mode(cx: &mut TestAppContext
 }
 
 /// The conversation of the selected session, read: `texts` as agent rows.
-fn read_conversation(view: &mut View, texts: &[&str]) {
+pub(super) fn read_conversation(view: &mut View, texts: &[&str]) {
     let transcript = &mut view.conversation.transcript;
     transcript.seq = Some(texts.len() as u64);
     for text in texts {
@@ -435,10 +435,10 @@ fn read_conversation(view: &mut View, texts: &[&str]) {
 
 /// The refusal a send to an ended session comes back with, as the hub
 /// passes the engine's answer on.
-const ENDED: &str = r#"message delivery rejected: daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","expected":"input","mode":"stopped"}"#;
+pub(super) const ENDED: &str = r#"message delivery rejected: daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","expected":"input","mode":"stopped"}"#;
 
 /// The receipt of a send of `text` to `session`, refused with `error`.
-fn refused(view: &View, number: u64, session: &str, text: &str, error: &str) -> View {
+pub(super) fn refused(view: &View, number: u64, session: &str, text: &str, error: &str) -> View {
     let mut view = view.clone();
     view.sessions.receipt = Some(wks_native::sessions::state::ActionReceipt {
         number,
@@ -460,7 +460,7 @@ fn resume_out(this: &Workspace, session: &str) -> Option<String> {
 
 /// The hub took a resume of `session`, and nothing says yet whether the
 /// provider did.
-fn watched(this: &Workspace, session: &str) -> bool {
+pub(super) fn watched(this: &Workspace, session: &str) -> bool {
     let mut resumes = this.extras.resumes.iter();
     resumes.any(|r| r.taken.is_some() && r.session == session)
 }
@@ -485,7 +485,7 @@ pub(super) fn type_on(workspace: &Entity<Workspace>, visual: &mut VisualTestCont
 }
 
 /// Type `text` into the composer and send it.
-fn send_text(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
+pub(super) fn send_text(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text: &str) {
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.composer
@@ -497,7 +497,9 @@ fn send_text(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, text
 }
 
 /// What the window sent: messages (`Act`) and launches (`Create`).
-fn sent(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> (Vec<String>, Vec<NewSession>) {
+pub(super) fn sent(
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) -> (Vec<String>, Vec<NewSession>) {
     let (mut acts, mut creates) = (Vec::new(), Vec::new());
     while let Ok(command) = commands.try_effect() {
         match command {
@@ -558,7 +560,7 @@ fn an_ended_sessions_message_goes_to_the_hub_and_its_ended_refusal_resumes_it(
 
 /// Rows appended to the conversation shown, numbered after those already
 /// there, as a read numbers them.
-fn push_rows(view: &mut View, rows: &[(&str, &str)]) {
+pub(super) fn push_rows(view: &mut View, rows: &[(&str, &str)]) {
     let transcript = &mut view.conversation.transcript;
     for (role, text) in rows {
         let key = transcript.rows.back().map_or(0, |row| row.key + 1);
@@ -1268,10 +1270,10 @@ fn a_paused_sessions_pane_says_paused(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("state-session-ended").is_none());
 }
 
-const NO_CONVERSATION_ROW: &str = "⚠️ Error: No conversation found with session ID: a\n";
+pub(super) const NO_CONVERSATION_ROW: &str = "⚠️ Error: No conversation found with session ID: a\n";
 
 /// The hub's answer to a resume of `session`: taken.
-fn taken(view: &View, number: u64, session: &str) -> View {
+pub(super) fn taken(view: &View, number: u64, session: &str) -> View {
     let mut view = view.clone();
     view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
         number,
@@ -1282,7 +1284,7 @@ fn taken(view: &View, number: u64, session: &str) -> View {
     view
 }
 
-fn no_conversation_said(this: &Workspace) -> bool {
+pub(super) fn no_conversation_said(this: &Workspace) -> bool {
     this.extras.notice == crate::ui::sessions::kept::NO_CONVERSATION_FOUND
 }
 
@@ -1708,7 +1710,7 @@ fn a_message_the_provider_read_is_not_put_back(cx: &mut TestAppContext) {
 
 /// A send of "carry on" from `session`'s composer, answered: `row` is how
 /// its row reads then, `delivered` what the hub did with the message.
-fn delivered(
+pub(super) fn delivered(
     view: &View,
     number: u64,
     session: &str,
@@ -1724,7 +1726,7 @@ fn delivered(
 /// A manager "m" and a Lookout conversation "l", the current one, both
 /// paused by the closing app, beside the Lookout's former one "f" and the
 /// manager "n" that runs, with `shown` open.
-fn paused_by_closing(shown: &str) -> View {
+pub(super) fn paused_by_closing(shown: &str) -> View {
     let mark = |id: &str, mode: &str| {
         let mut session = session(id, mode);
         session.lookout = matches!(id, "l" | "f");
