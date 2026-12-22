@@ -260,9 +260,13 @@ impl Untracked {
         })
     }
 
-    /// `:(literal,top)` pathspecs naming every ignored entry, for `rm --cached`.
-    fn ignored_pathspecs(&self) -> Vec<u8> {
-        literal_specs(self.ignored.iter().map(Vec::as_slice))
+    /// [`Self::was_ignored`], or below a path that was an ignored file then
+    /// (since replaced by a folder), as a pathspec naming that path matches.
+    fn was_ignored_or_under(&self, path: &[u8]) -> bool {
+        self.was_ignored(path)
+            || (0..path.len())
+                .filter(|i| path[*i] == b'/')
+                .any(|slash| self.ignored.contains(&path[..slash]))
     }
 }
 
@@ -377,6 +381,18 @@ pub(crate) struct Snapshot {
     pub tree: String,
     /// Filled when [`Capture::record`] asked for it.
     pub untracked: Untracked,
+    /// HEAD's commit while it was taken; `None` on an unborn branch.
+    pub head: Option<String>,
+}
+
+/// What [`Repo::precheck`] saw.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Prechecked {
+    /// Untracked nested repositories (`dir/` entries).
+    pub nested: Vec<Vec<u8>>,
+    /// Whether the work tree differs from the index at all: when it does
+    /// not, `add -A` has nothing to do.
+    pub dirty: bool,
 }
 
 /// One ref under a session's checkpoint prefix.
@@ -799,12 +815,11 @@ impl Repo {
     /// Count what `add -A` would hash, stopping as soon as the budget is
     /// exceeded. Streams `status --porcelain=v2 -z`, so neither the file
     /// list nor a huge untracked build folder is ever held in memory.
-    /// Returns the untracked nested repositories (`dir/` entries).
     pub(crate) async fn precheck(
         &self,
         index: &TempIndex,
         budget: &Budget,
-    ) -> Result<Vec<Vec<u8>>, Skip> {
+    ) -> Result<Prechecked, Skip> {
         let mut cmd = self.git();
         cmd.env("GIT_INDEX_FILE", &index.path).args([
             "status",
@@ -812,7 +827,8 @@ impl Repo {
             "-z",
             "--untracked-files=all",
             "--no-renames",
-            "--ignore-submodules=all",
+            // A submodule at another commit is listed: `add -A` records it.
+            "--ignore-submodules=dirty",
         ]);
         let mut child = cmd
             .spawn()
@@ -825,7 +841,7 @@ impl Repo {
         let count = async {
             let mut files = 0u64;
             let mut bytes = 0u64;
-            let mut nested = Vec::new();
+            let mut seen = Prechecked::default();
             let mut pending: Vec<u8> = Vec::new();
             // After a `2` record, the next NUL field is its original path.
             let mut skip_next = false;
@@ -837,12 +853,14 @@ impl Repo {
                 }
                 pending.extend_from_slice(&chunk[..n]);
                 let mut to_stat = Vec::new();
-                while let Some(end) = pending.iter().position(|b| *b == 0) {
-                    let record: Vec<u8> = pending.drain(..=end).collect();
-                    let record = &record[..record.len() - 1];
+                let mut start = 0;
+                while let Some(end) = pending[start..].iter().position(|b| *b == 0) {
+                    let record = &pending[start..start + end];
+                    start += end + 1;
                     if std::mem::take(&mut skip_next) {
                         continue;
                     }
+                    seen.dirty |= differs_from_index(record);
                     let Some(path) = changed_path(record, &mut skip_next) else {
                         continue;
                     };
@@ -850,7 +868,7 @@ impl Repo {
                     // With `--untracked-files=all` only a nested repository
                     // is listed as a folder.
                     if record.first() == Some(&b'?') && path.ends_with(b"/") {
-                        nested.push(path.to_vec());
+                        seen.nested.push(path.to_vec());
                     } else if let Some(rel) = rel_path(path) {
                         to_stat.push(top.join(rel));
                     }
@@ -860,6 +878,7 @@ impl Repo {
                         )));
                     }
                 }
+                pending.drain(..start);
                 if !to_stat.is_empty() {
                     let size = tokio::task::spawn_blocking(move || {
                         to_stat
@@ -879,7 +898,7 @@ impl Repo {
                     )));
                 }
             }
-            Ok(nested)
+            Ok(seen)
         };
         let verdict = tokio::time::timeout_at(budget.deadline, count)
             .await
@@ -888,8 +907,8 @@ impl Repo {
                     "counting changed files took longer than the checkpoint time budget",
                 ))
             });
-        let nested = match verdict {
-            Ok(nested) => nested,
+        let seen = match verdict {
+            Ok(seen) => seen,
             Err(skip) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
@@ -905,7 +924,7 @@ impl Repo {
             let err: String = String::from_utf8_lossy(&err).chars().take(300).collect();
             return Err(Skip::new(format!("git status failed: {}", err.trim())));
         }
-        Ok(nested)
+        Ok(seen)
     }
 
     /// The work tree as a tree object: everything tracked plus every
@@ -922,38 +941,51 @@ impl Repo {
             return Err(Skip::new(reason));
         }
         let index = self.index_copy(lock_tries, every).await?;
-        let nested = self.precheck(&index, budget).await?;
-        let untracked = if capture.record {
-            self.untracked_now(&index, budget).await?
-        } else {
-            Untracked::default()
-        };
-        self.add_all(&index, &nested, budget.deadline).await?;
-        let forget = match capture.forget {
-            Some(earlier) => self.forgotten(&index, earlier, budget.deadline).await?,
-            None => Vec::new(),
-        };
-        if !forget.is_empty() {
-            // Paths ignored at the start stay out, even if the turn changed
-            // a `.gitignore` so they are no longer ignored: the turn did not
-            // create them.
-            let mut rm = self.git();
-            rm.env("GIT_INDEX_FILE", &index.path).args([
-                "rm",
-                "--cached",
-                "-r",
-                "-f",
-                "-q",
-                "--ignore-unmatch",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ]);
-            run(rm, Some(forget), budget.deadline, SMALL)
-                .await?
-                .checked("rm --cached")?;
+        // Three reads of the same index and work tree, side by side: each
+        // walks the whole tree. All are done before `add` changes the index.
+        let (seen, untracked, head) = tokio::try_join!(
+            self.precheck(&index, budget),
+            async {
+                if capture.record {
+                    self.untracked_now(&index, budget).await
+                } else {
+                    Ok(Untracked::default())
+                }
+            },
+            self.head(budget.deadline),
+        )?;
+        if seen.dirty {
+            self.add_all(&index, &seen.nested, budget.deadline).await?;
         }
-        let tree = self.write_tree(&index, budget.deadline).await?;
-        Ok(Snapshot { tree, untracked })
+        let mut tree = self.write_tree(&index, budget.deadline).await?;
+        if let Some(earlier) = capture.forget {
+            let forget = self.forgotten(&tree, earlier, budget.deadline).await?;
+            if !forget.is_empty() {
+                // Paths ignored at the start stay out, even if the turn
+                // changed a `.gitignore` so they are no longer ignored: the
+                // turn did not create them.
+                let mut rm = self.git();
+                rm.env("GIT_INDEX_FILE", &index.path).args([
+                    "rm",
+                    "--cached",
+                    "-r",
+                    "-f",
+                    "-q",
+                    "--ignore-unmatch",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ]);
+                run(rm, Some(forget), budget.deadline, SMALL)
+                    .await?
+                    .checked("rm --cached")?;
+                tree = self.write_tree(&index, budget.deadline).await?;
+            }
+        }
+        Ok(Snapshot {
+            tree,
+            untracked,
+            head,
+        })
     }
 
     async fn write_tree(&self, index: &TempIndex, deadline: Instant) -> Result<String, Skip> {
@@ -969,26 +1001,38 @@ impl Repo {
         Ok(tree)
     }
 
-    /// Pathspecs for what `index` holds now that was ignored when `earlier`
-    /// was taken. With a full record, its ignored list. With one that
-    /// overflowed, every file new since `earlier` that `earlier`'s own
-    /// ignore rules cover; when those rules cannot be read, nothing (the
-    /// turn's diff may then list such a file, and a restore still keeps it).
+    /// Pathspecs for what the tree `now` holds that was ignored when
+    /// `earlier` was taken. What was ignored was untracked, so only files new
+    /// since `earlier` are asked about, never the whole ignored list (which
+    /// can be long, and `rm --cached` matches every index entry against every
+    /// pathspec). With a full record: those its ignored list covers. With one
+    /// that overflowed: those `earlier`'s own ignore rules cover; when those
+    /// rules cannot be read, nothing (the turn's diff may then list such a
+    /// file, and a restore still keeps it).
     async fn forgotten(
         &self,
-        index: &TempIndex,
+        now: &str,
         earlier: Earlier<'_>,
         deadline: Instant,
     ) -> Result<Vec<u8>, Skip> {
-        if !earlier.untracked.overflow {
-            return Ok(earlier.untracked.ignored_pathspecs());
+        let overflow = earlier.untracked.overflow;
+        if now == earlier.tree || (!overflow && earlier.untracked.ignored.is_empty()) {
+            return Ok(Vec::new());
         }
-        let now = self.write_tree(index, deadline).await?;
-        let added: Vec<Vec<u8>> = self
-            .raw(earlier.tree, &now, deadline)
+        let added = self
+            .raw(earlier.tree, now, deadline)
             .await?
             .into_iter()
-            .filter(|entry| entry.status == b'A' && !entry.is_gitlink())
+            .filter(|entry| entry.status == b'A');
+        if !overflow {
+            let ignored: Vec<Vec<u8>> = added
+                .map(|entry| entry.path)
+                .filter(|path| earlier.untracked.was_ignored_or_under(path))
+                .collect();
+            return Ok(literal_specs(ignored.iter().map(Vec::as_slice)));
+        }
+        let added: Vec<Vec<u8>> = added
+            .filter(|entry| !entry.is_gitlink())
             .map(|entry| entry.path)
             .collect();
         Ok(
@@ -1341,9 +1385,11 @@ impl Repo {
             }
             cmd
         };
-        let ignored = run(list(true), None, budget.deadline, SMALL)
-            .await?
-            .checked("ls-files")?;
+        let (ignored, others) = tokio::try_join!(
+            run(list(true), None, budget.deadline, SMALL),
+            run(list(false), None, budget.deadline, SMALL),
+        )?;
+        let ignored = ignored.checked("ls-files")?;
         if ignored.truncated {
             return Ok(self.overflowed(index, budget.deadline).await);
         }
@@ -1351,9 +1397,7 @@ impl Repo {
         if ignored.len() as u64 > budget.max_files {
             return Ok(self.overflowed(index, budget.deadline).await);
         }
-        let others = run(list(false), None, budget.deadline, SMALL)
-            .await?
-            .checked("ls-files")?;
+        let others = others.checked("ls-files")?;
         if others.truncated {
             return Ok(self.overflowed(index, budget.deadline).await);
         }
@@ -1490,7 +1534,23 @@ impl Repo {
         Ok(())
     }
 
-    /// Every ref under `prefix` (a session's), with its parsed metadata.
+    /// The names of every ref under `prefix`. Unlike [`Self::refs`], reads
+    /// no commit: a start snapshot's message can be megabytes long.
+    pub(crate) async fn ref_names(
+        &self,
+        prefix: &str,
+        deadline: Instant,
+    ) -> Result<Vec<String>, Skip> {
+        let mut cmd = self.git();
+        cmd.args(["for-each-ref", "--format=%(refname)", prefix]);
+        let out = run(cmd, None, deadline, SMALL)
+            .await?
+            .checked("for-each-ref")?;
+        Ok(lossy(&out.stdout).lines().map(str::to_owned).collect())
+    }
+
+    /// Every ref under `prefix` (a session's, or one of its turns'), with its
+    /// parsed metadata.
     pub(crate) async fn refs(
         &self,
         prefix: &str,
@@ -1558,18 +1618,23 @@ impl Repo {
         deadline: Instant,
     ) -> Result<Vec<FileChange>, Skip> {
         let rename = if renames { "-M" } else { "--no-renames" };
-        let mut status = self.git();
-        status.args(["diff-tree", "-r", "-z", "--name-status", rename, from, to]);
-        let status = run(status, None, deadline, SMALL)
+        // Both listings from one comparison: the raw records come first.
+        let mut cmd = self.git();
+        cmd.args([
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--numstat",
+            rename,
+            from,
+            to,
+        ]);
+        let out = run(cmd, None, deadline, 4 * SMALL)
             .await?
             .checked("diff-tree")?;
-        let mut numstat = self.git();
-        numstat.args(["diff-tree", "-r", "-z", "--numstat", rename, from, to]);
-        let numstat = run(numstat, None, deadline, SMALL)
-            .await?
-            .checked("diff-tree")?;
-        let mut changes = parse_name_status(&status.stdout);
-        let counts = parse_numstat(&numstat.stdout);
+        let (mut changes, numstat) = parse_raw_changes(&out.stdout);
+        let counts = parse_numstat(numstat);
         for change in &mut changes {
             if let Some((ins, del, binary)) = counts.get(&change.path) {
                 change.insertions = *ins;
@@ -1620,7 +1685,7 @@ impl Repo {
     ) -> Result<Vec<RawEntry>, Skip> {
         let mut cmd = self.git();
         cmd.args(["diff-tree", "-r", "-z", "--raw", "--no-renames", from, to]);
-        let out = run(cmd, None, deadline, SMALL)
+        let out = run(cmd, None, deadline, 8 * SMALL)
             .await?
             .checked("diff-tree")?;
         Ok(parse_raw(&out.stdout))
@@ -1914,6 +1979,16 @@ fn changed_path<'a>(record: &'a [u8], skip_next: &mut bool) -> Option<&'a [u8]> 
     }
 }
 
+/// Whether a `status --porcelain=v2` record says the work tree differs from
+/// the index (an unmerged or untracked entry always does).
+fn differs_from_index(record: &[u8]) -> bool {
+    match record.first() {
+        Some(b'1' | b'2') => record.get(3) != Some(&b'.'),
+        Some(b'?' | b'u') => true,
+        _ => false,
+    }
+}
+
 /// A git path as a relative filesystem path. `None` for bytes this platform
 /// cannot name (non-UTF-8 off Unix).
 pub(crate) fn rel_path(bytes: &[u8]) -> Option<PathBuf> {
@@ -1939,35 +2014,42 @@ fn status_name(code: u8) -> &'static str {
     }
 }
 
-/// `diff-tree --name-status -z`: `X\0path\0` or `Rnn\0old\0new\0`.
-fn parse_name_status(bytes: &[u8]) -> Vec<FileChange> {
-    let mut fields = bytes.split(|b| *b == 0).filter(|f| !f.is_empty());
+/// `diff-tree --raw --numstat -z`: `:srcmode dstmode srcsha dstsha X\0path\0`
+/// or `:… Rnn\0old\0new\0` for each file, then the numstat records, returned
+/// unparsed.
+fn parse_raw_changes(bytes: &[u8]) -> (Vec<FileChange>, &[u8]) {
+    let mut rest = bytes;
     let mut changes = Vec::new();
-    while let Some(code) = fields.next() {
-        let status = code[0];
-        let (old_path, path) = if matches!(status, b'R' | b'C') {
-            let old = fields.next();
-            let new = fields.next();
-            match (old, new) {
-                (Some(old), Some(new)) => (Some(lossy(old)), lossy(new)),
-                _ => break,
-            }
+    while rest.first() == Some(&b':') {
+        let mut fields = rest.splitn(4, |b| *b == 0);
+        let (Some(head), Some(first)) = (fields.next(), fields.next()) else {
+            break;
+        };
+        let code = head
+            .rsplit(|b| *b == b' ')
+            .next()
+            .and_then(|code| code.first())
+            .copied()
+            .unwrap_or(b'M');
+        let mut used = head.len() + first.len() + 2;
+        let (old_path, path) = if matches!(code, b'R' | b'C') {
+            let Some(new) = fields.next() else { break };
+            used += new.len() + 1;
+            (Some(lossy(first)), lossy(new))
         } else {
-            match fields.next() {
-                Some(path) => (None, lossy(path)),
-                None => break,
-            }
+            (None, lossy(first))
         };
         changes.push(FileChange {
             path,
             old_path,
-            status: status_name(status),
+            status: status_name(code),
             insertions: 0,
             deletions: 0,
             binary: false,
         });
+        rest = rest.get(used..).unwrap_or_default();
     }
-    changes
+    (changes, rest)
 }
 
 /// `diff-tree --numstat -z`: `ins\tdel\tpath\0`, or for a rename

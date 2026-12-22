@@ -419,8 +419,11 @@ turn's file changes can be shown as a diff and put back.
   and feeds one worker per session. A turn is the session being in
   `responding`, `approval` or `question`, so approval and question pauses never
   split it. Leaving that set opens a 1.5 s settle window: re-entering it
-  continues the same turn (mode flapping, a queued message sent as the prompt
-  returns). The end capture waits until the session's updates have been quiet
+  continues the same turn (mode flapping), unless a message sent from the
+  prompt caused it. The hub's queue sends one as the prompt returns, so
+  neither the worker nor a client can count on seeing the session at rest:
+  the engine sets `previous_turn_ended_at` then, and both split the turn on a
+  change of it. Otherwise the end capture waits until the session's updates have been quiet
   for the window, at most 10 s. A start capture that would begin more than 5 s
   after the turn started is skipped instead. Known limit: the start snapshot
   is taken just after the mode changes, so a write the agent makes in the

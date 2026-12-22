@@ -678,7 +678,7 @@ impl Sessions {
                 _ = sidebar_fill.tick(), if !filling && self.roster.open.is_some() => self.fill_evicted().await,
                 _ = lifecycle_retry.tick(), if self.lifecycle.is_some() || self.history.is_some() => {
                     if let Some(lifecycle) = &self.lifecycle
-                        && let Err(error) = lifecycle.reconcile().await {
+                        && let Err(error) = lifecycle.reconcile_soon().await {
                             eprintln!("session credential reconciliation failed; will retry: {error}");
                         }
                     // Every current row is recorded here, deferred metrics included.
@@ -847,7 +847,7 @@ impl Sessions {
         };
         if row["mode"] == "stopped"
             && let Some(lifecycle) = &self.lifecycle
-            && let Err(error) = lifecycle.reconcile().await
+            && let Err(error) = lifecycle.reconcile_soon().await
         {
             eprintln!("session credential revocation failed; will retry: {error}");
         }

@@ -759,3 +759,94 @@ async fn settling_a_dispatch_is_one_write_and_none_when_nothing_changes() {
     assert!(!written(&journal));
     assert_eq!(service.record("child").unwrap().metadata["taskId"], "task");
 }
+
+/// The session observer reconciles from the loop that publishes every
+/// session's snapshots: a launch in progress must not hold it there, and the
+/// reconcile still runs, ahead of anything asked for later.
+#[tokio::test]
+async fn a_reconcile_asked_for_during_a_launch_does_not_wait_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let service =
+        Lifecycle::open(dir.path().join("launch.json"), fake.clone(), fake.clone()).unwrap();
+    service.launch(plan(dir.path())).await.unwrap();
+    // "child" has stopped (no live row) and its credential awaits revocation.
+    assert!(service.records()["child"].revocation_pending);
+    fake.events.lock().unwrap().clear();
+    fake.paused.store(true, Ordering::SeqCst);
+    let other = {
+        let (service, mut plan) = (service.clone(), plan(dir.path()));
+        plan.session_id = "other".into();
+        plan.request["session_id"] = json!("other");
+        tokio::spawn(async move { service.launch(plan).await })
+    };
+    while !fake.events.lock().unwrap().contains(&"spawn".into()) {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..3 {
+        tokio::time::timeout(std::time::Duration::from_secs(1), service.reconcile_soon())
+            .await
+            .expect("waited behind the launch")
+            .unwrap();
+    }
+    assert!(service.records()["child"].revocation_pending);
+    // A resume of the stopped session, asked for next, queues behind it.
+    fake.paused.store(false, Ordering::SeqCst);
+    let resume = {
+        let (service, plan) = (service.clone(), plan(dir.path()));
+        tokio::spawn(async move { service.launch(plan).await })
+    };
+    fake.pause.notify_one();
+    other.await.unwrap().unwrap();
+    resume.await.unwrap().unwrap();
+    let events = fake.events.lock().unwrap().clone();
+    let revokes = events.iter().filter(|e| *e == "revoke").count();
+    // One for "child", one for "other" (the fake lists no live rows): the
+    // three requests were one reconcile.
+    assert_eq!(revokes, 2, "{events:?}");
+    assert_eq!(service.records()["child"].phase, Phase::Running);
+}
+
+/// Each record's JSON is kept between writes: what is written must still be
+/// the whole journal as it now stands, in the format it is read back from.
+#[tokio::test]
+async fn the_journal_file_is_every_current_record_after_each_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let journal = dir.path().join("launch.json");
+    let service = Lifecycle::open(journal.clone(), fake.clone(), fake.clone()).unwrap();
+    let written = |service: &Lifecycle| {
+        let bytes = std::fs::read(&journal).unwrap();
+        let records: std::collections::BTreeMap<_, _> = service
+            .records()
+            .into_iter()
+            .map(|(id, record)| (id, (*record).clone()))
+            .collect();
+        let mut whole = serde_json::to_vec(&records).unwrap();
+        whole.push(b'\n');
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            String::from_utf8(whole).unwrap()
+        );
+    };
+    for id in ["a", "b", "c"] {
+        let mut plan = plan(dir.path());
+        plan.session_id = id.into();
+        plan.request["session_id"] = json!(id);
+        service.launch(plan).await.unwrap();
+        written(&service);
+    }
+    let live = ["a".to_owned(), "b".to_owned()].into();
+    let moved = service
+        .reparent_current_children("parent", "next", &live)
+        .await
+        .unwrap();
+    assert_eq!(moved, ["a", "b"]);
+    written(&service);
+    let generation = service.generation("a").unwrap();
+    assert!(service.stopped("a", &generation).await.unwrap());
+    written(&service);
+    let reopened = Lifecycle::open(journal.clone(), fake.clone(), fake).unwrap();
+    assert_eq!(reopened.records()["a"].phase, Phase::Stopped);
+    assert_eq!(reopened.records()["b"].metadata["parentSessionId"], "next");
+}

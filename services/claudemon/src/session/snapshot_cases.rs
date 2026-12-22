@@ -471,6 +471,7 @@ pub(crate) fn all() -> Vec<Case> {
         s.mode = SessionMode::Responding;
         // Persistent mode resting between checks (`sleep` item in flight).
         s.resting_until = Some((T0 + 120) * 1000);
+        s.previous_turn_ended_at = Some((T0 + 30) * 1000);
         s.plan = serde_json::from_value(json!({
             "steps": [
                 { "content": "explore", "status": "completed" },

@@ -19,7 +19,7 @@ use crate::{Handle, protocol::Event, runtime::params::lenient};
 use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{path::PathBuf, sync::Mutex};
+use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 use workspacer_kernel::SessionId;
 
 /// `sessionArchive.set` parameters.
@@ -103,6 +103,16 @@ impl SessionArchive {
 
     pub fn get(&self) -> Value {
         self.document.lock().unwrap().clone()
+    }
+
+    /// Which of `ids` are archived. Asked on every session update, so it reads
+    /// the document in place: it may list thousands.
+    pub fn archived<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+        let document = self.document.lock().unwrap();
+        let archived = &document["archived"];
+        ids.into_iter()
+            .filter(|id| archived.get(*id).is_some())
+            .collect()
     }
 
     /// `{sessionIds: [..], archived}`: archive or restore many sessions as ONE

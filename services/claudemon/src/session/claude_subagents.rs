@@ -227,6 +227,12 @@ pub fn stream_frame(state: &mut SessionState, frame: &Value) -> bool {
 
 /// Exact-session lookup only. Never fall back to a nearby/latest transcript.
 pub async fn discover_parent(state: &SessionState) -> Option<String> {
+    discover_parent_within(state, true).await
+}
+
+/// [`discover_parent`]; without `everywhere`, only in the folders the cwd
+/// predicts (a few stats), not through every project folder of every root.
+pub async fn discover_parent_within(state: &SessionState, everywhere: bool) -> Option<String> {
     if !state.provider.is_claude() || !valid_id(&state.session_id) {
         return None;
     }
@@ -261,6 +267,9 @@ pub async fn discover_parent(state: &SessionState) -> Option<String> {
                 return Some(path);
             }
         }
+    }
+    if !everywhere {
+        return None;
     }
     // Last resort: the folder name could not be predicted (a long cwd Claude
     // shortened with a hash, a cwd recorded differently). The id is unique, so

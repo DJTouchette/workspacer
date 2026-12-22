@@ -1645,7 +1645,7 @@ mod tests {
         let names: Vec<_> = cards.iter().map(|c| c.host.as_str()).collect();
         assert_eq!(names, ["local", PEER_GPU, PEER_LAPTOP, PEER_MAC]);
         let local = cards[0].resources.as_ref().unwrap();
-        assert_eq!(local.agent_line(), "1/4 sessions");
+        assert_eq!(local.agent_line(), "1/4 queue slots in use");
         assert_eq!(local.queued_line(), "2 queued");
         let gpu = cards[1].resources.as_ref().unwrap();
         assert_eq!(gpu.gate_label(), "Gate closed");
@@ -1667,7 +1667,7 @@ mod tests {
         assert_eq!(limits["maxAgents"], 6);
         assert_eq!(call("queue.setConfig", json!({"nope": 1}))["ok"], false);
         let resources = hosts::Resources::parse(&call("hosts.resources", json!({}))).unwrap();
-        assert_eq!(resources.agent_line(), "1/6 sessions");
+        assert_eq!(resources.agent_line(), "1/6 queue slots in use");
         let targets = hosts::parse_targets(&call("queue.targets", json!({"provider": "codex"})));
         assert!(!targets.unwrap().find(PEER_GPU).unwrap().eligible);
     }

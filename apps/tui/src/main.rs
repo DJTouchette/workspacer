@@ -244,7 +244,9 @@ async fn run(
                 None => break,
             },
             am = msg_rx.recv() => if let Some(msg) = am { app.apply_msg(msg) },
-            chunk = pty_rx.recv() => if let Some(c) = chunk { app.feed_pty(c) },
+            chunk = pty_rx.recv() => if let Some(c) = chunk {
+                drain_ready(c, &mut pty_rx, |c| app.feed_pty(c));
+            },
             sl = status_rx.recv() => if let Some(msg) = sl { app.apply_status_line(msg.session_id, msg.status_line) },
             cd = conv_rx.recv() => if let Some(delta) = cd { app.apply_msg(AppMsg::ConvDelta(Box::new(delta))) },
             // Live agent view over the bus (snapshots + statusline). The pending()
@@ -254,13 +256,33 @@ async fn run(
                     Some(rx) => rx.recv().await,
                     None => std::future::pending().await,
                 }
-            } => if let Some(ev) = bev { app.apply_bus_event(ev) },
+            } => if let (Some(ev), Some(rx)) = (bev, bus_events.as_mut()) {
+                drain_ready(ev, rx, |ev| app.apply_bus_event(ev));
+            },
             // The steady tick also re-reads the runs overlay's artifacts, so a
             // live workflow's progress advances without the renderer touching disk.
             _ = tick.tick() => app.refresh_runs(),
         }
     }
     Ok(())
+}
+
+/// How long queued output may be applied before the screen is drawn again.
+const FRAME_WORK: Duration = Duration::from_millis(16);
+
+/// Apply `first` and whatever else is already queued behind it. Every pass of
+/// the main loop redraws the whole screen, which costs far more than applying
+/// one chunk of terminal output: a program printing quickly would otherwise
+/// queue output faster than one redraw per chunk could show it.
+fn drain_ready<T>(first: T, rx: &mut mpsc::UnboundedReceiver<T>, mut apply: impl FnMut(T)) {
+    let started = std::time::Instant::now();
+    apply(first);
+    while started.elapsed() < FRAME_WORK {
+        match rx.try_recv() {
+            Ok(next) => apply(next),
+            Err(_) => break,
+        }
+    }
 }
 
 // ── terminal lifecycle ────────────────────────────────────────────────────
@@ -284,4 +306,29 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One redraw covers everything queued, in order, but a flood that never
+    /// ends still hands the loop back to the keyboard and the screen.
+    #[test]
+    fn queued_output_is_applied_together_and_a_flood_does_not_hold_the_loop() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        (1..100).for_each(|n| tx.send(n).unwrap());
+        let mut seen = Vec::new();
+        drain_ready(0, &mut rx, |n| seen.push(n));
+        assert_eq!(seen, (0..100).collect::<Vec<_>>());
+
+        let mut applied = 0;
+        drain_ready(0, &mut rx, |_| {
+            applied += 1;
+            assert!(applied < 1000, "the flood was never interrupted");
+            tx.send(0).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        assert!(applied > 1);
+    }
 }

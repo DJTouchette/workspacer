@@ -278,18 +278,31 @@ impl ReplayedLog {
 /// streamed, and only rows that can touch a plan are parsed. The plan is
 /// last-write-wins across task tools and `TodoWrite`, as the tailer does.
 pub async fn replay_transcript_plan(path: &str) -> std::io::Result<(TaskFold, Option<Plan>)> {
-    use tokio::io::AsyncBufReadExt;
     if !path_is_allowed(std::path::Path::new(path)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("transcript path is outside every known transcript root: {path}"),
         ));
     }
-    let file = tokio::fs::File::open(path).await?;
-    let mut lines = tokio::io::BufReader::new(file).lines();
+    // On one blocking thread, in large reads: a resume waits for this, and a
+    // long session's transcript is hundreds of megabytes.
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || transcript_plan(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn transcript_plan(path: &str) -> std::io::Result<(TaskFold, Option<Plan>)> {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let mut fold = TaskFold::default();
     let mut plan = None;
-    while let Some(line) = lines.next_line().await? {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
         if !(line.contains("Task") || line.contains("\"task") || line.contains("TodoWrite")) {
             continue;
         }

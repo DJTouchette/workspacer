@@ -73,6 +73,11 @@ pub fn spawn_tailer(sessions: SessionStore, conv: ConversationStore) {
             let targets = sessions.list_where(|state| {
                 needs_tail_pass(state, now, || conv.logs.contains_key(&state.session_id))
             });
+            if !conv.searches.is_empty() {
+                let ids: std::collections::HashSet<&str> =
+                    targets.iter().map(|t| t.session_id.as_str()).collect();
+                conv.searches.retain(|id, _| ids.contains(id.as_str()));
+            }
             tail_pass(
                 &sessions,
                 &conv,
@@ -142,6 +147,72 @@ pub(super) fn order_for_pass(
     }
 }
 
+/// The least time between two looks through every project folder for one
+/// session's transcript, and the most while the session does nothing.
+const SEARCH_MIN: Duration = Duration::from_secs(2);
+const SEARCH_MAX: Duration = Duration::from_secs(30);
+
+/// The last look through every project folder for a transcript not found yet.
+pub(super) struct Search {
+    at: std::time::Instant,
+    /// Doubles with every look that finds an unchanged session still without.
+    wait: Duration,
+    /// The session's `updated_at` then: one that did something since may have
+    /// written its first line, so it is not left to the longer waits.
+    updated: time::OffsetDateTime,
+}
+
+impl Search {
+    pub(super) fn first(state: &SessionState, now: std::time::Instant) -> Self {
+        Self {
+            at: now,
+            wait: SEARCH_MIN,
+            updated: state.updated_at,
+        }
+    }
+
+    pub(super) fn due(&self, state: &SessionState, now: std::time::Instant) -> bool {
+        let wait = if state.updated_at == self.updated {
+            self.wait
+        } else {
+            SEARCH_MIN
+        };
+        now.duration_since(self.at) >= wait
+    }
+
+    /// The one to keep after another look found nothing.
+    pub(super) fn again(&self, state: &SessionState, now: std::time::Instant) -> Self {
+        let mut next = Self::first(state, now);
+        if state.updated_at == self.updated {
+            next.wait = (self.wait * 2).min(SEARCH_MAX);
+        }
+        next
+    }
+}
+
+/// The session's transcript. Where the cwd predicts it, every pass; through
+/// every project folder (hundreds of them, for a file a chat with no message
+/// yet does not have) only as often as [`Search`] allows.
+async fn find_transcript(conv: &ConversationStore, state: &SessionState) -> Option<String> {
+    let id = &state.session_id;
+    let now = std::time::Instant::now();
+    let everywhere = conv
+        .searches
+        .get(id)
+        .is_none_or(|search| search.due(state, now));
+    let found = crate::session::claude_subagents::discover_parent_within(state, everywhere).await;
+    if found.is_some() {
+        conv.searches.remove(id);
+    } else if everywhere {
+        let next = match conv.searches.get(id) {
+            Some(search) => search.again(state, now),
+            None => Search::first(state, now),
+        };
+        conv.searches.insert(id.clone(), next);
+    }
+    found
+}
+
 /// One session's share of a tail pass (see [`tail_pass`]).
 async fn tail_session(
     sessions: &SessionStore,
@@ -152,7 +223,7 @@ async fn tail_session(
     let Some(path) = (if state.transcript_path.is_some() {
         state.transcript_path.clone()
     } else {
-        crate::session::claude_subagents::discover_parent(&state).await
+        find_transcript(conv, &state).await
     }) else {
         return;
     };
