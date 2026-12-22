@@ -769,11 +769,23 @@ impl ControllerLoop {
             provider: request.successor.provider.clone(),
             stage: crate::launch::handoff::Stage::Brief(request.brief),
         });
+        // One conversation runs one agent: a source still at work ends before
+        // its successor starts, so the two never edit the folder at once. One
+        // at its prompt ends after (see `spawned`), so a launch that fails
+        // costs nothing.
+        let end_first = request.switch
+            && self
+                .sessions
+                .get(&request.source)
+                .is_some_and(|source| !source.stopped() && !source.at_prompt());
         let backend = self.backend.clone();
         self.push_in_flight(Box::pin(async move {
-            let result = backend
-                .handoff_brief(request.source.as_str(), request.brief)
-                .await;
+            let (id, brief) = (request.source.as_str(), request.brief);
+            let result = if end_first {
+                backend.handoff_brief_ending_source(id, brief).await
+            } else {
+                backend.handoff_brief(id, brief).await
+            };
             Completion::HandoffBrief(number, request, result)
         }));
         self.dirty = true;
@@ -1126,6 +1138,7 @@ impl ControllerLoop {
                     // One conversation runs one agent: the source's ends now
                     // that its successor has started (its history stays).
                     if handoff.switch
+                        && !handoff.brief.source_ended
                         && self
                             .sessions
                             .get(&handoff.source)

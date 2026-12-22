@@ -79,6 +79,16 @@ takeover message (`workspacer_kernel::TAKEOVER_LEAD`) is dropped unless the part
 before it could not be read. Direct REST callers (a TUI without a hub) send no
 `earlier`. `tests/local_spawn.rs` covers the hub-to-daemon path.
 
+## A provider switch ends its source
+
+Native's model-menu switch (`Request.switch`) runs one agent per conversation.
+A source at its prompt is ended after the successor starts, so a failed launch
+costs nothing. One in any other live mode (mid-turn, waiting on a card,
+background work) is ended first: brief, SIGTERM, wait for the hub to report it
+stopped, brief again, then spawn
+(`Backend::handoff_brief_ending_source`). The first brief proves one can be
+written before anything is stopped, and stands in if the second fails.
+
 ## Agent-authored brief
 
 The deleted Electron app's `agentHandoff.ts` and the Rust hub's

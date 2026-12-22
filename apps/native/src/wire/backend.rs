@@ -592,6 +592,60 @@ impl Backend {
             .await
     }
 
+    /// The brief of a provider switch whose source is still running: written,
+    /// then the source's agent ended and seen to be gone, then written again
+    /// to take in what it did meanwhile. Two agents never work in one folder,
+    /// and a source whose brief cannot be written is not ended. The reply
+    /// says `sourceEnded`.
+    pub async fn handoff_brief_ending_source(
+        &self,
+        id: &str,
+        brief: crate::launch::handoff::Brief,
+    ) -> Result<Value> {
+        let first = self.handoff_brief(id, brief).await?;
+        if crate::launch::handoff::written(&first, brief).is_err() {
+            return Ok(first);
+        }
+        self.end_and_wait(id).await?;
+        // An ended session may no longer have its conversation at hand.
+        let mut reply = match self.handoff_brief(id, brief).await {
+            Ok(last) if crate::launch::handoff::written(&last, brief).is_ok() => last,
+            _ => first,
+        };
+        reply["sourceEnded"] = json!(true);
+        Ok(reply)
+    }
+
+    /// End a session's agent and wait until the hub says it is over.
+    async fn end_and_wait(&self, id: &str) -> Result<()> {
+        self.call(
+            methods::SESSIONS_SIGNAL,
+            json!({"sessionId":id,"signal":"SIGTERM"}),
+        )
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "the running agent could not be stopped ({error}); no new one was started"
+            )
+        })?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match self
+                .call(methods::SESSIONS_SNAPSHOT, json!({"sessionId":id}))
+                .await
+            {
+                Ok(row) if row["mode"] == "stopped" || row["status"] == "ended" => return Ok(()),
+                Err(error) if error.to_string().contains("session not found") => return Ok(()),
+                _ => {}
+            }
+            anyhow::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "the running agent was told to stop but has not ended; no new one was started"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// `pr.create`: it may publish the branch and then wait on the provider,
     /// so it gets longer than a plain call. Refusals are errors.
     pub async fn create_pull_request(&self, params: Value) -> Result<Value> {

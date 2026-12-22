@@ -495,7 +495,7 @@ impl ControllerLoop {
                     || matches!(&action, Action::Rename(_))
                     // A paused session keeps the pick for its next start.
                     || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
-                        && s.provider.resumable())
+                        && crate::launch::LaunchProvider::resumable(&s.provider))
                     && match &action {
                         Action::Approve(..) => s.approval.is_some(),
                         Action::DenyWithNote(note, _) => {

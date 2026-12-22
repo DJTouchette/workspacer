@@ -80,6 +80,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Switching a session to the other provider while its agent is still at work
+  stops that agent first, and starts the new one only once it has ended, so
+  two agents never edit the folder at once.
 - Changing a paused session's model or thinking level is no longer refused
   ("nothing was sent"): the hub keeps the pick and the session's next message
   starts on it. Every session is paused after the app closes, so this hit any
