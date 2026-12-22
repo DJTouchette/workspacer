@@ -833,8 +833,10 @@ pub async fn link_dependencies(source: &Path, destination: &Path) -> Result<Vec<
         } else {
             #[cfg(unix)]
             let _ = std::fs::remove_file(path);
+            // `junction::delete` would leave an empty folder behind. This
+            // removes the junction itself, never what it points to.
             #[cfg(windows)]
-            let _ = junction::delete(path);
+            let _ = std::fs::remove_dir(path);
         }
     }
     Ok(linked)
