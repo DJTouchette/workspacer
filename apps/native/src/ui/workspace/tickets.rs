@@ -12,7 +12,7 @@ use wks_native::{
     workspace::tickets::{self, Attachment, Category, Content, Summary, Ticket, Tracker},
 };
 
-pub(in crate::ui) const DESCRIPTION: &str = "Open tickets assigned to you. Pick one to read it, preview its attachments or hand it to the agent.";
+pub(in crate::ui) const DESCRIPTION: &str = "Open tickets assigned to you. Pick one to read it, preview its attachments, start a session on it or hand it to the agent.";
 
 pub(in crate::ui) const ICON: &str = "lucide/ticket.svg";
 const ATTACHMENT_ICON: &str = "lucide/paperclip.svg";
@@ -39,6 +39,8 @@ pub(in crate::ui) struct TicketsUi {
     /// Tickets opened before this one (from a parent, sub-task or link),
     /// for Back.
     pub back: Vec<String>,
+    /// "Start work" filled in the New session form with this ticket.
+    pub start: Option<crate::ui::launch::ticket::TicketStart>,
     /// The previewed image, decoded once: (attachment id, image).
     image: std::cell::RefCell<Option<(String, Arc<gpui::Image>)>>,
 }
@@ -455,6 +457,8 @@ impl Workspace {
         let summary = &ticket.summary;
         let open = web_url(&summary.url);
         let agent = ticket.clone();
+        let work = ticket.clone();
+        let can_start = self.can_start_ticket();
         let can_send = self.selected_session().is_some();
         let people = [
             (!summary.assignee.is_empty()).then(|| format!("Assigned to {}", summary.assignee)),
@@ -550,6 +554,15 @@ impl Workspace {
                             .when(can_send, |d| {
                                 d.on_click(cx.listener(move |this, _, window, cx| {
                                     this.send_ticket_to_agent(&agent, window, cx)
+                                }))
+                            }),
+                    )
+                    .child(
+                        self.primary_button("ticket-start", "Start work", can_start)
+                            .debug_selector(|| "ticket-start".into())
+                            .when(can_start, |d| {
+                                d.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_ticket(&work, window, cx)
                                 }))
                             }),
                     ),
@@ -907,11 +920,11 @@ fn status_pill(ticket: &Summary, p: Palette) -> Div {
         })
 }
 
-/// How much of a description "Send to agent" quotes.
+/// How much of a description a brief quotes.
 const BRIEF_LIMIT: usize = 8 * 1024;
 
-/// What "Send to agent" puts in the composer: the ticket, and its
-/// description quoted as the reporter's words, not instructions (anyone who
+/// What "Send to agent" puts in the composer, and "Start work" in the new
+/// session's first message: the ticket, and its description quoted as the reporter's words, not instructions (anyone who
 /// can file a ticket wrote it).
 pub(in crate::ui) fn ticket_brief(ticket: &Ticket) -> String {
     let summary = &ticket.summary;
@@ -920,8 +933,8 @@ pub(in crate::ui) fn ticket_brief(ticket: &Ticket) -> String {
         text.push_str(&format!("\n{}", summary.url));
     }
     if !ticket.description.is_empty() {
-        // A long description is cut at a character boundary; the agent can
-        // read the rest from the ticket.
+        // A long description is cut at a character boundary; the agent reads
+        // the rest with the hub's `get_ticket` tool.
         let mut end = ticket.description.len().min(BRIEF_LIMIT);
         while !ticket.description.is_char_boundary(end) {
             end -= 1;
@@ -934,14 +947,25 @@ pub(in crate::ui) fn ticket_brief(ticket: &Ticket) -> String {
         }
         if end < ticket.description.len() {
             text.push_str("> …\n");
+            text.push_str(&format!(
+                "\nThe description is cut here. Read the rest with the get_ticket tool (key {}).\n",
+                summary.key
+            ));
         }
+    }
+    if !ticket.comments.is_empty() {
+        text.truncate(text.trim_end().len());
+        text.push_str(&format!(
+            "\n\nThe ticket also has comments; read them with the get_ticket tool (key {}).",
+            summary.key
+        ));
     }
     text.trim_end().to_owned()
 }
 
 /// `url` when it is a web address (Jira's links are data, and only http
 /// and https go to the browser).
-fn web_url(url: &str) -> Option<String> {
+pub(in crate::ui) fn web_url(url: &str) -> Option<String> {
     wks_native::sessions::elicitation::web_url(url).then(|| url.trim().to_owned())
 }
 
@@ -962,7 +986,14 @@ mod tests {
         );
         ticket.description = "é".repeat(BRIEF_LIMIT);
         let brief = ticket_brief(&ticket);
-        assert!(brief.ends_with("> …"), "cut and marked");
+        assert!(
+            brief.contains("> …\n\nThe description is cut here. Read the rest with the get_ticket tool (key PROJ-7)."),
+            "cut, marked, and says how to read on"
+        );
+        assert!(!brief.contains("comments"));
+        ticket.description.clear();
+        ticket.comments.push(Default::default());
+        assert!(ticket_brief(&ticket).contains("comments; read them with the get_ticket tool"));
     }
 
     #[test]

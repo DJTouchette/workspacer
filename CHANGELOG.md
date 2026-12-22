@@ -15,6 +15,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- A linked pull request also reports reviews, CI and its end. The agent is told
+  about approvals, requested changes and review summaries, a CI failure (once
+  per commit, after every check has ended), CI passing again, and a merge or
+  close. The native Pull request page and title chip show checks, reviews,
+  conflicts and the description, Refresh re-reads all of it, and alerts cover
+  failed checks, requested changes and merges. Settings, Workspace, Pull
+  requests has the switches for linking and for telling the agent.
+- Pull requests on GitHub Enterprise Server refresh after they are linked.
 - New review comments sent to an agent about its linked pull request show as a
   Workspacer card in the native app and on the phone pages, not as a message
   you typed: the pull request with a link, how many comments are new, and
@@ -33,6 +41,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Native Tickets page: "Start work" opens the New session form filled in from
+  the ticket (name, message, isolated worktree, the folder last used for that
+  Jira project). The ticket is attached as part of the launch
+  (`launch.spawn {references}`). The worktree switch now names the branch the
+  worktree starts from.
+- MCP tools `get_ticket` and `search_tickets`: agents read the ticket attached
+  to their session and search Jira, read only. See `docs/tickets.md`.
 - Server mode for an unattended remote host (`workspacer serve
   --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
   client is attached, the host pauses its sessions, stops every agent process

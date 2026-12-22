@@ -677,3 +677,247 @@ fn jira_settings_appear_in_workspace_settings_and_save_to_hub(cx: &mut TestAppCo
         "{shell_sent:?}"
     );
 }
+
+/// Opens PROJ-7's details with no session selected.
+fn open_ticket_page(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    commands: &mut tokio::sync::mpsc::Receiver<Command>,
+) {
+    visual.simulate_resize(size(px(1400.), px(1200.)));
+    let mut view = state("a");
+    view.sessions.selected = None;
+    view.sessions.roster = Default::default();
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.demo = false;
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    open_page(workspace, visual, commands);
+    request_state(
+        workspace,
+        visual,
+        ContextRequest::Workspace(WorkspaceRequest::TicketProviders),
+        10,
+        tracker(true),
+    );
+    visual.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.tickets.back.clear();
+            this.tickets.selected = None;
+            this.open_ticket("PROJ-7".into(), cx)
+        })
+    });
+    request_state(
+        workspace,
+        visual,
+        ContextRequest::Workspace(WorkspaceRequest::Ticket {
+            key: "PROJ-7".into(),
+        }),
+        12,
+        ticket(),
+    );
+    refresh(visual);
+}
+
+fn inspected(
+    workspace: &Entity<Workspace>,
+    visual: &mut VisualTestContext,
+    number: u64,
+    path: &str,
+) {
+    request_state(
+        workspace,
+        visual,
+        ContextRequest::Workspace(WorkspaceRequest::InspectProject { path: path.into() }),
+        number,
+        json!({"path": path, "exists": true, "git": {"branch": "develop", "changes": 0}}),
+    );
+    refresh(visual);
+}
+
+fn creates(commands: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<NewSession> {
+    effects(commands)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Create(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+fn started(workspace: &Entity<Workspace>, visual: &mut VisualTestContext, number: u64) {
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.launch.spawn_receipt = Some(wks_native::controller::SpawnReceipt {
+                number,
+                session: Some("new".into()),
+                error: None,
+                unsent_message: None,
+            });
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn start_work_fills_in_the_form_and_launches_with_the_ticket(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open_ticket_page(&workspace, &mut visual, &mut commands);
+    tap(&mut visual, "ticket-start");
+    workspace.read_with(&visual, |this, cx| {
+        assert!(this.new_session, "the form opens, with no session selected");
+        assert_eq!(
+            this.label.read(cx).value().as_ref(),
+            "PROJ-7 Login fails on Safari"
+        );
+        let message = this.prompt.read(cx).value().to_string();
+        assert!(message.starts_with("Work on PROJ-7: Login fails on Safari"));
+        assert!(message.contains("> 1. Open login"), "{message}");
+        assert!(message.contains("get_ticket"), "it has comments: {message}");
+    });
+    assert!(
+        creates(&mut commands).is_empty(),
+        "nothing starts by itself"
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select_project("/work/project", window, cx)
+        })
+    });
+    inspected(&workspace, &mut visual, 20, "/work/project");
+    assert!(visual.debug_bounds("launch-ticket").is_some());
+    workspace.read_with(&visual, |this, _| {
+        assert!(this.worktree_requested(), "on for a ticket");
+        assert!(
+            !this
+                .settings
+                .isolated_worktree(&this.project_scope, "/work/project"),
+            "the project's own choice is untouched"
+        );
+    });
+    creates(&mut commands);
+    tap(&mut visual, "launch-start");
+    let sent = creates(&mut commands);
+    let [request] = sent.as_slice() else {
+        panic!("one launch: {}", sent.len())
+    };
+    let params = request.params().unwrap();
+    assert_eq!(params["cwd"], "/work/project");
+    assert_eq!(params["worktree"], true);
+    assert_eq!(params["label"], "PROJ-7 Login fails on Safari");
+    assert_eq!(
+        params["references"],
+        json!([{"kind": "ticket", "key": "PROJ-7", "title": "Login fails on Safari",
+            "url": "https://acme.atlassian.net/browse/PROJ-7"}])
+    );
+    started(&workspace, &mut visual, 1);
+    workspace.read_with(&visual, |this, cx| {
+        assert_eq!(
+            this.settings.ticket_project(&this.project_scope, "PROJ"),
+            Some("/work/project")
+        );
+        assert!(this.tickets.start.is_none());
+        assert_eq!(this.label.read(cx).value().as_ref(), "");
+    });
+
+    // The next ticket of the project starts there, whatever was used since.
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.projects.cwd = "/work/other".into();
+            this.open_feature(Screen::Tickets, window, cx);
+        })
+    });
+    refresh(&mut visual);
+    tap(&mut visual, "ticket-start");
+    workspace.read_with(&visual, |this, _| {
+        assert_eq!(this.projects.cwd, "/work/project")
+    });
+}
+
+#[gpui::test]
+fn a_started_ticket_leaves_no_trace_in_the_next_form(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open_ticket_page(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.projects.cwd = "/work/project".into();
+            this.settings
+                .set_isolated_worktree(&this.project_scope.clone(), "/work/project", true);
+            this.prompt
+                .update(cx, |input, cx| input.set_value("My own words", window, cx));
+        })
+    });
+    tap(&mut visual, "ticket-start");
+    let message = |visual: &mut VisualTestContext| {
+        workspace.read_with(visual, |this, cx| this.prompt.read(cx).value().to_string())
+    };
+    let text = message(&mut visual);
+    assert!(text.starts_with("My own words\n\nWork on PROJ-7"), "{text}");
+    inspected(&workspace, &mut visual, 20, "/work/project");
+    // Off for this launch only; dropping the ticket sends none.
+    tap(&mut visual, "launch-worktree");
+    tap(&mut visual, "launch-ticket-remove");
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.worktree_requested());
+        assert!(this.launch_references().is_empty());
+        assert!(
+            this.settings
+                .isolated_worktree(&this.project_scope, "/work/project")
+        );
+    });
+    // Left without starting, then a plain new session: only typed text stays.
+    let reopen = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.show_screen(Screen::Tickets, window, cx);
+                this.show_new_session(window, cx);
+            })
+        });
+        workspace.read_with(visual, |this, cx| {
+            assert!(this.tickets.start.is_none());
+            assert_eq!(this.label.read(cx).value().as_ref(), "");
+            assert!(this.worktree_requested(), "the project's own choice");
+        });
+    };
+    reopen(&mut visual);
+    assert_eq!(message(&mut visual), text);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.prompt
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            this.show_screen(Screen::Tickets, window, cx);
+        })
+    });
+    refresh(&mut visual);
+    tap(&mut visual, "ticket-start");
+    assert!(message(&mut visual).starts_with("Work on PROJ-7"));
+    reopen(&mut visual);
+    assert_eq!(message(&mut visual), "");
+}
+
+#[gpui::test]
+fn start_work_needs_a_connection_that_may_launch(cx: &mut TestAppContext) {
+    let (workspace, mut visual, mut commands, _updates) = fixture(cx);
+    open_ticket_page(&workspace, &mut visual, &mut commands);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut view = (*this.view).clone();
+            view.shell.methods = Some(Arc::new(vec![
+                "tickets.providers".into(),
+                "tickets.get".into(),
+            ]));
+            this.update_view(Arc::new(view), window, cx);
+        })
+    });
+    refresh(&mut visual);
+    tap(&mut visual, "ticket-start");
+    workspace.read_with(&visual, |this, _| {
+        assert!(!this.can_start_ticket());
+        assert!(!this.new_session);
+    });
+}
