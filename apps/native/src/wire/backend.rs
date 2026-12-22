@@ -26,8 +26,16 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(90);
 /// answered by the hub within its usual 30 s.
 const LAUNCH_ANSWER_WITHIN: Duration = Duration::from_secs(425);
 
+/// A change to a ticket: the hub gives it 150 s (it asks the tracker what the
+/// change takes, sends it once and waits to hear). Given up on sooner, what
+/// came of it would be lost.
+const TICKET_ANSWER_WITHIN: Duration = Duration::from_secs(155);
+
 fn answer_within(method: &str) -> Duration {
     match method {
+        methods::TICKETS_COMMENT | methods::TICKETS_TRANSITION | methods::TICKETS_CREATE => {
+            TICKET_ANSWER_WITHIN
+        }
         methods::SESSIONS_SEND_MESSAGE | methods::LOOKOUT_OPEN => LAUNCH_ANSWER_WITHIN,
         _ => ANSWER_WITHIN,
     }

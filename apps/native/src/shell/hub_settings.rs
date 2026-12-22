@@ -136,6 +136,9 @@ pub fn hub_settings(config: &Value) -> Value {
             .as_u64()
             .filter(|h| LOOKOUT_IDLE_HOURS.contains(h))
             .unwrap_or(DEFAULT_LOOKOUT_IDLE_HOURS),
+        // Both on unless exactly false, like the hub's `Settings`.
+        "pullRequestAutoLink": config["pullRequests"]["autoLink"] != false,
+        "pullRequestNotifyAgent": config["pullRequests"]["notifyAgent"] != false,
         // Blank provider: the harness the error came from. Blank Claude
         // model: Sonnet (the hub's `diagnose::target`).
         "diagnose": {
@@ -183,6 +186,10 @@ pub struct HubSettings {
     /// `agents.lookout.freshAfterIdleHours`: one of [`LOOKOUT_IDLE_HOURS`]
     /// (0: off).
     pub lookout_fresh_after_idle_hours: u64,
+    /// `pullRequests.autoLink`: link a session to its branch's pull request.
+    pub pull_request_auto_link: bool,
+    /// `pullRequests.notifyAgent`: tell the agent what is new on it.
+    pub pull_request_notify_agent: bool,
     /// Diagnose's provider ("" = the error's own).
     pub diagnose_provider: String,
     /// Diagnose's Claude model ("" = the hub's default, Sonnet).
@@ -279,6 +286,8 @@ mod tests {
                 "checkProviderOnStartup": true,
                 "prewarmResume": false,
                 "lookoutSummaries": true,
+                "pullRequestAutoLink": true,
+                "pullRequestNotifyAgent": true,
                 "lookoutCwd": "",
                 "lookoutFreshAfterIdleHours": 8,
                 "diagnose": {"provider": "", "claudeModel": ""},
@@ -335,6 +344,7 @@ mod tests {
                 "fleetFullAccess": true, "managerProvider": " codex ",
                 "checkProviderOnStartup": false, "lookout": {"summaries": false}},
             "usage": {"pollOnBoot": false},
+            "pullRequests": {"notifyAgent": false},
         }));
         assert_eq!(set["keepWarm"]["providers"], json!(["claude", "codex"]));
         assert_eq!(set["keepWarm"]["intervalHours"], json!(3.0));
@@ -344,6 +354,8 @@ mod tests {
         assert_eq!(set["pollUsageOnBoot"], false);
         assert_eq!(set["checkProviderOnStartup"], false);
         assert_eq!(set["lookoutSummaries"], false);
+        assert_eq!(set["pullRequestAutoLink"], true);
+        assert_eq!(set["pullRequestNotifyAgent"], false);
         // Pre-warm is off unless exactly true.
         assert_eq!(set["prewarmResume"], false);
         for (value, on) in [

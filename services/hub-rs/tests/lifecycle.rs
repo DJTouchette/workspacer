@@ -223,6 +223,7 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("launch.handoffAgentBrief", 180),
         ("launch.handoffSummaryBrief", 150),
         ("app.diagnose", 120),
+        ("tickets.create", 150),
         ("lookout.open", 420),
         ("sessions.sendMessage", 420),
         // A Peer's send never reaches the Lookout.

@@ -1,12 +1,18 @@
 //! "Start work" on a ticket: the New session form, filled in from the ticket
 //! for the user to review. Nothing starts until they press Start. The ticket
 //! goes along with the launch itself (`launch.spawn {references}`), so the
-//! session is about it from its first moment.
+//! session is about it from its first moment. When the ticket's workflow has
+//! a move into progress, the form offers to make it once the session runs.
 use super::*;
 use crate::ui::workspace::tickets::{ticket_brief, web_url};
+use gpui_component::{Disableable, switch::Switch};
 use wks_native::{
+    requests::WorkspaceRequest,
     sessions::session_references::{Attach, Kind},
-    workspace::tickets::Ticket,
+    workspace::{
+        ticket_writes::Move,
+        tickets::{Category, Ticket},
+    },
 };
 
 /// Bytes of a session name made from a ticket.
@@ -20,6 +26,10 @@ pub(in crate::ui) struct TicketStart {
     title: String,
     /// The session gets the ticket attached; the user can drop it.
     attach: Option<Attach>,
+    /// Work on it has not begun, as far as its status says.
+    waiting: bool,
+    /// The move into progress its workflow offers.
+    mv: Option<Move>,
     /// This launch's worktree choice: on for a ticket, whatever the project
     /// remembers, and never remembered itself.
     pub worktree: bool,
@@ -95,6 +105,8 @@ impl Workspace {
             key: summary.key.clone(),
             title: summary.title.clone(),
             attach: Some(attachment(ticket)),
+            waiting: summary.category != Category::InProgress,
+            mv: None,
             worktree: true,
             brief,
         });
@@ -105,7 +117,35 @@ impl Workspace {
         if let Some(folder) = folder {
             self.select_project(&folder, window, cx);
         }
+        if summary.category != Category::InProgress {
+            self.read_start_moves(summary.key.clone(), cx);
+        }
         cx.notify();
+    }
+
+    /// Jira listed the ticket's moves: keep the one that starts work.
+    pub(in crate::ui) fn sync_start_move(&mut self, next: &View) {
+        let Some(start) = &mut self.tickets.start else {
+            return;
+        };
+        let slot = &next.workspace.ticket_moves;
+        if start.waiting
+            && start.mv.is_none()
+            && matches!(&slot.request, Some(WorkspaceRequest::TicketMoves { key }) if *key == start.key)
+            && let Some(moves) = slot.ready()
+        {
+            start.mv = moves.starts_work().cloned();
+        }
+    }
+
+    /// The move this form offers: only for a session about the ticket, on
+    /// this machine, started now.
+    fn start_move(&self) -> Option<&Move> {
+        let start = self.tickets.start.as_ref()?;
+        start.attach.as_ref()?;
+        (self.can_write_tickets() && self.queued_launch().is_none())
+            .then_some(start.mv.as_ref())
+            .flatten()
     }
 
     /// The form opens for something else: take back what the ticket filled
@@ -133,6 +173,10 @@ impl Workspace {
         let Some(start) = &self.tickets.start else {
             return;
         };
+        let mv = self
+            .start_move()
+            .filter(|_| self.settings.ticket_start_moves)
+            .map(|mv| (start.key.clone(), mv.clone()));
         if wks_native::launch::absolute_directory(folder) {
             let project = project_key(&start.key).to_owned();
             self.settings
@@ -140,6 +184,9 @@ impl Workspace {
             self.save_settings(cx);
         }
         self.drop_ticket_start(window, cx);
+        if let Some((key, mv)) = mv {
+            self.move_started_ticket(key, &mv, cx);
+        }
     }
 
     /// What the launch attaches to its session.
@@ -149,6 +196,61 @@ impl Workspace {
             .iter()
             .filter_map(|start| start.attach.clone())
             .collect()
+    }
+
+    /// The switch that moves the ticket once the session has started.
+    pub(super) fn render_start_move(
+        &self,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let mv = self.start_move()?;
+        let p = self.palette();
+        Some(
+            chrome::interactive_control(div().id("launch-ticket-move"), p, !busy)
+                .debug_selector(|| "launch-ticket-move".into())
+                .w_full()
+                .max_w(px(PANEL_WIDTH))
+                .px_3()
+                .py_2()
+                .rounded(px(p.control_radius))
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(chrome::scale::BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if busy { p.disabled } else { p.text }))
+                                .child(format!("Move to {}", mv.status)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(chrome::scale::META))
+                                .text_color(rgb(p.muted))
+                                .child("Changes the ticket in Jira once the session has started."),
+                        ),
+                )
+                // Shows the state; the row takes the click.
+                .child(
+                    Switch::new("launch-ticket-move-switch")
+                        .checked(self.settings.ticket_start_moves)
+                        .disabled(busy),
+                )
+                .when(!busy, |d| {
+                    d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.ticket_start_moves = !this.settings.ticket_start_moves;
+                        this.save_settings(cx);
+                    }))
+                }),
+        )
     }
 
     /// The form's line for the ticket: what the session is about, and a way

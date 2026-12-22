@@ -93,6 +93,8 @@ impl Reply for HubSettings {
             lookout_fresh_after_idle_hours: reply["lookoutFreshAfterIdleHours"]
                 .as_u64()
                 .unwrap_or(crate::shell::hub_settings::DEFAULT_LOOKOUT_IDLE_HOURS),
+            pull_request_auto_link: reply["pullRequestAutoLink"] == true,
+            pull_request_notify_agent: reply["pullRequestNotifyAgent"] == true,
             diagnose_provider: text(&reply["diagnose"]["provider"]),
             diagnose_claude_model: text(&reply["diagnose"]["claudeModel"]),
             jira: JiraSettings {

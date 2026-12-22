@@ -17,7 +17,8 @@ use crate::workspace::projects::{
     GitSettings, IDENTITY_ONLY, Registry, RegistryEntry, parse_color,
 };
 use crate::workspace::pull_requests::{
-    BranchLookup, Detected, Link as PrLink, Opened, Proposal, ProviderCli, ProviderClis, Threads,
+    BranchLookup, Details as PrDetails, Detected, Link as PrLink, Opened, Proposal, ProviderCli,
+    ProviderClis, Threads,
 };
 
 fn strings(value: &Value) -> Vec<String> {
@@ -104,6 +105,13 @@ impl Reply for project_links::Snapshot {
         reply
             .is_object()
             .then(|| project_links::Snapshot::parse(reply))
+    }
+}
+
+/// `pr.get`; no answer without an address.
+impl Reply for PrDetails {
+    fn parse(reply: &Value) -> Option<Self> {
+        PrDetails::parse(reply)
     }
 }
 
@@ -486,6 +494,41 @@ impl Reply for crate::workspace::tickets::TicketList {
 
 /// `tickets.get`.
 impl Reply for crate::workspace::tickets::Ticket {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.transitions`.
+impl Reply for crate::workspace::ticket_writes::Moves {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.projects`.
+impl Reply for crate::workspace::ticket_writes::Projects {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.issueTypes`.
+impl Reply for crate::workspace::ticket_writes::IssueTypes {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.createFields`.
+impl Reply for crate::workspace::ticket_writes::CreateForm {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.comment`, `tickets.transition` and `tickets.create`.
+impl Reply for crate::workspace::ticket_writes::Outcome {
     fn parse(reply: &Value) -> Option<Self> {
         Self::parse(reply)
     }

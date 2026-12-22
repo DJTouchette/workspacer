@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The phone pages' link-update cards (a linked pull request's new comments)
+// The phone pages' link-update cards (what is new on a linked pull request)
 // against contracts/link-update-message-cases.json: /m-next's js/fleet.js and
 // the copy inside mobile.html must read every message the hub writes, and
 // every damaged or older one, into the same card.
@@ -19,7 +19,7 @@ if (from < 0 || to < 0) { console.error('test-link-update-cards: mobile.html has
 const S = { openFleet: new Set() };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const mobile = Function('esc', 'C', 'S', 'fleetChip',
-  `${html.slice(from, to)}\nreturn { headers: LINK_UPDATE_HEADERS, parseLinkUpdate, linkUpdateCardHtml };`)(esc, { blue: 'blue' }, S, (t) => esc(t));
+  `${html.slice(from, to)}\nreturn { headers: LINK_UPDATE_HEADERS, parseLinkUpdate, linkUpdateCardHtml };`)(esc, { blue: 'blue', red: 'red', green: 'green', amber: 'amber' }, S, (t) => esc(t));
 
 const contract = JSON.parse(read('contracts/link-update-message-cases.json'));
 const cases = [...contract.messages.map((c) => ({ ...c, text: c.expected })), ...contract.stored];
@@ -39,16 +39,20 @@ for (const [page, { parse, card }] of Object.entries(pages)) {
     const out = card(got, new Set());
     if (!/workspacer · pull request update/i.test(out)) failures.push(`${page}: ${c.name}: the card does not say it is Workspacer's`);
     if (!out.includes(`href="${esc(got.url)}"`)) failures.push(`${page}: ${c.name}: no link to the pull request`);
-    if (!out.includes(`${got.count} new comment`)) failures.push(`${page}: ${c.name}: no count`);
+    const what = got.entries.some((e) => e.event) ? 'update' : 'new comment';
+    if (!out.includes(`${got.count} ${what}`)) failures.push(`${page}: ${c.name}: no count`);
     for (const e of got.entries) if (!out.includes(esc(e.place))) failures.push(`${page}: ${c.name}: ${e.place} missing`);
+    if (/undefined/.test(out)) failures.push(`${page}: ${c.name}: something undefined was drawn`);
     if (out.includes('was shortened') !== got.truncated) failures.push(`${page}: ${c.name}: shortened note`);
   }
   // Comment text is markup-escaped, and a long one opens on request.
   const long = `<img src=x onerror=alert(1)>\n${'word '.repeat(100)}THE END`;
-  const msg = { source: 'pull-request', subject: 'o/r #1', url: 'https://x.test/1', count: 1, truncated: false, entries: [{ place: '<b>.rs:1', comments: [{ author: '<i>a</i>', body: long }] }] };
-  const shut = card(msg, new Set()), opened = card(msg, new Set(['k:link:0.0']));
-  if (/<img|<b>|<i>/.test(shut + opened)) failures.push(`${page}: comment markup reached the page`);
-  if (shut.includes('THE END') || !opened.includes('THE END')) failures.push(`${page}: a long comment does not collapse and open`);
+  for (const event of [null, 'changes-requested']) {
+    const msg = { source: 'pull-request', subject: 'o/r #1', url: 'https://x.test/1', count: 1, truncated: false, entries: [{ place: '<b>.rs:1', event, comments: [{ author: event ? '' : '<i>a</i>', body: long }] }] };
+    const shut = card(msg, new Set()), opened = card(msg, new Set(['k:link:0.0']));
+    if (/<img|<b>|<i>/.test(shut + opened)) failures.push(`${page}: comment markup reached the page`);
+    if (shut.includes('THE END') || !opened.includes('THE END')) failures.push(`${page}: a long comment does not collapse and open`);
+  }
   // An ordinary message about pull requests is nobody's card.
   if (parse('Please fix the review comments') || parse('')) failures.push(`${page}: an ordinary message parsed`);
 }

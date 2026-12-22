@@ -1223,7 +1223,12 @@ impl Node {
                                                     }),
                                             )
                                         })
-                                        .child(div().overflow_hidden().child(text)),
+                                        // Takes the rest of the row (Workspacer patch): sized to
+                                        // its content, a page nested in flex columns laid it out
+                                        // one letter wide.
+                                        .child(
+                                            div().flex_1().min_w_0().overflow_hidden().child(text),
+                                        ),
                                 );
                             }
                             Node::List { .. } => {

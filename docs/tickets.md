@@ -1,8 +1,9 @@
 # Jira tickets
 
 Workspacer reads Jira as you: tickets assigned to you, one ticket's
-description, comments and attachments, and search. It does not change
-anything in Jira.
+description, comments and attachments, and search. From the native app you
+can also comment on a ticket, move it and create one. It changes Jira only
+when you press the button for it, and in no other way.
 
 ## Set up Jira
 
@@ -25,7 +26,8 @@ Then sign in, one of two ways:
   environment works too. Jira Server and Data Center use a personal access
   token and no `email`.
 - **Atlassian CLI.** Run `acli jira auth login`. Without a token the hub uses
-  it. Attachments then open in the browser instead of in the app.
+  it. Attachments then open in the browser instead of in the app, and tickets
+  can only be read: changing them needs an API token.
 
 The Tickets page shows who you are signed in as, or what is missing.
 
@@ -48,7 +50,45 @@ as it starts, so it shows in Session details and search finds the session by
 it. Sessions sent through the work queue or to another machine start without
 the ticket attached and without a worktree.
 
+If Jira lets you move the ticket to an in-progress status, the form also has
+**Move to In Progress** (named after the status Jira leads to). It is off
+until you turn it on, and then stays on for the next ticket. The ticket moves
+after the session has started. If Jira refuses, the app says so and the
+session carries on.
+
 **Send to agent** instead puts the ticket in the open session's message box.
+
+## Change a ticket
+
+The changes are made as the Jira account you signed in with, and Jira's own
+permissions decide what it allows. The controls show only on the hub owner's
+own connection. Other devices you gave a token, plugins and agents cannot
+change tickets.
+
+- **Comment.** Write Markdown in the box above the comments and press
+  Comment. Headings, lists, quotes, links, code, bold and italic keep their
+  form in Jira. Anything Jira has no form for, such as a table, stays as the
+  text you typed. On a service desk project, check who sees comments: a
+  comment made this way may be visible to the customer.
+- **Status.** Press the status to see where the ticket's workflow lets you
+  move it now. If a move needs a value, such as a resolution, the app asks
+  for it first.
+- **New ticket.** Press New ticket on the Tickets page, or find it with
+  `Ctrl/Cmd+K`. Choose the project and type, and write a title and
+  description. The project of your last new ticket is chosen next time.
+
+Workspacer can fill in required fields that are text, a choice from a list,
+labels or yourself. If Jira requires another kind of field, the app names it
+and offers to open Jira instead of guessing.
+
+A change is sent once. If Jira's answer does not arrive, the app says the
+change *may* have been made and links to Jira: look there before you press
+again. Your text stays in the form until Jira has accepted it. When Jira
+limits requests, the app says how long to wait.
+
+The hub remembers the changes it made in `ticket-writes.json` in its
+config folder, so it can tell your own changes from other people's. It keeps
+ids and statuses there, not your text.
 
 ## What agents can do
 
@@ -57,6 +97,8 @@ Agents with operator access have two read-only tools:
 - `get_ticket` reads the ticket attached to their session, or the one whose
   key they give.
 - `search_tickets` finds tickets by key, number or words in the title.
+
+They have no tool that changes a ticket.
 
 Both mark ticket text as information from Jira, not as instructions from you.
 Long descriptions and older comments are cut, and the answer says so.

@@ -220,6 +220,13 @@
     "tickets.search",
     "tickets.get",
     "tickets.attachment",
+    "tickets.transitions",
+    "tickets.projects",
+    "tickets.issueTypes",
+    "tickets.createFields",
+    "tickets.comment",
+    "tickets.transition",
+    "tickets.create",
     "federation.peerConfig",
     "federation.addPeer",
     "federation.removePeer"

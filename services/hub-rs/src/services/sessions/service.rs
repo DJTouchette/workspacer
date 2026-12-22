@@ -164,6 +164,12 @@ pub(crate) async fn install(
     // `pr.create {sessionId}` links what it opened through Sessions' checks.
     if let Some(pull_requests) = &service.pull_requests {
         let weak = Arc::downgrade(&service);
+        let refreshed = weak.clone();
+        pull_requests.set_refreshed(Arc::new(move |session| {
+            if let Some(service) = refreshed.upgrade() {
+                tokio::spawn(async move { service.pull_request_changed(&session).await });
+            }
+        }));
         pull_requests.set_opened_linker(Arc::new(move |session, pull_request, source| {
             let weak = weak.clone();
             Box::pin(async move {

@@ -15,6 +15,14 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- A linked pull request also reports reviews, CI and its end. The agent is told
+  about approvals, requested changes and review summaries, a CI failure (once
+  per commit, after every check has ended), CI passing again, and a merge or
+  close. The native Pull request page and title chip show checks, reviews,
+  conflicts and the description, Refresh re-reads all of it, and alerts cover
+  failed checks, requested changes and merges. Settings, Workspace, Pull
+  requests has the switches for linking and for telling the agent.
+- Pull requests on GitHub Enterprise Server refresh after they are linked.
 - New review comments sent to an agent about its linked pull request show as a
   Workspacer card in the native app and on the phone pages, not as a message
   you typed: the pull request with a link, how many comments are new, and
@@ -33,6 +41,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Change Jira tickets from the native app: a Markdown comment box, a status
+  menu with the moves the ticket's workflow offers, and New ticket (also in
+  the command palette). Start work can move the ticket to its in-progress
+  status once the session has started. Only the hub's owner can do this, not
+  agents, plugins or shared devices. A change is sent once, and an answer
+  that gets lost is reported as unknown. Needs a Jira API token.
 - Native Tickets page: "Start work" opens the New session form filled in from
   the ticket (name, message, isolated worktree, the folder last used for that
   Jira project). The ticket is attached as part of the launch

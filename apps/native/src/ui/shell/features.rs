@@ -870,6 +870,7 @@ impl Workspace {
             self.alert_attention(next, cx);
         }
         self.refresh_review_after_turn(next, cx);
+        self.sync_pull_request(next, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
             view.sessions
@@ -968,6 +969,7 @@ impl Workspace {
         self.sync_queue(next, window, cx);
         self.sync_async_questions(next);
         self.sync_ticket_projects(next);
+        self.sync_ticket_writes(next, window, cx);
         if self.view.sessions.selected != next.sessions.selected {
             self.extras.confirm_end = None;
             // An armed Discard never carries over to another session's

@@ -10,8 +10,9 @@ use crate::workspace::project_links;
 use crate::workspace::projects::Registry;
 use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
 use crate::workspace::pull_requests::{
-    BranchLookup, Detected, Opened, Proposal, ProviderClis, Threads,
+    BranchLookup, Details, Detected, Opened, Proposal, ProviderClis, Threads,
 };
+use crate::workspace::ticket_writes;
 use crate::workspace::tickets::{AttachmentContent, SavedAttachment, Ticket, TicketList, Trackers};
 
 #[derive(Clone, Debug, Default)]
@@ -29,6 +30,8 @@ pub struct WorkspaceState {
     pub links: Slot<project_links::Snapshot, WorkspaceRequest>,
     /// A pull request's review threads; its request names the URL.
     pub pr_threads: Slot<Threads, WorkspaceRequest>,
+    /// A pull request's reviews, CI and description; its request names it.
+    pub pr_details: Slot<Details, WorkspaceRequest>,
     /// A reply, comment or resolution, answered with the refreshed threads.
     pub pr_action: Slot<Threads, WorkspaceRequest>,
     /// `git.status` for Review; its request names the folder.
@@ -76,6 +79,16 @@ pub struct WorkspaceState {
     pub tickets_mine: Slot<TicketList, WorkspaceRequest>,
     /// One ticket's details; its request names the key.
     pub ticket: Slot<Ticket, WorkspaceRequest>,
+    /// The moves a ticket's workflow offers; its request names the key.
+    pub ticket_moves: Slot<ticket_writes::Moves, WorkspaceRequest>,
+    /// The projects a ticket can be created in, and what the chosen one takes.
+    pub ticket_projects: Slot<ticket_writes::Projects, WorkspaceRequest>,
+    pub ticket_types: Slot<ticket_writes::IssueTypes, WorkspaceRequest>,
+    pub ticket_form: Slot<ticket_writes::CreateForm, WorkspaceRequest>,
+    /// The last change made from the Tickets page, and the last one a
+    /// session's launch made.
+    pub ticket_write: Slot<ticket_writes::Outcome, WorkspaceRequest>,
+    pub ticket_launch_write: Slot<ticket_writes::Outcome, WorkspaceRequest>,
     /// An attachment prepared to show; its request names it.
     pub ticket_attachment: Slot<AttachmentContent, WorkspaceRequest>,
     /// An attachment saved to the downloads folder (`{path}`).
@@ -113,6 +126,7 @@ crate::typed_slots!(WorkspaceState {
     "project-group-remove" => group_remove,
     "project-links" => links,
     "pr-threads" => pr_threads,
+    "pr-details" => pr_details,
     "pr-action" => pr_action,
     "changes" => changes,
     "diff" => diff,
@@ -135,6 +149,12 @@ crate::typed_slots!(WorkspaceState {
     "ticket-search" => ticket_search,
     "tickets-mine" => tickets_mine,
     "ticket" => ticket,
+    "ticket-moves" => ticket_moves,
+    "ticket-projects" => ticket_projects,
+    "ticket-types" => ticket_types,
+    "ticket-form" => ticket_form,
+    "ticket-write" => ticket_write,
+    "ticket-launch-write" => ticket_launch_write,
     "ticket-attachment" => ticket_attachment,
     "ticket-attachment-save" => ticket_attachment_save,
     "file-preview" => file_preview,
