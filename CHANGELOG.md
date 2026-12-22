@@ -80,6 +80,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Changing a paused session's model or thinking level is no longer refused
+  ("nothing was sent"): the hub keeps the pick and the session's next message
+  starts on it. Every session is paused after the app closes, so this hit any
+  reopened chat.
+- Switching a session on a 1M context window to another model that has one (Opus to
+  Sonnet) no longer fails with `conflicting-model-identity`, and a resume
+  keeps the window and model of the last switch instead of the launch's.
 - Comments on a linked pull request reach every session linked to it, not
   only the first, and every session in a working directory is linked to its
   branch's pull request. An agent's own replies are no longer announced to it

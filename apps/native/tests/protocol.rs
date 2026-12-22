@@ -995,6 +995,60 @@ async fn fleet_reads_keep_child_status_from_events_seen_while_pending() {
 /// hub passes it on.
 const ENDED_REFUSAL: &str = r#"message delivery rejected: daemon returned 409 Conflict: {"error":"session has ended and cannot accept chat input","expected":"input","mode":"stopped"}"#;
 
+/// A paused session takes a model pick: it goes to the hub, which keeps it
+/// for the next start, and the notice says when it applies. Its access does
+/// not change that way, and nothing is sent for it.
+#[tokio::test]
+async fn a_paused_session_takes_a_model_pick_for_its_next_message() {
+    let mut hub = Hub::new().await;
+    let controller = Controller::start(hub.config.clone());
+    let fleet = hub.frame("call", Some("sessions.snapshots")).await;
+    let mut row = session("a");
+    row["provider"] = json!("claude");
+    row["mode"] = json!("stopped");
+    fleet.result(json!([row])).await;
+    let conversation = hub.frame("call", Some("sessions.conversation")).await;
+    conversation.result(snapshot(1, "Done.")).await;
+    view(&controller, |v| v.conversation.transcript.seq == Some(1)).await;
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::SetModel {
+                model: "sonnet".into(),
+                context_window: None,
+                effort: None,
+            },
+        })
+        .unwrap();
+    let model = hub.frame("call", Some("sessions.setModel")).await;
+    assert_eq!(model.value["params"]["model"], "sonnet");
+    model
+        .result(json!({"ok":true,"model":"sonnet","disposition":"next-start"}))
+        .await;
+    let done = view(&controller, |v| {
+        v.sessions.receipt.is_some() && !v.shell.busy
+    })
+    .await;
+    assert!(
+        done.shell.notice.ends_with("from your next message"),
+        "{}",
+        done.shell.notice
+    );
+    controller
+        .command(Command::Act {
+            session: "a".into(),
+            action: Action::SetPermission {
+                mode: "plan".into(),
+                label: "Plan".into(),
+            },
+        })
+        .unwrap();
+    view(&controller, |v| {
+        v.shell.notice.contains("nothing was sent")
+    })
+    .await;
+}
+
 /// End → type → send → the hub's refusal → the client's resume: a message
 /// to a session ended with the app's End reaches the hub (it was refused
 /// here unseen before, with nothing sent and nothing said), the hub's

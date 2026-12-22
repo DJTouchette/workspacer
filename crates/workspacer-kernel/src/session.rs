@@ -134,6 +134,10 @@ impl SessionStatus {
 pub const TAKEOVER_LEAD: &str =
     "You are taking over an in-progress session from another AI coding agent.";
 
+/// The `disposition` of a model or effort change to a session whose process
+/// has ended (a paused one): kept, and used when the session next starts.
+pub const MODEL_NEXT_START: &str = "next-start";
+
 #[cfg(test)]
 mod tests {
     use super::*;

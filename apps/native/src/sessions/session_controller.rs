@@ -492,7 +492,10 @@ impl ControllerLoop {
                 (!s.stopped()
                     || action.sent_text().is_some()
                     || matches!(&action, Action::Queue(op) if !op.needs_live_session())
-                    || matches!(&action, Action::Rename(_)))
+                    || matches!(&action, Action::Rename(_))
+                    // A paused session keeps the pick for its next start.
+                    || matches!(&action, Action::SetModel { .. } | Action::SetEffort(_))
+                        && s.provider.resumable())
                     && match &action {
                         Action::Approve(..) => s.approval.is_some(),
                         Action::DenyWithNote(note, _) => {
@@ -903,6 +906,11 @@ impl ControllerLoop {
         }
         let reply = result.as_ref().ok().map(ActionReply::parse);
         let queued = reply.as_ref().is_some_and(ActionReply::queued);
+        // A paused session's pick: it runs from the message that resumes it.
+        let from_when = match reply.as_ref().is_some_and(ActionReply::next_start) {
+            true => ", from your next message",
+            false => "",
+        };
         // After Stop: which of the user's messages still run.
         let interrupt = match (&action, &result) {
             (Action::Stop, Ok(reply)) => crate::sessions::provider_status::Interrupt::parse(reply)
@@ -1070,14 +1078,14 @@ impl ControllerLoop {
                         let model = crate::launch::model_catalog::model_display_name(model);
                         match effort {
                             Some(effort) => format!(
-                                "Model change accepted: {model} · {} effort",
+                                "Model change accepted: {model} · {} effort{from_when}",
                                 crate::launch::effort_label(effort)
                             ),
-                            None => format!("Model change accepted: {model}"),
+                            None => format!("Model change accepted: {model}{from_when}"),
                         }
                     }
                     Action::SetEffort(effort) => format!(
-                        "Effort change accepted: {}",
+                        "Effort change accepted: {}{from_when}",
                         crate::launch::effort_label(effort)
                     ),
                     Action::SetPermission { label, .. } => {

@@ -823,6 +823,18 @@
       "note": "A sender that learned contextWindow before modelIdentity remains executable and is healed to the full pair."
     },
     {
+      "name": "bare companion of a one-million identity is healed",
+      "provider": "claude",
+      "model": "sonnet",
+      "modelIdentity": "sonnet",
+      "contextWindow": 1000000,
+      "expectedModel": "sonnet",
+      "expectedContextWindow": 1000000,
+      "expectedLegacyModel": "sonnet[1m]",
+      "error": null,
+      "note": "Both spellings name one model and the window is explicit, so nothing conflicts; the companion gains its marker."
+    },
+    {
       "name": "canonical Claude identity cannot contain a marker",
       "provider": "claude",
       "model": "opus[1m]",

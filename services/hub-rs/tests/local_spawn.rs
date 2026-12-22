@@ -816,7 +816,104 @@ async fn run(root: PathBuf) {
                 .is_err()
         );
     }
-    let mut pids = [&parent_id, &child_id, &successor_id, &retry_id]
+    // A paused session takes a model pick: kept for its next start, shown at
+    // once, and what the resume (here one naming only the session, then one
+    // naming the model by its identity, as the native app does) runs. The
+    // window comes along: `sonnet` with a 1M window is one selection.
+    let paused = client.call("launch.spawn",json!({"cwd":project,"provider":"claude","transport":"stream","model":"opus","message":"paused-switch-fixture","trackTask":false})).await.unwrap();
+    let paused_id = paused["sessionId"].as_str().unwrap().to_owned();
+    let settled = async |ended: bool| {
+        until("paused-switch-state", async || {
+            client
+                .call("sessions.snapshot", json!({"sessionId":paused_id}))
+                .await
+                .is_ok_and(|row| {
+                    if ended {
+                        row["mode"] == "stopped"
+                    } else {
+                        row["ambientState"] == "idle"
+                    }
+                })
+        })
+        .await
+    };
+    let pick = |model: &str, window: Option<u64>| {
+        client.call(
+            "sessions.setModel",
+            json!({"sessionId":paused_id,"model":model,"modelIdentity":model,"contextWindow":window}),
+        )
+    };
+    let stop = || {
+        client.call(
+            "sessions.signal",
+            json!({"sessionId":paused_id,"signal":"SIGTERM"}),
+        )
+    };
+    until("paused-switch-first-turn", async || {
+        rows(&root, &paused_id)
+            .iter()
+            .any(|row| row["message"] == "paused-switch-fixture")
+    })
+    .await;
+    settled(false).await;
+    let live = pick("sonnet", Some(1_000_000)).await.unwrap();
+    assert_eq!(live["ok"], true, "{live}");
+    assert_eq!(live["model"], "sonnet[1m]");
+    stop().await.unwrap();
+    settled(true).await;
+    for (model, window, resume, argv) in [
+        ("opus", Some(1_000_000), json!({}), "opus[1m]"),
+        (
+            "sonnet",
+            Some(1_000_000),
+            json!({"model":"sonnet"}),
+            "sonnet[1m]",
+        ),
+        ("haiku", None, json!({"model":"haiku"}), "haiku"),
+    ] {
+        let kept = pick(model, window).await.unwrap();
+        assert_eq!(kept["ok"], true, "{kept}");
+        assert_eq!(kept["disposition"], "next-start", "{kept}");
+        let effort = client
+            .call(
+                "sessions.setEffort",
+                json!({"sessionId":paused_id,"effort":"low"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(effort["disposition"], "next-start", "{effort}");
+        let row = client
+            .call("sessions.snapshot", json!({"sessionId":paused_id}))
+            .await
+            .unwrap();
+        assert_eq!(row["mode"], "stopped", "a pick starts nothing");
+        assert_eq!(row["requestedSelection"]["model"], model);
+        assert_eq!(row["requestedSelection"]["contextWindow"].as_u64(), window);
+        assert_eq!(row["settings"]["effort"], "low");
+        let mut params = json!({"resumeSessionId":paused_id,"provider":"claude","cwd":project,"transport":"stream","message":"after-pick-fixture","trackTask":false});
+        for (key, value) in resume.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        client.call("launch.spawn", params).await.unwrap();
+        let flag = |args: &[Value], name: &str| {
+            let at = args.iter().position(|a| a == name)?;
+            args.get(at + 1)?.as_str().map(str::to_owned)
+        };
+        until("resumed-on-the-pick", async || {
+            rows(&root, &paused_id).iter().any(|row| {
+                row["argv"].as_array().is_some_and(|args| {
+                    flag(args, "--resume").as_deref() == Some(&paused_id)
+                        && flag(args, "--model").as_deref() == Some(argv)
+                        && flag(args, "--effort").as_deref() == Some("low")
+                })
+            })
+        })
+        .await;
+        settled(false).await;
+        stop().await.unwrap();
+        settled(true).await;
+    }
+    let mut pids = [&parent_id, &child_id, &successor_id, &retry_id, &paused_id]
         .into_iter()
         .flat_map(|id| rows(&root, id))
         .filter_map(|row| row["pid"].as_i64())
