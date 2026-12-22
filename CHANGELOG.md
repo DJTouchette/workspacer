@@ -90,6 +90,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   {continuesFrom}`), and the old agent ends. The chat shows the earlier
   messages above a "Switched to Codex · GPT-6 Astra" divider, and the
   sidebar keeps one row.
+- A handoff brief names a transcript beside it with every retained message in
+  full, so an agent that takes over can look up what the brief shortens.
+  Handing on a conversation that already switched provider carries its earlier
+  parts too; before, only the part since the last switch went along.
 - A divider in the chat wherever a session's model, context window or
   thinking level changed ("Switched to Opus 5.5 · 1M · High thinking"),
   recorded by claudemon as a `model_switch` conversation item.
@@ -97,6 +101,16 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Switching a session to the other provider while its agent is still at work
+  stops that agent first, and starts the new one only once it has ended, so
+  two agents never edit the folder at once.
+- Changing a paused session's model or thinking level is no longer refused
+  ("nothing was sent"): the hub keeps the pick and the session's next message
+  starts on it. Every session is paused after the app closes, so this hit any
+  reopened chat.
+- Switching a session on a 1M context window to another model that has one (Opus to
+  Sonnet) no longer fails with `conflicting-model-identity`, and a resume
+  keeps the window and model of the last switch instead of the launch's.
 - Comments on a linked pull request reach every session linked to it, not
   only the first, and every session in a working directory is linked to its
   branch's pull request. An agent's own replies are no longer announced to it

@@ -293,7 +293,10 @@ pub fn normalize_model_input(
             return Err(ModelSelectionError::ConflictingModelIdentity);
         }
         if identity_was_canonical {
-            if let Some(legacy) = legacy {
+            // A companion that is the bare identity itself names the same model;
+            // the explicit window says the rest, and the pair is healed to
+            // its marker spelling like a legacy model plus a window is.
+            if let Some(legacy) = legacy.filter(|legacy| *legacy != identity) {
                 let companion = normalize_model_selection(legacy, None)?;
                 let expected_legacy = legacy_model_for_normalized_selection(&canonical);
                 let expected_companion = normalize_model_selection(&expected_legacy, None)?;

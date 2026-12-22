@@ -749,6 +749,7 @@ mod tests {
                 path: "/h/b.md".into(),
                 fallback: None,
                 kind: Brief::Agent,
+                source_ended: false,
             }),
             error: None,
         };
@@ -842,6 +843,7 @@ mod tests {
                         path: "/h/.workspacer/handoffs/b.md".into(),
                         fallback: None,
                         kind: Brief::Agent,
+                        source_ended: false,
                     }),
                     error: None,
                 });
@@ -911,6 +913,7 @@ mod tests {
                         path: "/h/.workspacer/handoffs/x.md".into(),
                         fallback: None,
                         kind: Brief::Summary,
+                        source_ended: false,
                     }),
                     error: Some("profile unavailable".into()),
                 });

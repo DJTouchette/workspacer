@@ -15,7 +15,7 @@ related_paths:
   - "apps/native/src/sessions/checkpoints.rs"
   - "apps/native/src/ui/sessions/turn_changes.rs"
 owner: Damien Touchette
-last_reviewed: 2026-11-01
+last_reviewed: 2026-12-22
 ---
 
 # Session Lifecycle
@@ -92,6 +92,24 @@ between failure cleanup and retaining a previously used session.
 but keeps the viewer stream, allowing a later life of the same ID to reappear.
 A 404 tears the viewer down. `exitNotified` prevents duplicate exit banners.
 A stopped retained row, an absent row, and an unreachable daemon are distinct.
+
+## Model changes, live and paused
+
+A running session's `sessions.setModel` goes to the daemon's driver. One whose
+process has ended has no driver (the daemon answers 409/404), so the hub keeps
+the pick in the launch record (`Lifecycle::note_next_start`), shows it on the
+row, and answers `disposition: "next-start"`; `sessions.setEffort` does the
+same. Whatever resumes the session (native composer, the hub's auto-resume, a
+phone) inherits it through `resume_selection`. A session this hub never
+launched has no record and is refused. Access modes are still live-only.
+
+Both paths rewrite the record's `launchSelection` (identity, window, effort),
+not only `settings.model`: a resume or fork reads the window and identity from
+there, and a stale one pairs the new model with the old model's. The record's
+`settings.model` is the launch spelling (`opus[1m]`) while clients name the
+identity (`opus`), so `resume_selection` matches either. An accepted `model` +
+`modelIdentity` + 1M request may spell `model` bare;
+`normalize_model_input` adds the marker.
 
 ## Message delivery
 

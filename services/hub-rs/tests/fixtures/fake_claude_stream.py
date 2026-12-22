@@ -9,7 +9,8 @@ import urllib.request
 
 root = Path(os.environ["WKS_LOCAL_SPAWN_FIXTURE"])
 args = sys.argv[1:]
-session = args[args.index("--session-id") + 1]
+# A resume names the session it continues instead.
+session = args[args.index("--resume" if "--resume" in args else "--session-id") + 1]
 logfile = root / ("received-" + session + ".jsonl")
 
 
@@ -74,6 +75,7 @@ record({"ready": True, "pid": os.getpid(), "session": session, "scopedMcpCall": 
 instructions = args[args.index("--append-system-prompt") + 1]
 plugin_dir = args[args.index("--plugin-dir") + 1] if "--plugin-dir" in args else None
 record({"launchInstructions": instructions, "pluginDir": plugin_dir})
+record({"argv": args})
 emit({"type": "system", "subtype": "init", "session_id": session, "model": "claude-sonnet-4-6", "claude_code_version": "2.1.299", "tools": [], "mcp_servers": [{"name": "workspacer", "status": "connected"}]})
 
 for line in sys.stdin:

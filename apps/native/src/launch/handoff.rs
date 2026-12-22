@@ -140,8 +140,7 @@ pub fn carry_permission(target: &Provider, source_mode: &str) -> Permission {
 
 /// How every takeover message begins: what a client recognizes to show a
 /// provider switch's message as the divider instead.
-pub const TAKEOVER_LEAD: &str =
-    "You are taking over an in-progress session from another AI coding agent.";
+pub use workspacer_kernel::TAKEOVER_LEAD;
 
 /// The takeover message staged in the successor's composer. Keeps the
 /// desktop's wording (and its `handoff brief at ` phrase) so every client
@@ -164,6 +163,9 @@ pub struct Written {
     pub fallback: Option<String>,
     /// The brief that was asked for.
     pub kind: Brief,
+    /// The source's agent was still at work and was ended before this was
+    /// written (a provider switch).
+    pub source_ended: bool,
 }
 
 /// Read a brief reply. Anything short of `ok` with a path is a failure:
@@ -199,6 +201,7 @@ pub fn written(reply: &Value, kind: Brief) -> Result<Written> {
                 .unwrap_or_else(|| format!("{} did not write the brief", kind.author()))
         }),
         kind,
+        source_ended: reply["sourceEnded"] == true,
     })
 }
 
@@ -210,7 +213,8 @@ pub struct Request {
     pub successor: NewSession,
     /// A provider switch inside one conversation (the model menu): the
     /// successor `continuesFrom` the source, its takeover message is sent
-    /// rather than staged, and the source's agent is ended once it starts.
+    /// rather than staged, and the source's agent is ended: before the
+    /// successor starts when it is still at work, else once it has started.
     pub switch: bool,
 }
 
@@ -335,8 +339,13 @@ impl HandoffReceipt {
             ),
             (None, Some(error)) => match &self.brief {
                 Some(brief) => format!(
-                    "The brief was written to {}, but {name} could not be started: {error}{}",
+                    "The brief was written to {}, but {name} could not be started: {error}{}{}",
                     brief.path,
+                    if brief.source_ended {
+                        " The original agent was stopped first; send it a message to continue there."
+                    } else {
+                        ""
+                    },
                     if crate::launch::uncertain_outcome(error) {
                         " Check your sessions before trying again."
                     } else {
@@ -577,6 +586,7 @@ mod tests {
             path: "/h/a.md".into(),
             fallback: Some("Source agent could not accept the brief request".into()),
             kind: Brief::Agent,
+            source_ended: false,
         };
         let done = HandoffReceipt {
             number: 1,
