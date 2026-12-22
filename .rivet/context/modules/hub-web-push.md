@@ -6,6 +6,7 @@ related_paths:
   - "services/hub-rs/src/services/topology/push/crypto.rs"
   - "services/hub-rs/src/services/topology/push/delivery.rs"
   - "services/hub-rs/src/services/topology/push/watch.rs"
+  - "services/hub-rs/src/services/topology/push/tickets.rs"
   - "services/hub-rs/src/services/topology/push/tests.rs"
   - "services/hub-rs/src/services/topology/push/delivery_tests.rs"
   - "services/hub-rs/assets/web/sw.js"
@@ -14,7 +15,7 @@ related_paths:
   - "apps/native/src/topology/push.rs"
   - "apps/native/src/ui/topology/push.rs"
 owner: Damien Touchette
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-22
 ---
 
 # Hub Web Push
@@ -98,6 +99,15 @@ every row, so a missed transition still notifies (tested by
 - **Ended**: a session this watcher tracked ends.
 - **Still in flight** (default off): checkpoints at 10 and 30 minutes,
   evaluated when snapshots arrive.
+- **Ticket change** (kind `ticket`, pref `tickets`, default on): a new pending
+  proposal, read from the proposals file on `tickets.proposalsChanged`
+  (`push/tickets.rs`). Sent only to subscriptions whose credential may decide
+  it at that moment (`auth::Record::decides_ticket_changes`), so a revoked
+  right ends the pushes too. Text is the session and the ticket key, never the
+  title, comment or reason. The payload adds `proposalId`; the workers give it
+  its own tag (`ticket-<id>`), no action button, and a tap opens
+  `/m-next/#/tickets/<id>`. Pages close notifications whose proposal no longer
+  waits.
 
 A row without `ambientState` (a sparse peer update, a metadata change)
 changes nothing. Titles prefer the label, then cwd, then live cwd, then

@@ -227,6 +227,13 @@ Generated, drift-checked in `make check-hub-rust-assets`:
   load without the worker fetches the import graph in parallel rather than one
   round trip per import depth) by `scripts/check-mobile-next-assets.mjs`, which also parses every module
   and checks relative imports. Run it with `--write` after adding a file.
+- `scripts/test-mobile-next-tickets.mjs` covers proposed ticket changes
+  (`js/tickets.js`, `js/views/tickets.js`; docs/tickets.md). `can()` cannot tell
+  whether this device may decide them (an operator hello says `*`), so the
+  client asks `tickets.proposalStatus` (`{waiting, sessions, mayDecide}`, any
+  tier) and reads `tickets.proposals` only when `mayDecide`. A decision is sent
+  once; after a lost answer `stale` blocks deciding until a re-read. Decision
+  buttons are held for 700 ms after they appear or move (`settler`).
 - `scripts/test-mobile-next-fleet.mjs` runs `js/fleet.js` against
   `contracts/fleet-message-cases.json`.
 

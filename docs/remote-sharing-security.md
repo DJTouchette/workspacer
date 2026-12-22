@@ -153,6 +153,19 @@ Revoking takes effect on the open connection within seconds (the broker's
 revalidation sweep). A device session exchanged from an old long-lived link
 is that link's child: revoking the link signs those devices out too.
 
+**Ticket changes.** Approving what agents propose to change in Jira is the one
+owner decision a device can be given. `remote.setTicketApprovals {id, enabled}`
+(owner only; Settings → Remote → Paired devices) sets it on one device session
+of operator scope; every device starts without it. The broker reads the stored
+record for each call, so turning it off or revoking the device acts on open
+connections at once. It covers `tickets.proposals`, `tickets.approveProposal`,
+`tickets.rejectProposal` and `tickets.resolveProposal`, not editing and not the
+direct ticket writes. Session tokens, plugins, providers, federated peers and
+view or triage devices never have it, whatever their record says, and nothing
+a device starts inherits it. A provider node relies on the central hub for the
+name of the device, as it does for the owner's connection. Without the right a
+device can read `tickets.proposalStatus`: how many wait and in which sessions.
+
 **Old links.** A `?token=` link (from before pairing codes, or `serve`'s old
 banner) still works by default: the hub logs a warning that names the route
 but never the token, trades the token for a device session cookie, and

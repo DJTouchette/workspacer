@@ -142,8 +142,41 @@ have 10 waiting, and all sessions together 40. Decided ones are kept for up to
 30 days, at most 50 of them. They are stored in `ticket-proposals.json` in the
 hub's config folder, with their text.
 
-Only the hub owner's own connection sees and decides proposals. A phone or
-another device with a token cannot yet.
+While a tool or a question also waits in the session, the proposal shows as one
+line with Review, which opens it on the Tickets page.
+
+Only the hub owner's own connection sees and decides proposals, unless you
+allow a phone to.
+
+### Decide on your phone
+
+A paired phone can approve and reject too, once you allow that one phone:
+
+1. Pair it with **Full control** (Settings → Remote). A phone with less access
+   cannot be allowed.
+2. In the app on the computer, open Settings → Remote → Paired devices and turn
+   on **Can approve ticket changes** for it. It is off for every device until
+   you do, and only the computer's own app can turn it on.
+
+The phone page (`/m-next`) then shows the same card in the session's chat, a
+count on the first page, and a list. Read the whole change: a long one says that
+there is more. Approve sends the version on the phone's screen; if it changed
+meanwhile, nothing is sent and the new version shows. The buttons take a tap
+only after they have stood still for a moment. If the connection drops while a
+change is sent, the phone does not send it again; it reads what became of it.
+Editing stays on the computer.
+
+With notifications on, the phone gets one for each proposal. It names the
+session and the ticket, not the text. Tap it to open the proposal; you cannot
+approve from the notification itself. Settings on the phone has a switch for it.
+
+Turn the switch off, or revoke the device, and the phone can decide nothing
+from that moment, also on a page that is already open. A phone you have not
+allowed shows that a change waits and that you decide it on the computer. So do
+`/m` and `/remote`, which have no card of their own.
+
+A decided proposal says where it was decided: on this computer, or from which
+device.
 
 ### What approval does not cover
 
@@ -153,6 +186,11 @@ on that machine, or if it can read a Jira token. Its commands run as your
 user, so it could also read the hub's own owner token from the config folder
 and approve a proposal itself. Workspacer tells agents not to work around
 approval but cannot stop them.
+
+The phone switch is a guard in the same sense. A phone with Full control can
+start sessions and open terminals on this machine, so whoever holds it can do
+what an agent can. The switch keeps ticket changes out of its reach in
+Workspacer, not out of reach of everything the phone can start.
 
 If that matters to you, limit what the Jira account that Workspacer uses may
 do, sign `acli` out on machines where agents run commands, and use a provider

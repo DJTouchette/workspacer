@@ -41,6 +41,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Approve or reject a proposed Jira change on your phone (`/m-next`). Off until
+  you turn on "Can approve ticket changes" for that phone in Settings, Remote,
+  Paired devices; it needs a phone paired with Full control. The phone shows the
+  whole change and gets a notification that names the session and the ticket.
+  A decided proposal says which device decided it. While a tool waits for
+  approval in the same session, the proposal is one line with Review.
 - Agents can propose Jira changes (a comment, a move, a new ticket) with
   `propose_ticket_change`. Nothing reaches Jira until you approve it: the
   session's chat and the Tickets page show the whole change with Approve,
