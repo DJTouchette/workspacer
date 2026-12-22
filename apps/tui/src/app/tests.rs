@@ -1633,6 +1633,7 @@ async fn a_message_to_the_lookout_shows_once_without_the_hubs_digest() {
     app.apply_msg(AppMsg::Transcript {
         session_id: "s1".into(),
         snapshot: snapshot(&[&delivered]),
+        limit: Some(CONVERSATION_PAGE),
     });
     assert!(app.pending_echo.is_none(), "the delivered turn retires it");
     assert_eq!(app.turns().len(), 1);

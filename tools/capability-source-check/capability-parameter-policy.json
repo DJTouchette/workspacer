@@ -1465,6 +1465,10 @@
       }
     },
     "launch.prewarm": {
+      "references.url": {
+        "kind": "url",
+        "reason": "the launch.spawn field, checked by the same session_references::admit_launch: only http(s) without credentials is accepted, and a pull request URL refuses the pre-warm. spawn_owned returns a pre-warm before references are attached, so it is neither stored nor requested; the launch.spawn that follows carries and stores its own"
+      },
       "projectCwd": {
         "kind": "inert",
         "reason": "Wire input is explicitly removed by agent_spawn::spawn_owned before any project claims are composed; project identity is derived by the host from admitted cwd and workflow state."
