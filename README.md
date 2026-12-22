@@ -126,7 +126,7 @@ The normal product is the desktop app plus phone access. Power-user surfaces
 still exist when you need them:
 
 - `wks-tui` is a terminal client for the same hub bus.
-- `/remote` is the browser client and `/m` the phone client, both compiled
+- `/remote` is the browser client and `/m-next/` the phone client, both compiled
   into the hub.
 - `workspacer serve` runs the control plane without the desktop app.
 
@@ -144,7 +144,7 @@ tar xzf workspacer-server-linux-x64.tar.gz
 
 `workspacer serve` runs the session engine, the hub, the desktop services and
 the MCP facade in one process, and
-prints the client URLs + pairing token: the phone client at `/m` and the
+prints the client URLs + pairing token: the phone client at `/m-next/` and the
 browser client at `/remote`. It binds loopback by default; `--host 0.0.0.0` (or a
 tailnet IP) is the explicit remote opt-in — pair it with Tailscale, never the
 open internet. It runs in the foreground by design (systemd/tmux friendly).

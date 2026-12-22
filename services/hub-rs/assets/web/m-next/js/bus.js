@@ -26,6 +26,11 @@ function emit(type, arg) {
 
 const qs = new URLSearchParams(location.search);
 const busURL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/bus`;
+// What the hub may send smaller (server/wire.rs; an older hub ignores both and
+// sends plain text): row events in the shape the fleet list has, and larger
+// frames deflated, where this browser can inflate them.
+const canInflate = (() => { try { return !!new DecompressionStream('deflate-raw'); } catch { return false; } })();
+const dialURL = `${busURL}?rows=fleet${canInflate ? '&z=deflate' : ''}`;
 
 // ── pairing ───────────────────────────────────────────────────────────────
 // This phone's credential is a hub device session in an HttpOnly,
@@ -117,6 +122,17 @@ export async function authenticate() {
   }
   bus.token = (await pairedNow()) === false ? '' : 'session';
   return null;
+}
+/** Start: connect, and find out whether this browser is paired. With nothing
+ *  to redeem both go out together, so a paired phone does not wait a round
+ *  trip for an answer the handshake gives anyway. Resolves like
+ *  `authenticate`. */
+export async function start() {
+  const dialled = !arrivedWith;
+  if (dialled) connect();
+  const error = await authenticate();
+  if (!bus.token) { if (dialled) signedOut(); } else if (!dialled) connect();
+  return error;
 }
 /** The gate: pair with a pasted link or code, then connect. Resolves to an
  *  error message, or '' once paired. */
@@ -311,12 +327,13 @@ export function connect() {
 
 function dial() {
   let sock;
-  try { sock = new WebSocket(busURL); } catch { return false; }
+  try { sock = new WebSocket(dialURL); } catch { return false; }
+  sock.binaryType = 'arraybuffer';
   lastDialAt = Date.now();
   const budget = STALL_MS[Math.min(attempt++, STALL_MS.length - 1)];
   dialing.set(sock, setTimeout(() => stalled(sock), budget));
   sock.onopen = () => adopt(sock);
-  sock.onmessage = (ev) => { if (ws === sock) received(ev); };
+  sock.onmessage = (ev) => { if (ws === sock) arrived(sock, ev.data); };
   sock.onclose = (ev) => closed(sock, ev);
   sock.onerror = () => { try { sock.close(); } catch { /* gone */ } };
   return true;
@@ -375,12 +392,31 @@ function adopt(sock) {
     emit('reconcile');
   }, 25000);
 }
-function received(ev) {
+/** A deflated frame inflates asynchronously; frames behind it wait their
+ *  turn, so they are handled in the order the hub sent them. */
+let inflating = Promise.resolve(), waiting = 0;
+function arrived(sock, data) {
   lastActivity = Date.now();
+  if (typeof data === 'string' && !waiting) { received(data); return; }
+  waiting++;
+  inflating = inflating.then(async () => {
+    try {
+      const text = typeof data === 'string' ? data : await inflate(data);
+      if (ws === sock) received(text);
+    } catch (e) {
+      // A frame that cannot be read is a hole in the stream: start over.
+      console.error('[bus] frame', e);
+      if (ws === sock) { dropSocket(); startDial(); }
+    } finally { waiting--; }
+  });
+}
+const inflate = (bytes) =>
+  new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+function received(text) {
   // Any frame proves the socket: the spare handshakes are not needed.
   if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; stopDialing(); }
   let f;
-  try { f = JSON.parse(ev.data); } catch { return; }
+  try { f = JSON.parse(text); } catch { return; }
   if (f.op === 'hello') {
     bus.scope = { name: f.scope || '', methods: Array.isArray(f.methods) ? f.methods : [], fullAccess: f.spawnFullAccess === true };
     learnSleepMode(f.sleepsWhenIdle);

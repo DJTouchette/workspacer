@@ -1020,6 +1020,20 @@ impl Window {
                 });
             }
         }));
+        platform_window.on_wants_frame(Box::new({
+            let invalidator = invalidator.clone();
+            let active = active.clone();
+            let needs_present = needs_present.clone();
+            let next_frame_callbacks = next_frame_callbacks.clone();
+            let last_input_timestamp = last_input_timestamp.clone();
+            move || {
+                invalidator.is_dirty()
+                    || needs_present.get()
+                    || !next_frame_callbacks.borrow().is_empty()
+                    || (active.get()
+                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1))
+            }
+        }));
         platform_window.on_request_frame(Box::new({
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();

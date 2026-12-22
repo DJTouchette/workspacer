@@ -570,3 +570,33 @@ fn windows_project_aliases_preserve_task_owner_revision_and_distinct_project_gua
             .is_err()
     );
 }
+
+/// Sessions no attempt names never take the history's lock or read it again;
+/// one an attempt starts to name, from this process or another, is recorded.
+#[test]
+fn observing_sessions_without_a_task_leaves_the_history_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = fixture_cwd(&dir);
+    let path = dir.path().join("history.json");
+    let store = TaskStore::open(path.clone()).unwrap();
+    let row =
+        |id: &str, state: &str| json!({"sessionId":id,"status":"active","ambientState":state});
+    store.observe_batch(&[row("plain", "idle")]).unwrap();
+    // The transaction creates its lock file; this never got that far.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    let other = TaskStore::open(path).unwrap();
+    other
+        .transaction(|h| {
+            let mut t = task("task", &cwd);
+            t["attempts"] = json!([{"dispatchId":"d","sessionId":"plain","acceptedAt":"2026-09-28T00:00:00Z","resultContract":"absent","metrics":{}}]);
+            h.tasks.push(t);
+            Ok(())
+        })
+        .unwrap();
+    store.observe_batch(&[row("plain", "idle")]).unwrap();
+    let read = store.task("task").unwrap().unwrap();
+    assert_eq!(read["attempts"][0]["lifecycle"], "idle");
+    store.observe_batch(&[row("plain", "streaming")]).unwrap();
+    let read = store.task("task").unwrap().unwrap();
+    assert_eq!(read["attempts"][0]["lifecycle"], "running");
+}

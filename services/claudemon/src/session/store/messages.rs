@@ -297,6 +297,11 @@ impl SessionStore {
         // about to be shut down for idleness.
         self.note_managed_activity(session_id);
         if let Some(tx) = self.managed_input(session_id) {
+            // Before the driver has it: the mode it reports next must already
+            // say that a new turn began. (A terminal agent's prompt hook does.)
+            if let Some(mut entry) = self.states.get_mut(session_id) {
+                entry.note_message();
+            }
             return if tx.send(text, delivery, sender, uuid, images) {
                 MessageOutcome::Sent
             } else {

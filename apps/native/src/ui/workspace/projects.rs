@@ -162,6 +162,25 @@ impl Workspace {
         Vec::clone(&self.known_projects_shared())
     }
 
+    /// The project folder behind `path`; a worktree checkout stands for its
+    /// repository. `None` when that cannot be told.
+    pub(in crate::ui) fn repository_of(&self, path: &str) -> Option<String> {
+        projects::repository_of(path, &self.known_projects_shared(), self.worktree_root())
+    }
+
+    /// The project folder of the open conversation.
+    pub(in crate::ui) fn selected_project(&self) -> Option<String> {
+        let sessions = &self.view.sessions;
+        let selected = sessions.selected.as_ref()?;
+        let at = sessions.roster.iter().position(|s| s.id == *selected)?;
+        projects::session_project(
+            &sessions.roster,
+            at,
+            &self.known_projects_shared(),
+            self.worktree_root(),
+        )
+    }
+
     fn known_projects_shared(&self) -> Arc<Vec<KnownProject>> {
         let bookmarks = self.settings.bookmarks(&self.project_scope);
         let key = KnownKey {

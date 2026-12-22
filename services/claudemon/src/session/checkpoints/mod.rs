@@ -9,8 +9,10 @@
 //! `Question`, and ends when it leaves them. Approval and question pauses
 //! are inside that set, so they never split a turn. Leaving it only opens a
 //! settle window: a re-entry within [`Timing::settle`] continues the same
-//! turn (mode flapping, a queued message sent the moment the prompt
-//! returns), and the end capture waits until the session's updates have
+//! turn (mode flapping), unless a message sent from the prompt caused it (a
+//! queued message goes out the moment the prompt returns): that ends the turn
+//! there and starts its own ([`SessionState::previous_turn_ended_at`]).
+//! Otherwise the end capture waits until the session's updates have
 //! been quiet for the window (bounded by [`Timing::settle_max`]) so it does
 //! not race the agent's last writes.
 //!
@@ -94,10 +96,10 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tokio::time::Instant;
 
 use self::git::{
-    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Untracked, REF_ROOT,
+    Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Snapshot, Untracked, REF_ROOT,
 };
 use super::conversation::ConversationStore;
-use super::state::SessionMode;
+use super::state::{SessionMode, SessionState};
 use super::store::SessionStore;
 
 /// Restore safety snapshots kept per session.
@@ -170,7 +172,7 @@ pub(crate) fn now_ms() -> i64 {
     now.unix_timestamp() * 1000 + i64::from(now.millisecond())
 }
 
-fn is_working(mode: SessionMode) -> bool {
+pub(super) fn is_working(mode: SessionMode) -> bool {
     matches!(
         mode,
         SessionMode::Responding | SessionMode::Approval | SessionMode::Question
@@ -257,7 +259,12 @@ pub struct RestoreRequest {
 
 #[derive(Debug)]
 enum Obs {
-    Mode { active: bool, at: i64 },
+    /// `message`: a message sent from the prompt began this turn.
+    Mode {
+        active: bool,
+        at: i64,
+        message: bool,
+    },
     Touch,
 }
 
@@ -300,6 +307,8 @@ struct SlotState {
     skipped: VecDeque<SkipRecord>,
     /// The dispatcher's last forwarded working flag.
     last_working: Option<bool>,
+    /// The session's `previous_turn_ended_at` when it last went to work.
+    last_ended: Option<i64>,
     /// Captures skipped since the last one that worked.
     in_a_row: u32,
 }
@@ -336,6 +345,14 @@ impl Slot {
         while state.skipped.len() > MAX_SKIPS {
             state.skipped.pop_front();
         }
+    }
+    /// The next turn number: past `highest` (every turn in the refs) and
+    /// every number handed out this life (a turn that changed nothing leaves
+    /// no ref).
+    fn next_turn(&self, highest: u64) -> u64 {
+        let mut state = self.state.lock().unwrap();
+        state.last_turn = state.last_turn.max(highest) + 1;
+        state.last_turn
     }
     fn captured(&self) {
         self.state.lock().unwrap().in_a_row = 0;
@@ -396,17 +413,23 @@ impl Checkpoints {
     }
 
     /// Feed one session update to that session's worker.
-    fn observe(&self, store: &SessionStore, conv: &ConversationStore, id: &str, mode: SessionMode) {
+    fn observe(&self, store: &SessionStore, conv: &ConversationStore, now: &SessionState) {
+        let id = now.session_id.as_str();
         if !valid_session_ref(id) {
             return;
         }
-        let working = is_working(mode);
+        let working = is_working(now.mode);
         let slot = self.slot(id);
-        let changed = {
+        let (changed, message) = {
             let mut state = slot.state.lock().unwrap();
             let changed = state.last_working != Some(working);
             state.last_working = Some(working);
-            changed
+            let ended = now.previous_turn_ended_at;
+            let message = working && changed && state.last_ended != ended;
+            if working {
+                state.last_ended = ended;
+            }
+            (changed, message)
         };
         let tx = {
             let mut tx = slot.tx.lock().unwrap();
@@ -428,6 +451,7 @@ impl Checkpoints {
             let _ = tx.send(Obs::Mode {
                 active: working,
                 at: now_ms(),
+                message,
             });
         } else if !slot.touch_queued.swap(true, Ordering::AcqRel) {
             let _ = tx.send(Obs::Touch);
@@ -472,8 +496,8 @@ impl Checkpoints {
         let result = async {
             let repo = Repo::discover(Path::new(&cwd), deadline).await?;
             let budget = budget(&settings, deadline);
-            let snapshot = repo
-                .snapshot_tree(
+            let (snapshot, highest) = tokio::try_join!(
+                repo.snapshot_tree(
                     &budget,
                     timing.lock_tries,
                     timing.lock_every,
@@ -481,10 +505,11 @@ impl Checkpoints {
                         record: true,
                         forget: None,
                     },
-                )
-                .await?;
-            let head = repo.head(deadline).await?;
-            let turn = self.allocate_turn(&repo, id, slot, deadline).await?;
+                ),
+                highest_turn(&repo, id, deadline),
+            )?;
+            let head = snapshot.head;
+            let turn = slot.next_turn(highest);
             let meta = Meta {
                 session: id.to_owned(),
                 turn,
@@ -553,7 +578,7 @@ impl Checkpoints {
             return;
         }
         let result = async {
-            let tree = repo
+            let Snapshot { tree, head, .. } = repo
                 .snapshot_tree(
                     &budget(&settings, deadline),
                     timing.lock_tries,
@@ -566,14 +591,12 @@ impl Checkpoints {
                         }),
                     },
                 )
-                .await?
-                .tree;
+                .await?;
             if tree == active.start_tree {
                 return Ok(None);
             }
             let (files, insertions, deletions) =
                 repo.stats(&active.start_tree, &tree, deadline).await?;
-            let head = repo.head(deadline).await?;
             let meta = Meta {
                 session: id.to_owned(),
                 turn: active.turn,
@@ -587,7 +610,7 @@ impl Checkpoints {
                 files: Some(files),
                 insertions: Some(insertions),
                 deletions: Some(deletions),
-                anchor_at: anchor(conv, id, active.conv_seq),
+                anchor_at: anchor(conv, id, active.conv_seq, active.ended_at),
                 restored_tree: None,
             };
             let commit = repo
@@ -619,31 +642,6 @@ impl Checkpoints {
                 drop_start(repo).await;
             }
         }
-    }
-
-    /// The next turn number: past every turn in the refs and every number
-    /// handed out this life (a turn that changed nothing leaves no ref).
-    async fn allocate_turn(
-        &self,
-        repo: &Repo,
-        id: &str,
-        slot: &Slot,
-        deadline: Instant,
-    ) -> Result<u64, Skip> {
-        let highest = repo
-            .refs(&session_prefix(id), deadline)
-            .await?
-            .iter()
-            .filter_map(|record| parse_ref(id, &record.name))
-            .filter_map(|kind| match kind {
-                RefKind::Turn(turn, _) => Some(turn),
-                RefKind::Restore(_) => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let mut state = slot.state.lock().unwrap();
-        state.last_turn = state.last_turn.max(highest) + 1;
-        Ok(state.last_turn)
     }
 
     /// `GET /sessions/:id/checkpoints`.
@@ -736,7 +734,9 @@ impl Checkpoints {
         let cwd = session_cwd(store, db, id)?;
         let deadline = Instant::now() + READ_BUDGET;
         let repo = Repo::discover(&cwd, deadline).await?;
-        let records = repo.refs(&session_prefix(id), deadline).await?;
+        // Only this turn's refs.
+        let prefix = format!("{}/{turn}", session_prefix(id));
+        let records = repo.refs(&prefix, deadline).await?;
         let (turns, _) = group(id, &records);
         let pair = turns
             .get(&turn)
@@ -746,10 +746,10 @@ impl Checkpoints {
                 "turn {turn} has not finished recording"
             )));
         };
-        let files = repo.changes(&start.tree, &end.tree, true, deadline).await?;
-        let (patch, truncated) = repo
-            .patch(&start.tree, &end.tree, MAX_PATCH_BYTES, deadline)
-            .await?;
+        let (files, (patch, truncated)) = tokio::try_join!(
+            repo.changes(&start.tree, &end.tree, true, deadline),
+            repo.patch(&start.tree, &end.tree, MAX_PATCH_BYTES, deadline),
+        )?;
         let mut out = turn_json(turn, pair);
         out["sessionId"] = json!(id);
         out["files"] = json!(files);
@@ -869,7 +869,7 @@ impl Checkpoints {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let head = repo.head(deadline).await?;
+        let head = snapshot.head.clone();
         let mut out = plan.to_json();
         out["sessionId"] = json!(id);
         out["turn"] = json!(from_turn);
@@ -987,10 +987,9 @@ impl Checkpoints {
         };
         let deleted = if all {
             let names: Vec<String> = repo
-                .refs(&session_prefix(id), deadline)
+                .ref_names(&session_prefix(id), deadline)
                 .await?
                 .into_iter()
-                .map(|record| record.name)
                 .filter(|name| parse_ref(id, name).is_some())
                 .collect();
             repo.delete_refs(&names, deadline).await?;
@@ -1064,24 +1063,39 @@ fn session_cwd(
 }
 
 /// The timestamp of the last conversation item added since `since`, on the
-/// provider's own clock: where a client anchors the turn.
-fn anchor(conv: &ConversationStore, id: &str, since: Option<u64>) -> Option<i64> {
+/// provider's own clock: where a client anchors the turn. A message sent
+/// after the turn ended is the next turn's, and so is what follows it.
+fn anchor(
+    conv: &ConversationStore,
+    id: &str,
+    since: Option<u64>,
+    ended: Option<i64>,
+) -> Option<i64> {
     let window = conv.snapshot_window(id, since, None, Some(400))?;
-    window.items.iter().rev().find_map(|item| {
-        let value = serde_json::to_value(item).ok()?;
-        let kind = value["kind"].as_str()?;
+    let mut last = None;
+    for item in window.items.iter() {
+        let Ok(value) = serde_json::to_value(item) else {
+            continue;
+        };
+        let kind = value["kind"].as_str().unwrap_or("");
         if !matches!(
             kind,
             "user_message" | "assistant_text" | "tool_use" | "tool_result" | "command_output"
         ) {
-            return None;
+            continue;
         }
-        let stamp = value["timestamp"].as_str()?;
-        let parsed =
-            time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339)
-                .ok()?;
-        Some((parsed.unix_timestamp_nanos() / 1_000_000) as i64)
-    })
+        let Some(at) = value["timestamp"].as_str().and_then(|stamp| {
+            time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339).ok()
+        }) else {
+            continue;
+        };
+        let at = (at.unix_timestamp_nanos() / 1_000_000) as i64;
+        if kind == "user_message" && last.is_some() && ended.is_some_and(|ended| at > ended) {
+            break;
+        }
+        last = Some(at);
+    }
+    last
 }
 
 enum RefKind {
@@ -1102,6 +1116,16 @@ fn parse_ref(id: &str, name: &str) -> Option<RefKind> {
         "end" => Some(RefKind::Turn(turn, false)),
         _ => None,
     }
+}
+
+/// The highest turn number the session's refs name, 0 for none.
+async fn highest_turn(repo: &Repo, id: &str, deadline: Instant) -> Result<u64, Skip> {
+    let names = repo.ref_names(&session_prefix(id), deadline).await?;
+    let turns = names.iter().filter_map(|name| match parse_ref(id, name)? {
+        RefKind::Turn(turn, _) => Some(turn),
+        RefKind::Restore(_) => None,
+    });
+    Ok(turns.max().unwrap_or(0))
 }
 
 #[derive(Default, Clone)]
@@ -1164,29 +1188,32 @@ async fn prune_repo(
     active: Option<u64>,
     deadline: Instant,
 ) -> Result<usize, Skip> {
-    let records = repo.refs(&session_prefix(id), deadline).await?;
-    let (turns, restores) = group(id, &records);
+    let mut turns: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+    let mut restores: BTreeMap<i64, String> = BTreeMap::new();
+    for name in repo.ref_names(&session_prefix(id), deadline).await? {
+        match parse_ref(id, &name) {
+            Some(RefKind::Turn(turn, _)) => turns.entry(turn).or_default().push(name),
+            Some(RefKind::Restore(at)) => {
+                restores.insert(at, name);
+            }
+            None => {}
+        }
+    }
     let mut doomed = Vec::new();
     let mut kept = 0usize;
-    for (turn, pair) in turns.iter().rev() {
-        if Some(*turn) == active {
+    for (turn, names) in turns.into_iter().rev() {
+        if Some(turn) == active {
             continue;
         }
-        let complete = pair.start.is_some() && pair.end.is_some();
+        // Its start and its end.
+        let complete = names.len() == 2;
         if complete && kept < keep_turns.max(1) {
             kept += 1;
             continue;
         }
-        doomed.extend(pair.start.iter().map(|r| r.name.clone()));
-        doomed.extend(pair.end.iter().map(|r| r.name.clone()));
+        doomed.extend(names);
     }
-    doomed.extend(
-        restores
-            .values()
-            .rev()
-            .skip(MAX_RESTORE_SNAPSHOTS)
-            .map(|r| r.name.clone()),
-    );
+    doomed.extend(restores.into_values().rev().skip(MAX_RESTORE_SNAPSHOTS));
     repo.delete_refs(&doomed, deadline).await?;
     Ok(doomed.len())
 }
@@ -1670,13 +1697,11 @@ pub fn spawn(store: SessionStore, conv: ConversationStore) {
                 Ok(update) if update.event == "SessionRemoved" => {
                     checkpoints.close(&update.session_id)
                 }
-                Ok(update) => {
-                    checkpoints.observe(&store, &conv, &update.session_id, update.state.mode)
-                }
+                Ok(update) => checkpoints.observe(&store, &conv, &update.state),
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "turn checkpoints lagged; re-reading modes");
                     for state in store.list() {
-                        checkpoints.observe(&store, &conv, &state.session_id, state.mode);
+                        checkpoints.observe(&store, &conv, &state);
                     }
                 }
                 Err(RecvError::Closed) => break,
@@ -1719,8 +1744,17 @@ async fn worker(
                     quiet = Instant::now() + timing.settle;
                 }
             }
-            Obs::Mode { active: true, at } => match phase {
+            Obs::Mode {
+                active: true,
+                at,
+                message,
+            } => match phase {
                 Phase::Idle => {
+                    slot.set_phase(Phase::Active);
+                    checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
+                }
+                Phase::Settling if message => {
+                    checkpoints.end_turn(&conv, &id, &slot).await;
                     slot.set_phase(Phase::Active);
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                 }
@@ -1732,7 +1766,9 @@ async fn worker(
                 }
                 Phase::Active => {}
             },
-            Obs::Mode { active: false, at } => {
+            Obs::Mode {
+                active: false, at, ..
+            } => {
                 if phase == Phase::Active {
                     if let Some(turn) = slot.state.lock().unwrap().active.as_mut() {
                         turn.ended_at = Some(at);

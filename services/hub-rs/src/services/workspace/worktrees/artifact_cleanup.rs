@@ -750,12 +750,19 @@ where
         });
         return Ok(());
     }
+    // Most idle worktrees hold no artifacts (an earlier pass took them). Then
+    // there is nothing to protect, and the walk over every checkout of the
+    // repository, dependencies included, is not needed.
+    let candidates = scan(&tree.cwd, options)?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
     // Re-discover under the source lease: a child worktree could have linked
     // these dependencies since initial enumeration, and worktree creation
     // holds this same lease while creating those links. Unreadable sibling
     // trees refuse cleanup because sharing cannot be ruled out.
     let references = shared_references(&tree.cwd, options).await?;
-    for candidate in scan(&tree.cwd, options)? {
+    for candidate in candidates {
         let mut item = Artifact {
             worktree: tree.cwd.display().to_string(),
             path: candidate.display().to_string(),

@@ -458,3 +458,68 @@ async fn mcp_status_reads_run_in_their_own_pool_and_never_take_command_slots() {
         .unwrap()
         .unwrap();
 }
+
+/// Calls that wait on a provider CLI for tens of seconds: a full lane of them
+/// (and more waiting) leaves every command slot free.
+#[tokio::test]
+async fn provider_calls_never_take_command_slots() {
+    use axum::routing::post;
+    let counts = Arc::new(Counts::default());
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (held_counts, held_gate) = (counts.clone(), gate.clone());
+    let held = move || {
+        let (counts, gate) = (held_counts.clone(), held_gate.clone());
+        async move {
+            let _active = Active::new(counts.clone());
+            gate.acquire().await.unwrap().forget();
+            Json(json!({"held":true}))
+        }
+    };
+    let router = Router::new()
+        .route("/oneshot", post(held.clone()))
+        .route("/providers/acp/models", get(held))
+        .route("/fast", get(|| async { Json(json!({"fast":true})) }));
+    let (client, task) = owner(router);
+    let total = PROVIDER_CONCURRENCY + 2;
+    let calls: Vec<_> = (0..total)
+        .map(|n| {
+            let client = client.clone();
+            let (method, path, payload) = if n % 2 == 0 {
+                ("POST", "/oneshot", Some(json!({})))
+            } else {
+                ("GET", "/providers/acp/models?agent=x", None)
+            };
+            tokio::spawn(async move {
+                client
+                    .request(Command::Request {
+                        method: method.into(),
+                        path: path.into(),
+                        payload,
+                    })
+                    .await
+            })
+        })
+        .collect();
+    started(&counts, PROVIDER_CONCURRENCY).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), client.request(request("/fast")))
+            .await
+            .unwrap()
+            .unwrap(),
+        json!({"fast":true})
+    );
+    gate.add_permits(total);
+    for call in calls {
+        tokio::time::timeout(Duration::from_secs(3), call)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(counts.peak.load(Ordering::SeqCst), PROVIDER_CONCURRENCY);
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap();
+}

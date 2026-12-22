@@ -185,6 +185,13 @@ impl Workspace {
                 p,
             ));
         }
+        // A list is only known to be empty when every source was read.
+        let unread = inbox
+            .sources
+            .iter()
+            .filter(|s| s.error.is_some() || s.problem.is_some())
+            .count();
+        let all_unread = unread == inbox.sources.len();
         let section = |id: &'static str,
                        title: &str,
                        empty: &'static str,
@@ -195,9 +202,25 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(heading(format!("{title} · {}", items.len()), p));
+                .child(heading(
+                    if items.is_empty() && unread > 0 {
+                        title.to_owned()
+                    } else {
+                        format!("{title} · {}", items.len())
+                    },
+                    p,
+                ));
             if items.is_empty() {
-                list = list.child(features::empty_note(empty, p));
+                let (note, name) = match (unread, all_unread) {
+                    (0, _) => (empty, "empty"),
+                    (_, true) => ("Not known: nothing could be read.", "unknown"),
+                    _ => ("None in the projects that could be read.", "partial"),
+                };
+                list = list.child(
+                    div()
+                        .debug_selector(move || format!("{id}-{name}"))
+                        .child(features::empty_note(note, p)),
+                );
             }
             for (ix, item) in items.iter().enumerate() {
                 list = list.child(self.render_inbox_row(id, ix, item, cx));
