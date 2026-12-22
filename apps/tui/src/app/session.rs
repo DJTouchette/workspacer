@@ -128,9 +128,11 @@ impl App {
     /// detail: a PTY session would lose the terminal view it had, and a stream
     /// session would be handed a terminal that doesn't exist. The configured
     /// transport decides *fresh* spawns only — for a row we've never seen (not in
-    /// the live list) that's also the best guess available.
+    /// the live list), or one whose transport nothing recorded, that's also the
+    /// best guess available.
     pub(in crate::app) fn respawn_transport(&self, sid: &str) -> crate::config::Transport {
         match self.all_agents.iter().find(|a| a.session_id == sid) {
+            Some(a) if a.transport_assumed => self.transport,
             Some(a) if a.is_stream() => crate::config::Transport::Stream,
             Some(_) => crate::config::Transport::Pty,
             None => self.transport,
