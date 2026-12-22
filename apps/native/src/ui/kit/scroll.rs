@@ -27,7 +27,7 @@ impl Workspace {
             return;
         }
         let viewport = self.list.viewport_bounds();
-        let reading_bottom = viewport.bottom() - self.composer_dock_bounds.size.height;
+        let reading_bottom = viewport.bottom() - self.dock_height();
         if bounds.bottom() > viewport.top() && bounds.bottom() <= reading_bottom + px(1.) {
             // No scroll_to here: hide the button without snapping the reading
             // position. The next incoming update will follow the tail normally.
@@ -43,7 +43,7 @@ impl Workspace {
         if self.list.item_count() > 0 && offset.item_ix >= self.list.item_count() {
             let top = self.header_bounds.size.height + px(16.);
             let bottom = if self.view.sessions.selected.is_some() {
-                self.composer_dock_bounds.size.height + px(12.)
+                self.dock_height() + px(12.)
             } else {
                 px(0.)
             };

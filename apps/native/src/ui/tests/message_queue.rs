@@ -128,6 +128,15 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
         accepted,
         uuid: None,
         before: None,
+        launch: false,
+        up: false,
+        after_roster: None,
+        listed: false,
+        resumed: false,
+        doubt: None,
+        unconfirmed: false,
+        taken_at: None,
+        shown_at: std::time::Instant::now(),
     };
     use super::super::conversation::transcript::pending_status;
     assert_eq!(
@@ -145,6 +154,15 @@ fn steered_messages_read_as_sent_not_queued(cx: &mut TestAppContext) {
     assert_eq!(
         pending_status(&pending(true, true, false, true)),
         "Waiting for this turn to end"
+    );
+    // A launch's message the session never confirmed says so.
+    let mut unconfirmed = pending(true, false, false, false);
+    unconfirmed.launch = true;
+    assert_eq!(pending_status(&unconfirmed), "Starting…");
+    unconfirmed.unconfirmed = true;
+    assert_eq!(
+        pending_status(&unconfirmed),
+        super::super::conversation::transcript::UNCONFIRMED
     );
     let (workspace, mut visual, _commands, _updates) = fixture(cx);
     let mut next = working();
@@ -306,6 +324,8 @@ fn answer(
         session: view.sessions.selected.clone().unwrap(),
         action,
         error: error.map(str::to_owned),
+        refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| this.update_view(Arc::new(view), window, cx))
@@ -665,6 +685,8 @@ fn a_refused_effort_switch_is_a_notice_and_the_chip_keeps_its_value(cx: &mut Tes
         session: "a".into(),
         action: Action::SetEffort("high".into()),
         error: Some(next.shell.notice.clone()),
+        refusal: None,
+        delivered: Default::default(),
     });
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -723,4 +745,44 @@ fn the_status_tab_fits_its_label_and_lines_up_with_the_title(cx: &mut TestAppCon
             }
         }
     }
+}
+
+/// A launch message that was never confirmed waits on nothing running: an
+/// idle session with one is not busy, so Tab and the send buttons act as
+/// for any idle session.
+#[gpui::test]
+fn an_unconfirmed_launch_message_does_not_make_the_composer_busy(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    let with = |unconfirmed: bool| {
+        let mut next = state("a");
+        next.sessions.pending_messages = vec![PendingMessage {
+            number: 1,
+            session: "a".into(),
+            text: "hello".into(),
+            steered: false,
+            now: false,
+            queued: false,
+            accepted: true,
+            uuid: None,
+            before: None,
+            launch: true,
+            up: false,
+            after_roster: None,
+            listed: false,
+            resumed: true,
+            doubt: None,
+            unconfirmed,
+            taken_at: None,
+            shown_at: std::time::Instant::now(),
+        }];
+        next
+    };
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(with(false)), window, cx);
+            assert!(this.composer_busy(), "a launch message on its way");
+            this.update_view(Arc::new(with(true)), window, cx);
+            assert!(!this.composer_busy());
+        })
+    });
 }

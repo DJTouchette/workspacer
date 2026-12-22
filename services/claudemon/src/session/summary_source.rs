@@ -138,6 +138,7 @@ mod tests {
         let mut items = vec![ConversationItem::UserMessage {
             text: "task".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }];
         for i in 0..80 {
@@ -177,6 +178,7 @@ mod tests {
         let items = [ConversationItem::UserMessage {
             text: "task".into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }];
         let s = project("s", 1, 1, true, items.iter().zip(1..));
@@ -193,6 +195,7 @@ mod tests {
             ConversationItem::UserMessage {
                 text: "task".into(),
                 uuid: Some("u1".into()),
+                receipt_uuid: None,
                 timestamp: None,
             },
             ConversationItem::Reasoning {

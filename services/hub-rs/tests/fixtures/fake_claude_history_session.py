@@ -14,7 +14,11 @@ import time
 
 root = Path(os.environ["WKS_HISTORY_FIXTURE"])
 args = sys.argv[1:]
-session = args[args.index("--session-id") + 1]
+# A resume keeps the id it resumes; a one-off utility run has neither.
+named = [flag for flag in ("--session-id", "--resume") if flag in args]
+if not named:
+    sys.exit(1)
+session = args[args.index(named[0]) + 1]
 logfile = root / ("received-" + session + ".jsonl")
 # Written whole, then renamed into place: the test waits for the file to
 # exist and reads it at once, so it must never see it half-written.

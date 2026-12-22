@@ -863,9 +863,10 @@ Transcript rendering is described below.
   them. The line under the bubble says how it went: **Sending…**, **Sent · the
   agent reads it at its next step** (steered mid-turn), **Sent now**, or
   **Waiting for this turn to end** only when the daemon itself reports holding
-  it. A steered message is never labelled queued. Failed or uncertain sends
-  preserve the existing draft behavior; acceptance alone does not remove the
-  provisional bubble.
+  it; this line never calls a steered message queued (its receipt may, once
+  its turn in the transcript has one: **Queued by the agent**, below). Failed
+  or uncertain sends preserve the existing draft behavior; acceptance alone
+  does not remove the provisional bubble.
 - **Message queue.** The hub owns each session's queue (`sessions.queue*`;
   every client edits the same one) and sends the head entry when a turn ends,
   never over an open approval or question. While it holds anything, a panel
@@ -1080,6 +1081,12 @@ be expanded, and attachment controls share the composer action row.
   `src/sessions/history.rs`. Open reads an existing conversation; Resume opens a launch
   form with its identity, known model/context, and Ask permissions. Creation is
   explicit. Claude and Codex resumes are supported.
+  A message written to a paused session resumes it. For a paused manager or
+  Lookout conversation the hub does that, or passes the message to the one that
+  took its place, which this window then opens.
+  If the session stops before the agent read the message, it comes back to that
+  session's composer with what it carried, and the notice says whether it was
+  not read or nothing shows it.
   **Session…** renames, archives/restores, and offers a confirmed **End session**;
   Interrupt remains a separate control. Names are saved on this device, scoped
   to the connection; where the hub offers `sessions.rename` the name is also sent
@@ -1351,8 +1358,11 @@ be expanded, and attachment controls share the composer action row.
   (`sessions.revert`); and **Fork from here**, a new session with the
   conversation before that message (not on a stopped Codex session, which
   needs its live driver to find the fork point; **Fork session** still works). When the agent reports delivery
-  receipts, the bubble also says **Queued by the agent**, **Started** or
-  **Completed**.
+  receipts (Claude over the stream transport), the bubble also says **Started**
+  or **Completed**, and **Queued by the agent** while the CLI holds a message
+  sent straight into its running turn (the send key, or **Send now** until the
+  CLI takes it up). Not one that starts a turn, as a resume's does, nor
+  one of the hub's queue (**Tab**), which goes out when the turn has ended.
 - **Thinking.** The model's shown reasoning is a quiet, collapsed **Thinking**
   line above the reply, opened by a click; it grows in place while it streams
   and is never merged into the reply.

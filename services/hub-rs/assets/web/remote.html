@@ -38,6 +38,8 @@
   #status { color: var(--dim); font-size: 12px; margin-left: auto; white-space: nowrap; }
   main { padding: 14px 16px 40px; max-width: 760px; margin: 0 auto; }
   .empty { color: var(--dim); text-align: center; padding: 48px 16px; }
+  .earlier { text-align: center; }
+  .earlier button { background: none; border: 1px solid var(--dim); color: inherit; font: inherit; font-size: 12px; padding: 6px 14px; border-radius: 999px; }
   .card {
     background: var(--panel); border: 1px solid var(--line);
     border-radius: var(--radius); margin-bottom: 14px; overflow: hidden;
@@ -249,6 +251,21 @@
   let view = { name: 'list' };       // | { name: 'chat', sessionId }
   let chatPoll = null;               // interval while the open agent is busy
   let lastTranscriptKey = '';        // cheap change detection to avoid re-rendering
+  // The chat draws transcript blocks (bubbles, tool groups) from `firstShown`
+  // on: the newest page when it opens, a page further back for each "Show
+  // earlier". The start stays put as blocks arrive, so a new block is drawn
+  // as one more element instead of sliding every element under the reader.
+  const MSG_PAGE = 200;
+  let firstShown = -1;               // -1: not drawn yet
+  let firstLoadPending = true;       // the next draw is the chat's first
+  // Blocks "Show earlier" added to the window since it was last set to a
+  // page: what the reader asked for, which trimming leaves alone.
+  let expanded = 0;
+  // Which opening of a chat this is: a read that returns after the reader
+  // left (or left and came back) belongs to an opening that is over.
+  let chatOpening = 0;
+
+
 
   // Live terminal mirror (xterm.js fed PTY bytes over the bus).
   let termMode = false;              // chat view showing the terminal vs the transcript
@@ -538,6 +555,7 @@
   function openChat(sessionId) {
     view = { name: 'chat', sessionId };
     lastTranscriptKey = '';
+    firstShown = -1; firstLoadPending = true; expanded = 0; chatOpening++;
     document.body.classList.add('chat-open');
     main.innerHTML = `
       <div class="viewtabs">
@@ -878,38 +896,105 @@
     const sessionId = view.sessionId;
     let tx;
     try { tx = await call('sessions.transcript', { sessionId }); }
-    catch { return; }
-    if (view.name !== 'chat' || view.sessionId !== sessionId) return; // navigated away
+    catch { return false; }
+    if (view.name !== 'chat' || view.sessionId !== sessionId) return false; // navigated away
     const turns = toTurns((tx && tx.messages) || (tx && tx.entries) || []);
     // Skip the re-render when nothing changed (polling path).
     const key = turns.length + ':' + (turns.length ? hashTail(turns[turns.length - 1]) : '');
-    if (key === lastTranscriptKey) return;
-    const firstLoad = lastTranscriptKey === '';
+    if (key === lastTranscriptKey) return true;
+    // Only the chat's first draw jumps to the bottom: a draw forced by "Show
+    // earlier" (or after one that failed) keeps the view where it is.
+    const firstLoad = firstLoadPending;
     lastTranscriptKey = key;
 
     const msgs = $('msgs');
-    if (!msgs) return;
-    msgs.innerHTML = turns.length ? '' : `<div class="empty">No messages yet.</div>`;
+    if (!msgs) return false;
+    firstLoadPending = false;
+    // One block per bubble or tool group, each as the class and the escaped
+    // HTML it is drawn from. Only the newest are drawn until asked for more:
+    // a long transcript is thousands of bubbles the reader is not looking at.
+    const all = [];
     for (const t of turns) {
       const tools = t.parts.filter(p => p.kind === 'tool');
       const texts = t.parts.filter(p => p.kind === 'text');
-      for (const p of texts) {
-        const el = document.createElement('div');
-        el.className = `msg ${t.role}`;
-        el.innerHTML = mdLite(p.text);
-        msgs.appendChild(el);
-      }
+      for (const p of texts) all.push({ cls: `msg ${t.role}`, html: mdLite(p.text) });
       if (tools.length) {
-        const wrap = document.createElement('div');
-        wrap.className = 'tools';
-        wrap.innerHTML = tools.map(p =>
+        all.push({ cls: 'tools', html: tools.map(p =>
           `<div class="tool"><b>${esc(p.name)}</b>${p.summary ? ' · ' + esc(p.summary) : ''}</div>`
-        ).join('');
-        msgs.appendChild(wrap);
+        ).join('') });
       }
     }
+    // A transcript that shrank (rewritten) starts over on its newest page.
+    if (firstShown < 0 || firstShown > all.length) { firstShown = Math.max(0, all.length - MSG_PAGE); expanded = 0; }
+    // A reader following the newest messages gets the window back to a page
+    // once it has grown by new blocks two pages past its start, not
+    // counting the pages "Show earlier" added: one rewrite per page of new
+    // blocks, never one per block, never under a reader who scrolled up,
+    // and never just for coming back down after reading earlier ones.
+    const following = window.innerHeight + window.scrollY >= document.body.scrollHeight - 160;
+    if (following && !firstLoad && all.length - firstShown - expanded > 2 * MSG_PAGE) {
+      firstShown = all.length - MSG_PAGE; expanded = 0;
+    }
+    const hidden = firstShown;
+    const blocks = all.slice(hidden);
+    if (hidden) {
+      blocks.unshift({ cls: 'earlier', html: `<button data-earlier>Show ${Math.min(hidden, MSG_PAGE)} earlier (${hidden} hidden)</button>` });
+    }
+    if (!all.length) blocks.push({ cls: 'empty', html: 'No messages yet.' });
+    // Everything else in #msgs (the optimistic echo, the typing indicator) is
+    // re-stamped below, as it was when the whole list was rebuilt.
+    for (const el of [...msgs.children]) if (!el.dataset.block) el.remove();
+    // Update in place: a block whose class and HTML are what is already on
+    // screen keeps its element, so a poll re-parses only what changed.
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i], key = b.cls + '\n' + b.html;
+      let el = msgs.children[i];
+      if (el && el.dataset.block === key) continue;
+      if (!el) { el = document.createElement('div'); msgs.appendChild(el); }
+      el.className = b.cls;
+      el.innerHTML = b.html;
+      el.dataset.block = key;
+    }
+    while (msgs.children.length > blocks.length) msgs.lastElementChild.remove();
+    const earlier = msgs.querySelector('[data-earlier]');
+    if (earlier) earlier.onclick = () => {
+      // Keep the view on what it shows while older bubbles are added above.
+      const fromBottom = document.body.scrollHeight - window.scrollY;
+      const held = { firstShown, key: lastTranscriptKey, expanded };
+      const opening = chatOpening;
+      firstShown = Math.max(0, firstShown - MSG_PAGE);
+      expanded += held.firstShown - firstShown;
+      lastTranscriptKey = '';
+      loadTranscript().then((drawn) => {
+        // The reader has left this chat (or left and opened it again):
+        // nothing of this tap applies to what is shown now.
+        if (view.name !== 'chat' || chatOpening !== opening) return;
+        // Drawn by this read, or by a poll that landed while it was out:
+        // the earlier page is on screen either way, so keep the view.
+        if (drawn || lastTranscriptKey !== '') { window.scrollTo({ top: document.body.scrollHeight - fromBottom }); return; }
+        // The read failed and nothing drew since: put the window and the
+        // change key back rather than let the next poll draw a page above
+        // the reader (or take itself for a first load).
+        firstShown = held.firstShown; lastTranscriptKey = held.key; expanded = held.expanded;
+        toast('Could not load earlier messages');
+      });
+    };
     renderChat(); // re-stamp typing indicator + ask card
     maybeScroll(firstLoad);
+    return true;
+  }
+
+  /** A user message as the user wrote it: the blocks the hub puts before a
+   *  message to the Lookout are for the agent (workspacer-kernel's hub_blocks). */
+  function userWords(text) {
+    let rest = text;
+    for (;;) {
+      const next = rest
+        .replace(/^\s*\[This is a fresh conversation with the user:[^\n]*\]\s*/, '')
+        .replace(/^\s*\S[^\n]*not instructions\):[\r\n]+```lookout-[^\n]*\n(?:[^\n]*\n)*?```(?:\r?\n|$)(?:\r?\n)?/, '');
+      if (next === rest) return rest.trim() ? rest : text;
+      rest = next;
+    }
   }
 
   // Convert raw transcript messages (string or content-block array) into
@@ -926,7 +1011,7 @@
       for (const b of blocks) {
         if (!b || typeof b !== 'object') continue;
         if (b.type === 'text' && typeof b.text === 'string') {
-          const text = b.text.trim();
+          const text = (role === 'user' ? userWords(b.text) : b.text).trim();
           if (!text || /^<(local-command|command-name|command-message|system-reminder)/.test(text)) continue;
           parts.push({ kind: 'text', text });
         } else if (b.type === 'tool_use' && role === 'assistant') {

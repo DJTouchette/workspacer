@@ -147,10 +147,18 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| Some(id) == self.view.sessions.selected.as_ref())
             && !self.composer_held()
+            // A launch shown ahead of its receipt has no agent to take a
+            // message yet.
+            && !self.view.launching_selected()
+            // A resume on its way already reads Starting (not stopped): it
+            // takes nothing more until its receipt.
+            // A stopped one takes a message unless it has nothing to resume:
+            // it resumes it, or the hub routes or refuses it.
             && selected.as_ref().is_some_and(|s| {
                 // A linked machine's assistant is only read here.
                 !s.read_only_here()
-                    && (!s.stopped() || self.resumable(s) && self.resuming.is_none())
+                    && (!s.stopped() && self.resuming.as_deref() != Some(s.id.as_str())
+                        || s.stopped() && !self.nothing_to_resume(s) && self.resuming.is_none())
             });
         let working = self.view.shell.connected && selected.as_ref().is_some_and(Session::working);
         let layout = ChatLayout {
@@ -158,6 +166,23 @@ impl Workspace {
             compact,
             enabled,
             working,
+        };
+        // Decided before anything is laid out against the dock's height.
+        // A linked machine's read-only assistant shows its notice in the
+        // composer's place, with no status tab.
+        self.frame_notch_room = if selected.is_some()
+            && self.view.sessions.child.is_none()
+            && selected.as_ref().is_none_or(|s| !s.read_only_here())
+            && self.composer_activity(layout).live
+        {
+            px(notch_height(compact) - if compact { 4. } else { 8. })
+        } else {
+            px(0.)
+        };
+        self.frame_pending_room = if self.docks_pending() {
+            self.dock_pending_visible()
+        } else {
+            px(0.)
         };
         let entity = cx.entity().downgrade();
         let transcript = list(self.list.clone(), move |ix, window, cx| {
@@ -171,16 +196,30 @@ impl Workspace {
         // This is scrollable tail space, not a smaller viewport: history still
         // paints behind the floating dock, while the last message can clear it.
         .pb(if selected.is_some() {
-            self.composer_dock_bounds.size.height + px(12.)
+            self.dock_height() + px(12.)
         } else {
             px(0.)
         });
         let terminal_panel = self.render_terminal_panel(window, cx);
         let header = self.render_chat_header(layout, selected.as_ref(), window, cx);
         let empty = self.view.conversation.transcript.rows.is_empty();
-        let only_children = empty
+        let only_children = self.shows_only_children();
+        // A thread just started with its first message (shown before the
+        // hub answers, or not echoed yet): that message is the thread, in
+        // the dock with how it stands, and no empty-thread invitation to
+        // write a first message shows above it.
+        let starting_thread = empty
+            && !only_children
             && self.view.sessions.child.is_none()
-            && !self.child_ui.agents.unanchored.is_empty();
+            && self.view.shell.connected
+            && !self.view.conversation.loading
+            && self.view.sessions.selected.as_ref().is_some_and(|id| {
+                self.view
+                    .sessions
+                    .pending_messages
+                    .iter()
+                    .any(|p| &p.session == id)
+            });
         let chat = div()
             .relative()
             .flex_1()
@@ -197,7 +236,15 @@ impl Workspace {
                     changed
                 },
             ))
-            .when(empty && !only_children, |d| {
+            .when(starting_thread, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "state-thread-starting".into())
+                        .flex_1()
+                        .min_h_0(),
+                )
+            })
+            .when(empty && !only_children && !starting_thread, |d| {
                 d.child(self.render_empty_state(compact, window, cx))
             })
             .when(only_children, |d| {
@@ -225,6 +272,30 @@ impl Workspace {
             .children(terminal_panel)
     }
 
+    /// The dock's height as this frame lays it out: as last measured, with
+    /// the composer's status tab room as it is now rather than as it was
+    /// then. The tab comes and goes with the composer's live status (a
+    /// conversation loading, a turn running); taken from the lagging
+    /// measure alone, the transcript's tail space stayed one frame behind
+    /// it, and the messages jumped by its height a frame after they first
+    /// painted on opening a conversation. A new thread's first message
+    /// leaves the dock for the transcript the same way: its room goes in
+    /// the frame that moves it, not a frame later.
+    pub(in crate::ui) fn dock_height(&self) -> gpui::Pixels {
+        (self.composer_dock_bounds.size.height - self.dock_notch_room + self.frame_notch_room
+            - self.dock_pending_visible()
+            + self.frame_pending_room)
+            .max(px(0.))
+    }
+
+    /// How much the dock shrinks when the docked messages leave it, as last
+    /// measured: their room, less what of the cards' content the height
+    /// cap clips (that much is scrolled away, not in the dock's height, and
+    /// the cards left behind still fill the cap up to it).
+    pub(in crate::ui) fn dock_pending_visible(&self) -> gpui::Pixels {
+        (self.dock_pending_room - self.dock_cards_scroll.max_offset().height).max(px(0.))
+    }
+
     /// Whether the session's tools float in the rail rather than the title.
     /// Only where the rail clears the centred chat column, so it never
     /// covers a card's own controls at the column's edge.
@@ -239,7 +310,7 @@ impl Workspace {
         div()
             .absolute()
             .top(self.header_bounds.size.height)
-            .bottom(self.composer_dock_bounds.size.height)
+            .bottom(self.dock_height())
             .right_3()
             .flex()
             .items_center()
@@ -397,7 +468,19 @@ impl Workspace {
     /// local backend that is still starting says so in the empty state
     /// instead.
     pub(super) fn title_notice(&self) -> String {
-        if !self.local_notice.is_empty() {
+        // A backend that stopped on an error stays the story: an action it
+        // could no longer take ("Client busy or stopped") never hides why.
+        if let Some(reason) = self.backend_failure() {
+            // The pane's empty state already spells the reason out in full
+            // (`backend-failure`): the capsule names the state only. Not
+            // when the pane shows anything else (a conversation, children's
+            // work, a requested session): then the capsule carries it.
+            if self.shows_connection_state() {
+                self.connection_copy().title.to_owned()
+            } else {
+                format!("{}: {reason}", self.connection_copy().title)
+            }
+        } else if !self.local_notice.is_empty() {
             self.local_notice.clone()
         } else if !self.view.shell.connected
             && self.view.shell.notice.starts_with("Starting Rust backend")
@@ -420,7 +503,7 @@ impl Workspace {
             .absolute()
             .left_0()
             .w_full()
-            .bottom(self.composer_dock_bounds.size.height + px(6.))
+            .bottom(self.dock_height() + px(6.))
             .flex()
             .justify_center()
             .child(
@@ -468,6 +551,7 @@ impl Workspace {
             .flex_shrink_0()
             .max_h(self.dock_cards_budget(selected, compact, window))
             .overflow_y_scroll()
+            .track_scroll(&self.dock_cards_scroll)
             .pt(px(if compact { 8. } else { 12. }))
             .pb(px(match (composer_docked, compact) {
                 (false, _) => 0.,
@@ -496,10 +580,7 @@ impl Workspace {
             .relative()
             .flex_shrink_0()
             // Room for the status tab on the composer's top edge, while it shows.
-            .when(
-                composer_docked && read_only.is_none() && self.composer_activity(layout).live,
-                |d| d.pt(px(notch_height(compact) - if compact { 4. } else { 8. })),
-            )
+            .pt(self.frame_notch_room)
             .pb(px(if compact { 8. } else { 16. }))
             .when(composer_docked && read_only.is_none(), |d| {
                 d.child(self.render_composer(layout, window, cx))
@@ -535,6 +616,7 @@ impl Workspace {
                     changed
                 },
             ));
+        let notch_room = self.frame_notch_room;
         let dock_height = f32::from(self.composer_dock_bounds.size.height);
         let opaque_until = 1. - DOCK_FADE / (dock_height + DOCK_FADE).max(DOCK_FADE * 2.);
         div()
@@ -564,9 +646,11 @@ impl Workspace {
                     .flex_col()
                     .child(chrome::measure(
                         cx.entity().downgrade(),
-                        |this: &mut Self, bounds, _| {
-                            let changed = this.composer_dock_bounds != bounds;
+                        move |this: &mut Self, bounds, _| {
+                            let changed = this.composer_dock_bounds != bounds
+                                || this.dock_notch_room != notch_room;
                             this.composer_dock_bounds = bounds;
+                            this.dock_notch_room = notch_room;
                             changed
                         },
                     ))
@@ -1238,9 +1322,12 @@ impl Workspace {
             })
             .children(slash_menu)
             .child(
+                // Only an action holding the app stops typing. A send still
+                // waiting for the hub holds the Send, not the text: what is
+                // typed meanwhile lands, and outlives the send's answer.
                 Input::new(&self.composer)
                     .appearance(false)
-                    .disabled(self.composer_held()),
+                    .disabled(self.view.shell.busy),
             )
             .child(
                 div()
@@ -1361,7 +1448,13 @@ impl Workspace {
             .selected
             .as_ref()
             .and_then(|id| self.turn_clocks.get(id.as_str()));
+        // A launch shown ahead of its receipt, or a session not yet at its
+        // first turn: neither can take a message yet, and neither is
+        // unavailable.
+        let starting = self.view.launching_selected()
+            || self.selected_session().is_some_and(Session::starting);
         let animate = (!self.view.shell.connected && self.connection_copy().animated)
+            || starting
             || self.view.conversation.loading
             || self.composer_held()
             || layout.working;
@@ -1371,6 +1464,8 @@ impl Workspace {
             Some("Loading conversation…".to_owned())
         } else if self.composer_held() {
             Some("Sending…".to_owned())
+        } else if starting {
+            Some("Starting…".to_owned())
         } else if let Some(resting) = layout
             .working
             .then(|| self.selected_session().and_then(|s| s.resting_label(now)))
@@ -1396,21 +1491,37 @@ impl Workspace {
                 animate,
             };
         }
-        let label = clock
-            .and_then(|clock| clock.latest_completion_for(&self.view.conversation.transcript))
-            .unwrap_or_else(|| {
-                if layout.enabled {
-                    "Ready"
-                } else {
-                    "Session unavailable"
-                }
-                .into()
-            });
+        let label = self.composer_idle_label(
+            clock.and_then(|clock| clock.latest_completion_for(&self.view.conversation.transcript)),
+            layout.enabled,
+        );
         ComposerActivity {
             label,
             live: false,
             animate: false,
         }
+    }
+
+    /// The hint line of a composer with nothing live to show: the last
+    /// turn's summary (`completion`), Ready, or why it takes nothing. A
+    /// stopped session's says what a message does, ahead of that summary:
+    /// the turn is over, and the next message is what the user decides.
+    pub(in crate::ui) fn composer_idle_label(
+        &self,
+        completion: Option<String>,
+        enabled: bool,
+    ) -> String {
+        if let Some(s) = self.selected_session().filter(|s| s.stopped()) {
+            return self.stopped_hint(s).into();
+        }
+        completion.unwrap_or_else(|| {
+            if enabled {
+                "Ready"
+            } else {
+                "Session unavailable"
+            }
+            .into()
+        })
     }
 
     /// The live status on a tab joined to the composer's top edge: sloped
@@ -1472,7 +1583,11 @@ impl Workspace {
                             .debug_selector(|| "composer-notch-label".into())
                             .flex_shrink_0()
                             .whitespace_nowrap()
-                            .child(label.to_owned()),
+                            .child({
+                                // What it says, for tests to read.
+                                let says = format!("composer-notch-says-{label}");
+                                div().debug_selector(move || says).child(label.to_owned())
+                            }),
                     ),
             )
     }

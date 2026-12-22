@@ -31,11 +31,7 @@ pub(super) struct PendingMessage {
 }
 
 impl PendingMessage {
-    pub(super) fn chat(text: String) -> Self {
-        Self::chat_with(text, None)
-    }
-
-    pub(super) fn chat_with(text: String, uuid: Option<String>) -> Self {
+    pub(super) fn chat(text: String, uuid: Option<String>) -> Self {
         Self {
             text,
             kind: PendingMessageKind::Chat,
@@ -325,16 +321,14 @@ impl SessionStore {
                 // queued one. The flush settles FLUSH_DELAY_MS past the Input
                 // transition (a no-op wait when the prompt has been idle) and
                 // then verifies the submit took.
-                if !self.enqueue_pending_message(session_id, PendingMessage::chat_with(text, uuid))
-                {
+                if !self.enqueue_pending_message(session_id, PendingMessage::chat(text, uuid)) {
                     return MessageOutcome::QueueFull;
                 }
                 self.schedule_pending_flush(session_id);
                 MessageOutcome::Sent
             }
             _ => {
-                if !self.enqueue_pending_message(session_id, PendingMessage::chat_with(text, uuid))
-                {
+                if !self.enqueue_pending_message(session_id, PendingMessage::chat(text, uuid)) {
                     return MessageOutcome::QueueFull;
                 }
                 // Guard the read-then-enqueue against a concurrent transition:
@@ -408,15 +402,14 @@ impl SessionStore {
     /// same. If the child never launches, the row goes `Stopped` and
     /// `clear_pending_messages` drops the queue with it — the failure shows up
     /// as a stopped session, not as a live-looking card holding a lost prompt.
-    pub fn queue_first_message(&self, session_id: &str, text: &str) -> bool {
+    ///
+    /// `uuid` is the caller's own name for the message (a valid UUID), which
+    /// a driver that stamps uuids writes on its provider frame.
+    pub fn queue_first_message(&self, session_id: &str, text: &str, uuid: Option<String>) -> bool {
         if text.trim().is_empty() {
             return false;
         }
-        self.enqueue_message(session_id, text.to_string())
-    }
-
-    pub(super) fn enqueue_message(&self, session_id: &str, text: String) -> bool {
-        self.enqueue_pending_message(session_id, PendingMessage::chat(text))
+        self.enqueue_pending_message(session_id, PendingMessage::chat(text.to_string(), uuid))
     }
 
     /// Enqueue one classified input without ever displacing an accepted model

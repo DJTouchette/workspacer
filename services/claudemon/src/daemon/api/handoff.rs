@@ -19,7 +19,9 @@ pub(super) struct HandoffPayload {
 
 /// One session's conversation, empty when nothing of it is left.
 async fn part(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str) -> handoff::Part {
-    let source = retained_conversation(store, conv, db, id).await;
+    // A paused/stopped session hands off from what its transcript retains:
+    // all of it, where a view would read only the end.
+    let source = whole_conversation(store, conv, db, id).await;
     let (_, items) = source.snapshot(id).unwrap_or((0, Vec::new()));
     let provider = match store.get(id) {
         Some(state) => Some(state.provider.to_string()),
@@ -32,7 +34,7 @@ async fn part(store: &SessionStore, conv: &ConversationStore, db: &Db, id: &str)
     handoff::Part {
         session_id: id.to_owned(),
         provider,
-        truncated: source.history_truncated(id),
+        truncated: source.truncated(id),
         items,
     }
 }
@@ -54,7 +56,6 @@ pub(super) async fn post_handoff(
     if !valid_session_id(&id) || !payload.earlier.iter().all(|e| valid_session_id(e)) {
         return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
     }
-    // A paused/stopped session hands off from what its transcript retains.
     let own = part(&store, &conv, &db, &id).await;
     if own.items.is_empty() {
         return (
@@ -124,6 +125,7 @@ mod tests {
                 ConversationItem::UserMessage {
                     text: "add a test".into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 },
                 ConversationItem::AssistantText {
@@ -157,6 +159,7 @@ mod tests {
                 vec![ConversationItem::UserMessage {
                     text: text.into(),
                     uuid: None,
+                    receipt_uuid: None,
                     timestamp: None,
                 }],
             );

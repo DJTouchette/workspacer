@@ -340,6 +340,10 @@ pub struct Agent {
     /// PTY (the kernel default), so older daemons deserialize unchanged.
     #[serde(default)]
     pub transport: Transport,
+    /// Set when nothing recorded the transport and `transport` is only the
+    /// daemon's default, so a respawn must not take it as the session's own.
+    #[serde(default)]
+    pub transport_assumed: bool,
     /// The current session mode (claudemon's `SessionMode`). Defaults to
     /// [`SessionMode::Unknown`] when the field is absent, and lands in
     /// [`SessionMode::Other`] for unrecognised values so deserialization never
@@ -437,6 +441,11 @@ pub struct Agent {
     /// Paused and resumable. Set by the fleet fold, never by the wire.
     #[serde(skip)]
     pub paused: bool,
+    /// A launch this client showed early that failed or was not answered
+    /// in time: what its row reads instead of its state (see
+    /// `crate::app::LaunchFailure::label`). Set by the fleet fold only.
+    #[serde(skip)]
+    pub launch_failed: Option<&'static str>,
 }
 
 /// Whatever Claude is waiting on, tagged by `kind` (matches claudemon's enum).
@@ -533,7 +542,9 @@ impl Agent {
     /// session reads `paused` and a starting one `starting`. Logic compares
     /// against `state()`; only renderers and the filter use this.
     pub fn display_state(&self) -> &str {
-        if self.is_stopped() && self.paused {
+        if let Some(failed) = self.launch_failed {
+            failed
+        } else if self.is_stopped() && self.paused {
             "paused"
         } else if !self.is_stopped() && self.starting {
             "starting"
@@ -864,6 +875,14 @@ pub struct ConvFold {
     /// `App::transcript_cache`.
     commits: u64,
     plan: Option<Plan>,
+    /// The last snapshot was a window that starts after the log's first
+    /// retained item, so older history exists that this fold does not hold.
+    older: bool,
+    /// The log life the fold's `seq` counts in, when the daemon named one (a
+    /// live log does; a replay of a stopped session's file does not).
+    epoch: Option<u64>,
+    /// First sequence of the window last adopted.
+    window_first: Option<u64>,
 }
 
 impl Turn {
@@ -887,7 +906,43 @@ impl ConvFold {
             seq: 0,
             commits: 0,
             plan: None,
+            older: false,
+            epoch: None,
+            window_first: None,
         }
+    }
+
+    /// Whether `snapshot` holds exactly what this fold already does: the same
+    /// window of the same log life at the same sequence. Within one epoch every
+    /// change advances `seq`, so equality means nothing was appended, and the
+    /// snapshot can be dropped without re-folding (and re-rendering) it.
+    /// Anything the daemon did not say, an epoch above all, reads as "no".
+    pub fn stands_at(&self, snapshot: &Value) -> bool {
+        let field = |key: &str| snapshot.get(key).and_then(|s| s.as_u64());
+        self.epoch.is_some()
+            && self.epoch == field("epoch")
+            && field("seq") == Some(self.seq)
+            && self.window_first.is_some()
+            && self.window_first == field("window_first_seq")
+    }
+
+    /// Record the log life a delta frame counts in. A reset frame starts the
+    /// fold over in that life; any other frame naming a different one means the
+    /// fold's position can no longer be compared with a snapshot's.
+    pub fn note_epoch(&mut self, reset: bool, epoch: Option<u64>) {
+        if reset {
+            self.epoch = epoch;
+            // A rebuilt log arrives whole, from its first item.
+            self.window_first = None;
+        } else if epoch.is_some() && epoch != self.epoch {
+            self.epoch = None;
+        }
+    }
+
+    /// Whether the daemon retains history older than what this fold holds
+    /// (the fold was seeded from the newest page of a longer log).
+    pub fn has_older(&self) -> bool {
+        self.older
     }
 
     pub fn turns(&self) -> &[Turn] {
@@ -980,6 +1035,16 @@ impl ConvFold {
         //
         // `count` remains the fallback for a daemon too old to send `seq`.
         self.seq = v.get("seq").and_then(|s| s.as_u64()).unwrap_or(count);
+        // A window that starts past the first retained item leaves older
+        // history on the daemon. Either field missing (an old daemon, a whole
+        // read) means there is nothing to page back to.
+        let seq_of = |key: &str| v.get(key).and_then(|s| s.as_u64());
+        self.epoch = seq_of("epoch");
+        self.window_first = seq_of("window_first_seq");
+        self.older = matches!(
+            (seq_of("window_first_seq"), seq_of("first_seq")),
+            (Some(window), Some(first)) if window > first
+        );
     }
 
     /// Apply one `conversation.delta` frame.
@@ -994,6 +1059,8 @@ impl ConvFold {
             self.clear();
             self.apply_items(items);
             self.seq = seq;
+            // A rebuilt log arrives whole in its reset frame.
+            self.older = false;
             return true;
         }
         // Already seen (a reconnect replays the tail) — not a gap, just old.
@@ -1051,11 +1118,9 @@ impl ConvFold {
             match item.get("kind").and_then(|k| k.as_str()).unwrap_or("") {
                 "user_message" => {
                     self.flush_text();
-                    let text = item
-                        .get("text")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .trim();
+                    let text = item.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    // What the hub put before the user's words is for the agent.
+                    let text = workspacer_kernel::hub_blocks::user_words(text).trim();
                     if text.is_empty() || is_meta_noise(text) {
                         continue;
                     }

@@ -9,6 +9,7 @@
 //! This is the *content* channel. Hooks remain the *control* channel (mode,
 //! approvals, questions); the statusLine stream remains the telemetry channel.
 
+mod idle;
 mod replay;
 mod rows;
 mod tail;
@@ -26,11 +27,16 @@ use tokio::sync::broadcast;
 use super::launch_preamble::Preambles;
 use super::state::PlanStep;
 
+pub use idle::{idle_name, stamp as replay_stamp, RowFacts};
+pub(crate) use replay::{cached_replay, remember_replay};
 pub use replay::{
-    items_before_user, replay_transcript, replay_transcript_plan, transcript_parent_of,
+    items_before_user, replay_transcript, replay_transcript_plan, replay_transcript_shared,
+    transcript_parent_of, ReplayedLog,
 };
 pub(crate) use rows::compaction_item;
 pub use rows::{items_from_row, plan_from_row, sidechain_usage_from_row, ApiErrorMarking};
+/// A replayed file's (path, length, mtime).
+pub type ReplayKeyOf = replay::ReplayKey;
 pub use tail::spawn_tailer;
 pub use tasks::TaskFold;
 
@@ -54,10 +60,17 @@ const RECENT_SCAN: usize = 200;
 #[derive(Debug, Clone)]
 pub struct ConversationWindow {
     pub seq: u64,
+    /// The log's [`LogEpoch`]; `None` for a read-only replay, which is no
+    /// live log and has no sequence space a stream continues.
+    pub epoch: Option<u64>,
     pub first_seq: u64,
     /// Sequence of `items[0]`; `None` when the window is empty.
     pub window_first_seq: Option<u64>,
     pub items: Vec<ConversationItem>,
+    /// Each item's identity, parallel to `items`: the sequence it was first
+    /// pushed at, kept when later fragments fold into it. See
+    /// [`TailLog::item_ids`].
+    pub item_ids: Vec<u64>,
 }
 
 /// One structured event parsed out of the transcript, in timeline order.
@@ -73,6 +86,10 @@ pub enum ConversationItem {
         /// unknown, so older clients never see the field.
         #[serde(skip_serializing_if = "Option::is_none")]
         uuid: Option<String>,
+        /// The uuid its delivery receipts name it by, when `uuid` cannot
+        /// (a message steered into a running turn).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt_uuid: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
@@ -240,10 +257,36 @@ pub struct ConversationDelta {
     /// items since the log was (re)built). Clients detect gaps by checking
     /// `seq == last_seq + items.len()` and resync from the snapshot endpoint.
     pub seq: u64,
+    /// Which sequence space `seq` counts in: see [`LogEpoch`].
+    pub epoch: u64,
     /// True when the log was rebuilt from scratch (transcript replaced or
     /// truncated). Clients must discard prior state and adopt `items` wholesale.
     pub reset: bool,
     pub items: Vec<ConversationItem>,
+}
+
+/// One life of a log's sequence space. `seq` restarts whenever a log is
+/// rebuilt (a transcript replaced, a Codex revert, a session forgotten and
+/// seen again), so two readers holding the same `seq` agree on what the log
+/// holds only when they also hold the same epoch. Within one epoch the log
+/// only grows, and every change advances `seq`.
+///
+/// Unique across logs and across engine restarts: a counter that starts at
+/// this process's start time in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogEpoch(u64);
+
+impl Default for LogEpoch {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(|| {
+            let started = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |since| since.as_micros() as u64);
+            AtomicU64::new(started.max(1))
+        });
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +301,8 @@ struct TailLog {
     side: std::collections::HashMap<String, SideCursor>,
     items: Vec<ConversationItem>,
     seq: u64,
+    /// The sequence space `seq` currently counts in; new with every rebuild.
+    epoch: LogEpoch,
     /// The sequence each retained item carries — parallel to `items`.
     ///
     /// `seq` counts everything ever pushed, including fragments coalesced into
@@ -274,6 +319,13 @@ struct TailLog {
     /// for any `since` before the last fragment folded into it — which is what a
     /// client polling mid-stream needs.
     item_seqs: Vec<u64>,
+    /// Each retained item's identity — parallel to `items`: the sequence it
+    /// was first pushed at. Unlike [`Self::item_seqs`] a coalesced fragment
+    /// never moves it, so a reader can key per-item state (an expanded card,
+    /// an answer's anchor) on it across reads, wider or narrower, however
+    /// many fragments were folded in between. Unique within one [`LogEpoch`]
+    /// only: a rebuild numbers from 1 again.
+    item_ids: Vec<u64>,
     history_truncated: bool,
     /// Folded TaskCreate/TaskUpdate state — the task-tool counterpart of the
     /// TodoWrite plan, carried across batches because task edits are
@@ -296,12 +348,14 @@ impl TailLog {
         self.items.extend(new);
         for i in 0..(self.items.len() - before) {
             self.item_seqs.push(first_of + i as u64);
+            self.item_ids.push(first_of + i as u64);
         }
         if self.items.len() > MAX_CONVERSATION_ITEMS {
             self.history_truncated = true;
             let overflow = self.items.len() - MAX_CONVERSATION_ITEMS;
             self.items.drain(0..overflow);
             self.item_seqs.drain(0..overflow);
+            self.item_ids.drain(0..overflow);
         }
     }
 
@@ -317,7 +371,9 @@ impl TailLog {
     fn reset_log(&mut self) {
         self.items.clear();
         self.item_seqs.clear();
+        self.item_ids.clear();
         self.seq = 0;
+        self.epoch = LogEpoch::default();
         self.history_truncated = false;
         // Sub-agent usage was cleared with the items — rewind those cursors so
         // the next subagent pass re-emits it into the new log.
@@ -392,6 +448,9 @@ pub struct ConversationStore {
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
+    /// The file each session's last read with no live log replayed, for the
+    /// name a `ready` gives it (see [`Self::idle_epoch`]). Bounded.
+    idle: idle::IdleMemo,
 }
 
 impl ConversationStore {
@@ -401,7 +460,47 @@ impl ConversationStore {
             logs: Arc::new(DashMap::new()),
             tx,
             preambles: Arc::new(DashMap::new()),
+            idle: idle::IdleMemo::default(),
         }
+    }
+
+    /// The name of what a conversation read of `session_id` would serve now
+    /// with no live log, or `None` when it has a live log or the engine
+    /// cannot say. Equal to the `idle_epoch` of an earlier (or later) such
+    /// read only when the row facts and the replayed file's (path, length,
+    /// mtime) are the same, so when that read served what one now would; a
+    /// log that begins afterwards arrives as its first, `reset`, delta. See
+    /// the `idle` module.
+    ///
+    /// Only a session a read has replayed a file for can be named: the memo
+    /// holds that file's path, never the choice a read would make.
+    pub fn idle_epoch(&self, store: &super::SessionStore, session_id: &str) -> Option<u64> {
+        if self.logs.contains_key(session_id) {
+            return None;
+        }
+        let facts = RowFacts::of(store, session_id);
+        let path = self.idle.path(session_id)?;
+        let source = idle::stamp(std::path::Path::new(&path))?;
+        // A log that began after the check above makes this name moot: the
+        // ready then reports that log, and its first fragment follows.
+        Some(idle_name(session_id, &facts, &source))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle_memo_len(&self) -> usize {
+        self.idle.len()
+    }
+
+    /// A read with no live log served a replay of `source` with the row as
+    /// `facts`: remember the file for the `ready`, and name the reply.
+    pub fn note_replayed(
+        &self,
+        session_id: &str,
+        facts: &RowFacts,
+        source: &replay::ReplayKey,
+    ) -> u64 {
+        self.idle.note(session_id, &source.0);
+        idle_name(session_id, facts, source)
     }
 
     /// What `session_id`'s driver was handed to prepend (and the fork sources
@@ -491,9 +590,11 @@ impl ConversationStore {
             .min(end);
             ConversationWindow {
                 seq: l.seq,
+                epoch: Some(l.epoch.0),
                 first_seq: l.first_seq(),
                 window_first_seq: (start < end).then(|| l.item_seqs[start]),
                 items: l.items[start..end].to_vec(),
+                item_ids: l.item_ids[start..end].to_vec(),
             }
         })
     }
@@ -538,6 +639,18 @@ impl ConversationStore {
         })
     }
 
+    /// The sequence of the last item pushed to `session_id`'s live log; 0
+    /// when it has none. Every later push is broadcast with a higher one.
+    pub fn seq(&self, session_id: &str) -> u64 {
+        self.logs.get(session_id).map_or(0, |log| log.seq)
+    }
+
+    /// Where a session's live log stands: the sequence of its last item and
+    /// the epoch that sequence counts in. `None` with no live log.
+    pub fn position(&self, session_id: &str) -> Option<(u64, u64)> {
+        self.logs.get(session_id).map(|log| (log.seq, log.epoch.0))
+    }
+
     pub fn has_conversation(&self, session_id: &str) -> bool {
         self.logs
             .get(session_id)
@@ -577,11 +690,22 @@ impl ConversationStore {
             ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
+                epoch: log.epoch.0,
                 reset,
                 items,
             }
         };
         let _ = self.tx.send(delta);
+    }
+
+    /// Whether the log ends in assistant text, which more would fold into.
+    pub fn ends_in_assistant_text(&self, session_id: &str) -> bool {
+        self.logs.get(session_id).is_some_and(|log| {
+            matches!(
+                log.items.last(),
+                Some(ConversationItem::AssistantText { .. })
+            )
+        })
     }
 
     /// Cut a managed session's log just before the user message whose `uuid`
@@ -603,9 +727,13 @@ impl ConversationStore {
             let kept = log.items.len() as u64;
             log.seq = kept;
             log.item_seqs = (1..=kept).collect();
+            log.item_ids = (1..=kept).collect();
+            // The same count may come round again with different items.
+            log.epoch = LogEpoch::default();
             ConversationDelta {
                 session_id: session_id.to_string(),
                 seq: log.seq,
+                epoch: log.epoch.0,
                 reset: true,
                 items: log.items.clone(),
             }

@@ -44,8 +44,6 @@ pub(in crate::ui) struct RefsUi {
     /// References picked into each session's draft (shown as icon chips above
     /// the composer while their token stays in the draft).
     pub picked: HashMap<String, Vec<Choice>>,
-    /// References carried by an in-flight send, cleared on send receipt.
-    pub sent: HashMap<String, Vec<Choice>>,
 }
 
 /// What the open menu shows.

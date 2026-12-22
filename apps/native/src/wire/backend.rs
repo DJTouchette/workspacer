@@ -109,6 +109,17 @@ impl Drop for IdentityProbe {
     }
 }
 
+/// Time an in-process hub call for `logs/perf.jsonl`, as the remote client
+/// times its own ([`Client::call_with_timeout`]): the shipping app embeds its
+/// hub, and its calls were otherwise never measured.
+#[cfg_attr(not(feature = "rust-hub"), allow(dead_code))]
+async fn timed<T>(method: &str, call: impl Future<Output = Result<T>>) -> Result<T> {
+    let started = std::time::Instant::now();
+    let result = call.await;
+    crate::shell::perf::hub_call(method, started.elapsed(), result.is_ok());
+    result
+}
+
 #[derive(Clone)]
 enum HubClient {
     Remote(Client),
@@ -126,7 +137,9 @@ impl HubClient {
         let reply = match self {
             Self::Remote(client) => client.call(&routed.method, routed.params).await,
             #[cfg(feature = "rust-hub")]
-            Self::Embedded(client) => client.call(&routed.method, routed.params).await,
+            Self::Embedded(client) => {
+                timed(&routed.method, client.call(&routed.method, routed.params)).await
+            }
         }?;
         Ok(requalified(routed.host.as_deref(), reply))
     }
@@ -145,9 +158,11 @@ impl HubClient {
             }
             #[cfg(feature = "rust-hub")]
             Self::Embedded(client) => {
-                client
-                    .call_with_timeout(&routed.method, routed.params, timeout)
-                    .await
+                timed(
+                    &routed.method,
+                    client.call_with_timeout(&routed.method, routed.params, timeout),
+                )
+                .await
             }
         }?;
         Ok(requalified(routed.host.as_deref(), reply))
@@ -474,10 +489,23 @@ impl Backend {
     }
 
     /// The newest `limit` items, or everything retained when `None`.
-    pub async fn conversation(&self, id: &str, limit: Option<usize>) -> Result<Value> {
+    pub async fn conversation(&self, id: &str, limit: Option<usize>, clip: bool) -> Result<Value> {
         let mut params = json!({"sessionId":id});
         if let Some(limit) = limit {
             params["limit"] = json!(limit);
+        }
+        self.hub
+            .call(methods::SESSIONS_CONVERSATION, clipped(params, clip))
+            .await
+    }
+
+    /// [`Self::conversation`], also asking whether the provider's own
+    /// transcript holds the message sent with `uuid` (`message_recorded` in
+    /// the reply; a hub or daemon that cannot say leaves it out).
+    pub async fn message_read(&self, id: &str, limit: usize, uuid: Option<&str>) -> Result<Value> {
+        let mut params = json!({"sessionId":id,"limit":limit});
+        if let Some(uuid) = uuid {
+            params["messageUuid"] = json!(uuid);
         }
         self.hub.call(methods::SESSIONS_CONVERSATION, params).await
     }
@@ -485,11 +513,17 @@ impl Backend {
     /// The items updated after sequence `since` (the newest `limit` of
     /// them): a poll where no push feed exists. Coalesced fragments advance
     /// their item's sequence, so the newest item held comes back grown.
-    pub async fn conversation_since(&self, id: &str, since: u64, limit: usize) -> Result<Value> {
+    pub async fn conversation_since(
+        &self,
+        id: &str,
+        since: u64,
+        limit: usize,
+        clip: bool,
+    ) -> Result<Value> {
         self.hub
             .call(
                 methods::SESSIONS_CONVERSATION,
-                json!({"sessionId":id,"sinceSeq":since,"limit":limit}),
+                clipped(json!({"sessionId":id,"sinceSeq":since,"limit":limit}), clip),
             )
             .await
     }
@@ -497,11 +531,20 @@ impl Backend {
     /// The `limit` items just older than sequence `before` (the first item of
     /// the window held). A hub or daemon that knows the cursor echoes it as
     /// `before`; one that does not answers with its newest page.
-    pub async fn conversation_before(&self, id: &str, before: u64, limit: usize) -> Result<Value> {
+    pub async fn conversation_before(
+        &self,
+        id: &str,
+        before: u64,
+        limit: usize,
+        clip: bool,
+    ) -> Result<Value> {
         self.hub
             .call(
                 methods::SESSIONS_CONVERSATION,
-                json!({"sessionId":id,"beforeSeq":before,"limit":limit}),
+                clipped(
+                    json!({"sessionId":id,"beforeSeq":before,"limit":limit}),
+                    clip,
+                ),
             )
             .await
     }
@@ -577,8 +620,17 @@ impl Backend {
         self.hub.topics(topics).await
     }
 
-    pub async fn action(&self, id: &str, action: &Action, _stream: bool) -> Result<Value> {
-        let (method, params) = action.wire(id);
+    /// `message_uuid`: this client's own id for a sent message.
+    pub async fn action(
+        &self,
+        id: &str,
+        action: &Action,
+        message_uuid: Option<&str>,
+    ) -> Result<Value> {
+        let (method, mut params) = action.wire(id);
+        if let Some(uuid) = message_uuid {
+            params["messageUuid"] = json!(uuid);
+        }
         let mut reply = self.call(method, params).await?;
         // Model then effort: the effort call only follows an accepted model
         // change, and its refusal is reported without hiding that the model
@@ -662,6 +714,40 @@ async fn forward_embedded_close(
             _=sender.closed()=>return,
             changed=status.changed()=>{if changed.is_err()||!matches!(*status.borrow(),workspacer_hub::Status::Ready{..}){return;}}
         }
+    }
+}
+
+/// How much of a tool result or command output the transcript reads: its
+/// last [`RESULT_CHARS`] characters (`clip: "end"`), which is all a row
+/// ever keeps of one (the newest output, within the row budget in bytes),
+/// with the cut ones listed in the reply so their rows are labelled. A
+/// multi-megabyte result is then never sent whole only to be cut here.
+///
+/// Tool inputs are still asked for whole: an input's strings are cut at
+/// their start, and diff cards and turn-change estimates read whole inputs.
+fn clipped(mut params: Value, clip: bool) -> Value {
+    if clip {
+        params["resultChars"] = json!(RESULT_CHARS);
+        params["clip"] = json!("end");
+    }
+    params
+}
+
+/// Characters, where the row budget is bytes: never fewer than a row keeps.
+pub const RESULT_CHARS: usize = crate::conversation::transcript::MAX_ROW_BYTES;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn in_process_calls_are_timed_whether_they_succeed_or_fail() {
+        let ok = timed("perf.test.embedded", async { Ok(1) }).await;
+        assert_eq!(ok.unwrap(), 1);
+        let failed: Result<()> =
+            timed("perf.test.embedded", async { anyhow::bail!("refused") }).await;
+        assert!(failed.is_err(), "the call's own result is passed through");
+        assert_eq!(crate::shell::perf::held_calls("perf.test.embedded"), 2);
     }
 }
 

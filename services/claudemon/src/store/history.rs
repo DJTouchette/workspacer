@@ -46,16 +46,20 @@ pub struct HistoryFacts {
     pub id: String,
     pub cwd: String,
     pub provider: String,
-    pub transport: String,
+    /// `None` when nothing recorded it (`SessionState::transport_assumed`).
+    pub transport: Option<String>,
     pub title: Option<String>,
     pub transcript_path: Option<String>,
     pub config_root: Option<String>,
     pub requested: Option<PersistedModelSelection>,
     pub tool_calls: u64,
     pub user_prompts: u64,
+    pub first_prompt: Option<String>,
     pub started_at: i64,
     pub updated_at: i64,
     pub stopped: bool,
+    /// Why it stopped, when the engine stopped it (`"idle"`).
+    pub stop_reason: Option<String>,
 }
 
 impl HistoryFacts {
@@ -64,7 +68,7 @@ impl HistoryFacts {
             id: state.session_id.clone(),
             cwd: state.cwd.clone().unwrap_or_default(),
             provider: state.provider.to_string(),
-            transport: state.transport.to_string(),
+            transport: (!state.transport_assumed).then(|| state.transport.to_string()),
             title: state
                 .thread_name
                 .as_deref()
@@ -79,9 +83,11 @@ impl HistoryFacts {
                 .map(PersistedModelSelection::from_selection),
             tool_calls: state.tool_calls,
             user_prompts: state.user_prompts,
+            first_prompt: state.first_prompt.as_deref().and_then(clip_prompt),
             started_at: state.started_at.unix_timestamp(),
             updated_at: state.updated_at.unix_timestamp(),
             stopped: state.mode == SessionMode::Stopped,
+            stop_reason: state.stop_reason.clone(),
         }
     }
 }
@@ -142,6 +148,11 @@ pub struct HistoryRow {
     pub created_at: i64,
     pub last_event_at: i64,
     pub ended_at: Option<i64>,
+    /// Why this engine run stopped it (`"idle"`), as on the live row, so it
+    /// is still told apart from an ended one once evicted from memory. `None`
+    /// is an end, or not known: a stop from before the engine started (see
+    /// [`Db::forget_stop_reasons`]) or before the column existed.
+    pub stop_reason: Option<String>,
     pub tool_calls: u64,
     pub user_prompts: u64,
     pub first_prompt: Option<String>,
@@ -175,6 +186,7 @@ impl HistoryRow {
             "mode": "stopped",
             "provider": self.provider(),
             "transport": self.transport(),
+            "transport_assumed": self.transport.is_none(),
             "title": self.title,
             "model": self.model,
             "requested_model": self.requested_model,
@@ -186,6 +198,7 @@ impl HistoryRow {
             "created_at": self.created_at,
             "last_event_at": self.last_event_at,
             "ended_at": self.ended_at,
+            "stop_reason": self.stop_reason,
             "tool_calls": self.tool_calls,
             "user_prompts": self.user_prompts,
             // An old Claude session recorded its launch preamble as its
@@ -241,7 +254,7 @@ const ROW_COLUMNS: &str = "s.id, s.cwd, s.name, s.provider, s.transport, s.title
     MAX(COALESCE(s.user_prompt_count, 0),
         (SELECT COUNT(*) FROM events e
           WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
-    s.first_prompt, s.transcript_copy";
+    s.first_prompt, s.transcript_copy, s.stop_reason";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
     let text = |i: usize| -> rusqlite::Result<Option<String>> {
@@ -273,7 +286,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         transcript_path: text(10)?,
         // `Some("")` is the default account, a known answer.
         config_root: match r.get_ref(11)? {
-            rusqlite::types::ValueRef::Text(v) => std::str::from_utf8(v).ok().map(str::to_owned),
+            rusqlite::types::ValueRef::Text(v) => std::str::from_utf8(v)
+                .ok()
+                .map(crate::session::account_usage::normalize_root),
             _ => None,
         },
         created_at: int(12)?.unwrap_or(0),
@@ -283,6 +298,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         user_prompts: int(16)?.unwrap_or(0).max(0) as u64,
         first_prompt: text(17)?,
         copy: text(18)?.and_then(|raw| serde_json::from_str(&raw).ok()),
+        stop_reason: text(19)?,
     })
 }
 
@@ -292,7 +308,7 @@ const RECORD_SET: &str = "
     last_event_at = MAX(sessions.last_event_at, ?11),
     cwd = CASE WHEN sessions.cwd = '' THEN ?2 ELSE sessions.cwd END,
     provider = ?3,
-    transport = ?4,
+    transport = COALESCE(?4, sessions.transport),
     title = COALESCE(?5, sessions.title),
     transcript_path = COALESCE(?6, sessions.transcript_path),
     config_root = COALESCE(sessions.config_root, ?7),
@@ -303,7 +319,9 @@ const RECORD_SET: &str = "
         ELSE sessions.requested_context_window END,
     tool_call_count = MAX(COALESCE(sessions.tool_call_count, 0), ?12),
     user_prompt_count = MAX(COALESCE(sessions.user_prompt_count, 0), ?13),
-    ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END";
+    first_prompt = COALESCE(sessions.first_prompt, ?17),
+    ended_at = CASE WHEN ?14 THEN COALESCE(sessions.ended_at, ?11) ELSE NULL END,
+    stop_reason = CASE WHEN ?14 THEN ?18 ELSE NULL END";
 
 impl Db {
     /// Directory holding transcript copies: `<db dir>/transcripts`. Asking
@@ -425,6 +443,29 @@ impl Db {
         Ok(found)
     }
 
+    /// Forget why every session stopped. Called as an engine starts, before
+    /// it writes any row: a stop reason lets a message resume the session,
+    /// and it holds only for the engine run that stopped it (hydration
+    /// restores none either). It also drops one left behind by an older
+    /// binary, which ran and ended the session without knowing the column.
+    pub fn forget_stop_reasons(&self) -> Result<usize> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        Ok(guard.execute(
+            "UPDATE sessions SET stop_reason = NULL WHERE stop_reason IS NOT NULL",
+            [],
+        )?)
+    }
+
+    /// End a session its idle shutdown left resumable: its row no longer says
+    /// why it stopped. Whether it did.
+    pub fn end_idle_stopped(&self, id: &str) -> Result<bool> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        Ok(guard.execute(
+            "UPDATE sessions SET stop_reason = NULL WHERE id = ?1 AND stop_reason IS NOT NULL",
+            [id],
+        )? > 0)
+    }
+
     /// Record (or replace) a session's transcript copy.
     pub fn set_transcript_copy(&self, id: &str, record: &CopyRecord) -> Result<()> {
         let guard = self.conn.lock().expect("db mutex poisoned");
@@ -489,7 +530,9 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.transport,
         f.title,
         f.transcript_path,
-        f.config_root.as_deref().map(str::trim),
+        f.config_root
+            .as_deref()
+            .map(crate::session::account_usage::root_to_store),
         requested_model,
         identity,
         window,
@@ -499,6 +542,8 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.stopped,
         f.started_at,
         super::derive_name_from_cwd(&f.cwd),
+        f.first_prompt,
+        f.stop_reason,
     ];
     if create {
         tx.execute(
@@ -507,9 +552,10 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
                     id, name, project, cwd, worktree_path, state, created_at, last_event_at,
                     tool_call_count, provider, transport, title, transcript_path, config_root,
                     requested_model, requested_model_identity, requested_context_window,
-                    user_prompt_count, ended_at
+                    user_prompt_count, first_prompt, ended_at, stop_reason
                  ) VALUES (?1, ?16, ?16, ?2, ?2, 'working', ?15, ?11, ?12, ?3, ?4, ?5, ?6, ?7,
-                           ?8, ?9, ?10, ?13, CASE WHEN ?14 THEN ?11 ELSE NULL END)
+                           ?8, ?9, ?10, ?13, ?17, CASE WHEN ?14 THEN ?11 ELSE NULL END,
+                           CASE WHEN ?14 THEN ?18 ELSE NULL END)
                  ON CONFLICT(id) DO UPDATE SET {RECORD_SET}"
             ),
             values,
@@ -789,6 +835,34 @@ mod tests {
             false,
         );
         assert_eq!(db.history_row("hooked").unwrap().unwrap().last_event_at, 90);
+    }
+
+    /// Why a session stopped is kept with the stop, and only with it: a
+    /// resume, a later end, an explicit end and a new engine all drop it.
+    #[test]
+    fn stop_reason_is_kept_with_an_idle_stop_only() {
+        let db = db();
+        let reason =
+            |id: &str| db.history_row(id).unwrap().unwrap().to_json()["stop_reason"].clone();
+        let mut idle = state("s", "claude", SessionMode::Stopped, 200);
+        idle.stop_reason = Some("idle".into());
+        record(&db, &idle, true);
+        assert_eq!(reason("s"), "idle");
+        record(&db, &state("s", "claude", SessionMode::Input, 300), true);
+        assert_eq!(reason("s"), Value::Null, "resumed");
+        record(&db, &idle, false);
+        assert_eq!(reason("s"), "idle", "an update alone keeps it too");
+        record(&db, &state("s", "claude", SessionMode::Stopped, 400), true);
+        assert_eq!(reason("s"), Value::Null, "ended");
+
+        record(&db, &idle, true);
+        assert!(db.end_idle_stopped("s").unwrap());
+        assert!(!db.end_idle_stopped("s").unwrap(), "once");
+        assert_eq!(reason("s"), Value::Null);
+
+        record(&db, &idle, true);
+        assert_eq!(db.forget_stop_reasons().unwrap(), 1);
+        assert_eq!(reason("s"), Value::Null);
     }
 
     #[test]

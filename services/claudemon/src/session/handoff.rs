@@ -461,6 +461,7 @@ mod tests {
         ConversationItem::UserMessage {
             text: text.into(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: None,
         }
     }

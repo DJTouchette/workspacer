@@ -41,6 +41,7 @@
     "updated_at": { "type": "string", "format": "date-time" },
     "tool_calls": { "type": "integer", "minimum": 0 },
     "user_prompts": { "type": "integer", "minimum": 0 },
+    "never_written": { "const": true, "description": "Present (true) on a stopped Claude session the engine proved was never used: nothing recorded, and no transcript where its CLI writes one. There is nothing to resume. Absent is no claim that it was used." },
     "last_event": { "type": ["string", "null"] },
     "transcript_path": { "type": ["string", "null"] },
     "config_root": { "type": "string" },
@@ -50,6 +51,7 @@
       "description": "Kernel Provider: claude, codex, copilot, antigravity, pi, opencode, acp (a configured ACP agent; which one is the launch's acpAgent), or an id a newer engine knows (kept verbatim)."
     },
     "transport": { "enum": ["pty", "stream"], "description": "Kernel Transport." },
+    "transport_assumed": { "const": true, "description": "Present (true) when nothing recorded the transport and `transport` is only the default." },
     "permission_mode": { "type": "string" },
     "stop_reason": { "type": "string", "description": "Only \"idle\" today: idle shutdown, resumes on the next message." },
     "plan": { "$ref": "#/$defs/plan" },
@@ -76,6 +78,7 @@
     "active_hooks": { "type": "array", "items": { "$ref": "#/$defs/activeHook" } },
     "fast_mode": { "type": "string" },
     "fast_mode_disabled_reason": { "type": "string" },
+    "resume_refused": { "type": "boolean", "description": "Present (true) once the CLI refused to resume the session as having no conversation; what it was sent was never read. Kept after it stops, until its next life." },
     "resolved_context_window": { "type": "integer", "minimum": 0 },
     "prompt_cache": { "$ref": "#/$defs/promptCache" },
     "usage": { "$ref": "#/$defs/usage" },
@@ -346,7 +349,11 @@
       "properties": {
         "uuid": { "type": "string" },
         "state": { "type": "string" },
-        "at": { "type": "integer" }
+        "at": { "type": "integer" },
+        "mid_turn": {
+          "type": "boolean",
+          "description": "Sent into a turn already running, so the agent holds it while queued. Absent when it was not."
+        }
       }
     },
     "mcpServer": {

@@ -242,6 +242,17 @@ pub trait ProviderAdapter: Send + Sync {
         Box::pin(async { Vec::new() })
     }
 
+    /// [`Self::replay_transcript`] for a reader that only looks: the items
+    /// shared with the provider's replay cache when it keeps one, so a view
+    /// of a stopped session does not copy its whole history.
+    fn replay_transcript_shared<'a>(
+        &self,
+        path: &'a Path,
+    ) -> BoxFuture<'a, std::sync::Arc<Vec<ConversationItem>>> {
+        let replay = self.replay_transcript(path);
+        Box::pin(async move { std::sync::Arc::new(replay.await) })
+    }
+
     /// The conversation of a child agent the parent's snapshot exposes.
     /// `None` when the provider has no subagent conversations.
     fn subagent_conversation<'a>(

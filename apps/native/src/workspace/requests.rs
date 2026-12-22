@@ -348,6 +348,52 @@ pub enum Request {
 }
 
 impl Policy for Request {
+    fn sessions(&self) -> Vec<&str> {
+        match self {
+            Self::PrLink { session, .. }
+            | Self::AttachReference { session, .. }
+            | Self::DetachReference { session, .. }
+            | Self::TurnChanges { session, .. }
+            | Self::CardDiff { session, .. }
+            | Self::FilePreview { session, .. }
+            | Self::SaveFile { session, .. } => vec![session.as_str()],
+            // The session a new pull request is linked to.
+            Self::PrCreate(create) => create.session.as_deref().into_iter().collect(),
+            Self::Projects
+            | Self::SaveProject { .. }
+            | Self::TouchProject { .. }
+            | Self::InspectProject { .. }
+            | Self::BrowseFolders { .. }
+            | Self::ProjectIcons { .. }
+            | Self::ProjectGroups
+            | Self::SaveProjectGroup { .. }
+            | Self::RemoveProjectGroup { .. }
+            | Self::ProjectLinks
+            | Self::LinkAction(_)
+            | Self::PrThreads { .. }
+            | Self::PrForBranch { .. }
+            | Self::PrAction(_)
+            | Self::PrDraft { .. }
+            | Self::ReviewPrBranch { .. }
+            | Self::PrDetect { .. }
+            | Self::PrProviders
+            | Self::PrSearch { .. }
+            | Self::TicketSearch { .. }
+            | Self::TicketProviders
+            | Self::TicketsMine
+            | Self::Ticket { .. }
+            | Self::TicketAttachment { .. }
+            | Self::SaveTicketAttachment { .. }
+            | Self::Changes { .. }
+            | Self::Diff { .. }
+            | Self::Log { .. }
+            | Self::CommitDiff { .. }
+            | Self::Git(_)
+            | Self::ListDir { .. }
+            | Self::DocumentImages { .. } => Vec::new(),
+        }
+    }
+
     fn key(&self) -> &'static str {
         match self {
             Self::Projects => "projects",

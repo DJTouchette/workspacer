@@ -105,7 +105,13 @@ The hub maintains it itself, so every client agrees:
 - A stop whose row carries `stop_reason: "idle"` (the engine's idle shutdown,
   see `.rivet/context/domains/session-lifecycle.md`) never gets an `ended`
   mark either: the process was freed, nobody finished the session, so it reads
-  **Paused** and its next message resumes it.
+  **Paused** and its next message resumes it, however long ago it stopped
+  while the app keeps running (the history row keeps the reason). Closing it
+  (`sessions.close`) ends it.
+- A message resumes a session paused by the app closing only when the user
+  typed it (`sessions.sendMessage` with `resumePaused: true`, or a client's own
+  `launch.spawn` resume). For a manager or a Lookout conversation native always
+  asks the hub, which resumes the current one and never a replaced one.
 - **Hide = archive.** `sessionArchive` archiving an id removes it from `open`
   and `ended`. Restoring it adds it back to `open`, with an `ended` mark if
   the row is stopped. Every client's Hide/Close calls `sessionArchive.set`.
@@ -174,7 +180,8 @@ seen, including hidden (archived) ones, which are labelled as such.
   `GET /history?before=<cursor>&limit=<n>&q=<text>&cwd=<path>` →
   `{sessions:[row…], next?}` from SQLite, newest first (limit 1–200, default
   50; cursor `"<last_event_at>:<id>"`). `GET /sessions/{id}` answers an id
-  evicted from memory with its history row (`mode:"stopped"`, `history:true`).
+  evicted from memory with its history row (`mode:"stopped"`, `history:true`,
+  and `stop_reason:"idle"` when this engine run stopped it for idleness).
   Both session-list providers expose it on the bus, and the hub registers it
   like `sessions.recent`:
   ```
@@ -200,7 +207,12 @@ seen, including hidden (archived) ones, which are labelled as such.
 - **Sidebar ids idle more than 7 days.** The roster fills an `open` id with no
   in-memory row from `GET /sessions/{id}` (cached, refreshed on
   `sessionOpen.changed`), so sidebar sessions never vanish because claudemon
-  evicted them from memory.
+  evicted them from memory. The same fill lists stopped sessions the engine's
+  default list leaves out because it proved they were never used
+  (`neverWritten` on the row; they read Ended). So `sessions.snapshots` waits for the
+  first fill after a start (at most 2 s: a slow engine never hangs it), and a
+  row found after a list was already answered is announced as a
+  `sessions.snapshot`.
 - **Transcript copies.** claudemon copies each session's provider transcript
   into `<data>/transcripts/<provider>/<sessionId>.<ext>` when the session stops
   and at least every few minutes while it is live (only if the file changed),

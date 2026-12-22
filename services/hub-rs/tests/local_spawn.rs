@@ -188,11 +188,15 @@ async fn run(root: PathBuf) {
             .any(|row| row["scopedMcpCall"] == true)
     })
     .await;
+    // The engine says `idle` from the launch on, but takes a message only once
+    // its driver runs: the CLI's first line, which names its model, is read then.
     until("parent-initial-idle", async || {
         client
             .call("sessions.snapshot", json!({"sessionId":parent_id}))
             .await
-            .is_ok_and(|row| row["ambientState"] == "idle")
+            .is_ok_and(|row| {
+                row["ambientState"] == "idle" && row["statusLine"]["modelDisplay"].is_string()
+            })
     })
     .await;
     client
@@ -631,8 +635,70 @@ async fn run(root: PathBuf) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let codex = client.call("launch.spawn",json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false,"continuesFrom":successor_id})).await.unwrap();
+    // A client may name the session it is about to launch, so it can show
+    // the thread before this call answers: only a fresh id of the form the
+    // hub mints, and never one that names a session it already has.
+    let proposed = "3f2b6c1e-8a4d-4c7b-9e21-5d0a7b6c4f13";
+    let codex_launch = |extra: Value| {
+        let mut params = json!({"cwd":project,"provider":"codex","transport":"stream","model":"gpt-5.6-luna","message":"fixture subagent parent","trackTask":false});
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        client.call("launch.spawn", params)
+    };
+    for (refused, why) in [
+        (
+            json!({"sessionId": proposed.to_uppercase()}),
+            "version 4 UUID",
+        ),
+        (
+            json!({"sessionId": "3f2b6c1e-8a4d-1c7b-9e21-5d0a7b6c4f13"}),
+            "version 4 UUID",
+        ),
+        (json!({"sessionId": "../escape"}), "version 4 UUID"),
+        (json!({"sessionId": 7}), "must be a string"),
+        (json!({"sessionId": parent_id}), "already in use"),
+        (
+            json!({"sessionId": proposed, "resumeSessionId": parent_id}),
+            "a resume keeps",
+        ),
+    ] {
+        let error = codex_launch(refused.clone()).await.unwrap_err().to_string();
+        assert!(error.contains(why), "{refused}: {error}");
+    }
+    let codex = codex_launch(json!({"sessionId": proposed, "continuesFrom": successor_id}))
+        .await
+        .unwrap();
     let codex_id = codex["sessionId"].as_str().unwrap();
+    assert_eq!(codex_id, proposed);
+    let error = codex_launch(json!({"sessionId": proposed}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("already in use"), "{error}");
+    // Two launches proposing one id at once: one of them owns it from
+    // admission, and the other is refused there, before it has done anything
+    // (a late "already live" from the lifecycle would mean it had).
+    let twin = "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
+    let (one, two) = tokio::join!(
+        codex_launch(json!({"sessionId": twin})),
+        codex_launch(json!({"sessionId": twin}))
+    );
+    let (won, lost) = match (one, two) {
+        (Ok(won), Err(lost)) | (Err(lost), Ok(won)) => (won, lost.to_string()),
+        (one, two) => panic!("exactly one launch owns a proposed id: {one:?} {two:?}"),
+    };
+    assert_eq!(won["sessionId"], twin);
+    assert!(lost.contains("already in use"), "{lost}");
+    // Refused, with nothing done, until the launch has reached the session list
+    // and again while its first turn runs.
+    until("codex-twin-closed", async || {
+        client
+            .call("sessions.close", json!({"sessionId": twin}))
+            .await
+            .is_ok_and(|closed| closed["removed"] == true)
+    })
+    .await;
     until("codex-parent-idle", async || {
         client
             .call("sessions.snapshot", json!({"sessionId":codex_id}))

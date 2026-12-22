@@ -78,6 +78,14 @@ pub(in crate::ui) struct TurnChangesUi {
 }
 
 impl Workspace {
+    /// Read `session`'s turn checkpoints. The app asks for them by itself,
+    /// so the notice on screen stays.
+    fn read_checkpoints(&mut self, session: &str, cx: &mut Context<Self>) {
+        let session = session.to_owned();
+        let read = SessionsRequest::Checkpoints { session };
+        self.command(Command::Request(read.into()), cx);
+    }
+
     /// Read the selected session's checkpoints when it is selected, when the
     /// connection comes up, and when its turn ends (then once more a moment
     /// later); place them on the transcript; close a panel that no longer
@@ -111,23 +119,16 @@ impl Workspace {
             && (changed_selection || connected || turn_ended)
         {
             let session = id.to_string();
-            self.request(
-                SessionsRequest::Checkpoints {
-                    session: session.clone(),
-                },
-                cx,
-            );
+            if changed_selection {
+                self.extras.notice.clear();
+            }
+            self.read_checkpoints(&session, cx);
             self.turn_changes.reread = turn_ended.then(|| {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(REREAD_AFTER).await;
                     let _ = this.update(cx, |this, cx| {
                         if this.view.is_selected(&session) && this.view.shell.connected {
-                            this.request(
-                                SessionsRequest::Checkpoints {
-                                    session: session.clone(),
-                                },
-                                cx,
-                            );
+                            this.read_checkpoints(&session, cx);
                         }
                     });
                 })

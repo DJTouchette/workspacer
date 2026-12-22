@@ -29,8 +29,17 @@ pub enum Command {
         #[arg(long)]
         db_path: Option<PathBuf>,
     },
-    /// Merge claudemon's hook configuration into ~/.claude/settings.json.
+    /// Deprecated: merge claudemon's hooks into ~/.claude/settings.json.
+    ///
+    /// Workspacer does not need this. Its normal sessions use no hooks, and a
+    /// terminal-mode session gets them for that launch only. Hooks written
+    /// here fire for every Claude process on the machine, and Workspacer
+    /// removes them the next time it starts. Use `--remove` to remove them.
     Init {
+        /// Remove claudemon's entries instead of adding them: everything else
+        /// in the file stays, and a statusLine they wrapped is put back.
+        #[arg(long, conflicts_with_all = ["overlay", "hook_port"])]
+        remove: bool,
         /// Print the merged document instead of writing it.
         #[arg(long)]
         dry_run: bool,
@@ -76,9 +85,16 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 api_port,
                 db_path: db_path.unwrap_or_else(crate::store::default_db_path),
             };
+            crate::daemon::init::set_clean_at_launch(true);
             crate::daemon::run(cfg).await
         }
         Command::Init {
+            remove: true,
+            dry_run,
+            ..
+        } => crate::daemon::init::run_remove(dry_run),
+        Command::Init {
+            remove: false,
             dry_run,
             hook_port,
             overlay,

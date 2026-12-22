@@ -441,6 +441,12 @@ pub(crate) struct Prepared {
     engine: Arc<dyn ExecutionEngineV1>,
     previous: Option<EngineLease>,
 }
+impl Prepared {
+    /// The launch runs on this compiled claudemon engine.
+    pub(crate) fn is_native(&self) -> bool {
+        self.engine.describe() == EngineRef::default()
+    }
+}
 impl Default for EngineRegistry {
     fn default() -> Self {
         let registry = Self {

@@ -114,8 +114,17 @@ a diagnostic heuristic, not a definitive filesystem history.
 
 Different loaders deliberately respond differently:
 
-- Missing host pairing token amid prior state: `workspacer serve` refuses unless
-  supplied a credential or explicitly allowed a new identity. The desktop warns.
+- Missing host pairing token amid prior state: `workspacer serve` and the
+  native app's embedded backend refuse unless supplied a credential or
+  explicitly allowed a new identity (`--allow-new-token` or
+  `WORKSPACER_ALLOW_NEW_TOKEN=1`); the refusal names the files it found and
+  the ways forward the refusing process has (the desktop's names only
+  restoring `remote-token` and `WORKSPACER_ALLOW_NEW_TOKEN=1`: `wks-native`
+  takes neither `--token` nor `--allow-new-token`). On
+  the desktop only, a pre-seeded `config.yaml` (and `config.yaml.lock`) alone
+  is not prior state for the token and the first start mints it; serve keeps
+  counting it because deployment bootstraps re-seed config on every boot.
+  The Electron desktop warned.
 - Missing/unreadable VAPID key with subscriptions: push generates a new key,
   warns and drops now-invalid subscriptions. Failure constructing push disables
   push, not the entire hub.

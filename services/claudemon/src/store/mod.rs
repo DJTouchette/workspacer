@@ -274,12 +274,10 @@ impl Db {
     /// resumable — see `SessionState::is_archived`.
     pub fn load_recent_sessions(&self, limit: usize) -> Result<Vec<RestoredSession>> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        // `user_prompt_count` is derived from the event log — the "did the user
-        // actually talk to this agent" signal that lets the daemon hide
-        // spawned-but-never-used sessions from the default list. Event trimming
-        // (`trim_archived_events`) always keeps `UserPromptSubmit` rows, so the
-        // count stays accurate; the recorder's column covers sessions whose
-        // prompts never arrive as hooks.
+        // `user_prompt_count` is the larger of the event log's count (terminal
+        // agents' hooks; `trim_archived_events` always keeps
+        // `UserPromptSubmit` rows) and the recorder's column (stream sessions,
+        // whose prompts never arrive as hooks).
         let mut stmt = guard.prepare(
             "SELECT s.id, s.cwd, s.tool_call_count, s.created_at, s.last_event_at,
                     MAX(COALESCE(s.user_prompt_count, 0),
@@ -287,7 +285,8 @@ impl Db {
                            WHERE e.session_id = s.id AND e.event_type = 'UserPromptSubmit')),
                     s.model, s.requested_model, s.transcript_path, s.config_root,
                     s.requested_model_identity, s.requested_context_window,
-                    s.provider, s.transport
+                    s.provider, s.transport,
+                    (COALESCE(s.first_prompt, '') <> '' OR COALESCE(s.transcript_copy, '') <> '')
              FROM sessions s ORDER BY s.last_event_at DESC, s.id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -333,9 +332,12 @@ impl Db {
                 transcript_path: r.get::<_, Option<String>>(8)?.filter(|p| !p.is_empty()),
                 // No `filter(!is_empty)`: `Some("")` is the default account,
                 // which is a different fact from `None` (unknown).
-                config_root: r.get::<_, Option<String>>(9)?,
+                config_root: r
+                    .get::<_, Option<String>>(9)?
+                    .map(|root| crate::session::account_usage::normalize_root(&root)),
                 provider: r.get::<_, Option<String>>(12)?.filter(|p| !p.is_empty()),
                 transport: r.get::<_, Option<String>>(13)?.filter(|t| !t.is_empty()),
+                conversation_on_record: r.get(14)?,
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -464,8 +466,8 @@ pub struct RestoredSession {
     pub tool_calls: u64,
     pub created_at: i64,
     pub last_event_at: i64,
-    /// Number of `UserPromptSubmit` events on record for this session — 0 means
-    /// it was spawned but never actually prompted (see `is_empty_stopped`).
+    /// Prompts on record for this session. 0 is not proof it was never
+    /// prompted (see `session::evidence`).
     pub user_prompt_count: u64,
     /// The concrete model the transcript reported, when one was recorded.
     pub model: Option<String>,
@@ -495,6 +497,9 @@ pub struct RestoredSession {
     pub provider: Option<String>,
     /// `"pty"` or `"stream"`; `None` for rows that predate the column.
     pub transport: Option<String>,
+    /// The row holds a first prompt or a transcript copy: the session was
+    /// used, whatever the counts say.
+    pub conversation_on_record: bool,
 }
 
 /// The facts about a session that only its SPAWN knows, carried into the
@@ -546,7 +551,9 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
     // The account this session bills against. NOT `filter(!is_empty)` — the
     // empty string is the DEFAULT account, a known answer, and dropping it to
     // NULL would relabel every default-account session "unknown".
-    let config_root = facts.config_root.map(str::trim);
+    let config_root = facts
+        .config_root
+        .map(crate::session::account_usage::root_to_store);
     let branch = payload.get("branch").and_then(Value::as_str);
     // The transcript this session's usage folds from. Every Claude Code hook
     // carries it; persisting it here is what lets a rehydrated row report real
@@ -612,8 +619,11 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
     )?;
 
     if event.event == "PreToolUse" {
+        // A stream session's driver counts its own calls, and the recorder
+        // writes that count: a hook the user has of their own adds nothing.
         tx.execute(
-            "UPDATE sessions SET tool_call_count = tool_call_count + 1 WHERE id = ?1",
+            "UPDATE sessions SET tool_call_count = tool_call_count + 1
+              WHERE id = ?1 AND COALESCE(transport, 'pty') <> 'stream'",
             params![session_id],
         )?;
     }

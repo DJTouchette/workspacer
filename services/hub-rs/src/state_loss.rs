@@ -48,9 +48,17 @@ impl Snapshot {
         &self.directory
     }
     fn suspected_ignoring(&self, missing: &OsStr, ignored: &[&OsStr]) -> bool {
-        self.evidence
+        !self.evidence_ignoring(missing, ignored).is_empty()
+    }
+    fn evidence_ignoring(&self, missing: &OsStr, ignored: &[&OsStr]) -> Vec<OsString> {
+        let mut names: Vec<OsString> = self
+            .evidence
             .iter()
-            .any(|name| name != missing && !ignored.contains(&name.as_os_str()))
+            .filter(|name| *name != missing && !ignored.contains(&name.as_os_str()))
+            .cloned()
+            .collect();
+        names.sort();
+        names
     }
 }
 
@@ -75,6 +83,35 @@ pub(crate) fn suspected_before(
         }
         _ => suspected_ignoring(directory, missing, ignored),
     }
+}
+
+/// The entries [`suspected_before`] counts as evidence, sorted, so a
+/// refusal can name what it found.
+pub(crate) fn evidence_before(
+    before: Option<&Snapshot>,
+    directory: &Path,
+    missing: &OsStr,
+    ignored: &[&OsStr],
+) -> Vec<OsString> {
+    match before {
+        Some(before) if before.directory == directory => before.evidence_ignoring(missing, ignored),
+        _ => Snapshot::take(directory).evidence_ignoring(missing, ignored),
+    }
+}
+
+/// A short list of `names` for a message: the first few, then a count.
+pub(crate) fn describe(names: &[OsString]) -> String {
+    const SHOWN: usize = 4;
+    let mut text = names
+        .iter()
+        .take(SHOWN)
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SHOWN {
+        text.push_str(&format!(" and {} more", names.len() - SHOWN));
+    }
+    text
 }
 
 #[cfg(test)]

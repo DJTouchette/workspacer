@@ -29,6 +29,8 @@
 //! needs a real `codex` binary to validate end-to-end.
 
 mod adapter;
+#[cfg(test)]
+pub(crate) use adapter::seed_resumed_log;
 mod client;
 mod extras;
 mod models;

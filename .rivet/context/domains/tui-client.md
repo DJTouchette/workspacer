@@ -91,7 +91,49 @@ provider is live. Server authorization remains authoritative.
 round-trip enum and string forms. App dispatch helpers toast and refresh on
 success, toast on failure; message send failures can restore composer content.
 Do not describe that as transactional rollback of a launched successor or
-remote mutation.
+remote mutation. The composer (`App::input`) belongs to the chat shown
+(`composer_for`): `switch_composer` parks it in `drafts` when the user leaves
+that chat and restores the next chat's, so text never follows into another
+agent. A first message the hub could not confirm is handed back into its
+chat's composer or draft (`hand_back`). Every launch shown early is in `App::launches` (proposed id →
+`Launch`) until it is confirmed, adopted late, or dismissed. A launch that is
+refused, times out, or loses its answer (a bus disconnect after the request
+was written is `bus::OutcomeUnknown`, an unknown outcome like a timeout; only
+a hub refusal or a failure before the frame went out is a refusal) opens
+nothing: its row stays, reading "launch failed" ("may still start" when the
+outcome is unknown, "not confirmed" once `LAUNCH_SETTLE` passes, with "it may
+have started under another name: check the list before launching again"),
+its chat shows why, and its composer holds its first message, a message held
+for it, and what was typed. Insert mode is kept, so typed-ahead text lands in
+the composer, and a pending key chord is cleared. Enter there sends nothing.
+`S` (Respawn) on the row opens the spawn form prefilled with that text; only
+submitting it replaces the row, after the form validates, and never for a
+launch that is no longer a failed one. `X` (Stop) dismisses the row, in the
+chat or the list (where it stops nothing), asking twice when it holds text or
+a first message that may have gone. "New agent" is always a blank form. The
+first message's fate decides where it goes. Claude's paste, and a managed
+launch made to claudemon directly, send it only once the launch is answered
+(the managed one carries it on `AppMsg::Spawned`, sent ahead of any held
+message by one task, `send_in_order`), so a launch that was not answered
+never sent it, and it goes in the composer. Over the bus it rides the launch
+request (`Launch::prompt_rides`): when the outcome is unknown it may have
+been delivered, so it is shown as such and kept out of the composer, and a
+relaunch carries it with a duplicate warning. A failed row is adopted
+(`resolve_late_launches`) only when the roster lists its proposed id: there
+is no matching by directory or provider. A relaunch form open for it stays
+open (so typed keys never become commands) and says the launch started;
+submitting it sends nothing. A first message that may have gone stays visible in the chat
+(`App::unconfirmed_first`, under the composer); `p` puts it in the composer.
+A hub-minted id never overwrites text: drafts are appended (`add_draft`).
+Quit asks twice (`Armed::Quit`) while there are failed launches, drafts, held
+messages, unconfirmed first messages or composer text, and a repeated `:q`
+counts as the second press. In the composer a Ctrl or Alt chord is never
+text, except Ctrl+Alt together (AltGr on Windows consoles); only the global
+bindings that keep focus there (quit, palette) run. A failed send's text goes
+back to its own session (`hand_back`), never the open composer; nothing of them is persisted. Drafts are pruned only when their session leaves the unfiltered
+roster, not when "show all" hides it. A scroll-up read is recorded in
+`wide_reads`; a wide read landing with any other limit (asked before a close
+or a log rebuild) is dropped, and a reset frees the read slot (`resyncing`).
 
 `ui/` separates chrome, sidebar, dashboard, detail/chat, panes, overlays, review
 and runs. Use `modal_rect` to clamp overlay rectangles and test very small

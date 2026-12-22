@@ -1865,6 +1865,34 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
         "provider":"claude","model":"sonnet","transport":"stream","mode":"input",
         "subagents":child_ids.iter().map(|id| json!({"id":id,"type":"Explore","description":format!("Audit {id}"),
             "status":"complete","startedAt":1790852400000i64,"completedAt":1790852442000i64,"toolCalls":40})).collect::<Vec<_>>()});
+    // What each read shows once folded: rows coalesce (a tool result folds
+    // into its call), and the client's row and byte budget drops the oldest
+    // past it, so the settled count is the fold's, never the item count's.
+    // Folded as the controller folds each: the parent (a stream session) as
+    // a streaming transcript, a child's history as a whole read.
+    let folded = |reply: Value, streaming: bool| -> Result<usize> {
+        let mut transcript = crate::conversation::transcript::Transcript::default();
+        transcript.snapshot_for_transport(serde_json::from_value(reply)?, streaming);
+        Ok(transcript.rows.len())
+    };
+    let parent_rows = folded(
+        page(
+            &parent,
+            parent.len() as u64,
+            Some(crate::controller::CONVERSATION_PAGE),
+            None,
+        ),
+        true,
+    )?;
+    let child_rows = children
+        .iter()
+        .map(|(id, items)| {
+            Ok((
+                id.clone(),
+                folded(page(items, items.len() as u64, None, None), false)?,
+            ))
+        })
+        .collect::<Result<BTreeMap<String, usize>>>()?;
     let counter = calls.clone();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await?;
@@ -1943,14 +1971,10 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
         .await
         .map_err(|_| anyhow::anyhow!("switch did not settle"))?
     }
-    // Parent rows coalesce (a tool result folds into its call).
-    let parent_rows = parent_items.min(crate::controller::CONVERSATION_PAGE) * 3 / 5;
-    let child_rows = child_items * 3 / 5;
     let showing = |child: Option<String>| {
-        let rows = if child.is_some() {
-            child_rows
-        } else {
-            parent_rows
+        let rows = match &child {
+            Some(child) => child_rows.get(child).copied().unwrap_or_default(),
+            None => parent_rows,
         };
         move |view: &View| {
             view.shell.connected
@@ -2038,6 +2062,25 @@ pub async fn bench_switch(cycles: usize, parent_items: usize, child_items: usize
 #[cfg(test)]
 mod child_fixture_tests {
     use super::*;
+
+    /// The harness's top size settles: a child of 5000 items folds to more
+    /// rows than the client keeps, so the switch waits for the rows the
+    /// budget keeps, not one per item pair.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bench_switch_settles_at_the_largest_allowed_size() {
+        let items = 5000;
+        let mut transcript = crate::conversation::transcript::Transcript::default();
+        transcript.snapshot(
+            serde_json::from_value(page(&dense_items(items, "c"), items as u64, None, None))
+                .unwrap(),
+        );
+        assert!(
+            transcript.rows.len() < items * 3 / 5,
+            "the budget binds at this size, which the old settle check missed"
+        );
+        let report = bench_switch(1, items, items).await.unwrap();
+        assert!(report["child_to_parent"]["shown_p50_ms"].as_f64().is_some());
+    }
 
     #[test]
     fn child_lifecycle_finishes_the_same_children_and_ends_the_turn() {

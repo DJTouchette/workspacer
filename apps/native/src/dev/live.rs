@@ -131,3 +131,157 @@ pub async fn run(
     }
     result
 }
+
+/// The pids of `claude --resume <id>` CLIs running now (not their shims).
+/// Empty where `ps` is not available.
+fn resume_pids(id: &str) -> Vec<u32> {
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-Ao", "pid=,args="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let mut pids: Vec<u32> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains("--resume") && line.contains(id) && !line.contains("wks-shim"))
+        .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// Session `id`'s Claude transcript, under `CLAUDE_CONFIG_DIR` or
+/// `~/.claude`.
+fn transcript_file(id: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?;
+    let name = format!("{id}.jsonl");
+    std::fs::read_dir(root.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|project| project.path().join(&name))
+        .find(|path| path.is_file())
+}
+
+/// Resume pre-warm against a real provider: one disposable Claude session,
+/// stopped and resumed twice through the production Controller, cold and
+/// then pre-warmed (`Command::Prewarm` a few seconds ahead of the message),
+/// timing each resume from its message to the reply. The hub must have
+/// `sessions.prewarmResume` on; its log says whether the CLI was adopted
+/// (`prewarm_adopted`, `first_reply prewarmed=true`).
+pub async fn prewarm(config: Config, cwd: PathBuf, model: String, lead: Duration) -> Result<Value> {
+    use crate::launch::{Permission, new_session::NewSession};
+    ensure!(
+        cwd.is_absolute() && cwd.is_dir(),
+        "Live-test cwd must be an existing absolute directory"
+    );
+    let controller = Controller::start(config.clone());
+    wait_for(&controller, |v| v.shell.connected).await?;
+    let (bus, events) = Client::start(config.clone());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            match events.recv().await? {
+                Event::Connected => return Ok(()),
+                Event::Disconnected(reason) => return Err(anyhow!(reason)),
+                _ => {}
+            }
+        }
+    })
+    .await??;
+    let spawn = bus
+        .call(
+            methods::LAUNCH_SPAWN,
+            json!({"provider":"claude","transport":"stream","cwd":cwd,"model":model,
+                "label":"Native pre-warm live test","skipPermissions":false,
+                "message":"Disposable pre-warm test. Do not use tools. Reply with exactly READY_0."}),
+        )
+        .await?;
+    let id = spawn["sessionId"]
+        .as_str()
+        .ok_or_else(|| anyhow!("spawn answered {spawn}"))?
+        .to_owned();
+    let request = |message: &str| NewSession {
+        provider: crate::kernel::Provider::Claude,
+        cwd: cwd.to_string_lossy().into_owned(),
+        label: "Native pre-warm live test".into(),
+        model: model.clone(),
+        message: message.into(),
+        permission: Permission::Ask,
+        resume_session_id: Some(id.clone()),
+        ..Default::default()
+    };
+    select(&controller, &id).await?;
+    wait_for(&controller, |v| answered(v, &id, "READY_0")).await?;
+    let stop = || async {
+        bus.call(
+            methods::SESSIONS_SIGNAL,
+            json!({"sessionId":id,"signal":"SIGTERM"}),
+        )
+        .await?;
+        wait_for(&controller, |v| {
+            v.sessions
+                .roster
+                .iter()
+                .any(|s| s.id == id.as_str() && s.stopped())
+        })
+        .await
+    };
+    let mut report = json!({"session_id": id, "model": model, "lead_ms": lead.as_millis() as u64});
+    for (round, warm) in [("cold", false), ("prewarmed", true)] {
+        stop().await?;
+        let mut warmed = Vec::new();
+        if warm {
+            controller.command(Command::Prewarm(Some(request(""))))?;
+            tokio::time::sleep(lead).await;
+            warmed = resume_pids(&id);
+        }
+        let marker = format!("{}_OK", round.to_uppercase());
+        let started = Instant::now();
+        controller.command(Command::Create(request(&format!(
+            "Do not use tools. Reply with exactly {marker}."
+        ))))?;
+        wait_for(&controller, |v| answered(v, &id, &marker)).await?;
+        report[round] = json!({"message_to_reply_ms": started.elapsed().as_millis() as u64});
+        if warm {
+            // Adopted: the one CLI started ahead of the message answered
+            // it, and no second one was started.
+            let after = resume_pids(&id);
+            report[round]["adopted"] = json!(warmed.len() == 1 && after == warmed);
+            report[round]["resume_pids"] = json!({"before": warmed, "after": after});
+        }
+    }
+    // Pre-warmed and then let go: the row, its unseen mark and its
+    // transcript read exactly as before.
+    stop().await?;
+    let settle = || async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        controller.command(Command::Refresh)?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let view = controller.views.borrow().clone();
+        let row = view
+            .sessions
+            .roster
+            .iter()
+            .find(|s| s.id == id.as_str())
+            .cloned();
+        let unseen = view.sessions.unseen_since(&id);
+        // The transcript file itself, byte for byte: a CLI that exits on
+        // its own appends to it even with no turn taken.
+        let transcript = transcript_file(&id).and_then(|path| std::fs::read(path).ok());
+        Ok::<_, anyhow::Error>((row, unseen, transcript))
+    };
+    let before = settle().await?;
+    controller.command(Command::Prewarm(Some(request(""))))?;
+    tokio::time::sleep(lead).await;
+    controller.command(Command::Prewarm(None))?;
+    let after = settle().await?;
+    report["discarded"] = json!({
+        "row_unchanged": before.0 == after.0,
+        "unseen_unchanged": before.1 == after.1,
+        "transcript_found": before.2.is_some(),
+        "transcript_file_unchanged": before.2.is_some() && before.2 == after.2,
+        "still_stopped": after.0.as_ref().is_some_and(|s| s.stopped()),
+    });
+    Ok(report)
+}

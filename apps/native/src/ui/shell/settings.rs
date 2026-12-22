@@ -815,6 +815,15 @@ impl Workspace {
         ));
         entries.push(Entry::new(
             S::Background,
+            "prewarm-resume",
+            "Pre-warm paused sessions",
+            "Opening a paused Claude session starts its CLI on the hub before you send, so the first reply comes sooner. Nothing is sent until you do; switching away stops it. Skipped when a SessionStart hook is configured.",
+            "pre-warm prewarm preload resume paused claude cli start faster first message boot",
+            Layout::Row,
+            self.render_prewarm_resume(cx),
+        ));
+        entries.push(Entry::new(
+            S::Background,
             "startup-checks",
             "At startup",
             "Reading usage fills the usage gauges before any session runs. The provider check sends one disposable turn to the Fleet Manager's provider, so a broken sign-in shows before you need it.",

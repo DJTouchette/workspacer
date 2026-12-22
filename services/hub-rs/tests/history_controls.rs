@@ -493,6 +493,63 @@ async fn run(root: PathBuf) {
             false
         );
     }
+
+    // A message the engine refuses carries a typed refusal through the bus,
+    // which a client acts on instead of the wording: `gone` for a session
+    // the engine does not hold (one it let go a week after it stopped),
+    // `ended` for one that stopped (ended on purpose, so not resumed here).
+    let code = |error: &anyhow::Error| {
+        workspacer_kernel::Refusal::of(error.as_ref()).map(|refusal| refusal.code.clone())
+    };
+    let gone = client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId":"never-held-0001","text":"hello"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code(&gone).as_deref(),
+        Some(workspacer_kernel::refusal::GONE),
+        "{gone:#}"
+    );
+    client
+        .call(
+            "sessions.signal",
+            json!({"sessionId":id,"signal":"SIGTERM"}),
+        )
+        .await
+        .unwrap();
+    until("the session ended", async || {
+        client
+            .call("sessions.snapshots", json!({}))
+            .await
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["sessionId"] == json!(id) && row["mode"] == "stopped")
+    })
+    .await;
+    let ended = client
+        .call(
+            "sessions.sendMessage",
+            json!({"sessionId":id,"text":"once more"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code(&ended).as_deref(),
+        Some(workspacer_kernel::refusal::ENDED),
+        "{ended:#}"
+    );
+    // (Its driver gone, or its row stopped: 410 or 409, `ended` either way.)
+    assert!(
+        ended
+            .to_string()
+            .starts_with("message delivery rejected: daemon returned 4"),
+        "the engine's words still read the same: {ended}"
+    );
     drop(client);
     backend.shutdown().await.unwrap();
 }

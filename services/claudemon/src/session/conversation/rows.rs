@@ -261,6 +261,7 @@ pub fn items_from_row(value: &Value, marking: ApiErrorMarking) -> Vec<Conversati
                     out.push(ConversationItem::UserMessage {
                         text,
                         uuid: value.get("uuid").and_then(Value::as_str).map(str::to_owned),
+                        receipt_uuid: None,
                         timestamp: ts,
                     });
                 }

@@ -118,6 +118,12 @@ pub(crate) fn install(registrar: &mut Registrar, services: &Services) {
     };
     if let Some(coordinator) = services.spawn_coordinator.clone() {
         let forks = coordinator.clone();
+        let prewarms = coordinator.clone();
+        // A resume started ahead of its message; see `prewarm_for`.
+        registrar.handler(methods::LAUNCH_PREWARM, move |caller, params| {
+            let coordinator = prewarms.clone();
+            async move { coordinator.prewarm_for(caller, params).await }
+        });
         registrar.handler(methods::LAUNCH_SPAWN, move |caller, params| {
             let coordinator = coordinator.clone();
             async move { coordinator.spawn_for(caller, params).await }

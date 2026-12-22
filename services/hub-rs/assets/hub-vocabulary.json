@@ -60,6 +60,7 @@
     "launch.handoffBrief",
     "launch.handoffSummaryBrief",
     "launch.models",
+    "launch.prewarm",
     "launch.providers",
     "launch.spawn",
     "layout.get",

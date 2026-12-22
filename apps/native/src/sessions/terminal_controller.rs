@@ -109,6 +109,13 @@ impl ControllerLoop {
                 cols,
                 rows,
             } => {
+                // A launch shown ahead of its receipt: no shell is started
+                // under an id the hub may yet replace, in a folder that may
+                // not be where the agent runs. The window opens it once the
+                // receipt names the session.
+                if self.launching(&agent.as_str().into()) {
+                    return;
+                }
                 // A linked machine's session: its shell would be there, and
                 // shell output is not forwarded between hubs.
                 if crate::topology::federation::host_of(&agent).is_some() {
@@ -226,6 +233,9 @@ impl ControllerLoop {
                 cols,
                 rows,
             } => {
+                if self.launching(&agent.as_str().into()) {
+                    return;
+                }
                 if let Some(id) = self.shells.get_mut(&agent).and_then(|s| s.id.take()) {
                     self.kill_shell(id);
                 }

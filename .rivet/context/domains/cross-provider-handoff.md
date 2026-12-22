@@ -67,7 +67,7 @@ another; do not treat these filenames as immutable request identities.
 A persisted brief names `<same stem>-transcript.md` beside it
 (`build_transcript`): every retained message uncut, one line per tool call, no
 tool output or reasoning. It is bounded only by what the daemon retains (5,000
-live items; 2,000 items / 8 MiB when replayed from disk). `no_persist` briefs
+live items; 2,000 items / 8 MiB for a Claude transcript replayed from disk). `no_persist` briefs
 name none, so the summary and agent tiers' files do not either, except through
 their mechanical fallback.
 

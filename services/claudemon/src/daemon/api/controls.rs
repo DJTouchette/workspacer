@@ -19,6 +19,7 @@ pub(super) struct SignalPayload {
 
 pub(super) async fn post_signal(
     State(store): State<SessionStore>,
+    State(db): State<Db>,
     Path(id): Path<String>,
     Json(payload): Json<SignalPayload>,
 ) -> impl IntoResponse {
@@ -59,6 +60,32 @@ pub(super) async fn post_signal(
         };
     }
     let Some(handle) = store.wrapper(&id) else {
+        // Nothing runs, but one paused by the idle shutdown would come back
+        // with its next message: ending it is what stops that, also when
+        // only its history row is left.
+        if matches!(
+            payload.signal,
+            crate::protocol::Signal::Sigterm | crate::protocol::Signal::Sigkill
+        ) && valid_session_id(&id)
+        {
+            let resident = store.end_idle_stopped(&id);
+            let row = id.clone();
+            let recorded = tokio::task::spawn_blocking(move || db.end_idle_stopped(&row)).await;
+            match recorded {
+                Ok(Ok(recorded)) if resident || recorded => {
+                    return Json(json!({ "ok": true, "signal": payload.signal })).into_response();
+                }
+                Ok(Ok(_)) => {}
+                failed => {
+                    tracing::warn!(session = %id, ?failed, "recording a paused session's end failed");
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "the session's end could not be recorded",
+                    )
+                        .into_response();
+                }
+            }
+        }
         return (StatusCode::NOT_FOUND, "no wrapper attached").into_response();
     };
     if handle

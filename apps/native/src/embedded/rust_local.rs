@@ -3,7 +3,7 @@ use crate::shell::data_dir::{PREVIEW_DATA_FOLDER, adopt_preview_directory};
 use std::path::PathBuf;
 
 /// Backend stores are isolated from an existing Go stack. Provider accounts
-/// and the owner's manual Claude hook integration still use their chosen home.
+/// and the cleanup of old Claude hooks still use their chosen home.
 #[derive(Clone, Debug)]
 pub struct RustOptions {
     pub database: PathBuf,
@@ -12,8 +12,9 @@ pub struct RustOptions {
     pub home_dir: PathBuf,
     /// An explicit host override; None follows the shared config/environment.
     pub usage_poll_on_boot: Option<bool>,
-    /// Point the home's Claude hook settings at this engine. Off for a second
-    /// instance beside a live one, which would otherwise take its hooks.
+    /// Remove the hooks earlier versions left in the home's Claude settings
+    /// files at startup. Nothing is ever added to them, so a second instance
+    /// beside a live one takes nothing from it either way.
     pub claude_hooks: bool,
     /// The MCP port a first launch tries before any free one; later launches
     /// reuse whichever it got. Only the default install asks for the
@@ -163,7 +164,8 @@ pub(super) async fn run(
         .as_ref()
         .map(|directory| directory.join("jobs.json"));
     // The desktop owner strips the claudemon hooks earlier versions merged
-    // into the user's Claude settings; PTY launches now carry their own.
+    // into the user's Claude settings files, each profile's included. Normal
+    // sessions use no hooks; terminal ones carry their own per launch.
     hub_options.claude_hook_settings = options
         .claude_hooks
         .then(|| options.home_dir.join(".claude/settings.json"));

@@ -365,6 +365,31 @@ fn a_delivery_receipt_shows_on_the_matching_bubble(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("message-receipt").is_some());
 }
 
+/// A message sent while the agent works is echoed with no uuid a rewind can
+/// name, only the one its receipts go by: its bubble says the agent holds
+/// it, and offers no history control.
+#[gpui::test]
+fn a_steered_messages_bubble_says_the_agent_holds_it(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _commands, _updates) = fixture(cx);
+    visual.simulate_resize(size(px(1200.), px(800.)));
+    let steered = |receipt: serde_json::Value| {
+        chat(
+            "claude",
+            "stream",
+            json!([{"kind":"user_message","text":"And the docs","receipt_uuid":UUID}]),
+            json!({ "messageReceipts": [receipt] }),
+        )
+    };
+    // The same words for a message only about to start would be wrong.
+    let own = json!({"uuid":UUID,"state":"queued","at":1});
+    show(&workspace, &mut visual, steered(own));
+    assert!(visual.debug_bounds("message-receipt").is_none());
+    let held = json!({"uuid":UUID,"state":"queued","at":1,"mid_turn":true});
+    show(&workspace, &mut visual, steered(held));
+    assert!(visual.debug_bounds("message-receipt").is_some());
+    assert!(visual.debug_bounds("fork-from-here").is_none());
+}
+
 #[gpui::test]
 fn session_page_compacts_forks_and_reconnects_mcp_servers(cx: &mut TestAppContext) {
     let (workspace, mut visual, mut commands, _updates) = fixture(cx);
@@ -621,6 +646,8 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
         error: Some("Request refused".into()),
+        refusal: None,
+        delivered: Default::default(),
     });
     show(&workspace, &mut visual, refused);
     assert!(cx.opened_url().is_none());
@@ -633,6 +660,8 @@ fn an_mcp_link_opens_only_once_its_open_answer_is_accepted(cx: &mut TestAppConte
         session: "a".into(),
         action: Action::Answers(vec!["Open".into()], Some("e-1".into())),
         error: None,
+        refusal: None,
+        delivered: Default::default(),
     });
     show(&workspace, &mut visual, accepted);
     assert_eq!(
@@ -670,6 +699,8 @@ fn a_look_alike_agent_question_is_never_an_mcp_elicitation(cx: &mut TestAppConte
             session: "a".into(),
             action: Action::Answers(vec!["Open".into()], Some("q-1".into())),
             error: None,
+            refusal: None,
+            delivered: Default::default(),
         });
         view
     };

@@ -9,12 +9,14 @@ fn ready() -> CleanupState {
     CleanupState {
         maintenance_supported: true,
         sessions: vec![],
+        prewarms: vec![],
     }
 }
 fn with_sessions(sessions: Value) -> CleanupState {
     CleanupState {
         maintenance_supported: true,
         sessions: sessions.as_array().unwrap().clone(),
+        prewarms: vec![],
     }
 }
 fn write(file: impl AsRef<Path>, body: &str) {
@@ -438,6 +440,97 @@ async fn does_not_clean_a_live_session_even_when_its_cwd_is_nested() {
     }
 }
 
+/// A pre-warmed CLI has no row and holds no fence once the engine lists it:
+/// its listed directory protects the worktree like a live session's, even
+/// when the session's own row is stopped and long past its cooldown.
+#[tokio::test]
+async fn does_not_clean_a_worktree_a_prewarmed_cli_runs_in() {
+    let f = Fixture::new();
+    generate(f.cwd.join("bin").join("output.dll"));
+    std::fs::create_dir(f.cwd.join("src")).unwrap();
+    let stopped = json!([{"mode": "stopped", "cwd": f.cwd, "updated_at": "2020-01-01T00:00:00Z"}]);
+    for prewarmed in [f.cwd.clone(), f.cwd.join("src")] {
+        let mut state = with_sessions(stopped.clone());
+        state.prewarms = vec![path(&prewarmed).to_owned()];
+        let report = f.sweep(state, true, Duration::ZERO).await;
+        assert!(
+            report.skipped[0].reason.contains("pre-warmed session"),
+            "{report:?}"
+        );
+        assert!(report.artifacts.is_empty());
+        assert!(f.cwd.join("bin").exists());
+    }
+    // One it cannot place (not absolute) protects everything, as an
+    // unplaceable live row does.
+    let mut state = ready();
+    state.prewarms = vec!["relative/dir".to_owned()];
+    let report = f.sweep(state, true, Duration::ZERO).await;
+    assert!(
+        report.skipped[0].reason.contains("no verifiable"),
+        "{report:?}"
+    );
+    assert!(f.cwd.join("bin").exists());
+    // Elsewhere, it does not.
+    let mut state = with_sessions(stopped);
+    let elsewhere = f.dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    state.prewarms = vec![path(&elsewhere).to_owned()];
+    let report = f.sweep(state, true, Duration::ZERO).await;
+    assert_eq!(report.artifacts[0].action, Action::Removed, "{report:?}");
+}
+
+/// The engine's pre-warms are read beside its rows; a daemon without the
+/// route has none, and anything else unreadable refuses cleanup.
+#[tokio::test]
+async fn reads_the_engines_prewarms_and_refuses_when_they_are_unreadable() {
+    use axum::{Json, Router, http::StatusCode, routing::get};
+    async fn serve(held: Option<(StatusCode, Value)>) -> String {
+        let mut app = Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    let mut response = axum::response::IntoResponse::into_response("ok");
+                    response
+                        .headers_mut()
+                        .insert("X-Workspacer-Maintenance", "1".parse().unwrap());
+                    response
+                }),
+            )
+            .route("/sessions", get(|| async { Json(json!([])) }));
+        if let Some((status, body)) = held {
+            app = app.route(
+                "/sessions/prewarm/held",
+                get(move || async move { (status, Json(body)) }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let held =
+        json!([{"session_id": "s1", "cwd": "/w/one"}, {"session_id": "s2", "cwd": "/w/two"}]);
+    let url = serve(Some((StatusCode::OK, held))).await;
+    let state = load_worktree_cleanup_state(&client, &url).await.unwrap();
+    assert_eq!(state.prewarms, ["/w/one", "/w/two"]);
+    let state = load_worktree_cleanup_state(&client, &serve(None).await)
+        .await
+        .unwrap();
+    assert!(state.prewarms.is_empty(), "an older daemon");
+    for bad in [
+        (StatusCode::INTERNAL_SERVER_ERROR, json!([])),
+        (StatusCode::OK, json!({"held": []})),
+        (StatusCode::OK, json!([{"session_id": "s1"}])),
+    ] {
+        let url = serve(Some(bad.clone())).await;
+        assert!(
+            load_worktree_cleanup_state(&client, &url).await.is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn protects_original_and_live_directories_unknown_live_cwd_recent_stops_and_recent_artifacts()
 {
@@ -492,6 +585,7 @@ async fn requires_compatible_daemon_state_and_releases_the_lease_after_errors() 
     let unsupported = CleanupState {
         maintenance_supported: false,
         sessions: vec![],
+        prewarms: vec![],
     };
     assert!(
         f.sweep(unsupported.clone(), true, Duration::ZERO)

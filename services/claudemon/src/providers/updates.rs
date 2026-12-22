@@ -278,6 +278,7 @@ pub fn conversation_item(update: &AgentUpdate) -> Option<ConversationItem> {
         AgentUpdate::UserText(text) => Some(ConversationItem::UserMessage {
             text: text.clone(),
             uuid: None,
+            receipt_uuid: None,
             timestamp: now,
         }),
         AgentUpdate::ToolUse { id, name, input } => Some(ConversationItem::ToolUse {

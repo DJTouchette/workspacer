@@ -25,6 +25,13 @@ impl View {
         self.sessions.selected.as_ref().map(SessionId::as_str)
     }
 
+    /// Whether the selected session is a launch shown ahead of its receipt:
+    /// there is no agent yet to take anything. Other sessions are untouched
+    /// by a launch on its way.
+    pub fn launching_selected(&self) -> bool {
+        self.launch.shown.is_some() && self.launch.shown == self.sessions.selected
+    }
+
     /// Whether `id` is the selected session.
     pub fn is_selected(&self, id: &str) -> bool {
         self.selected_id() == Some(id)

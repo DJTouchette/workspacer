@@ -128,7 +128,12 @@ a one-second refresh throttle and backwards-sequence rebuild. This mobile code
 currently anchors subsequent fetches at the last returned `seq`; the full
 renderer instead re-reads the latest held item to handle coalesced growth. Do
 not promise equivalent streaming/retention behavior from similarly named
-folders or from rich mock snapshots. Client silence is not proof of no daemon
+folders or from rich mock snapshots. Per-turn state (answered-question
+traces, fleet-card disclosures, id-less work cards) is keyed by the reply's
+`item_ids` (each item's first-push sequence, which coalesced fragments never
+move) namespaced by `epoch` / `idle_epoch`; never by `seq - items.length`,
+since `seq` counts every fragment. A read in another `epoch` than the one held
+is a rebuilt log and is read again whole, even at a higher `seq`. Client silence is not proof of no daemon
 progress; heartbeat and progress-fingerprint evidence differ by transport.
 
 Mobile node controls treat stopping before offering wake. Wake/pause/reconnect

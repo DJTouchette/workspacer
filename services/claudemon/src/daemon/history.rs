@@ -6,7 +6,8 @@
 //! once evicted from memory. This task follows the session-update stream
 //! instead, which every provider drives:
 //!
-//! - A row is written on every mode change, and at most every
+//! - A row is written on every mode change (or change of the transport or
+//!   config root it runs with), and at most every
 //!   [`RECORD_EVERY`] otherwise. A row is only *created* for a session seen in
 //!   an agent mode, so terminal shells, which share the spawn path, never
 //!   enter History.
@@ -35,7 +36,7 @@ const COPY_QUEUE: usize = 256;
 
 pub(crate) fn spawn(store: SessionStore, db: Db) {
     let (copy_tx, copy_rx) = mpsc::channel(COPY_QUEUE);
-    tokio::spawn(copy_worker(db.clone(), copy_rx));
+    tokio::spawn(copy_worker(store.clone(), db.clone(), copy_rx));
     tokio::spawn(async move {
         Recorder::new(store, db, copy_tx).run().await;
     });
@@ -46,7 +47,31 @@ struct Recorder {
     db: Db,
     copies: mpsc::Sender<SessionState>,
     seen_agent: HashSet<String>,
-    last: HashMap<String, (SessionMode, Instant)>,
+    last: HashMap<String, (Mark, Instant)>,
+    /// The last sweep's look for transcripts.
+    settling: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// What a row write is due on whenever it changes: the session's mode, the
+/// transport and config root it runs with (what a restarted engine needs to
+/// read and resume it, stamped once at its launch), whether it was used, and
+/// why it stopped (dropped when a paused session is ended).
+type Mark = (
+    SessionMode,
+    crate::session::state::Transport,
+    Option<String>,
+    bool,
+    Option<String>,
+);
+
+fn mark(state: &SessionState) -> Mark {
+    (
+        state.mode,
+        state.transport.clone(),
+        state.config_root.clone(),
+        state.conversation_recorded(),
+        state.stop_reason.clone(),
+    )
 }
 
 impl Recorder {
@@ -57,6 +82,7 @@ impl Recorder {
             copies,
             seen_agent: HashSet::new(),
             last: HashMap::new(),
+            settling: None,
         }
     }
 
@@ -93,16 +119,21 @@ impl Recorder {
         if history::agent_mode(state.mode) {
             self.seen_agent.insert(id.clone());
         }
-        let prior = self.last.get(&id).copied();
-        let changed = prior.is_none_or(|(mode, _)| mode != state.mode);
+        let now = mark(&state);
+        let prior = self.last.get(&id);
+        let stopping = prior.is_none_or(|(was, _)| was.0 != state.mode);
+        let changed = prior.is_none_or(|(was, _)| *was != now);
         let due = prior.is_none_or(|(_, at)| at.elapsed() >= RECORD_EVERY);
         if !changed && !due {
             return;
         }
-        self.last.insert(id, (state.mode, Instant::now()));
+        self.last.insert(id, (now, Instant::now()));
         let stopped = state.mode == SessionMode::Stopped;
         self.write(vec![state.clone()]).await;
-        if changed && stopped {
+        if stopping && stopped {
+            // Off this loop: a look at the disk must not hold up row writes.
+            let (store, id) = (self.store.clone(), state.session_id.clone());
+            tokio::spawn(async move { store.settle_stopped(&id).await });
             self.queue_copy(state);
         }
     }
@@ -115,9 +146,15 @@ impl Recorder {
                 self.seen_agent.insert(state.session_id.clone());
             }
             self.last
-                .insert(state.session_id.clone(), (state.mode, Instant::now()));
+                .insert(state.session_id.clone(), (mark(state), Instant::now()));
         }
         self.write(states.clone()).await;
+        // A stop missed in a lag, a look that boot did not wait for, or an
+        // answer due another look. Off this loop, one at a time.
+        if self.settling.as_ref().is_none_or(|task| task.is_finished()) {
+            let store = self.store.clone();
+            self.settling = Some(tokio::spawn(async move { store.settle_restored().await }));
+        }
         for state in states {
             self.queue_copy(state);
         }
@@ -132,7 +169,10 @@ impl Recorder {
             .map(|s| {
                 (
                     HistoryFacts::from_state(s),
-                    self.seen_agent.contains(&s.session_id),
+                    // A terminal agent without hooks never leaves Unknown;
+                    // its transcript, found as it closed, says it is one.
+                    self.seen_agent.contains(&s.session_id)
+                        || (s.provider.is_claude() && s.transcript_path.is_some()),
                 )
             })
             .collect();
@@ -150,10 +190,14 @@ impl Recorder {
     }
 }
 
-async fn copy_worker(db: Db, mut rx: mpsc::Receiver<SessionState>) {
+async fn copy_worker(store: SessionStore, db: Db, mut rx: mpsc::Receiver<SessionState>) {
     while let Some(state) = rx.recv().await {
-        if let Err(err) = copy_one(&db, &state).await {
-            tracing::debug!(?err, session = %state.session_id, "transcript copy skipped");
+        match copy_one(&db, &state).await {
+            Ok(true) => store.note_conversation_on_record(&state.session_id),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::debug!(?err, session = %state.session_id, "transcript copy skipped");
+            }
         }
     }
 }
@@ -166,9 +210,10 @@ pub(crate) async fn source_transcript(state: &SessionState) -> Option<PathBuf> {
         .await
 }
 
-async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
+/// Whether the session has a transcript to copy.
+async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<bool> {
     let Some(path) = source_transcript(state).await else {
-        return Ok(());
+        return Ok(false);
     };
     let db = db.clone();
     let id = state.session_id.clone();
@@ -184,7 +229,7 @@ async fn copy_one(db: &Db, state: &SessionState) -> anyhow::Result<()> {
         Ok(())
     })
     .await??;
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -252,5 +297,132 @@ mod tests {
             std::fs::read(&copy.copy).unwrap(),
             std::fs::read(&transcript).unwrap()
         );
+    }
+
+    /// What a stream session was used for reaches its row as it happens, and
+    /// a restarted engine still lists it. One stopped unused is found out
+    /// when it stops, and its row says so to everyone watching.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_used_stream_session_is_recorded_as_used_and_an_unused_one_as_unused() {
+        use crate::session::evidence::SessionUse;
+        use crate::session::state::Transport;
+        let store = SessionStore::new();
+        let db = Db::open(crate::testtmp::db_path("recorder-use")).unwrap();
+        spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let root = crate::testtmp::dir().join(format!("use-root-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.to_string_lossy().into_owned();
+        let mut updates = store.subscribe();
+        for id in ["use-1", "idle-2"] {
+            let stream = Some(Transport::Stream);
+            store.register_managed_as(id, "/work/use", "claude", stream, Some(&root));
+        }
+        let mut used = SessionUse {
+            prompts: 1,
+            tool_calls: 0,
+            first_prompt: Some("fix the login".into()),
+        };
+        store.raise_use("use-1", &used);
+        // Written on the first sign of use, not at the turn's end.
+        let row = until(|| {
+            db.history_row("use-1")
+                .unwrap()
+                .filter(|row| row.user_prompts == 1)
+        })
+        .await;
+        assert_eq!(row.first_prompt.as_deref(), Some("fix the login"));
+        used.tool_calls = 3;
+        store.raise_use("use-1", &used);
+        for id in ["use-1", "idle-2"] {
+            store.set_managed_mode(id, SessionMode::Stopped, PendingWrite::Keep);
+        }
+        until(|| {
+            db.history_row("use-1")
+                .unwrap()
+                .filter(|r| r.tool_calls == 3)
+        })
+        .await;
+        // The unused row is settled and published again, saying so.
+        until(|| {
+            updates
+                .try_recv()
+                .ok()
+                .filter(|update| update.session_id == "idle-2" && update.state.is_empty_stopped())
+        })
+        .await;
+        assert!(!store.get("use-1").unwrap().is_empty_stopped());
+
+        let restarted = SessionStore::new();
+        restarted.hydrate(db.load_recent_sessions(10).unwrap());
+        restarted.settle_restored().await;
+        let state = restarted.get("use-1").unwrap();
+        assert_eq!((state.user_prompts, state.tool_calls), (1, 3));
+        assert!(!state.is_empty_stopped());
+        assert!(restarted.get("idle-2").unwrap().is_empty_stopped());
+
+        // Evicted from memory and resumed: it counts on from its history.
+        let resumed = SessionStore::new();
+        resumed.register_managed("use-1", "/work/use", "claude");
+        resumed.restore_use(&db, "use-1");
+        assert_eq!(resumed.session_use("use-1").prompts, 1);
+        assert_eq!(resumed.session_use("use-1").tool_calls, 3);
+    }
+
+    /// A Claude stream session started with no message and never used gets
+    /// one record, at its registration, before the app may close: that row
+    /// already says it ran on the stream transport and where its CLI writes
+    /// (its config root), so a restarted engine rebuilds it as it was and
+    /// can still vouch that it never wrote a transcript. Before, the row
+    /// read `pty` with no config root, and the session read Paused after a
+    /// restart, then failed to resume ("No conversation found").
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unused_stream_session_is_recorded_with_its_transport_and_config_root() {
+        use crate::session::state::Transport;
+        let store = SessionStore::new();
+        let db = Db::open(crate::testtmp::db_path("recorder-idle")).unwrap();
+        spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let root = crate::testtmp::dir().join(format!("idle-root-{}", std::process::id()));
+        let root_text = root.to_string_lossy().into_owned();
+        store.register_managed_as(
+            "idle-1",
+            "/work/idle",
+            "claude",
+            Some(Transport::Stream),
+            Some(&root_text),
+        );
+        let row = until(|| db.history_row("idle-1").unwrap()).await;
+        assert_eq!(row.transport(), "stream");
+        assert_eq!(row.config_root.as_deref(), Some(root_text.as_str()));
+
+        // A restarted engine: the row is all it has of it.
+        let restarted = SessionStore::new();
+        restarted.hydrate(
+            db.load_recent_sessions(10)
+                .unwrap()
+                .into_iter()
+                .filter(|s| s.id == "idle-1")
+                .collect(),
+        );
+        let state = restarted.get("idle-1").expect("rebuilt");
+        assert_eq!(state.transport, Transport::Stream);
+        assert_eq!(state.config_root.as_deref(), Some(root_text.as_str()));
+
+        // A row first written without them is written again once the row
+        // has them: a change of transport or root is due a write too.
+        store.register_managed("late-1", "/work/late", "claude");
+        until(|| db.history_row("late-1").unwrap()).await;
+        store.set_transport("late-1", Transport::Stream);
+        store.set_config_root("late-1", &root_text);
+        // Any update of it, its mode unchanged.
+        store.set_observed_permission_mode("late-1", "plan");
+        let row = until(|| {
+            db.history_row("late-1")
+                .unwrap()
+                .filter(|r| r.config_root.is_some())
+        })
+        .await;
+        assert_eq!(row.transport(), "stream");
     }
 }

@@ -12,7 +12,7 @@ async fn provider_status_bursts_publish_one_row() {
     store.register_managed("burst", "/tmp", "claude");
     let mut updates = store.subscribe();
     for state in ["queued", "started", "completed"] {
-        assert!(store.update_provider_status("burst", |s| s.record_receipt("u1", state, 1)));
+        assert!(store.update_provider_status("burst", |s| s.record_receipt("u1", state, 1, false)));
     }
     assert_eq!(
         store.get("burst").unwrap().provider_status.message_receipts[0].state,
@@ -917,6 +917,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         crate::store::RestoredSession {
             id: "old2".into(),
@@ -932,6 +933,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         crate::store::RestoredSession {
             id: "old3".into(),
@@ -947,6 +949,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         crate::store::RestoredSession {
             id: "fresh".into(),
@@ -962,6 +965,7 @@ fn evict_stale_stopped_drops_archived_but_keeps_live_and_fresh() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
     ]);
     // A live session must always survive, however old the clock says it is.
@@ -1063,6 +1067,7 @@ fn a_rehydrated_session_folds_real_usage_from_its_transcript() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
 
     let state = store.get("restored").expect("hydrated");
@@ -1101,6 +1106,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
         // Same id as the live one — must NOT overwrite it back to stopped.
         crate::store::RestoredSession {
@@ -1117,6 +1123,7 @@ fn hydrate_restores_sessions_as_stopped_without_clobbering_live() {
             config_root: None,
             provider: None,
             transport: None,
+            conversation_on_record: false,
         },
     ]);
 
@@ -1166,6 +1173,7 @@ fn hydrate_preserves_an_opaque_non_claude_dash_one_m_companion() {
         config_root: None,
         provider: None,
         transport: None,
+        conversation_on_record: false,
     }]);
 
     let restored = store.get("opaque").unwrap();
@@ -1665,7 +1673,7 @@ fn a_message_posted_before_the_driver_is_up_is_refused() {
 fn queued_first_message_is_delivered_when_the_managed_driver_registers() {
     let store = SessionStore::new();
     store.register_managed("m1", "/tmp", "claude");
-    assert!(store.queue_first_message("m1", "do the thing"));
+    assert!(store.queue_first_message("m1", "do the thing", None));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input("m1", tx);
@@ -1681,8 +1689,8 @@ fn queued_first_message_is_delivered_when_the_managed_driver_registers() {
 fn queued_first_messages_drain_in_order() {
     let store = SessionStore::new();
     store.register_managed("m1", "/tmp", "codex");
-    store.queue_first_message("m1", "first");
-    store.queue_first_message("m1", "second");
+    store.queue_first_message("m1", "first", None);
+    store.queue_first_message("m1", "second", None);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input("m1", tx);
@@ -1697,7 +1705,7 @@ fn queued_first_messages_drain_in_order() {
 fn a_blank_first_message_is_not_queued() {
     let store = SessionStore::new();
     store.register_managed("m1", "/tmp", "pi");
-    assert!(!store.queue_first_message("m1", "   \n "));
+    assert!(!store.queue_first_message("m1", "   \n ", None));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     store.register_managed_input("m1", tx);
@@ -1716,7 +1724,7 @@ fn a_pty_first_message_waits_for_the_input_transition() {
             tx: mpsc::unbounded_channel().0,
         },
     );
-    assert!(store.queue_first_message("p1", "do the thing"));
+    assert!(store.queue_first_message("p1", "do the thing", None));
     // Not drained by a managed registration it has nothing to do with, and
     // not lost: it is still queued for the Input flush.
     assert_eq!(
@@ -2134,11 +2142,20 @@ fn a_used_session_stays_resumable_after_its_pty_exits() {
     assert!(store.wrapper("s1").is_none(), "live plumbing is gone");
 }
 
-#[test]
-fn a_session_that_never_bound_is_dropped_whole() {
+#[tokio::test]
+async fn a_session_that_never_bound_is_dropped_whole() {
     let store = SessionStore::new();
     store.register_spawn("ghost", "/work", handle());
-    // No SessionStart, no prompt: claude died before it ever came up.
+    assert!(
+        store.is_resumable("ghost"),
+        "nothing says where its CLI would have written: kept"
+    );
+    // No SessionStart, no prompt, and no transcript under the config root it
+    // ran with: claude died before it ever came up.
+    let root = crate::testtmp::dir().join(format!("ghost-root-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    store.set_config_root("ghost", &root.to_string_lossy());
+    assert!(store.prove_unused("ghost").await);
     assert!(!store.is_resumable("ghost"));
     store.drop_pending_spawn("ghost", "/work", 1);
     assert!(store.get("ghost").is_none(), "nothing to resume, so no row");
@@ -3400,4 +3417,42 @@ async fn quiesce_pauses_quiet_sessions_and_optionally_waiting_ones() {
         "a turn in flight keeps its process"
     );
     assert_eq!(store.held_sessions(), vec!["busy".to_string()]);
+}
+
+/// A proof of disuse that turns out wrong is taken back, and everyone who
+/// was told it hears so: on a later look, and when a copy is made.
+#[tokio::test]
+async fn a_withdrawn_never_used_answer_is_published() {
+    let root = crate::testtmp::dir().join(format!("withdrawn-{}", std::process::id()));
+    let project = root.join("projects/-work-withdrawn");
+    std::fs::create_dir_all(&project).unwrap();
+    for by_look in [true, false] {
+        let store = SessionStore::new();
+        let id = format!("withdrawn-{by_look}");
+        store.register_managed_as(
+            &id,
+            "/work/withdrawn",
+            "claude",
+            Some(Transport::Stream),
+            Some(&root.to_string_lossy()),
+        );
+        store.set_managed_mode(&id, SessionMode::Stopped, PendingWrite::Keep);
+        let mut updates = store.subscribe();
+        store.settle_restored().await;
+        assert!(updates.try_recv().unwrap().state.is_empty_stopped());
+        // Answered: not looked at again so soon, and not published again.
+        store.settle_restored().await;
+        store.settle_stopped(&id).await;
+        assert!(updates.try_recv().is_err());
+        if by_look {
+            std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+            store.settle_stopped(&id).await;
+        } else {
+            store.note_conversation_on_record(&id);
+        }
+        let update = updates.try_recv().expect("published");
+        assert!(!update.state.is_empty_stopped() && !update.state.never_written);
+        assert!(!store.get(&id).unwrap().is_empty_stopped());
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

@@ -258,7 +258,10 @@ starts the new conversation and delivers the message there. The answer
 then carries the new `sessionId` and `redirected: true`; native and
 `/m-next` follow it. The send holds the conversation until it is done: a
 reset that starts meanwhile waits for it, so a message is never delivered
-into a conversation that is then ended, and two sends past the idle
+into a conversation that is then ended. A current conversation the closing
+app paused is resumed with the message when the user's client asks
+(`resumePaused`, native's composer); a former one is never brought back by a
+message, not even with the Lookout off. Two sends past the idle
 limit start one fresh conversation. A message delivered to a
 conversation while it is being replaced does not date the user's
 activity. The digest and the memory blocks go before the message as on
@@ -270,14 +273,17 @@ and native, `/m` and `/remote` wait that long for its answer. Only the
 route may take that long, and at most 390 s of it (past that the message
 is refused as not sent; a reset the route started still finishes). The
 caller waits for the rest of every send, the delivery above all, at most
-30 s more (`call timed out; outcome is unknown, …`; when the route sent
+30 s more, or the whole 420 s when the user's message may first resume a
+stopped session (`call timed out; outcome is unknown, …`; when the route sent
 the message to a fresh conversation, the error names it: `…; it went to
 the assistant's fresh conversation <id>`), but the delivery
 itself is never cut: it runs to its end, an idle-stopped target's resume
 and the Lookout's record of what it was shown included, and holds the
 conversation until it is done, so a reset never ends the conversation a
-message is still going into. A delivery wedged past 180 s lets the
-conversation go (and still runs on). A Peer's forwarded send never
+message is still going into. Only a delivery wedged past the sum of what
+its steps may take (`delivery_hold_cap`: two resumes, each a launch and the
+sends after it, one behind the other) lets the conversation go (and still
+runs on); one that crashes lets go at once. A Peer's forwarded send never
 reaches the Lookout and keeps the 30 s budget, as does an agent's send
 through the MCP facade. If routing itself fails, the message is refused, not delivered
 to the conversation it named.
@@ -618,7 +624,10 @@ Namespace `lookout.*`, owned by the Fleet context. Events: `lookout.changed`.
   for each member that needs the user or ended. A child's `needsYou` is
   reported under its root. At most 40 lines; the rest is counted. Backticks
   inside cannot close the block. The digest's `seq` is recorded as seen only
-  after the send succeeds; a failed send leaves it unread.
+  after the send succeeds; a failed send leaves it unread. The block is for
+  the agent: every client shows the message without it (and without the
+  memory blocks), as the user typed it (`workspacer-kernel`'s
+  `hub_blocks::user_words`; `userWords` in the browser clients).
 - **Lineage summaries.** A rolling summary per lineage root, not per
   session, made whether or not a Lookout is recorded, unless
   `agents.lookout.summaries` is false. Updates are led by the root:
