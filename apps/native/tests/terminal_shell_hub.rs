@@ -131,11 +131,8 @@ async fn default_shell_is_saved_on_the_hub_and_starts_the_next_terminal() {
     let mut screen = terminal::Emulator::new(30, 100);
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Some(chunk) = feed.take(&shell) {
-                if chunk.reset {
-                    screen = terminal::Emulator::new(30, 100);
-                }
-                screen.process(&chunk.bytes);
+            while let Some(op) = feed.next(&shell) {
+                screen.apply(op);
             }
             if screen.text().contains("shell=[/bin/sh]") {
                 break;
@@ -262,7 +259,7 @@ async fn bench_terminal_echo_latency() {
     let feed = view.sessions.terminal_feed.clone();
     // Let the prompt settle, then discard it.
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let _ = feed.take(&shell);
+    while feed.next(&shell).is_some() {}
     for (name, gap) in [
         ("spaced 120ms", 120u64),
         ("typing 30ms", 30),
@@ -284,7 +281,7 @@ async fn bench_terminal_echo_latency() {
                 .unwrap();
             let echoed = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    if feed.take(&shell).is_some_and(|c| !c.bytes.is_empty()) {
+                    if matches!(feed.next(&shell), Some(terminal::Op::Bytes(_))) {
                         return;
                     }
                     tokio::time::sleep(Duration::from_micros(200)).await;
@@ -315,7 +312,7 @@ async fn bench_terminal_echo_latency() {
             }))
             .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let _ = feed.take(&shell);
+        while feed.next(&shell).is_some() {}
     }
     host.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&root);

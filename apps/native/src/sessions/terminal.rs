@@ -5,18 +5,24 @@
 //! starts a process of its own. The controller keeps one shell per agent and
 //! attaches to it while it is on screen. Output arrives as `pty.bytes.<id>`
 //! events: the controller queues the bytes here, outside the per-frame view
-//! snapshot, and the window drains them into its emulator. Attaching replays
-//! the shell's retained screen, so reopening an agent's terminal shows the
-//! same shell with its output.
+//! snapshot, a background task per open terminal ([`parse`]) runs them through
+//! its emulator, and the window only takes the finished [`Frame`]. Attaching
+//! replays the shell's retained screen, so reopening an agent's terminal shows
+//! the same shell with its output.
 use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Mutex,
+    collections::{BTreeMap, HashMap, VecDeque},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
-/// Bytes queued for one shell before the window drains them. A window that
-/// stops draining (minimized, no frame) cannot grow this without bound; the
-/// controller re-attaches instead, which replays the current screen.
+/// Bytes queued for one shell before its parser reads them. Output faster
+/// than the parser cannot grow this without bound; the controller re-attaches
+/// instead, which replays the current screen.
 pub const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
+/// Output parsed before looking again at what the window asked for.
+pub const PARSE_BYTES: usize = 64 * 1024;
+/// How far a frame may fall behind while output keeps coming.
+const REFRESH: Duration = Duration::from_millis(8);
 /// Lines of scrollback each emulator keeps.
 pub const SCROLLBACK_LINES: usize = 5_000;
 /// Default size until the window has measured the terminal.
@@ -25,77 +31,233 @@ pub const DEFAULT_ROWS: u16 = 24;
 /// Most agents with a remembered shell (persisted per hub).
 pub const MAX_REMEMBERED: usize = 256;
 
-/// Output waiting for the window, per shell id. Output wakes the window
-/// through [`Feed::ready`], not a view republish: a noisy shell then costs a
-/// terminal redraw, not a rebuild of everything else.
+/// What passes between the controller, the parsers and the window, per shell
+/// id. The lock is only held to queue, hand over or swap, never to parse. A
+/// finished frame wakes the window through [`Feed::ready`], not a view
+/// republish: a noisy shell then costs a terminal redraw, not a rebuild of
+/// everything else.
 #[derive(Debug, Default)]
 pub struct Feed {
     inner: Mutex<HashMap<String, Pending>>,
+    /// Wakes the parsers: something was queued, or a frame was taken.
+    queued: tokio::sync::Notify,
+    /// Wakes the window: a frame is finished.
     ready: tokio::sync::Notify,
 }
 
 #[derive(Debug, Default)]
 struct Pending {
-    reset: bool,
-    bytes: Vec<u8>,
+    ops: VecDeque<Op>,
+    /// Output held in `ops`.
+    bytes: usize,
+    /// Scrolling the window asked for; it does not wait behind output.
+    scroll: Option<Op>,
+    /// The latest finished frame, until the window takes it.
+    frame: Option<Arc<Frame>>,
 }
 
-/// What the window should apply to a shell's emulator.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Chunk {
-    /// Start a fresh emulator first: an attach is about to replay the screen.
-    pub reset: bool,
-    pub bytes: Vec<u8>,
+impl Pending {
+    /// Drop the output so far: what follows is a replay. The grid keeps the
+    /// size it was last given.
+    fn restart(&mut self) {
+        let size = self.ops.iter().rfind(|op| matches!(op, Op::Resize { .. }));
+        let size = size.cloned();
+        *self = Self::default();
+        self.ops.extend(size);
+        self.ops.push_back(Op::Reset);
+    }
+}
+
+/// One step for a shell's emulator, in the order it has to happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Start a fresh emulator: an attach is about to replay the screen.
+    Reset,
+    Resize {
+        rows: u16,
+        cols: u16,
+    },
+    /// At most [`PARSE_BYTES`] of output.
+    Bytes(Vec<u8>),
+    /// Return to the live screen first (`live`), then move by `lines`
+    /// (positive = older).
+    Scroll {
+        live: bool,
+        lines: isize,
+    },
 }
 
 impl Feed {
-    /// Queue output. `false` means the window fell too far behind and the
-    /// queue was dropped; the caller must re-attach for a fresh replay.
-    pub fn push(&self, shell: &str, bytes: &[u8]) -> bool {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pending = inner.entry(shell.to_owned()).or_default();
-        if pending.bytes.len() + bytes.len() > MAX_PENDING_BYTES {
-            pending.bytes.clear();
-            pending.reset = true;
-            return false;
-        }
-        pending.bytes.extend_from_slice(bytes);
-        drop(inner);
-        self.ready.notify_one();
-        true
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Pending>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Resolves once output has been queued since the last wait.
-    pub async fn ready(&self) {
-        self.ready.notified().await;
+    /// Queue output. `false` means the parser fell too far behind and the
+    /// queue was dropped; the caller must re-attach for a fresh replay.
+    pub fn push(&self, shell: &str, bytes: &[u8]) -> bool {
+        let mut inner = self.lock();
+        let pending = inner.entry(shell.to_owned()).or_default();
+        let fits = pending.bytes + bytes.len() <= MAX_PENDING_BYTES;
+        if fits {
+            pending.bytes += bytes.len();
+            let mut rest = bytes;
+            if let Some(Op::Bytes(last)) = pending.ops.back_mut() {
+                let (head, tail) = rest.split_at(rest.len().min(PARSE_BYTES - last.len()));
+                last.extend_from_slice(head);
+                rest = tail;
+            }
+            let pieces = rest.chunks(PARSE_BYTES).map(|c| Op::Bytes(c.to_vec()));
+            pending.ops.extend(pieces);
+        } else {
+            pending.restart();
+        }
+        drop(inner);
+        self.queued.notify_waiters();
+        fits
+    }
+
+    /// The grid's new size, for output queued after this.
+    pub fn resize(&self, shell: &str, rows: u16, cols: u16) {
+        let mut inner = self.lock();
+        let ops = &mut inner.entry(shell.to_owned()).or_default().ops;
+        if matches!(ops.back(), Some(Op::Resize { .. })) {
+            ops.pop_back();
+        }
+        ops.push_back(Op::Resize { rows, cols });
+        drop(inner);
+        self.queued.notify_waiters();
+    }
+
+    /// Move through scrollback by `lines` (positive = older).
+    pub fn scroll_by(&self, shell: &str, lines: isize) {
+        self.scroll(shell, |live, before| (live, before.saturating_add(lines)));
+    }
+
+    /// Return to the live screen.
+    pub fn scroll_to_live(&self, shell: &str) {
+        self.scroll(shell, |_, _| (true, 0));
+    }
+
+    fn scroll(&self, shell: &str, add: impl FnOnce(bool, isize) -> (bool, isize)) {
+        let mut inner = self.lock();
+        let pending = inner.entry(shell.to_owned()).or_default();
+        let (live, lines) = match pending.scroll {
+            Some(Op::Scroll { live, lines }) => add(live, lines),
+            _ => add(false, 0),
+        };
+        pending.scroll = Some(Op::Scroll { live, lines });
+        drop(inner);
+        self.queued.notify_waiters();
     }
 
     /// The next bytes are a replay: discard anything older.
     pub fn reset(&self, shell: &str) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pending = inner.entry(shell.to_owned()).or_default();
-        pending.bytes.clear();
-        pending.reset = true;
+        self.lock().entry(shell.to_owned()).or_default().restart();
+        self.queued.notify_waiters();
     }
 
-    pub fn take(&self, shell: &str) -> Option<Chunk> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    /// The next step for the shell's emulator.
+    pub fn next(&self, shell: &str) -> Option<Op> {
+        let mut inner = self.lock();
         let pending = inner.get_mut(shell)?;
-        if !pending.reset && pending.bytes.is_empty() {
-            return None;
+        let op = pending.scroll.take().or_else(|| pending.ops.pop_front())?;
+        if let Op::Bytes(bytes) = &op {
+            pending.bytes -= bytes.len();
         }
-        Some(Chunk {
-            reset: std::mem::take(&mut pending.reset),
-            bytes: std::mem::take(&mut pending.bytes),
-        })
+        Some(op)
+    }
+
+    /// Resolves once a frame has been finished since the last wait.
+    pub async fn ready(&self) {
+        self.ready.notified().await;
+    }
+
+    /// The shell's latest screen, if it changed since the last one taken.
+    pub fn take_frame(&self, shell: &str) -> Option<Arc<Frame>> {
+        let frame = self.lock().get_mut(shell)?.frame.take()?;
+        self.queued.notify_waiters();
+        Some(frame)
+    }
+
+    fn frame_taken(&self, shell: &str) -> bool {
+        self.lock().get(shell).is_some_and(|p| p.frame.is_none())
+    }
+
+    fn finish(&self, shell: &str, frame: Frame) {
+        let old = match self.lock().get_mut(shell) {
+            Some(pending) => pending.frame.replace(Arc::new(frame)),
+            None => return,
+        };
+        drop(old);
+        self.ready.notify_one();
     }
 
     pub fn forget(&self, shell: &str) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(shell);
+        self.lock().remove(shell);
     }
+}
+
+/// What a terminal shows and how it takes input, as of one point in its
+/// output. The window draws and encodes keys from the same frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    /// See [`Emulator::spans`].
+    pub spans: Vec<Vec<Span>>,
+    /// See [`Emulator::text`].
+    pub text: String,
+    /// Row and column, unless hidden or scrolled out of view.
+    pub cursor: Option<(u16, u16)>,
+    /// Scrollback rows above the live screen being viewed (0 = live).
+    pub scroll: usize,
+    pub application_cursor: bool,
+    pub bracketed_paste: bool,
+    pub alternate_screen: bool,
+}
+
+/// Run a shell's output through an emulator of its own and hand finished
+/// frames to the window, until dropped. Yields after every step, so dropping
+/// it ends it there and other background work gets its turn.
+pub async fn parse(feed: Arc<Feed>, shell: String, rows: u16, cols: u16) {
+    let mut emulator = Emulator::new(rows, cols);
+    // When the first change no frame shows yet was made.
+    let mut unseen: Option<Instant> = None;
+    loop {
+        // Registered before looking, so nothing queued meanwhile is missed.
+        let queued = feed.queued.notified();
+        loop {
+            let op = feed.next(&shell);
+            let idle = op.is_none();
+            if let Some(op) = op
+                && guard(&mut emulator, |e| e.apply(op)).unwrap_or(true)
+            {
+                unseen.get_or_insert_with(Instant::now);
+            }
+            // At once when caught up and the window took the last frame;
+            // otherwise often enough that the next one it takes is recent.
+            if unseen.is_some_and(|at| at.elapsed() >= REFRESH || idle && feed.frame_taken(&shell))
+            {
+                unseen = None;
+                if let Some(frame) = guard(&mut emulator, |e| e.frame()) {
+                    feed.finish(&shell, frame);
+                }
+            }
+            if idle {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        queued.await;
+    }
+}
+
+/// Output the emulator cannot handle (a panic, which the app's hook logs)
+/// costs this terminal its screen; it must not leave it silently dead.
+fn guard<T>(emulator: &mut Emulator, step: impl FnOnce(&mut Emulator) -> T) -> Option<T> {
+    let (rows, cols) = emulator.size();
+    let run = std::panic::AssertUnwindSafe(|| step(emulator));
+    std::panic::catch_unwind(run)
+        .inspect_err(|_| *emulator = Emulator::new(rows, cols))
+        .ok()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,7 +285,7 @@ pub struct Terminal {
     pub shell: Option<String>,
     pub status: Status,
     pub error: Option<String>,
-    /// Bumped on every attach; the window starts a fresh emulator for each.
+    /// Bumped on every attach.
     pub attach: u64,
 }
 
@@ -473,7 +635,7 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
-/// One emulator per attach of an agent's shell.
+/// A shell's screen, scrollback and modes, from its output.
 pub struct Emulator {
     parser: vt100::Parser,
     /// Scrollback rows above the live screen being viewed (0 = live).
@@ -485,6 +647,40 @@ impl Emulator {
         Self {
             parser: vt100::Parser::new(rows.max(1), cols.max(1), SCROLLBACK_LINES),
             scroll: 0,
+        }
+    }
+
+    /// Take one step from the feed. `false` when it changes nothing shown.
+    pub fn apply(&mut self, op: Op) -> bool {
+        match op {
+            Op::Reset => {
+                let (rows, cols) = self.size();
+                *self = Self::new(rows, cols);
+            }
+            Op::Resize { rows, cols } => self.resize(rows, cols),
+            Op::Bytes(bytes) => self.process(&bytes),
+            Op::Scroll { live, lines } => {
+                let before = self.scroll;
+                if live {
+                    self.scroll = 0;
+                }
+                return self.scroll_by(lines) != before;
+            }
+        }
+        true
+    }
+
+    /// The screen as it stands, for the window to draw and type into.
+    pub fn frame(&self) -> Frame {
+        let screen = self.parser.screen();
+        Frame {
+            spans: self.spans(),
+            text: self.text(),
+            cursor: (!screen.hide_cursor() && self.scroll == 0).then(|| screen.cursor_position()),
+            scroll: self.scroll,
+            application_cursor: screen.application_cursor(),
+            bracketed_paste: screen.bracketed_paste(),
+            alternate_screen: screen.alternate_screen(),
         }
     }
 
@@ -509,7 +705,7 @@ impl Emulator {
     /// Move through scrollback by `lines` (positive = older). Returns the new
     /// offset.
     pub fn scroll_by(&mut self, lines: isize) -> usize {
-        let wanted = (self.scroll as isize + lines).max(0) as usize;
+        let wanted = (self.scroll as isize).saturating_add(lines).max(0) as usize;
         self.parser.set_scrollback(wanted);
         self.scroll = self.parser.screen().scrollback();
         self.scroll
@@ -778,26 +974,177 @@ mod tests {
     #[test]
     fn feed_is_bounded_and_resets_before_replay() {
         let feed = Feed::default();
-        assert!(feed.take("s").is_none());
+        assert!(feed.next("s").is_none());
         assert!(feed.push("s", b"one"));
         feed.reset("s");
         assert!(feed.push("s", b"two"));
-        assert_eq!(
-            feed.take("s"),
-            Some(Chunk {
-                reset: true,
-                bytes: b"two".to_vec()
-            })
-        );
-        assert!(feed.take("s").is_none());
+        assert_eq!(feed.next("s"), Some(Op::Reset));
+        assert_eq!(feed.next("s"), Some(Op::Bytes(b"two".to_vec())));
+        assert!(feed.next("s").is_none());
+        // A flood nothing parses: the queue never passes its limit, and what
+        // is dropped leaves the size and a reset for the replay.
+        feed.resize("s", 9, 90);
+        let mut dropped = 0;
+        for _ in 0..3 * MAX_PENDING_BYTES / 60_000 {
+            dropped += usize::from(!feed.push("s", &[b'x'; 60_000]));
+            let inner = feed.lock();
+            let held = inner["s"].ops.iter().map(|op| match op {
+                Op::Bytes(bytes) => bytes.len(),
+                _ => 0,
+            });
+            let held: usize = held.sum();
+            assert_eq!(held, inner["s"].bytes);
+            assert!(held <= MAX_PENDING_BYTES);
+        }
+        assert_eq!(dropped, 2);
         assert!(!feed.push("s", &vec![0; MAX_PENDING_BYTES + 1]));
-        assert_eq!(
-            feed.take("s"),
-            Some(Chunk {
-                reset: true,
-                bytes: vec![]
-            })
-        );
+        assert_eq!(feed.next("s"), Some(Op::Resize { rows: 9, cols: 90 }));
+        assert_eq!(feed.next("s"), Some(Op::Reset));
+        assert!(feed.next("s").is_none());
+    }
+
+    #[test]
+    fn feed_keeps_output_and_resizes_in_order_in_small_steps() {
+        let feed = Feed::default();
+        let output: Vec<u8> = (0..150_000u32).map(|n| n as u8).collect();
+        feed.push("s", &output[..10]);
+        feed.push("s", &output[10..100_000]);
+        feed.resize("s", 5, 50);
+        feed.resize("s", 6, 60);
+        feed.push("s", &output[100_000..]);
+        // Scrolling is about what is on screen: it does not wait behind
+        // output, and adds up until it is applied.
+        feed.scroll_by("s", 4);
+        feed.scroll_to_live("s");
+        feed.scroll_by("s", 3);
+        feed.scroll_by("s", -1);
+        let (live, lines) = (true, 2);
+        assert_eq!(feed.next("s"), Some(Op::Scroll { live, lines }));
+        let mut seen = vec![];
+        while let Some(op) = feed.next("s") {
+            match op {
+                Op::Bytes(bytes) => {
+                    assert!(bytes.len() <= PARSE_BYTES);
+                    seen.extend(bytes);
+                }
+                Op::Resize { rows, cols } => {
+                    assert_eq!((rows, cols, seen.len()), (6, 60, 100_000));
+                }
+                op => panic!("{op:?}"),
+            }
+        }
+        assert!(seen == output);
+    }
+
+    /// Take the shell's frames as the window does until one satisfies `done`.
+    async fn frame_with(feed: &Feed, done: impl Fn(&Frame) -> bool) -> Arc<Frame> {
+        let wait = async {
+            loop {
+                feed.ready().await;
+                if let Some(frame) = feed.take_frame("s").filter(|frame| done(frame)) {
+                    return frame;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), wait)
+            .await
+            .expect("the frame never came")
+    }
+
+    fn coloured_log(bytes: usize) -> Vec<u8> {
+        let mut log = vec![];
+        for n in 0.. {
+            if log.len() >= bytes {
+                break;
+            }
+            log.extend(
+                format!("\x1b[32m{n:>7}\x1b[0m \x1b[1;34mCompiling\x1b[0m thing\r\n").bytes(),
+            );
+        }
+        log
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn parsed_frames_match_output_resizes_and_resets_in_order() {
+        let feed = Arc::new(Feed::default());
+        let parser = tokio::spawn(parse(feed.clone(), "s".into(), 4, 20));
+        // A screen left over from before the replay must not show through,
+        // and the text wraps at the width it was written for.
+        feed.push("s", b"\x1b[?2004hbefore the reset");
+        feed.reset("s");
+        feed.push("s", b"0123456789abcdef\r\n");
+        feed.resize("s", 3, 8);
+        feed.push("s", b"0123456789\x1b[?1h");
+        let mut direct = Emulator::new(4, 20);
+        direct.process(b"0123456789abcdef\r\n");
+        direct.resize(3, 8);
+        direct.process(b"0123456789\x1b[?1h");
+        let frame = frame_with(&feed, |f| f.application_cursor).await;
+        assert_eq!(*frame, direct.frame());
+        assert!(!frame.bracketed_paste, "modes start over with the replay");
+        assert_eq!(frame.cursor, Some((2, 2)));
+
+        // Scrolling back and returning to the live screen.
+        feed.push("s", b"\r\n1\r\n2\r\n3\r\n4");
+        frame_with(&feed, |f| f.text.ends_with('4')).await;
+        feed.scroll_by("s", 2);
+        let back = frame_with(&feed, |f| f.scroll == 2).await;
+        assert_eq!(back.cursor, None, "the cursor is on the live screen");
+        feed.push("s", b"\r\nmore");
+        frame_with(&feed, |f| f.scroll == 2 && f.text != back.text).await;
+        feed.scroll_to_live("s");
+        let live = frame_with(&feed, |f| f.scroll == 0).await;
+        assert!(live.text.ends_with("4\nmore"), "{:?}", live.text);
+        parser.abort();
+    }
+
+    /// The window keeps getting screens, and never waits on the parser, all
+    /// through a backlog as large as the queue holds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn the_window_never_waits_for_a_long_parse() {
+        let feed = Arc::new(Feed::default());
+        assert!(feed.push("s", &coloured_log(MAX_PENDING_BYTES - 1024)));
+        assert!(feed.push("s", b"\x1b[?2004h"));
+        let started = Instant::now();
+        let parser = tokio::spawn(parse(feed.clone(), "s".into(), 50, 200));
+        let (mut frames, mut longest) = (0, Duration::ZERO);
+        loop {
+            feed.ready().await;
+            let asked = Instant::now();
+            feed.scroll_to_live("s");
+            feed.resize("s", 50, 200);
+            let frame = feed.take_frame("s");
+            longest = longest.max(asked.elapsed());
+            frames += usize::from(frame.is_some());
+            if frame.is_some_and(|f| f.bracketed_paste) {
+                break;
+            }
+        }
+        let whole = started.elapsed();
+        assert!(frames > 3, "{frames} frames while parsing for {whole:?}");
+        assert!(longest < whole / 4, "waited {longest:?} of {whole:?}");
+        parser.abort();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_parser_stops_with_output_still_queued() {
+        let feed = Arc::new(Feed::default());
+        assert!(feed.push("s", &coloured_log(MAX_PENDING_BYTES / 2)));
+        let mut parser = Box::pin(parse(feed.clone(), "s".into(), 24, 80));
+        // One poll is one step at most.
+        assert!(futures_util::poll!(&mut parser).is_pending());
+        drop(parser);
+        assert_eq!(Arc::strong_count(&feed), 1);
+        assert_eq!(feed.lock()["s"].bytes.div_ceil(PARSE_BYTES), 32);
+    }
+
+    #[test]
+    fn a_panic_costs_the_screen_not_the_terminal() {
+        let mut emulator = Emulator::new(3, 10);
+        emulator.process(b"old");
+        assert_eq!(guard(&mut emulator, |_| panic!("bad output")), None::<()>);
+        assert_eq!((emulator.size(), emulator.text()), ((3, 10), String::new()));
+        assert_eq!(guard(&mut emulator, |e| e.apply(Op::Reset)), Some(true));
     }
 
     #[test]

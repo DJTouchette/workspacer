@@ -1663,7 +1663,7 @@ now; the Work queue still lives in `src/topology/hosts.rs`.
 | `src/ui/workspace/explorer.rs` | Lazy, cached file tree shared by the editor and the review |
 | `src/ui/workspace/review.rs` | Git-style Changes review with the file explorer on the right |
 | `src/conversation/diff.rs` | Unified diff parsing into numbered rows |
-| `src/sessions/terminal.rs` | Per-agent shell protocol: output feed, key encoding, emulator, remembered shells |
+| `src/sessions/terminal.rs` | Per-agent shell protocol: output feed, emulator and its background parser, key encoding, remembered shells |
 | `src/ui/sessions/terminal.rs` | Terminal panel and popped-out terminal window |
 | `src/sessions/background_tasks.rs` | A session's background tasks and the bounded, follow-able task log |
 | `src/ui/sessions/background_tasks.rs` | Background-task chip, task list and live log panel |
