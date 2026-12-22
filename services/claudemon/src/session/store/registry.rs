@@ -822,6 +822,27 @@ impl SessionStore {
         self.publish_soon(session_id);
     }
 
+    /// The CLI of this life of `session_id` exited before it wrote anything
+    /// of a new conversation, and why. Said with the row's stop, which the
+    /// caller publishes next.
+    pub(crate) fn note_start_failed(&self, session_id: &str, generation: u64, why: String) {
+        self.with_generation(session_id, generation, || {
+            if let Some(mut entry) = self.states.get_mut(session_id) {
+                entry.provider_status.start_failed = Some(why);
+                entry.never_written = true;
+                entry.looked_at = Some(std::time::Instant::now());
+            }
+        });
+    }
+
+    /// Whether `session_id` stopped as its start failed: it has no
+    /// conversation, so the next launch of it begins one.
+    pub fn start_failed(&self, session_id: &str) -> bool {
+        self.states.get(session_id).is_some_and(|state| {
+            state.is_empty_stopped() && state.provider_status.start_failed.is_some()
+        })
+    }
+
     /// How much this row was used so far.
     pub fn session_use(&self, session_id: &str) -> crate::session::evidence::SessionUse {
         self.states

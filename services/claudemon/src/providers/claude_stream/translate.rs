@@ -139,6 +139,11 @@ impl UseTally {
         new
     }
 
+    /// Whether the session was sent messages and drew no tool call yet.
+    pub(super) fn only_prompted(&self) -> bool {
+        self.total.prompts > 0 && self.total.tool_calls == 0
+    }
+
     /// Count on from the row where it knows more than the journal did (one
     /// that lost a write, or an older engine's, which says no start).
     pub(super) fn catch_up(&mut self, row: SessionUse) {

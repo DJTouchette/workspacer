@@ -8,7 +8,11 @@
 //! whatever its arguments: it answers `initialize`, and takes a moment to
 //! exit once its stdin closes, as a CLI writing its transcript does. `alive`
 //! is there while it runs, `starts` grows by a byte each time one starts, and
-//! `overlapped` says that another was still at work then.
+//! `overlapped` says that another was still at work then. `args` holds the
+//! last start's arguments, one to a line, and `heard` the messages read. With
+//! a `fail` file there it says so on stderr and exits with code 3 at once.
+//! With a `write` file it fails only once it has read a message, which is in
+//! its transcript by then (`write` names the file).
 use std::io::{BufRead, IsTerminal, Write};
 
 fn main() {
@@ -54,6 +58,13 @@ fn claude(dir: &std::path::Path) {
         println!("2.1.354 (Claude Code)");
         return;
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::fs::write(dir.join("args"), args.join("\n")).expect("note the arguments");
+    if dir.join("fail").exists() {
+        eprintln!("loading\nerror: cannot start today\n    at the first step");
+        std::process::exit(3);
+    }
+    let transcript = std::fs::read_to_string(dir.join("write")).ok();
     let alive = dir.join("alive");
     if alive.exists() {
         std::fs::write(dir.join("overlapped"), "").expect("note the overlap");
@@ -81,6 +92,13 @@ fn claude(dir: &std::path::Path) {
             });
             let _ = writeln!(out, "{answer}");
             let _ = out.flush();
+        } else if asked["type"] == "user" {
+            if let Some(path) = &transcript {
+                std::fs::write(path, format!("{asked}\n")).expect("write the transcript");
+                let _ = std::fs::remove_file(&alive);
+                std::process::exit(3);
+            }
+            std::fs::write(dir.join("heard"), line).expect("note the message");
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(1500));

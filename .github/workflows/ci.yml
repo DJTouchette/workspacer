@@ -308,7 +308,7 @@ jobs:
 
       - name: Engine reattach on Windows
         working-directory: services/claudemon
-        run: cargo test --locked --no-fail-fast --test agent_shim_portable --test agent_shim_relaunch
+        run: cargo test --locked --no-fail-fast --test agent_shim_portable --test agent_shim_relaunch --test failed_start
 
   # Exercise actual Windows filesystem/process branches.
   containment-windows:

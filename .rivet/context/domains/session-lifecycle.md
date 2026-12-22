@@ -249,7 +249,7 @@ A typed refusal (`error` frame `code`) also carries `sessionId`: the session it
 was routed to, which may be the successor of the one written to. Native then
 names and opens that one.
 
-Native keeps one record per message a resume carried
+Native keeps one record per message a resume, or a new session's launch, carried
 (`apps/native/src/sessions/resumes.rs`, owned by the controller loop); the
 window only holds the draft until the record's outcome (`resumes_settled`).
 
@@ -268,6 +268,18 @@ window only holds the draft until the record's outcome (`resumes_settled`).
   whether it was read.
 - `resumeRefused`, or the CLI's "No conversation found" error under the message,
   makes it Ended instead.
+- `startFailed` (engine `provider_status.start_failed`) settles it as not
+  started. The engine says it of a new Claude conversation whose CLI could not
+  be run, or exited by itself, with no transcript where it writes one
+  (`claude_stream::driver::note_failed_start`): the value is the CLI's last
+  stderr line naming an error, else how it exited. The row reads "Couldn't
+  start", the composer gets the text back and its hint says why, and the next
+  message is an ordinary `launch.spawn` with `resumeSessionId`. The engine
+  begins a new conversation under the same id for it (`--session-id`, not
+  `--resume`), so the name, folder, ticket and links stay. A launch that must
+  rejoin (`require_resume`) is left to the CLI's refusal.
+  The mark lives as long as the engine does: after an app restart the session
+  counts as used, and a resume of it is refused as having no conversation.
 
 A linked machine's roster read keeps the snapshot events that arrived while it
 was on its way (`PeerSeed::overlay`), like the local one, so it cannot roll a

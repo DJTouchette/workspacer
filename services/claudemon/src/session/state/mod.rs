@@ -785,12 +785,15 @@ impl SessionState {
             || self.conversation_on_record
     }
 
-    /// Whether this Claude session is proven never used: nothing recorded, and
-    /// no transcript where its CLI writes one. Everything else, a session
+    /// Whether this Claude session is proven never used: nothing recorded (or
+    /// only the message a failed start never read), and no transcript where
+    /// its CLI writes one. Everything else, a session
     /// nothing is known about included, is kept. Other providers have no such
     /// proof and always answer `false`.
     pub fn is_unused(&self) -> bool {
-        self.provider.is_claude() && self.never_written && !self.conversation_recorded()
+        self.provider.is_claude()
+            && self.never_written
+            && (!self.conversation_recorded() || self.provider_status.start_failed.is_some())
     }
 
     /// Whether this is a stopped session the user never actually used. It has

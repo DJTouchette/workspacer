@@ -243,7 +243,7 @@ stdin EOF as "quit" (most do), and the portable reattach test caught it.
   build): an engine started while the last one's agent is still stopping. The
   `test_agent` example plays the Claude CLI there (`TEST_AGENT_CLAUDE=<dir>`).
 - CI: the `shim` job runs on Linux, macOS and Windows; `agent-shim-windows`
-  runs the engine's portable and relaunch tests on Windows; `claudemon` runs the rest.
+  runs the engine's portable, relaunch and failed-start tests on Windows; `claudemon` runs the rest.
 - Cross-checking Windows from Linux: install `mingw-w64`, then
   `cargo check --target x86_64-pc-windows-gnu --all-targets` in the shim and
   in claudemon.

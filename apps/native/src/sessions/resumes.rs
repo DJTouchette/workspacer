@@ -1,12 +1,14 @@
-//! What became of the message a resume carried: one record per message, from
-//! the moment it goes out until it is known whether its provider read it.
+//! What became of the message a resume or a launch carried: one record per
+//! message, from the moment it goes out until it is known whether its
+//! provider read it.
 //!
 //! Success is quick and quiet: a delivery receipt for the message, or the
 //! agent at work under it in the conversation shown. Anything else waits for
 //! the hub to say the session it started is over; then the conversation is
 //! read once, and that read, begun after the end, says whether the message
 //! is in it. Only the provider's own transcript lacking the message's id
-//! says it was not read; whatever cannot be told says so.
+//! says it was not read; whatever cannot be told says so. A start the engine
+//! says failed (`startFailed`) wrote nothing, so its message was not read.
 use anyhow::Result;
 use serde_json::Value;
 use std::{
@@ -71,9 +73,11 @@ pub enum Fate {
     Unsure,
     /// The provider has no conversation to resume.
     NoConversation,
+    /// The provider's CLI failed to start, and wrote nothing.
+    NotStarted,
 }
 
-/// The message of the resume that went out as action or launch `number`,
+/// The message of the resume or launch that went out as action or launch `number`,
 /// settled. Its session is the one resumed, which may be the one that took
 /// the place of the one written to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,11 +108,14 @@ impl Since {
     }
 }
 
-/// A resume from the moment it goes out until its [`Fate`] is known.
+/// A resume, or a launch, from the moment it goes out until its [`Fate`] is
+/// known.
 #[derive(Clone, Debug)]
 pub(crate) struct Resume {
     pub number: u64,
     pub session: SessionId,
+    /// The session's first life: whatever is said of it is about this.
+    pub launch: bool,
     /// Empty when the session was resumed with nothing to say.
     pub message: String,
     pub since: Since,
@@ -128,6 +135,21 @@ pub(crate) struct Resume {
 }
 
 impl Resume {
+    fn out(number: u64, session: &SessionId, message: &str) -> Self {
+        Self {
+            number,
+            session: session.clone(),
+            launch: false,
+            message: message.to_owned(),
+            since: Since::Unknown,
+            id: None,
+            taken: None,
+            up: false,
+            reading: false,
+            failed: false,
+        }
+    }
+
     /// The hub took it a while ago: by then the roster describes the life it
     /// started, even one too short to have been seen running.
     fn late(&self, read_begun: Instant) -> bool {
@@ -204,6 +226,8 @@ impl Resume {
             .any(|row| self.says(row) && row.uuid != self.id.as_deref().unwrap_or_default());
         match recorded {
             Some(true) => Fate::Read,
+            // It never got as far as its first message.
+            _ if never_written && claude && self.launch => Fate::Unread,
             _ if never_written && claude => Fate::NoConversation,
             // Refused, wherever its message is.
             _ if rows.back().is_some_and(|row| is_refusal(row)) => Fate::NoConversation,
@@ -217,6 +241,15 @@ impl Resume {
 }
 
 impl ControllerLoop {
+    /// A new session's launch goes out, with its first message.
+    pub(crate) fn launch_out(&mut self, number: u64, session: &SessionId, message: &str) {
+        self.follow(Resume {
+            launch: true,
+            since: Since::Start,
+            ..Resume::out(number, session, message)
+        });
+    }
+
     /// A resume of `session` (or a send the hub may resume it with) goes out.
     pub(crate) fn resume_out(&mut self, number: u64, session: &SessionId, message: &str) {
         let shown = self.view.sessions.selected.as_ref() == Some(session)
@@ -236,17 +269,14 @@ impl ControllerLoop {
             None => Since::Start,
             Some(anchor) => anchor.map_or(Since::Unknown, Since::After),
         };
-        self.resumes.push(Resume {
-            number,
-            session: session.clone(),
-            message: message.to_owned(),
+        self.follow(Resume {
             since,
-            id: None,
-            taken: None,
-            up: false,
-            reading: false,
-            failed: false,
+            ..Resume::out(number, session, message)
         });
+    }
+
+    fn follow(&mut self, resume: Resume) {
+        self.resumes.push(resume);
         if self.resumes.len() > MAX_RESUMES {
             self.settle_resume(0, Fate::Unsure);
         }
@@ -270,7 +300,10 @@ impl ControllerLoop {
         let resume = &mut self.resumes[ix];
         if resume.session != *session {
             resume.session = session.clone();
-            resume.since = Since::Unknown;
+            // A launch the hub named itself: all of it is this message's.
+            if !resume.launch {
+                resume.since = Since::Unknown;
+            }
         }
         resume.id = id;
         let unseen = self.view.sessions.unseen_set();
@@ -278,8 +311,9 @@ impl ControllerLoop {
         if let Some(row) = self.sessions.get_mut(session) {
             resume.up = row.reported_up();
             // Said of the life before, where the row is still that one's.
-            if !resume.up {
+            if !resume.up && !resume.launch {
                 row.status.resume_refused = false;
+                row.status.start_failed = None;
             }
         }
     }
@@ -310,6 +344,8 @@ impl ControllerLoop {
                     .unseen_since(session.as_str())
                     .is_some_and(|at| taken.marks_a_turn(at));
             let refused = resume.up && row.is_some_and(|row| row.status.resume_refused);
+            let not_started = (resume.up || resume.launch)
+                && row.is_some_and(|row| row.stopped() && row.status.start_failed.is_some());
             let on_screen = self.view.sessions.selected.as_ref() == Some(session)
                 && self.view.sessions.child.is_none()
                 && !self.view.conversation.loading;
@@ -317,6 +353,8 @@ impl ControllerLoop {
                 Some(Fate::Read)
             } else if refused {
                 Some(Fate::NoConversation)
+            } else if not_started {
+                Some(Fate::NotStarted)
             } else if on_screen {
                 resume.shown(&self.view.conversation.transcript.rows, self.alone(ix))
             } else {
@@ -366,7 +404,9 @@ impl ControllerLoop {
     /// The hub's word on a session, as of a read begun at `begun` when it is
     /// from one: once the life a resume started is over, read what it left.
     fn resumed_session_heard(&mut self, session: &SessionId, ended: bool, begun: Option<Instant>) {
-        let up = self.sessions.get(session).is_some_and(|r| r.reported_up());
+        let row = self.sessions.get(session);
+        let up = row.is_some_and(|r| r.reported_up());
+        let stopped = row.is_some_and(|r| r.stopped());
         let mut reads = Vec::new();
         for resume in &mut self.resumes {
             if resume.session != *session || resume.taken.is_none() {
@@ -375,7 +415,9 @@ impl ControllerLoop {
             if !ended {
                 resume.up |= up;
             } else if !resume.reading
-                && (resume.up || begun.is_some_and(|begun| resume.late(begun)))
+                && (resume.up
+                    || resume.launch && stopped
+                    || begun.is_some_and(|begun| resume.late(begun)))
             {
                 resume.reading = true;
                 reads.push((resume.number, resume.id.clone()));
@@ -429,6 +471,9 @@ impl ControllerLoop {
         if fate != Fate::Read && row.is_some_and(|row| row.status.resume_refused) {
             fate = Fate::NoConversation;
         }
+        if fate != Fate::Read && row.is_some_and(|row| row.status.start_failed.is_some()) {
+            fate = Fate::NotStarted;
+        }
         self.settle_resume(ix, fate);
         true
     }
@@ -467,6 +512,7 @@ mod tests {
         Resume {
             number: 1,
             session: "a".into(),
+            launch: false,
             message: message.into(),
             since: Since::Start,
             id: id.map(str::to_owned),

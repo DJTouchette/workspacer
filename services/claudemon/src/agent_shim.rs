@@ -462,6 +462,24 @@ impl AgentProcess {
         }
     }
 
+    /// How the agent exited, in words that follow its name, known when
+    /// [`Self::exit_code`] is. `None` when only the shim was lost: the agent
+    /// was not seen to exit.
+    pub fn exit_words(&self) -> Option<String> {
+        let (code, signal) = match self {
+            AgentProcess::Group(group) => (group.exit_code(), group.exit_signal()),
+            AgentProcess::Shim(shim) => match shim.exit_status() {
+                Some(exit) if exit.lost => return None,
+                exit => (exit.and_then(|e| e.code), exit.and_then(|e| e.signal)),
+            },
+        };
+        Some(match (code, signal) {
+            (_, Some(signal)) => format!("it was stopped by signal {signal}"),
+            (Some(code), None) => format!("it exited with code {code}"),
+            (None, None) => "it exited".into(),
+        })
+    }
+
     /// Stop the agent and everything it started; see
     /// [`ProviderGroup::shutdown`]. A shim does the same steps itself.
     pub async fn shutdown(&mut self, grace: Duration) -> Teardown {

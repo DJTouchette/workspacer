@@ -2,7 +2,7 @@
 //! machine: per-message delivery receipts, MCP server health, running hooks
 //! and fast mode. Flattened into [`super::SessionState`], so every field is a
 //! top-level snapshot key (`message_receipts`, `mcp_servers`, `active_hooks`,
-//! `fast_mode`, `fast_mode_disabled_reason`, `resume_refused`). Runtime facts only: nothing here
+//! `fast_mode`, `fast_mode_disabled_reason`, `resume_refused`, `start_failed`). Runtime facts only: nothing here
 //! is consulted by the mode state machine, and each field is omitted while it
 //! carries nothing.
 //!
@@ -99,6 +99,13 @@ pub struct ProviderStatus {
     /// Kept after it stops, until the session's next life.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_refused: bool,
+    /// The CLI exited by itself before its new conversation was written, the
+    /// first message included: why, in its own last words or by how it
+    /// exited. The session has nothing to resume, and the next launch of it
+    /// starts anew under the same id. Kept after it stops, until the
+    /// session's next life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_failed: Option<String>,
 }
 
 pub(crate) fn clip(s: &str) -> String {

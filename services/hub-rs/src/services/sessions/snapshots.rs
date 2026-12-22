@@ -80,6 +80,7 @@ pub fn compat(mut snapshot: Value) -> Value {
         ("fast_mode", "fastMode"),
         ("fast_mode_disabled_reason", "fastModeDisabledReason"),
         ("resume_refused", "resumeRefused"),
+        ("start_failed", "startFailed"),
         // Stopped and proven never used: nothing to resume.
         ("never_written", "neverWritten"),
     ] {
