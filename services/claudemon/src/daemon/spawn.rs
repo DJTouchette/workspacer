@@ -850,6 +850,9 @@ pub(crate) fn strict_resume_problem(payload: &SpawnManagedPayload) -> Option<Str
 /// Best-effort: a failed restore leaves the resume to fail or start fresh
 /// exactly as it would have without history.
 async fn restore_history_transcript(db: &crate::store::Db, session_id: &str) {
+    // The app may have been reopened while the agent it closed is still
+    // writing the conversation's last lines.
+    crate::agent_shim::last_agent_gone(session_id).await;
     let (db, id) = (db.clone(), session_id.to_owned());
     match tokio::task::spawn_blocking(move || {
         crate::store::history::restore_before_resume(&db, &id)
@@ -1107,6 +1110,7 @@ pub async fn handle_prewarm(
     {
         return skip("live");
     }
+    crate::agent_shim::last_agent_gone(&resume).await;
     let bin = payload
         .bin
         .clone()

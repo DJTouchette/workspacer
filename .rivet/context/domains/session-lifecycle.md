@@ -315,7 +315,11 @@ per-client retention rule: clients render the hub's list.
 - live/starting adds a session and clears its `ended` mark;
 - a stop it saw happen records `ended` before publishing the stop;
 - shutdown fences `ended` marks, so a session stopped by quitting reads
-  **Paused** (stopped ∧ open ∧ ¬ended);
+  **Paused** (stopped ∧ open ∧ ¬ended); an engine started again before the
+  agents it had stopped are gone does not take them back (`agent-shim.md`), or
+  their exit would be seen as a stop that happened now, and marked. `ended`
+  holds a time and no reason, so a mark an earlier version set that way cannot
+  be told from a real end;
 - archive (the user's Hide, everywhere) removes the id; unarchive re-adds it.
 
 Nothing leaves the sidebar on its own. The `cleanup` block (threshold

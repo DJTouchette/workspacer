@@ -33,6 +33,10 @@
 //!   window (an engine that died before it ever connected). A CLI that
 //!   took no turn must exit without writing to its session. A shim that
 //!   honours the mark says so in [`ShimInfo::prewarm`].
+//! - [`STOPPING_FILE`]: the engine has told this shim to stop its agent (an
+//!   empty file it writes just before [`ToShim::Stop`]). The agent may take
+//!   seconds to go, and a new engine started meanwhile must not take it for
+//!   one left running.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -45,6 +49,7 @@ pub const SHIM_FILE: &str = "shim.json";
 pub const ENGINE_FILE: &str = "engine.json";
 pub const LOG_FILE: &str = "shim.log";
 pub const PREWARM_FILE: &str = "prewarm";
+pub const STOPPING_FILE: &str = "stopping";
 
 /// Which pipe a journal record or output frame belongs to. A terminal
 /// agent's output (the PTY master) is [`Stream::Stdout`], its input

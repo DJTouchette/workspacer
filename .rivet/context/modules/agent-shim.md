@@ -13,6 +13,7 @@ related_paths:
   - "services/claudemon/src/providers/mod.rs"
   - "services/claudemon/src/wrapper/pty.rs"
   - "services/claudemon/tests/agent_shim_reattach.rs"
+  - "services/claudemon/tests/agent_shim_relaunch.rs"
   - "services/claudemon/tests/agent_shim_portable.rs"
   - "apps/native/src/ui/shell/updater.rs"
 owner: Damien Touchette
@@ -179,6 +180,18 @@ for two reasons:
 If two shims are found for one session, the newest wins and the older is
 stopped.
 
+An agent told to stop is never reattached. It takes up to the stop's grace to
+go (a Claude CLI flushes its transcript for a second or more), and an app
+closed and opened again at once finds its shim still there. Taking it back
+made the hub see the session live and then see it end by itself, which marks
+it `ended` for good. So `ShimProcess` writes an empty `stopping` file
+(`STOPPING_FILE`) into the shim's directory before every `Stop`, and
+`agent_shim::see_off_stopping` stops such an agent once more and drops it from
+the shims to reattach: its session stays stopped, and reads Paused. A resume
+of that session waits for the old agent to be gone (`last_agent_gone`), since
+both would write one transcript. A detaching engine (an update restart) sends
+no `Stop`, so its agents carry no mark.
+
 ## Engine shutdown
 
 `SessionStore::shutdown_children` skips shimmed sessions while detaching.
@@ -226,8 +239,11 @@ stdin EOF as "quit" (most do), and the portable reattach test caught it.
   `agent_shim_reattach.rs` (Unix: Claude approval, Codex app-server, OpenCode
   serve plus attach, hybrid Pi TUI, native PTY) need a built shim:
   `cargo build --bins --examples` in the shim crate, or `WKS_SHIM_TEST_BIN`.
+- `services/claudemon/tests/agent_shim_relaunch.rs` (all platforms, same
+  build): an engine started while the last one's agent is still stopping. The
+  `test_agent` example plays the Claude CLI there (`TEST_AGENT_CLAUDE=<dir>`).
 - CI: the `shim` job runs on Linux, macOS and Windows; `agent-shim-windows`
-  runs the engine's portable test on Windows; `claudemon` runs the rest.
+  runs the engine's portable and relaunch tests on Windows; `claudemon` runs the rest.
 - Cross-checking Windows from Linux: install `mingw-w64`, then
   `cargo check --target x86_64-pc-windows-gnu --all-targets` in the shim and
   in claudemon.
