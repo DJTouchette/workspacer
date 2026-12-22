@@ -102,12 +102,6 @@ seeks from the start. Pinned by
 `a_negative_row_offset_then_scrolling_down_does_not_abort` (apps/native UI
 tests; fails against upstream 0.2.2).
 
-Test support only (2026-12-22): `NoopTextSystem::layout_line`
-(`src/platform.rs`) asserts that the font runs do not cover more than the
-line's text. DirectWrite slices by those lengths and aborts the app when they
-pass the end, while the other platforms ignore the excess, so UI tests on any
-platform now catch it.
-
 Linux launch and idle cost (2026-12-22):
 
 - `src/platform/linux/text_system.rs`: installed fonts are scanned on their own
@@ -130,3 +124,9 @@ Linux launch and idle cost (2026-12-22):
 
 These need a real compositor, so no unit test pins them: see
 `apps/native/VALIDATION.md`, 2026-12-22, for how they were measured.
+
+Test support only (2026-12-22): `NoopTextSystem::layout_line`
+(`src/platform.rs`) asserts that the font runs do not cover more than the
+line's text. DirectWrite slices by those lengths and aborts the app when they
+pass the end, while the other platforms ignore the excess, so UI tests on any
+platform now catch it.
