@@ -392,7 +392,8 @@ impl Policy for Request {
             | Self::RemoveProjectGroup { .. }
             | Self::ProjectLinks
             | Self::LinkAction(_)
-            | Self::PrThreads { .. }
+            | Self::PrThreads(_)
+            | Self::PrDetails(_)
             | Self::PrForBranch { .. }
             | Self::PrAction(_)
             | Self::PrDraft { .. }
@@ -404,6 +405,11 @@ impl Policy for Request {
             | Self::TicketProviders
             | Self::TicketsMine
             | Self::Ticket { .. }
+            | Self::TicketMoves { .. }
+            | Self::TicketProjects { .. }
+            | Self::TicketTypes { .. }
+            | Self::TicketForm { .. }
+            | Self::TicketWrite(_)
             | Self::TicketAttachment { .. }
             | Self::SaveTicketAttachment { .. }
             | Self::Changes { .. }
