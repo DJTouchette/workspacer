@@ -186,20 +186,29 @@ async fn termination_signals(tx: async_channel::Sender<()>) -> std::io::Result<(
     }
 }
 
+fn log_directory(data_dir: PathBuf, demo: bool) -> PathBuf {
+    if demo {
+        data_dir.join("demo").join("logs")
+    } else {
+        data_dir.join("logs")
+    }
+}
+
 /// The backend's own logs (startup timings, provider spawns, failures) in
 /// `logs/wks-native.log` under the native data directory (or the
 /// `--rust-local-dir` override, so two instances never rotate one log),
 /// replaced each launch with the previous run kept as `wks-native.log.1`.
+/// `--demo` keeps its own under `demo/`: it is no run of the user's app.
 /// `RUST_LOG` overrides the default filter. `perf.jsonl` beside it samples
 /// what the app and its agents cost the machine (see `wks_native::shell::perf`).
-fn log_to_file(data_dir: Option<PathBuf>) {
+fn log_to_file(data_dir: Option<PathBuf>, demo: bool) {
     use tracing_subscriber::EnvFilter;
     let Some(directory) =
         data_dir.or_else(|| wks_native::embedded::RustOptions::default_directory().ok())
     else {
         return;
     };
-    let directory = directory.join("logs");
+    let directory = log_directory(directory, demo);
     if std::fs::create_dir_all(&directory).is_err() {
         return;
     }
@@ -366,9 +375,9 @@ fn main() -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     let args = Args::parse();
     #[cfg(feature = "rust-hub")]
-    log_to_file(args.rust_local_dir.clone());
+    log_to_file(args.rust_local_dir.clone(), args.demo);
     #[cfg(not(feature = "rust-hub"))]
-    log_to_file(None);
+    log_to_file(None, args.demo);
     if args.font_licenses {
         println!(
             "Inter\n{}\nJetBrains Mono\n{}",
@@ -693,5 +702,17 @@ mod lifetime_tests {
         // The post-run fallback must preserve the first shutdown outcome.
         backend.borrow_mut().stop();
         assert!(backend.borrow().stopped.as_ref().unwrap().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn a_demo_never_rotates_the_apps_own_logs() {
+        let data = PathBuf::from("/data");
+        assert_eq!(log_directory(data.clone(), false), data.join("logs"));
+        assert_eq!(log_directory(data.clone(), true), data.join("demo/logs"));
     }
 }
