@@ -78,7 +78,7 @@ pub(super) trait Host: Sync {
     fn live(&self) -> Vec<String>;
     /// Whether `session` can take a message now without interrupting it.
     fn idle(&self, session: &str) -> bool;
-    fn send(&self, session: &str, text: &str) -> impl Future<Output = MessageOutcome> + Send;
+    fn tell(&self, session: &str, text: &str) -> impl Future<Output = MessageOutcome> + Send;
 }
 
 impl Host for Sessions {
@@ -95,7 +95,7 @@ impl Host for Sessions {
         rows.get(session).is_some_and(|row| live(row) && idle(row))
     }
 
-    async fn send(&self, session: &str, text: &str) -> MessageOutcome {
+    async fn tell(&self, session: &str, text: &str) -> MessageOutcome {
         self.send_message(
             session,
             Some(text),
@@ -239,7 +239,7 @@ impl Watch {
         // From before the send: one that panics or whose outcome is unknown
         // may have woken the session, and is not repeated right away.
         self.notified.mark(key);
-        match host.send(session, &text).await {
+        match host.tell(session, &text).await {
             MessageOutcome::Delivered(_) => adapter.delivered(session, subject, snapshot),
             MessageOutcome::Rejected(_) => self.notified.retain(|told, _| told != session),
             MessageOutcome::Uncertain(_) => {}

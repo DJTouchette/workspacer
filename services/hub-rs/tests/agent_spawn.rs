@@ -298,14 +298,14 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let fixture = Fixture::new();
     let params = fixture.workflow_params();
     fixture.fake.fail_prepare.store(true, Ordering::SeqCst);
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(params.clone())
+        .await
+        .unwrap_err();
     assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(params.clone())
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("facade unavailable")
+        error.to_string().contains("facade unavailable"),
+        "{error:#}"
     );
     let id = params["taskId"].as_str().unwrap().to_owned();
     assert!(
@@ -323,14 +323,14 @@ async fn early_failure_releases_workflow_claim_but_uncertain_engine_failure_does
     let task = fixture.workflow.tasks.task(&id).unwrap().unwrap();
     let mut retry = params;
     retry["expectedTaskRevision"] = task["revision"].clone();
+    let error = fixture
+        .coordinator
+        .spawn_sanitized(retry)
+        .await
+        .unwrap_err();
     assert!(
-        fixture
-            .coordinator
-            .spawn_sanitized(retry)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("do not retry blindly")
+        error.to_string().contains("do not retry blindly"),
+        "{error:#}"
     );
     assert!(
         fixture
