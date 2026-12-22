@@ -5,6 +5,11 @@ existing 64-entry admission queue and thirty-second caller/dispatch deadlines.
 Each request retains its own reply channel. There are no per-request spawned
 tasks: `FuturesUnordered` lives inside the existing command owner.
 
+Two kinds of request wait on something slow and run in their own lanes, so
+they never occupy those eight slots: provider status reads (two at once) and
+requests that run a provider CLI, `/oneshot` and `/providers/*/models` (eight
+at once). Each lane has its own 64-entry backlog.
+
 The change removes a demonstrated serialization bottleneck. A gated route
 prevented an unrelated embedded read from completing even though a real HTTP
 request against the same router completed. The regression released the gate

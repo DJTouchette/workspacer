@@ -330,19 +330,21 @@ impl SessionOpen {
     /// The ids `cleanup.ended` counts, with their ended-mark times: on the
     /// sidebar, marked ended, not archived, not observed live.
     fn counted(&self, document: &Value) -> Vec<(String, i64)> {
+        let ended = document["ended"].as_object();
         let archived = self
             .archive
             .as_ref()
-            .map(|archive| archive.get()["archived"].clone())
-            .unwrap_or(Value::Null);
+            .map(|archive| {
+                archive.archived(ended.into_iter().flat_map(|e| e.keys().map(String::as_str)))
+            })
+            .unwrap_or_default();
         let live = self.live_now.lock().unwrap();
-        document["ended"]
-            .as_object()
+        ended
             .into_iter()
             .flatten()
             .filter(|(id, _)| {
                 document["open"].get(id.as_str()).is_some()
-                    && archived.get(id.as_str()).is_none()
+                    && !archived.contains(id.as_str())
                     && !live.contains(id.as_str())
             })
             .map(|(id, at)| (id.clone(), at.as_i64().unwrap_or(0)))
@@ -393,7 +395,7 @@ impl SessionOpen {
     fn archived(&self, id: &str) -> bool {
         self.archive
             .as_ref()
-            .is_some_and(|archive| archive.get()["archived"].get(id).is_some())
+            .is_some_and(|archive| !archive.archived([id]).is_empty())
     }
 
     /// The document version, to notice sidebar changes without a full read.

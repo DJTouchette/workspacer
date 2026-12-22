@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use workspacer_kernel::SessionId;
 mod admission;
@@ -180,12 +180,37 @@ impl Default for Limits {
         }
     }
 }
+/// Which write of the history file this is.
+#[derive(PartialEq)]
+struct Stamp {
+    modified: std::time::SystemTime,
+    len: u64,
+    inode: u64,
+}
+impl Stamp {
+    /// `None` with no file, or one that cannot be told apart: never cached.
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            inode,
+        })
+    }
+}
 pub struct TaskStore {
     path: PathBuf,
     lock: Mutex<()>,
     /// When each admitted session was last observed, by session.
     fresh: Mutex<BTreeMap<SessionId, String>>,
     observations: Mutex<BTreeMap<String, Value>>,
+    /// The sessions some attempt names, as of the history file with this
+    /// stamp (see [`Self::attempted`]).
+    attempted: Mutex<Option<(Stamp, Arc<BTreeSet<String>>)>>,
     limits: Limits,
 }
 impl TaskStore {
@@ -195,6 +220,7 @@ impl TaskStore {
             lock: Mutex::new(()),
             fresh: Mutex::new(BTreeMap::new()),
             observations: Mutex::new(BTreeMap::new()),
+            attempted: Mutex::new(None),
             limits: Limits::default(),
         };
         store.read()?;
@@ -203,6 +229,27 @@ impl TaskStore {
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
+    }
+    /// Every session an attempt in the history names. Read from the file only
+    /// when it changed: another process may write it, each write a new file.
+    fn attempted(&self) -> Result<Arc<BTreeSet<String>>> {
+        // Stamped before the read: a write in between is read again next time.
+        let stamp = Stamp::of(&self.path);
+        if let (Some(stamp), Some((read, sessions))) = (&stamp, &*self.attempted.lock().unwrap())
+            && stamp == read
+        {
+            return Ok(sessions.clone());
+        }
+        let sessions: Arc<BTreeSet<String>> = Arc::new(
+            self.read()?
+                .tasks
+                .iter()
+                .flat_map(|task| task["attempts"].as_array().into_iter().flatten())
+                .map(|attempt| text(&attempt["sessionId"]).to_owned())
+                .collect(),
+        );
+        *self.attempted.lock().unwrap() = stamp.map(|stamp| (stamp, sessions.clone()));
+        Ok(sessions)
     }
     fn read(&self) -> Result<History> {
         let bytes = match std::fs::read(&self.path) {
