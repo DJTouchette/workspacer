@@ -173,6 +173,12 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
 - The switches are `pullRequests.autoLink` and `pullRequests.notifyAgent` in
   config.yaml (Settings, Workspace, Pull requests in native); both default on.
 
+- Link updates have three sources: a linked pull request and an attached
+  ticket (both through `watch.rs`), and the user's decision on a ticket change
+  the session proposed (`ticket_decisions.rs`, which waits seconds, not
+  minutes). Both senders take turns through one `pace.rs`: a row says busy only
+  some time after a message, so "idle" alone would let both send at once.
+
 ## Watching attached tickets (Rust hub)
 
 `sessions/service/ticket_watch.rs` is the Jira `Adapter` of the same watch

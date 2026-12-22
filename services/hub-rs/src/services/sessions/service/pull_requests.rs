@@ -3,7 +3,6 @@
 //! the session's snapshot, whose `pullRequest` field carries the link.
 use super::Sessions;
 use super::handlers::{Target, session};
-use crate::protocol::Event;
 use crate::runtime::params::lenient;
 use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
@@ -217,17 +216,6 @@ impl Sessions {
     }
 
     pub(super) async fn pull_request_changed(&self, id: &str) {
-        let Some(row) = self.rows.read().unwrap().get(id).cloned() else {
-            return;
-        };
-        let row = self.enrich(row);
-        if self.listed(&row)
-            && let Err(error) = self
-                .hub
-                .publish_wait(Event::new("sessions.snapshot", "brain", row))
-                .await
-        {
-            eprintln!("pull request snapshot was not published: {error}");
-        }
+        self.republish(id, "pull request").await;
     }
 }

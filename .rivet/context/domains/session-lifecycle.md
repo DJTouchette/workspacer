@@ -565,3 +565,13 @@ queue/response behavior. Model/context changes additionally require the shared
 contract loaders, and manager recovery changes require the companion integration
 suite. Unit coverage does not prove every live external provider version behaves
 identically.
+
+### The hub's rows lag the engine
+
+`Sessions::rows` follows the engine's updates (`refresh`), so under load a row
+can be missing or old while `sessions.snapshot` already answers from the engine.
+A check that refuses an unknown session asks the engine too (`known`). The
+message queue reads the engine's row right before it sends (`row_now`) and
+ignores rows older than the send when it counts turn ends. A snapshot is built
+and published under `publishing`, or one built before a change would go out
+after it. To test for this, delay `refresh` before and after its read.

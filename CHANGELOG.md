@@ -107,6 +107,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   it runs at the provider's) and its context window, which it can change.
 
 ### Fixed
+- Queueing a message for a session that has only just started no longer fails
+  with "unknown session" on a busy machine. A queued message no longer goes out
+  into a turn that has just begun or waits without end after two quick sends,
+  and the queue shown is always the latest.
 - Switching a session to the other provider while its agent is still at work
   stops that agent first, and starts the new one only once it has ended, so
   two agents never edit the folder at once.

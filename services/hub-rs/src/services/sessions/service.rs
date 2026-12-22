@@ -36,6 +36,10 @@ struct Sessions {
     tokens: Option<std::path::PathBuf>,
     config_dir: Option<std::path::PathBuf>,
     mutations: tokio::sync::Mutex<()>,
+    /// Held while a snapshot is built and published, so one built before a
+    /// change (a queued message, a link) cannot go out after the change's
+    /// own: clients keep the last they were sent.
+    publishing: tokio::sync::Mutex<()>,
     engine: EmbeddedClient,
     rows: crate::services::Rows,
     remote_proxies: crate::services::Rows,
@@ -115,6 +119,7 @@ pub(crate) async fn install(
         tokens: options.scoped_tokens.clone(),
         config_dir: options.config_dir.clone(),
         mutations: tokio::sync::Mutex::new(()),
+        publishing: Default::default(),
         engine,
         rows: services.session_snapshots.clone(),
         remote_proxies: services.remote_proxy_snapshots.clone(),
@@ -594,6 +599,7 @@ impl Sessions {
         }
     }
     async fn publish(&self, row: Value) -> Result<()> {
+        let _order = self.publishing.lock().await;
         self.queue_observe(&row);
         let row = self.enrich(row);
         self.offer_title(&row);
@@ -633,6 +639,23 @@ impl Sessions {
                 .await?;
         }
         Ok(())
+    }
+    /// Publish the session's snapshot again after what the hub adds to its
+    /// row changed (`what`, for the log).
+    async fn republish(&self, id: &str, what: &str) {
+        let _order = self.publishing.lock().await;
+        let Some(row) = self.rows.read().unwrap().get(id).cloned() else {
+            return;
+        };
+        let row = self.enrich(row);
+        if self.listed(&row)
+            && let Err(error) = self
+                .hub
+                .publish_wait(Event::new("sessions.snapshot", "brain", row))
+                .await
+        {
+            eprintln!("{what} snapshot was not published: {error}");
+        }
     }
     async fn observe(
         self: Arc<Self>,
@@ -1297,6 +1320,7 @@ mod projection_tests {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine: client.clone(),
             rows: rows.clone(),
             remote_proxies: Default::default(),
@@ -1428,6 +1452,7 @@ mod projection_tests {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine: client.clone(),
             rows: Default::default(),
             remote_proxies: Default::default(),
@@ -1540,6 +1565,7 @@ mod projection_tests {
                 tokens: None,
                 config_dir: None,
                 mutations: tokio::sync::Mutex::new(()),
+                publishing: Default::default(),
                 engine: engine.client(),
                 rows: Default::default(),
                 remote_proxies: Default::default(),
@@ -1703,6 +1729,7 @@ mod projection_tests {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine: client.clone(),
             rows: Default::default(),
             remote_proxies: Default::default(),
@@ -1889,6 +1916,7 @@ mod projection_tests {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine: client,
             rows: Default::default(),
             remote_proxies: Default::default(),
@@ -1996,6 +2024,7 @@ mod projection_tests {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine: engine.client(),
             rows,
             remote_proxies,

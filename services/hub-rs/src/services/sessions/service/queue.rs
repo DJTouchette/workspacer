@@ -3,8 +3,7 @@
 //! same internal send path as `sessions.sendMessage` (`send::send_message`),
 //! as a human's message: the queue only ever holds what a person typed.
 use super::handlers::{Target, session};
-use super::{Sessions, send::MessageOutcome};
-use crate::protocol::Event;
+use super::{Sessions, send::MessageOutcome, snapshots};
 use crate::runtime::params::lenient;
 use crate::services::sessions::message_queue::{Delivery, Entry, QueueConflict, valid_id};
 use anyhow::{Result, anyhow, bail};
@@ -255,7 +254,7 @@ impl Sessions {
                 _ => bail!("delivery must be 'steer' or 'now'"),
             };
             let entry = entry(&params.id)?.to_owned();
-            let row = self.rows.read().unwrap().get(id.as_str()).cloned();
+            let row = self.row_now(&id).await;
             self.queue
                 .send_now(&id, &entry, row.as_ref(), |entry| {
                     self.deliver(&id, entry, delivery)
@@ -286,20 +285,19 @@ impl Sessions {
         )
     }
 
+    /// The session as the engine has it now, which the rows here follow a
+    /// moment later: a send is counted against the turn that is running. The
+    /// row here when the engine does not answer.
+    async fn row_now(&self, id: &str) -> Option<Value> {
+        match self.request("GET", format!("/sessions/{id}"), None).await {
+            Ok(row) => Some(snapshots::compat(row)),
+            Err(_) => self.rows.read().unwrap().get(id).cloned(),
+        }
+    }
+
     /// Re-publish the session's snapshot after a queue change.
     async fn queue_changed(&self, id: &str) {
-        let Some(row) = self.rows.read().unwrap().get(id).cloned() else {
-            return;
-        };
-        let row = self.enrich(row);
-        if self.listed(&row)
-            && let Err(error) = self
-                .hub
-                .publish_wait(Event::new("sessions.snapshot", "brain", row))
-                .await
-        {
-            eprintln!("queued-message snapshot was not published: {error}");
-        }
+        self.republish(id, "queued-message").await;
     }
 
     /// Send the head entry if the session is ready and its last sent entry's
@@ -315,6 +313,12 @@ impl Sessions {
         if self.queue.confirm(id).await {
             self.queue_changed(id).await;
         }
+        if !self.queue.wants_flush(id, &row) {
+            return;
+        }
+        // The row may still say ready when a turn has just begun. That turn's
+        // own update comes, and its end wakes this again.
+        let row = self.row_now(id).await.unwrap_or(row);
         if self
             .queue
             .flush(id, &row, |entry| {
@@ -418,6 +422,7 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Event;
     use crate::services::sessions::service::pull_request_watch::watch_tests::Rig;
 
     /// The engine has a session before its update reaches the rows here;
@@ -442,6 +447,84 @@ mod tests {
         let dismissals = &rig.sessions.dismissals;
         dismissals.dismiss("early", generation, json!({"sessionId": "early"}));
         assert!(add("early").await.is_err());
+        rig.close().await
+    }
+
+    /// The row still says ready when a turn has begun: the message waits for
+    /// that turn's end, as it does with a row that is up to date.
+    #[tokio::test]
+    async fn a_queued_message_is_not_sent_into_a_turn_the_row_has_not_shown() -> Result<()> {
+        let mut rig = Rig::new(&["a"], "/nowhere").await?;
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            rig.hook(event, "a").await?;
+        }
+        let add = serde_json::from_value(json!({"sessionId": "a", "text": "next"}))?;
+        rig.sessions.clone().queue_add(add).await?;
+        rig.sessions.flush_queue("a").await;
+        assert_eq!(rig.sessions.queue.list("a")[0]["text"], "next");
+        let row = rig.sessions.queue.enrich(json!({"sessionId": "a"}));
+        assert_eq!(row["queuePaused"], false, "{row}");
+        // The turn ends: now it is tried, and an engine session with nothing
+        // to type into refuses it.
+        rig.hook("Stop", "a").await?;
+        rig.sessions.flush_queue("a").await;
+        let row = rig.sessions.queue.enrich(json!({"sessionId": "a"}));
+        assert_eq!(row["queuePaused"], true, "{row}");
+        rig.close().await
+    }
+
+    /// Clients keep the last snapshot they were sent: one built before a
+    /// queue change must not go out after the change's own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_last_snapshot_published_carries_the_queue_as_it_is() -> Result<()> {
+        let mut rig = Rig::new(&["a"], "/nowhere").await?;
+        // Writing the sidebar down is what a snapshot waits for on its way.
+        let sidebar = rig.dir.path().join("session-open.json");
+        let sidebar = crate::services::sessions::session_open::SessionOpen::open(
+            Some(sidebar),
+            None,
+            None,
+            None,
+        );
+        Arc::get_mut(&mut rig.sessions).unwrap().roster.open = Some(Arc::new(sidebar));
+        let client = rig.client().await?;
+        client.topics(["sessions.snapshot".into()].into()).await?;
+        let mut events = client.events();
+        let sessions = &rig.sessions;
+        for round in 0..40 {
+            let row = sessions.rows.read().unwrap()["a"].clone();
+            let refreshing = {
+                let sessions = sessions.clone();
+                tokio::spawn(async move {
+                    for _ in 0..4 {
+                        sessions.publish(row.clone()).await?;
+                    }
+                    anyhow::Ok(())
+                })
+            };
+            for text in ["one", "two", "three"] {
+                let add = json!({"sessionId": "a", "text": text});
+                let add = serde_json::from_value(add)?;
+                sessions.clone().queue_add(add).await?;
+            }
+            refreshing.await??;
+            // Everything before this arrived before it, in order.
+            let mark = json!({"sessionId": "mark", "round": round});
+            let mark = Event::new("sessions.snapshot", "brain", mark);
+            sessions.hub.publish_wait(mark).await?;
+            let mut last = Value::Null;
+            loop {
+                let row = events.recv().await?.data.unwrap_or_default();
+                if row["sessionId"] == "mark" {
+                    break;
+                }
+                last = row;
+            }
+            let shown = last["queuedMessages"].as_array().map_or(0, Vec::len);
+            assert_eq!(shown, 3, "round {round}: {last}");
+            let clear = serde_json::from_value(json!({"sessionId": "a"}))?;
+            sessions.clone().queue_clear(clear).await?;
+        }
         rig.close().await
     }
 

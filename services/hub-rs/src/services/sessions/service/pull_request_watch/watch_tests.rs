@@ -80,6 +80,7 @@ impl Rig {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine: engine.client(),
             rows,
             remote_proxies: Default::default(),
@@ -114,6 +115,12 @@ impl Rig {
         let adapter = PullRequests::new(&self.sessions, service.clone());
         Watch::default().pass(self, &adapter).await;
         std::mem::take(&mut self.sent.lock().unwrap())
+    }
+
+    pub(in crate::services::sessions::service) async fn client(
+        &self,
+    ) -> Result<crate::client::Client> {
+        crate::client::Client::connect_service(&self.sessions.hub).await
     }
 
     /// A provider hook reaches the engine; the rows here do not follow.

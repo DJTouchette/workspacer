@@ -1687,6 +1687,7 @@ mod tests {
             tokens: None,
             config_dir: None,
             mutations: tokio::sync::Mutex::new(()),
+            publishing: Default::default(),
             engine,
             rows: Default::default(),
             remote_proxies: Default::default(),

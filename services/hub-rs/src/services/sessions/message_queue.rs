@@ -29,6 +29,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use time::OffsetDateTime;
 
 /// Entries one session may hold.
 pub const MAX_ENTRIES: usize = 50;
@@ -156,6 +157,10 @@ pub fn readiness(row: &Value) -> Readiness {
     Readiness::Busy
 }
 
+fn changed_at(row: &Value) -> Option<OffsetDateTime> {
+    super::snapshots::parse_time(row["updated_at"].as_str()?)
+}
+
 /// Watch over the turn(s) a sent entry must wait out before the next entry.
 #[derive(Clone, Debug)]
 struct Turn {
@@ -167,6 +172,10 @@ struct Turn {
     prompts: Option<u64>,
     /// Start of the stale fallback: delivery completion or the last turn end.
     since: Option<Instant>,
+    /// When the engine last changed the row the send was counted against.
+    /// The hub's own rows arrive later, and one from before the send says
+    /// nothing about the turns after it.
+    as_of: Option<OffsetDateTime>,
 }
 impl Turn {
     /// Sent while `row` was ready, one turn end is owed. Sent while it was
@@ -181,6 +190,7 @@ impl Turn {
             saw_busy: !ready,
             prompts: row.and_then(|row| row["user_prompts"].as_u64()),
             since: None,
+            as_of: row.and_then(changed_at),
         }
     }
     /// A watch restored across a restart: only the stale fallback ends it.
@@ -190,6 +200,7 @@ impl Turn {
             saw_busy: false,
             prompts: None,
             since: Some(Instant::now()),
+            as_of: None,
         }
     }
     fn delivered(&mut self) {
@@ -199,14 +210,18 @@ impl Turn {
     }
     /// Feed one row; true when the watched turn(s) are over.
     fn observe(&mut self, row: &Value) -> bool {
+        let before_send = match (self.as_of, changed_at(row)) {
+            (Some(sent), Some(changed)) => changed < sent,
+            _ => false,
+        };
         match readiness(row) {
             Readiness::Busy | Readiness::Blocked => {
-                self.saw_busy = true;
+                self.saw_busy |= !before_send;
                 false
             }
             Readiness::Ended => true,
             Readiness::Remote => false,
-            Readiness::Ready if self.saw_busy => {
+            Readiness::Ready if self.saw_busy && !before_send => {
                 self.saw_busy = false;
                 self.ends_needed = self.ends_needed.saturating_sub(1);
                 self.prompts = row["user_prompts"].as_u64().or(self.prompts);
@@ -214,11 +229,12 @@ impl Turn {
                 self.ends_needed == 0
             }
             Readiness::Ready => {
-                if self.ends_needed > 1 {
-                    return false;
-                }
+                // With more than one turn owed, a new prompt may be the
+                // first of them. Staying ready ends them all: two sends on a
+                // row that did not say busy yet, both turns over before it
+                // did, would otherwise be waited for without end.
                 let prompted = match (self.prompts, row["user_prompts"].as_u64()) {
-                    (Some(before), Some(now)) => now > before,
+                    (Some(before), Some(now)) => self.ends_needed == 1 && now > before,
                     _ => false,
                 };
                 prompted
@@ -545,7 +561,8 @@ impl Queues {
         .await;
         changed
     }
-    fn wants_flush(&self, id: &str, row: &Value) -> bool {
+    /// Whether the head entry may be sent, as `row` has the session.
+    pub fn wants_flush(&self, id: &str, row: &Value) -> bool {
         let sendable = self.state.lock().unwrap().get(id).is_some_and(|queue| {
             !queue.entries.is_empty()
                 && !queue.paused
@@ -1131,6 +1148,42 @@ mod tests {
         assert!(!missed.observe(&row("input")));
         missed.since = Some(Instant::now() - STALE_TURN);
         assert!(missed.observe(&row("input")));
+    }
+
+    /// The hub's rows follow the engine's: one from before the send, read as
+    /// the last turn's end, must not count as the end of the running one.
+    #[test]
+    fn a_row_from_before_the_send_ends_no_turn() {
+        let at = |mode: &str, second: u8| {
+            let mut row = row(mode);
+            row["updated_at"] = json!(format!("2026-12-22T08:00:{second:02}Z"));
+            row
+        };
+        let mut turn = Turn::after_send(Some(&at("responding", 5)), None);
+        turn.delivered();
+        assert!(!turn.observe(&at("input", 4)));
+        assert!(!turn.observe(&at("responding", 5)));
+        assert!(!turn.observe(&at("input", 6)), "its own turn is still owed");
+        assert!(!turn.observe(&at("responding", 7)));
+        assert!(turn.observe(&at("input", 8)));
+        // A clock set back holds nothing up for good.
+        let mut turn = Turn::after_send(Some(&at("input", 5)), None);
+        turn.since = Some(Instant::now() - STALE_TURN);
+        assert!(turn.observe(&at("input", 1)));
+    }
+
+    /// Two sends before the row said busy, and both turns over before it
+    /// did: only the prompt count moved.
+    #[test]
+    fn two_turns_the_hub_never_saw_end_once_the_session_stays_ready() {
+        let first = Turn::after_send(Some(&row("input")), None);
+        let mut turn = Turn::after_send(Some(&row("input")), Some(&first));
+        turn.delivered();
+        let mut later = row("input");
+        later["user_prompts"] = json!(3);
+        assert!(!turn.observe(&later), "the second may still be to come");
+        turn.since = Some(Instant::now() - STALE_TURN);
+        assert!(turn.observe(&later));
     }
 
     #[test]
