@@ -29,6 +29,13 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Native Tickets page: "Start work" opens the New session form filled in from
+  the ticket (name, message, isolated worktree, the folder last used for that
+  Jira project). The ticket is attached as part of the launch
+  (`launch.spawn {references}`). The worktree switch now names the branch the
+  worktree starts from.
+- MCP tools `get_ticket` and `search_tickets`: agents read the ticket attached
+  to their session and search Jira, read only. See `docs/tickets.md`.
 - Server mode for an unattended remote host (`workspacer serve
   --server-mode`, or `WKS_SERVER_MODE=1`). When nothing is running and no
   client is attached, the host pauses its sessions, stops every agent process
