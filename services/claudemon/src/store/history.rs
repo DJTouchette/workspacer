@@ -286,7 +286,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRow> {
         transcript_path: text(10)?,
         // `Some("")` is the default account, a known answer.
         config_root: match r.get_ref(11)? {
-            rusqlite::types::ValueRef::Text(v) => std::str::from_utf8(v).ok().map(str::to_owned),
+            rusqlite::types::ValueRef::Text(v) => std::str::from_utf8(v)
+                .ok()
+                .map(crate::session::account_usage::normalize_root),
             _ => None,
         },
         created_at: int(12)?.unwrap_or(0),
@@ -528,7 +530,9 @@ fn record_one(tx: &Connection, f: &HistoryFacts, create: bool) -> Result<()> {
         f.transport,
         f.title,
         f.transcript_path,
-        f.config_root.as_deref().map(str::trim),
+        f.config_root
+            .as_deref()
+            .map(crate::session::account_usage::root_to_store),
         requested_model,
         identity,
         window,

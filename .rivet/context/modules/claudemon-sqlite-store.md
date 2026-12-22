@@ -50,7 +50,10 @@ has reached disk or that missed persistence events are retried.
   identity and context-window columns together, including a null window.
   Absent selection facts leave the existing selection untouched.
 - A new non-null transcript path replaces the stored path.
-- First non-null config_root sticks; empty string is the known default root,
+- First non-null config_root sticks. The default account is stored as its folder
+  (`root_to_store`) and read back as `""` by an engine with the same default;
+  rows from before that hold `""` and mean whatever the reading engine's is. In
+  memory and on the wire the empty string is the known default root,
   while null means no account attribution.
 
 These are hook-upsert rules, not a claim that separate model-selection updates
@@ -133,7 +136,10 @@ the copy.
 Stream Claude sessions have no hooks: their driver counts prompts, main-thread
 tool calls and the first prompt (`raise_use`), and the recorder max-merges them.
 A row whose `transport` is NULL reads as `pty` with `transport_assumed: true`;
-the guess is never written back.
+the guess is never written back, and no resume or respawn (hub, Lookout,
+`respawn_with`, TUI) takes it for the session's own: the config decides. v0.171.0
+did write the guess back, so rows it saved say `pty` like a real terminal
+session's; they cannot be told apart and still reopen in a terminal.
 
 `session/evidence.rs` decides whether a stopped Claude session was never used:
 nothing counted or recorded, and no transcript under any known root. A config

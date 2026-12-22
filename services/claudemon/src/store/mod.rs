@@ -332,7 +332,9 @@ impl Db {
                 transcript_path: r.get::<_, Option<String>>(8)?.filter(|p| !p.is_empty()),
                 // No `filter(!is_empty)`: `Some("")` is the default account,
                 // which is a different fact from `None` (unknown).
-                config_root: r.get::<_, Option<String>>(9)?,
+                config_root: r
+                    .get::<_, Option<String>>(9)?
+                    .map(|root| crate::session::account_usage::normalize_root(&root)),
                 provider: r.get::<_, Option<String>>(12)?.filter(|p| !p.is_empty()),
                 transport: r.get::<_, Option<String>>(13)?.filter(|t| !t.is_empty()),
                 conversation_on_record: r.get(14)?,
@@ -549,7 +551,9 @@ fn upsert_session_tx(tx: &Connection, event: &HookEvent, facts: SpawnFacts<'_>) 
     // The account this session bills against. NOT `filter(!is_empty)` — the
     // empty string is the DEFAULT account, a known answer, and dropping it to
     // NULL would relabel every default-account session "unknown".
-    let config_root = facts.config_root.map(str::trim);
+    let config_root = facts
+        .config_root
+        .map(crate::session::account_usage::root_to_store);
     let branch = payload.get("branch").and_then(Value::as_str);
     // The transcript this session's usage folds from. Every Claude Code hook
     // carries it; persisting it here is what lets a rehydrated row report real
