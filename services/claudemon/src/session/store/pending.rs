@@ -208,6 +208,7 @@ impl SessionStore {
             if !entry.write_pending(mode, write) {
                 return Some(entry.clone());
             }
+            entry.note_rest(before.0);
             // A real transition (not a repeated liveness write) restarts the
             // idle clock. Bumped under the row lock so the idle fence, which
             // re-reads the row after the sequence, can never miss it.

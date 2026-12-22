@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use super::git::{Budget, Capture, Repo, Skip, Untracked};
 use super::*;
+use crate::session::conversation::ConversationItem;
 use crate::session::{PendingOwner, PendingWrite, Provider};
 
 impl Checkpoints {
@@ -1168,6 +1169,66 @@ async fn approval_pauses_and_mode_flapping_stay_one_turn() {
     turn(&store, id, || fx.write("d.txt", "fourth\n")).await;
     let list = store.checkpoints().list(&store, None, id).await.unwrap();
     assert_eq!(complete_turns(&list).len(), 2);
+}
+
+/// The hub sends a queued message the moment the prompt returns, well inside
+/// the settle window: each turn still keeps its own changes and place.
+#[tokio::test]
+async fn a_queued_message_begins_a_turn_of_its_own() {
+    let fx = Fixture::new();
+    let id = "sess-queued";
+    let (store, conv) = session(&fx.top, id);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    store.register_managed_prompt(id, tx);
+    let stamp = || {
+        time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .ok()
+    };
+    mode(&store, id, SessionMode::Responding);
+    until_working(&store, id).await;
+    fx.write("first.txt", "first\n");
+    // Steering the running turn does not split it.
+    store.submit_message(id, "also this".into());
+    conv.push(
+        id,
+        vec![ConversationItem::AssistantText {
+            text: "Done".into(),
+            timestamp: stamp(),
+        }],
+    );
+    mode(&store, id, SessionMode::Input);
+    assert_eq!(store.get(id).unwrap().previous_turn_ended_at, None);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store.submit_message(id, "queued".into());
+    conv.push(
+        id,
+        vec![ConversationItem::UserMessage {
+            text: "queued".into(),
+            uuid: None,
+            receipt_uuid: None,
+            timestamp: stamp(),
+        }],
+    );
+    let ended = store.get(id).unwrap().previous_turn_ended_at.unwrap();
+    mode(&store, id, SessionMode::Responding);
+    let list = until_list(&store, id, |l| !complete_turns(l).is_empty()).await;
+    let first = complete_turns(&list).remove(0);
+    assert_eq!(first["files"], 1, "{list:#}");
+    assert!(first["anchorAt"].as_i64().unwrap() <= ended, "{first:#}");
+    until_working(&store, id).await;
+    fx.write("second.txt", "second\n");
+    fx.write("third.txt", "third\n");
+    mode(&store, id, SessionMode::Input);
+    let list = until_list(&store, id, |l| {
+        complete_turns(l).len() == 2 && l["working"] == false
+    })
+    .await;
+    let files: Vec<_> = complete_turns(&list)
+        .iter()
+        .map(|t| t["files"].as_u64().unwrap())
+        .collect();
+    assert!(files == [1, 2] || files == [2, 1], "{list:#}");
 }
 
 #[tokio::test]
