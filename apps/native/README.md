@@ -698,9 +698,11 @@ Captured during a real Codex round trip through an isolated backend:
   interrupted and takes it as the next turn. The hint line under the composer
   names the keys. Idle, every key is an ordinary send and Tab keeps its job.
 - **Turn checkpoints.** Under each finished turn that changed files in a git
-  work tree, **Changes in this turn · N files +a −d** opens the turn's files
-  and diff, from the snapshots the engine took when the turn started and
-  ended. For a provider without a rewind of its own, **Restore files to
+  work tree, a card says **N files changed +a −d**. It opens to the turn's
+  files, and each file opens its own diff (a small turn shows them at once),
+  from the snapshots the engine took when the turn started and ended. A turn
+  the engine did not record has the same card with the tools' own estimate
+  and no diffs. For a provider without a rewind of its own, **Restore files to
   before this turn** first shows what would be put back, removed or
   recreated (and warns about files edited again later), then restores on
   confirm and offers **Undo**. It waits while the agent works. Claude stream

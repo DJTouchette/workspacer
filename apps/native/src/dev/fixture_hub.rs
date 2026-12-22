@@ -717,6 +717,10 @@ impl Fixture {
             methods::SESSIONS_TASK_STOP if self.options.rich => {
                 json!({"ok": true, "task_id": params["taskId"]})
             }
+            methods::SESSIONS_CHECKPOINTS if self.options.rich && id == self.active_id => {
+                fixture_checkpoints(&self.items, id)
+            }
+            methods::SESSIONS_TURN_DIFF if self.options.rich => fixture_turn_diff(id, params),
             methods::SESSIONS_CONVERSATION => {
                 let limit = params["limit"].as_u64().map(|l| l as usize);
                 let before = params["beforeSeq"].as_u64();
@@ -1547,6 +1551,55 @@ pub fn rich_items() -> Vec<Value> {
         );
     }
     items
+}
+
+/// `sessions.checkpoints` for the rich conversation: its first turn changed
+/// several files, its last one two.
+fn fixture_checkpoints(items: &[Value], session: &str) -> Value {
+    let anchor = |item: Option<&Value>| {
+        item.and_then(|i| i["timestamp"].as_str())
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp_millis())
+    };
+    let first = anchor(items.iter().find(|i| i["timestamp"].is_string()));
+    json!({"sessionId": session, "enabled": true, "available": true, "working": false, "turns": [
+        {"turn": 1, "complete": true, "files": 5, "insertions": 77, "deletions": 25, "anchorAt": first},
+        {"turn": 2, "complete": true, "files": 2, "insertions": 4, "deletions": 1,
+         "anchorAt": anchor(items.last())}]})
+}
+
+/// `sessions.turnDiff` for those two turns.
+fn fixture_turn_diff(session: &str, params: &Value) -> Value {
+    let main = "diff --git a/src/main.rs b/src/main.rs\nindex 1111111..2222222 100644\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,4 @@\n fn main() {\n-    start();\n+    restore_workspace();\n+    start();\n }\n";
+    let turn = params["turn"].as_u64().unwrap_or_default();
+    let (files, patch) = if turn == 2 {
+        (
+            json!([
+                {"path": "README.md", "status": "modified", "insertions": 2, "deletions": 0, "binary": false},
+                {"path": "src/main.rs", "status": "modified", "insertions": 2, "deletions": 1, "binary": false}]),
+            format!(
+                "diff --git a/README.md b/README.md\nindex 1111111..2222222 100644\n--- a/README.md\n+++ b/README.md\n@@ -4,2 +4,4 @@ Workspacer\n Open a project to begin.\n+\n+Your last session comes back with it.\n \n{main}"
+            ),
+        )
+    } else {
+        let layout = (1..=71)
+            .map(|n| format!("+    restore_pane({n});\n"))
+            .collect::<String>();
+        (
+            json!([
+                {"path": "assets/icon.png", "status": "modified", "insertions": 0, "deletions": 0, "binary": true},
+                {"path": "src/legacy/boot.rs", "status": "deleted", "insertions": 0, "deletions": 24, "binary": false},
+                {"path": "src/main.rs", "status": "modified", "insertions": 2, "deletions": 1, "binary": false},
+                {"path": "src/workspace/layout.rs", "status": "added", "insertions": 75, "deletions": 0, "binary": false},
+                {"path": "src/workspace/session.rs", "oldPath": "src/session.rs", "status": "renamed",
+                 "insertions": 0, "deletions": 0, "binary": false}]),
+            format!(
+                "{main}diff --git a/src/workspace/layout.rs b/src/workspace/layout.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/workspace/layout.rs\n@@ -0,0 +1,75 @@\n+//! Puts the saved panes back.\n+\n+pub fn restore() {{\n{layout}+}}\ndiff --git a/src/session.rs b/src/workspace/session.rs\nsimilarity index 100%\nrename from src/session.rs\nrename to src/workspace/session.rs\n"
+            ),
+        )
+    };
+    json!({"sessionId": session, "turn": turn, "truncated": false, "headMoved": false,
+        "files": files, "patch": patch})
 }
 
 /// Rich-only child metadata. Keep load/benchmark fixtures unchanged.

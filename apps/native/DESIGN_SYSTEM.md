@@ -97,6 +97,7 @@ GPUI's helpers are the scale: `gap_1`/`p_1` = 4 px, `_2` = 8, `_3` = 12, `_4` = 
 | Model, thinking level and access | `launch::model_menu` | One tonal pill (New Agent's composer; the title's model chip on a session) opening one popover toward the room: a rail (Favorites, each harness), searchable model rows with a star and the `Ctrl/⌘ 1–9` favorite shortcuts, a Thinking level / Context window column, and access in the footer. Escape or an outside click closes it. On a session it offers only the session's harness and applies each pick live |
 | On/off preference | `Switch` (gpui-component) | |
 | Raised group | `chrome::card(p)` | |
+| Files a turn changed | `changes_card` | One line closed (count, `+a −d`, a five-mark bar); open, one row per file, name before folder. Same surface as the tool activity cards |
 | Status line | `chrome::notice_line(text, Tone, p)` | `Tone` picks color *and* icon; `notice_tone` classifies hub text |
 | Page | `page_view` + `page_header` | Back action, overline, title, description, trailing actions |
 | Settings row | `Entry` in `settings.rs` | `Layout::Row` or `Layout::Block` |

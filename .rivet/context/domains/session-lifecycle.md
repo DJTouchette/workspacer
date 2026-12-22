@@ -551,10 +551,12 @@ turn's file changes can be shown as a diff and put back.
 - **Native** reads the list when a session is selected, when its turn ends
   and again 2 s later. Each recorded turn carries `anchorAt`, the timestamp of
   its last conversation item, on the transcript's own clock; native places the
-  badge "Changes in this turn · N files +a −d" under the last transcript turn
+  card "N files changed +a −d" under the last transcript turn
   that started at or before it, and only falls back to the engine's start time
   (with 2 s of slack) when there is no anchor. A transcript without
-  timestamps shows no badges. The badge opens the files and diff; "Restore
+  timestamps shows no recorded cards, only the tools' estimate in the same
+  card (`ui/sessions/changes_card.rs`). The card opens the files, each with
+  its own diff (`diff::rows_by_file` splits the patch); "Restore
   files to before this turn" (preview, warning, confirm, Undo) is offered
   only for providers without a rewind of their own. Claude stream keeps
   "Rewind files to here" and Codex "Undo from here".

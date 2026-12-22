@@ -1,6 +1,8 @@
 //! Unified diffs (`git diff` output) as numbered rows for the review view:
 //! each line keeps its old and new line numbers, as a Git client shows them.
 
+use std::collections::HashMap;
+
 /// Rows shown before the view asks the user to open the file instead.
 pub const MAX_ROWS: usize = 20_000;
 
@@ -120,6 +122,79 @@ pub fn parse(text: &str) -> Diff {
     diff
 }
 
+/// `side/path` as git writes it in a `diff --git` line: C-quoted when it holds
+/// a control character, a quote, a backslash or anything outside ASCII.
+fn header_path(side: char, path: &str) -> String {
+    let plain = format!("{side}/{path}");
+    if plain
+        .bytes()
+        .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\')
+    {
+        return plain;
+    }
+    let mut out = String::from("\"");
+    for b in plain.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x07 => out.push_str("\\a"),
+            0x08 => out.push_str("\\b"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            0x0b => out.push_str("\\v"),
+            0x0c => out.push_str("\\f"),
+            b'\r' => out.push_str("\\r"),
+            0x20..0x7f => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// For each `(old, new)` path in `files`, the rows of `diff` to show under
+/// that file's own heading: its hunks and notes, without the `diff --git`,
+/// `index` and `---`/`+++` lines the heading already says. A file with no
+/// hunks (a rename, a mode change) keeps the lines that say so. Empty when
+/// the patch has nothing for the file (it was cut before it).
+pub fn rows_by_file<'a>(
+    diff: &Diff,
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<Vec<usize>> {
+    let header = |row: &Row| row.kind == Kind::Meta && row.text.starts_with("diff --git ");
+    let starts: Vec<usize> = (0..diff.rows.len())
+        .filter(|ix| header(&diff.rows[*ix]))
+        .collect();
+    // A type change is two sections with one header.
+    let mut sections: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (n, start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(diff.rows.len());
+        let body = start + 1..end;
+        let content = |ix: &usize| !matches!(diff.rows[*ix].kind, Kind::Meta | Kind::File);
+        let rows: Vec<usize> = if body.clone().any(|ix| content(&ix)) {
+            body.filter(content).collect()
+        } else {
+            body.filter(|ix| !diff.rows[*ix].text.starts_with("index "))
+                .collect()
+        };
+        sections
+            .entry(diff.rows[*start].text.as_str())
+            .or_default()
+            .extend(rows);
+    }
+    files
+        .into_iter()
+        .map(|(old, new)| {
+            let header = format!(
+                "diff --git {} {}",
+                header_path('a', old),
+                header_path('b', new)
+            );
+            sections.get(header.as_str()).cloned().unwrap_or_default()
+        })
+        .collect()
+}
+
 /// Git's one-letter status for a porcelain row, preferring the working tree.
 pub fn status_letter(staged: &str, unstaged: &str) -> char {
     let pick = |s: &str| s.chars().next().filter(|c| *c != ' ');
@@ -188,6 +263,75 @@ index 1111111..2222222 100644
         let untracked = parse("--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n");
         assert_eq!(untracked.rows.last().unwrap().new, Some(2));
         assert_eq!(untracked.added, 2);
+    }
+
+    #[test]
+    fn a_patch_splits_into_each_files_own_rows() {
+        let diff = parse(
+            "diff --git a/a b.txt b/a b.txt
+index 1..2 100644
+--- a/a b.txt
++++ b/a b.txt
+@@ -1 +1 @@
+-one
++two
+diff --git a/old.rs b/new.rs
+similarity index 100%
+rename from old.rs
+rename to new.rs
+diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"
+new file mode 100644
+index 0..1
+--- /dev/null
++++ \"b/caf\\303\\251.txt\"
+@@ -0,0 +1 @@
++x
+diff --git a/x.png b/x.png
+index 1..2 100644
+Binary files a/x.png and b/x.png differ
+diff --git a/link b/link
+deleted file mode 100644
+--- a/link
++++ /dev/null
+@@ -1 +0,0 @@
+-file
+diff --git a/link b/link
+new file mode 120000
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++target
+",
+        );
+        let files = [
+            ("a b.txt", "a b.txt"),
+            ("old.rs", "new.rs"),
+            ("café.txt", "café.txt"),
+            ("x.png", "x.png"),
+            ("link", "link"),
+            ("cut.rs", "cut.rs"),
+        ];
+        let text: Vec<Vec<&str>> = rows_by_file(&diff, files)
+            .iter()
+            .map(|rows| rows.iter().map(|ix| diff.rows[*ix].text.as_str()).collect())
+            .collect();
+        assert_eq!(text[0], ["@@ -1 +1 @@", "one", "two"]);
+        assert_eq!(
+            text[1],
+            [
+                "similarity index 100%",
+                "rename from old.rs",
+                "rename to new.rs"
+            ]
+        );
+        assert_eq!(text[2], ["@@ -0,0 +1 @@", "x"]);
+        assert_eq!(text[3], ["Binary files a/x.png and b/x.png differ"]);
+        assert_eq!(
+            text[4],
+            ["@@ -1 +0,0 @@", "file", "@@ -0,0 +1 @@", "target"],
+            "a type change is both of its sections"
+        );
+        assert!(text[5].is_empty(), "not in the patch");
     }
 
     #[test]
