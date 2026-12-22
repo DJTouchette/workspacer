@@ -39,6 +39,7 @@
     "profileId",
     "projectCwd",
     "provider",
+    "references",
     "remoteCwd",
     "remoteOrigin",
     "resultSchema",
@@ -75,7 +76,8 @@
     "decisionDensity": "Retired with limit-aware routing: once a routing signal, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "ticketId": "Retired with limit-aware routing: once a decision-log attribution, the spelling stays reserved and the launch reads nothing from it; grants no authority.",
     "acpAgent": "Provider acp only: the id of an agent the hub owner configured under acp.agents. The launch plan looks the agent up in config and refuses unknown or empty ids; its command, args and env come only from that config entry, so the key selects among owner-approved agents and grants nothing.",
-    "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing."
+    "continuesFrom": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing.",
+    "references": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing."
   },
   "vocabulary": {
     "blocks": {
@@ -171,6 +173,12 @@
       "key": "continuesFrom",
       "alias": "CONTINUESFROM",
       "why": "Provider switch presentation: the session this launch carries on in another provider, kept in launch metadata so clients show the two as one conversation; a string only, and unlike parentSessionId it routes and grants nothing."
+    },
+    {
+      "name": "references canonical spelling",
+      "key": "references",
+      "alias": "REFERENCES",
+      "why": "Native Start work: the tickets and links the new session is about ({kind?, key?, url?, title?}, at most 10), checked by session_references::admit_launch before anything starts and stored under the session's id before its process does; the caller cannot name their source, and they route and grant nothing."
     }
   ]
 }

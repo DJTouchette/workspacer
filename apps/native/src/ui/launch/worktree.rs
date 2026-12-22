@@ -2,7 +2,8 @@
 //! branch of its own in a separate folder (`launch.spawn {worktree: true}`),
 //! leaving the project folder as it is. Offered only for a direct launch on
 //! this machine into a git repository, never for a resume or a queued or
-//! peer launch, and remembered per project and hub.
+//! peer launch, and remembered per project and hub. A session started from a
+//! ticket has its own choice (see `ticket`), which is not remembered.
 use super::*;
 use gpui_component::{Disableable, switch::Switch};
 use wks_native::workspace::projects::Inspection;
@@ -19,13 +20,33 @@ impl Workspace {
     /// This launch asks for an isolated worktree.
     pub(in crate::ui) fn worktree_requested(&self) -> bool {
         self.worktree_offered()
-            && self
-                .settings
-                .isolated_worktree(&self.project_scope, &self.projects.cwd)
+            && match &self.tickets.start {
+                Some(start) => start.worktree,
+                None => self
+                    .settings
+                    .isolated_worktree(&self.project_scope, &self.projects.cwd),
+            }
+    }
+
+    /// Where the worktree's branch starts: the commit the project folder has
+    /// checked out, which need not be the default branch.
+    fn worktree_base(&self) -> String {
+        match self.inspection() {
+            Some(Ok(Inspection::Repository {
+                branch: Some(branch),
+                ..
+            })) => format!("{branch}, the branch checked out there now"),
+            _ => "the commit checked out there now".to_owned(),
+        }
     }
 
     fn toggle_worktree(&mut self, cx: &mut Context<Self>) {
         let on = !self.worktree_requested();
+        if let Some(start) = &mut self.tickets.start {
+            start.worktree = on;
+            cx.notify();
+            return;
+        }
         let (scope, project) = (self.project_scope.clone(), self.projects.cwd.clone());
         self.settings.set_isolated_worktree(&scope, &project, on);
         self.save_settings(cx);
@@ -42,6 +63,15 @@ impl Workspace {
         }
         let p = self.palette();
         let on = self.worktree_requested();
+        let detail: SharedString = if on {
+            format!(
+                "The agent works on a branch of its own in a separate folder, starting from {}; the project folder stays as it is.",
+                self.worktree_base()
+            )
+            .into()
+        } else {
+            "The agent works in the project folder itself.".into()
+        };
         Some(
             chrome::interactive_control(div().id("launch-worktree"), p, !busy)
                 .debug_selector(|| "launch-worktree".into())
@@ -71,11 +101,7 @@ impl Workspace {
                             div()
                                 .text_size(px(chrome::scale::META))
                                 .text_color(rgb(p.muted))
-                                .child(if on {
-                                    "The agent works on a branch of its own in a separate folder; the project folder stays as it is."
-                                } else {
-                                    "The agent works in the project folder itself."
-                                }),
+                                .child(detail),
                         ),
                 )
                 // Shows the state; the row takes the click.
