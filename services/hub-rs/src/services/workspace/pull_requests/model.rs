@@ -25,6 +25,11 @@ pub(crate) struct PullRequest {
     pub source_branch: String,
     pub target_branch: String,
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// The commit at its head when it was read: what a review is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_commit: Option<String>,
     /// The description. Like every field below, absent when it was not asked
     /// for or could not be read (an old server, a token without permission):
     /// never a reason to lose the rest.
@@ -51,6 +56,8 @@ impl PullRequest {
     /// review texts or check lists.
     pub(crate) fn brief(&self) -> Self {
         Self {
+            created_at: None,
+            head_commit: None,
             body: None,
             reviews: None,
             reviews_truncated: false,

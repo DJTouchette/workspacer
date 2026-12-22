@@ -22,6 +22,8 @@ pub(in crate::ui) enum Screen {
     Handoff,
     /// The session's linked pull request and its review threads.
     PullRequest,
+    /// The pull requests to review and the user's own, and one of them.
+    PullRequests,
     /// The issue tracker's tickets assigned to the user, and one ticket.
     Tickets,
 }
@@ -796,6 +798,9 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowHosts, window, cx| {
                 this.open_feature(Screen::Hosts, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowPullRequests, window, cx| {
+                this.open_feature(Screen::PullRequests, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowTickets, window, cx| {
                 this.open_feature(Screen::Tickets, window, cx)

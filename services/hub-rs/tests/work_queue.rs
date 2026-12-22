@@ -17,6 +17,14 @@ fn start(path: &Path) -> Hub {
     options.work_queue_file = Some(path.into());
     Hub::start(options).unwrap()
 }
+/// [`start`] with the shared config file, where a real hub keeps its
+/// `queue.*` limits.
+fn start_configured(path: &Path) -> Hub {
+    let mut options = Options::default();
+    options.config_dir = Some(path.with_file_name("config"));
+    options.work_queue_file = Some(path.into());
+    Hub::start(options).unwrap()
+}
 fn shell(command: &str) -> Value {
     json!({"kind":"shell","shell":{"command":command}})
 }
@@ -214,7 +222,7 @@ async fn queued_items_cancel_and_stay_cancelled() {
 async fn a_restart_marks_running_items_unknown_and_keeps_queued_ones() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.json");
-    let hub = start(&path);
+    let hub = start_configured(&path);
     hub.ready().await.unwrap();
     let client = Client::connect(&hub.handle()).await.unwrap();
     client
@@ -230,18 +238,20 @@ async fn a_restart_marks_running_items_unknown_and_keeps_queued_ones() {
         .call("queue.submit", shell("echo later"))
         .await
         .unwrap();
-    drop(client);
-    hub.shutdown().unwrap();
-
-    let hub = start(&path);
-    hub.ready().await.unwrap();
-    let client = Client::connect(&hub.handle()).await.unwrap();
-    // The fresh hub has default limits; hold shell work so the queued item
-    // is still observable as queued.
+    // The limits outlive the hub: the next one reads them before it admits
+    // anything, so the queued item cannot start before this test looks at it.
     client
         .call("queue.setConfig", open_gate(json!({"maxShell":0})))
         .await
         .unwrap();
+    drop(client);
+    hub.shutdown().unwrap();
+
+    let hub = start_configured(&path);
+    hub.ready().await.unwrap();
+    let client = Client::connect(&hub.handle()).await.unwrap();
+    let config = client.call("queue.config", json!({})).await.unwrap();
+    assert_eq!(config["maxShell"], 0);
     let unknown = item(&client, &running["item"]["id"]).await;
     assert_eq!(unknown["state"], "unknown");
     assert_eq!(unknown["detail"], "hub restarted while running");

@@ -176,7 +176,7 @@ pub(in crate::ui) fn chip_tip(link: &Link, p: Palette) -> String {
 
 impl Workspace {
     /// Read a linked pull request again: its state and its discussion.
-    fn read_pull_request(&mut self, link: &Link, cx: &mut Context<Self>) {
+    pub(super) fn read_pull_request(&mut self, link: &Link, cx: &mut Context<Self>) {
         self.request(WorkspaceRequest::PrDetails(link.into()), cx);
         self.request(WorkspaceRequest::PrThreads(link.into()), cx);
     }
@@ -213,7 +213,7 @@ impl Workspace {
     }
 
     /// `pr.get`'s answer for `link`, and why it could not be read again.
-    fn pr_details(&self, link: &Link) -> (Option<Arc<Details>>, Option<String>) {
+    pub(super) fn pr_details(&self, link: &Link) -> (Option<Arc<Details>>, Option<String>) {
         let slot = &self.view.workspace.pr_details;
         match &slot.request {
             Some(WorkspaceRequest::PrDetails(pr)) if pr.url == link.url => {
@@ -343,8 +343,30 @@ impl Workspace {
         let link = session.pull_request.clone();
         let mut page = div().flex().flex_col().gap_4();
         if let Some(link) = &link {
+            page = page.child(self.render_pr_page(link, None, window, cx));
+        }
+        if link.is_none() || self.pr.relinking {
+            page = page.child(self.render_pr_linker(&session, link.is_some(), cx));
+        }
+        page
+    }
+
+    /// Everything about one pull request: linked to the selected session, or
+    /// opened from the Pull requests page with that page's own `actions`.
+    pub(super) fn render_pr_page(
+        &mut self,
+        link: &Link,
+        actions: Option<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        // Nobody to hand its comments to: no session here works on it.
+        let handoff = actions.is_none() && !link.review;
+        let mut page = div().flex().flex_col().gap_4();
+        {
             let (details, error) = self.pr_details(link);
-            page = page.child(self.render_pr_header(link, details.as_deref(), cx));
+            page = page.child(self.render_pr_header(link, details.as_deref(), actions, cx));
             if let Some(error) = error {
                 page = page.child(
                     chrome::notice_line(
@@ -359,15 +381,31 @@ impl Workspace {
                 page = page
                     .children(self.render_pr_description(link, &details, window, cx))
                     .children(self.render_pr_reviews(link, &details, window, cx));
+                if link.review {
+                    page = page.children(self.render_review_card(link, &details, window, cx));
+                }
             }
         }
-        if link.is_none() || self.pr.relinking {
-            page = page.child(self.render_pr_linker(&session, link.is_some(), cx));
+        page.child(self.render_pr_threads(link, handoff, window, cx))
+    }
+
+    /// Text of the pull request: its session's own work links into the
+    /// session's folder; somebody else's is only text.
+    fn pr_text(
+        &self,
+        link: &Link,
+        key: &str,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        if link.review || self.screen == Screen::PullRequests {
+            self.render_untrusted_markdown(key, source, window, cx)
+                .into_any_element()
+        } else {
+            self.render_markdown(key, source, window, cx)
+                .into_any_element()
         }
-        if let Some(link) = &link {
-            page = page.child(self.render_pr_threads(link, window, cx));
-        }
-        page
     }
 
     /// One of the header's label-and-value lines.
@@ -486,7 +524,7 @@ impl Workspace {
                         div()
                             .debug_selector(|| "pr-description-body".into())
                             .px_1()
-                            .child(self.render_markdown(&key, &details.body, window, cx)),
+                            .child(self.pr_text(link, &key, &details.body, window, cx)),
                     )
                 }),
         )
@@ -571,7 +609,8 @@ impl Workspace {
                     ),
             )
             .when(!review.body.is_empty(), |d| {
-                d.child(self.render_markdown(
+                d.child(self.pr_text(
+                    link,
                     &format!("pr-review-{}-{}", link.url, review.id),
                     &review.body,
                     window,
@@ -584,13 +623,17 @@ impl Workspace {
         &self,
         link: &Link,
         details: Option<&Details>,
+        actions: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
         let connected = self.view.shell.connected;
         let open = link.url.clone();
         let refresh = link.clone();
+        let linked = actions.is_none();
         let source = match link.source {
+            _ if !linked => "",
+            _ if link.review => "Reviewed by this session",
             pull_requests::Source::User => "Linked by you",
             pull_requests::Source::Branch => "Linked from the session's branch",
             pull_requests::Source::Agent => "Linked by the agent",
@@ -714,42 +757,47 @@ impl Workspace {
                                 }))
                             }),
                     )
-                    .child(
-                        self.quiet_button("pr-change", "Change", IconName::Replace, connected)
+                    .when(linked, |d| {
+                        d.child(
+                            self.quiet_button("pr-change", "Change", IconName::Replace, connected)
+                                .when(connected, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| {
+                                        this.pr.relinking = !this.pr.relinking;
+                                        if let Some(cwd) =
+                                            this.selected_session().map(|s| s.cwd.to_string())
+                                        {
+                                            this.suggest_pull_request(cwd.as_str(), cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                }),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .children(actions)
+                    .when(linked, |d| {
+                        d.child(
+                            self.danger_button(
+                                "pr-unlink",
+                                "Unlink",
+                                connected && !self.pr_busy("pr-link"),
+                            )
+                            .debug_selector(|| "pr-unlink".into())
                             .when(connected, |d| {
                                 d.on_click(cx.listener(|this, _, _, cx| {
-                                    this.pr.relinking = !this.pr.relinking;
-                                    if let Some(cwd) =
-                                        this.selected_session().map(|s| s.cwd.to_string())
-                                    {
-                                        this.suggest_pull_request(cwd.as_str(), cx);
+                                    if let Some(session) = this.view.sessions.selected.clone() {
+                                        this.request(
+                                            WorkspaceRequest::PrLink {
+                                                session: session.to_string(),
+                                                pr: None,
+                                            },
+                                            cx,
+                                        );
                                     }
-                                    cx.notify();
                                 }))
                             }),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        self.danger_button(
-                            "pr-unlink",
-                            "Unlink",
-                            connected && !self.pr_busy("pr-link"),
                         )
-                        .debug_selector(|| "pr-unlink".into())
-                        .when(connected, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(session) = this.view.sessions.selected.clone() {
-                                    this.request(
-                                        WorkspaceRequest::PrLink {
-                                            session: session.to_string(),
-                                            pr: None,
-                                        },
-                                        cx,
-                                    );
-                                }
-                            }))
-                        }),
-                    ),
+                    }),
             )
     }
 
@@ -927,6 +975,7 @@ impl Workspace {
     fn render_pr_threads(
         &mut self,
         link: &Link,
+        handoff: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1001,21 +1050,23 @@ impl Workspace {
                         })),
                     )
                 })
-                .child(
-                    self.pill_button(
-                        "pr-send-unresolved",
-                        "Send unresolved to agent",
-                        IconName::Bot,
-                        !open.is_empty(),
-                        true,
+                .when(handoff, |d| {
+                    d.child(
+                        self.pill_button(
+                            "pr-send-unresolved",
+                            "Send unresolved to agent",
+                            IconName::Bot,
+                            !open.is_empty(),
+                            true,
+                        )
+                        .debug_selector(|| "pr-send-unresolved".into())
+                        .when(!open.is_empty(), |d| {
+                            d.on_click(cx.listener(move |this, _, window, cx| {
+                                this.send_threads_to_agent(&brief_link, &brief_threads, window, cx)
+                            }))
+                        }),
                     )
-                    .debug_selector(|| "pr-send-unresolved".into())
-                    .when(!open.is_empty(), |d| {
-                        d.on_click(cx.listener(move |this, _, window, cx| {
-                            this.send_threads_to_agent(&brief_link, &brief_threads, window, cx)
-                        }))
-                    }),
-                ),
+                }),
         );
         let visible: Vec<Thread> = threads
             .threads
@@ -1027,7 +1078,7 @@ impl Workspace {
             column = column.child(features::empty_note("No open review comments.", p));
         }
         for thread in visible {
-            column = column.child(self.render_pr_thread(link, &thread, connected, window, cx));
+            column = column.child(self.render_pr_thread(link, &thread, handoff, window, cx));
         }
         let comment = self.pr.comment.clone();
         let pr = Target::from(link);
@@ -1072,11 +1123,12 @@ impl Workspace {
         &mut self,
         link: &Link,
         thread: &Thread,
-        connected: bool,
+        handoff: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette();
+        let connected = self.view.shell.connected;
         let id = thread.id.clone();
         let replying = self.pr.replying.as_deref() == Some(id.as_str());
         let busy = self.pr_busy("pr-action");
@@ -1139,7 +1191,8 @@ impl Workspace {
                                 comment.author.clone()
                             }),
                     )
-                    .child(self.render_markdown(
+                    .child(self.pr_text(
+                        link,
                         &format!("{key}-{}", comment.id),
                         &comment.body,
                         window,
@@ -1185,26 +1238,28 @@ impl Workspace {
                     }))
                 }),
             )
-            .child(
-                self.quiet_button(
-                    SharedString::from(format!("{key}-agent")),
-                    "Send to agent",
-                    IconName::Bot,
-                    true,
-                )
-                .debug_selector({
-                    let key = key.clone();
-                    move || format!("{key}-agent")
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.send_threads_to_agent(
-                        &send_link,
-                        std::slice::from_ref(&send_thread),
-                        window,
-                        cx,
+            .when(handoff, |d| {
+                d.child(
+                    self.quiet_button(
+                        SharedString::from(format!("{key}-agent")),
+                        "Send to agent",
+                        IconName::Bot,
+                        true,
                     )
-                })),
-            );
+                    .debug_selector({
+                        let key = key.clone();
+                        move || format!("{key}-agent")
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.send_threads_to_agent(
+                            &send_link,
+                            std::slice::from_ref(&send_thread),
+                            window,
+                            cx,
+                        )
+                    })),
+                )
+            });
         if thread.resolvable {
             let pr = Target::from(link);
             let resolve_id = id.clone();

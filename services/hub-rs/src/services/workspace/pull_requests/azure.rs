@@ -7,7 +7,8 @@
 //! evaluations) and the statuses pipelines and other services post on a
 //! commit. Reviews are the reviewers' current votes; they carry no text.
 use super::{
-    GitProvider, NewPullRequest, PrQuery,
+    GitProvider, Head, HeadRef, Listed, NewPullRequest, NewReview, PrQuery, ReviewTarget,
+    ReviewVerdict, Sent,
     credentials::Credentials,
     http,
     model::{
@@ -16,7 +17,8 @@ use super::{
     },
     remote::{Kind, PrRef, Repo, encode},
 };
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -24,6 +26,8 @@ const API_VERSION: &str = "7.1";
 /// Azure DevOps' own limits on a new pull request's title and description.
 pub(crate) const TITLE_LIMIT: usize = 400;
 pub(crate) const DESCRIPTION_LIMIT: usize = 4000;
+/// Inbox rows whose CI is read (two requests each); the rest show none.
+const INBOX_CHECKS: usize = 40;
 
 pub(crate) struct Azure {
     client: reqwest::Client,
@@ -133,6 +137,75 @@ impl Azure {
             }
         }
         Some(Checks::new(commit.to_owned(), found, false))
+    }
+
+    fn organization(&self, repo: &Repo) -> String {
+        format!(
+            "{}/{}",
+            self.base
+                .clone()
+                .unwrap_or_else(|| format!("https://{}", repo.host)),
+            encode(&repo.owner),
+        )
+    }
+
+    /// The signed-in user's id in the organisation.
+    async fn me(&self, repo: &Repo) -> Result<String> {
+        let url = format!("{}/_apis/connectionData", self.organization(repo));
+        let reply = http::json(&self.credentials, Kind::AzureDevops, &repo.host, || {
+            self.client
+                .get(&url)
+                .query(&[("api-version", "7.1-preview.1")])
+        })
+        .await?;
+        reply["authenticatedUser"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("Azure DevOps did not say who is signed in"))
+    }
+
+    /// A project's active pull requests by reviewer or creator, those of
+    /// `repos` only, and whether there were more.
+    async fn open(
+        &self,
+        repos: &[&Repo],
+        by: &str,
+        id: &str,
+    ) -> Result<(Vec<(Repo, Value)>, bool)> {
+        const TOP: usize = 100;
+        let nodes = self
+            .list(
+                repos[0],
+                "git/pullrequests",
+                &[
+                    ("api-version", API_VERSION),
+                    ("searchCriteria.status", "active"),
+                    (by, id),
+                    ("$top", &TOP.to_string()),
+                ],
+            )
+            .await?;
+        let more = nodes.len() == TOP;
+        let nodes = nodes.into_iter().filter_map(|node| {
+            let name = node["repository"]["name"].as_str()?;
+            let repo = repos.iter().find(|r| r.name.eq_ignore_ascii_case(name))?;
+            Some(((*repo).clone(), node))
+        });
+        Ok((nodes.collect(), more))
+    }
+
+    async fn thread(&self, pr: &PrRef, body: &str, status: &str) -> Result<Value> {
+        self.send(
+            &pr.repo,
+            reqwest::Method::POST,
+            &format!("/pullrequests/{}/threads", pr.number),
+            &[],
+            Some(json!({
+                "comments": [{"parentCommentId": 0, "content": body, "commentType": 1}],
+                "status": status,
+            })),
+        )
+        .await
     }
 
     async fn node(&self, pr: &PrRef) -> Result<Value> {
@@ -324,20 +397,150 @@ impl GitProvider for Azure {
     }
 
     async fn comment(&self, pr: &PrRef, body: &str) -> Result<(String, Comment)> {
-        let value = self
-            .send(
-                &pr.repo,
-                reqwest::Method::POST,
-                &format!("/pullrequests/{}/threads", pr.number),
-                &[],
-                Some(json!({
-                    "comments": [{"parentCommentId": 0, "content": body, "commentType": 1}],
-                    "status": "active",
-                })),
-            )
-            .await?;
+        let value = self.thread(pr, body, "active").await?;
         let thread = value["id"].as_u64().map(|id| id.to_string());
         Ok((thread.unwrap_or_default(), comment(&value["comments"][0])))
+    }
+
+    async fn inbox(&self, repos: &[Repo]) -> Result<Listed> {
+        let me = self.me(&repos[0]).await?;
+        let mut projects: Vec<Vec<&Repo>> = Vec::new();
+        for repo in repos {
+            match projects.iter_mut().find(|p| p[0].project == repo.project) {
+                Some(project) => project.push(repo),
+                None => projects.push(vec![repo]),
+            }
+        }
+        let mut listed = Listed::default();
+        let (mut review, mut mine) = (Vec::new(), Vec::new());
+        let mut failed = None;
+        let count = projects.len();
+        let mut failures = 0;
+        for project in &projects {
+            let both = tokio::try_join!(
+                self.open(project, "searchCriteria.reviewerId", &me),
+                self.open(project, "searchCriteria.creatorId", &me),
+            );
+            match both {
+                Ok((asked, created)) => {
+                    listed.truncated |= asked.1 || created.1;
+                    review.extend(asked.0.into_iter().filter(|(_, node)| awaits(node, &me)));
+                    mine.extend(created.0);
+                }
+                Err(error) => {
+                    failures += 1;
+                    failed = Some(error);
+                }
+            }
+        }
+        // One project the user may not read does not hide the others.
+        if let Some(error) = failed {
+            if failures == count {
+                return Err(error);
+            }
+            listed.problem = Some(error.to_string());
+        }
+        let split = review.len();
+        let rows: Vec<PullRequest> = stream::iter(review.into_iter().chain(mine).enumerate())
+            .map(|(index, (repo, node))| async move {
+                let mut row = pull_request(&repo, &node);
+                row.reviews = None;
+                if index < INBOX_CHECKS {
+                    let pr = PrRef {
+                        repo,
+                        number: row.number,
+                    };
+                    row.checks = self.checks(&pr, &node).await;
+                }
+                row
+            })
+            .buffered(6)
+            .collect()
+            .await;
+        listed.review = rows;
+        listed.mine = listed.review.split_off(split);
+        Ok(listed)
+    }
+
+    async fn head(&self, pr: &PrRef) -> Result<Head> {
+        let node = self.node(pr).await?;
+        let mut details = pull_request(&pr.repo, &node);
+        details.body = Some(text(&node, "description"));
+        let source = node["forkSource"]["repository"].clone();
+        let repo = match (source["name"].as_str(), source["project"]["name"].as_str()) {
+            // A fork lives in the same organisation.
+            (Some(name), Some(project)) => Repo {
+                project: Some(project.to_owned()),
+                name: name.to_owned(),
+                ..pr.repo.clone()
+            },
+            _ if !node["forkSource"].is_null() => {
+                bail!("Azure DevOps did not say which fork the pull request comes from")
+            }
+            _ => pr.repo.clone(),
+        };
+        let from = HeadRef::Branch {
+            repo,
+            branch: details.source_branch.clone(),
+        };
+        Ok(Head { details, from })
+    }
+
+    async fn review_target(&self, pr: &PrRef) -> Result<ReviewTarget> {
+        let (node, me) = tokio::try_join!(self.node(pr), self.me(&pr.repo))?;
+        let head = node["lastMergeSourceCommit"]["commitId"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Azure DevOps did not say which commit is at its head"))?;
+        Ok(ReviewTarget {
+            id: me,
+            head: head.to_owned(),
+        })
+    }
+
+    async fn submit_review(
+        &self,
+        pr: &PrRef,
+        target: &ReviewTarget,
+        review: &NewReview<'_>,
+    ) -> Result<Sent> {
+        // A vote carries no text: the text is a comment, first, so that a
+        // verdict never stands there without its reasons.
+        if !review.body.is_empty() {
+            // An approval's text asks for nothing: a policy that wants every
+            // comment resolved must not hold the pull request for it.
+            let status = match review.verdict {
+                ReviewVerdict::Approve => "closed",
+                _ => "active",
+            };
+            let value = self.thread(pr, review.body, status).await?;
+            if !value["id"].is_u64() {
+                return Err(http::unanswered("Azure DevOps did not confirm the comment"));
+            }
+        }
+        let vote = match review.verdict {
+            ReviewVerdict::Comment => return Ok(Sent::Whole),
+            ReviewVerdict::Approve => 10,
+            // "Waiting for the author".
+            ReviewVerdict::RequestChanges => -5,
+        };
+        let voted = self
+            .send(
+                &pr.repo,
+                reqwest::Method::PUT,
+                &format!(
+                    "/pullrequests/{}/reviewers/{}",
+                    pr.number,
+                    encode(&target.id)
+                ),
+                &[],
+                Some(json!({"id": target.id, "vote": vote})),
+            )
+            .await;
+        match voted {
+            Ok(_) => Ok(Sent::Whole),
+            Err(error) if review.body.is_empty() => Err(error),
+            Err(error) => Ok(Sent::CommentOnly(error.to_string())),
+        }
     }
 
     async fn set_resolved(&self, pr: &PrRef, thread: &str, resolved: bool) -> Result<()> {
@@ -388,6 +591,10 @@ fn pull_request(repo: &Repo, node: &Value) -> PullRequest {
             .as_str()
             .unwrap_or_default()
             .to_owned(),
+        created_at: node["creationDate"].as_str().map(str::to_owned),
+        head_commit: node["lastMergeSourceCommit"]["commitId"]
+            .as_str()
+            .map(str::to_owned),
         body: None,
         review_decision: decision(node),
         reviews: node["reviewers"]
@@ -439,6 +646,21 @@ fn decision(node: &Value) -> Option<Decision> {
     } else {
         None
     }
+}
+
+/// `me` is asked for a review of `node` and has not voted on it.
+fn awaits(node: &Value, me: &str) -> bool {
+    let asked = node["reviewers"].as_array().into_iter().flatten().any(|r| {
+        r["id"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(me))
+            && r["vote"].as_i64().unwrap_or_default() == 0
+            && r["hasDeclined"] != true
+    });
+    let own = node["createdBy"]["id"]
+        .as_str()
+        .is_some_and(|id| id.eq_ignore_ascii_case(me));
+    asked && !own
 }
 
 /// The id of the build a results page shows.

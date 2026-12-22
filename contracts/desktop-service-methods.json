@@ -3,6 +3,7 @@
     "ui.htmlCardDiff",
     "app.diagnose",
     "launch.providerReadiness",
+    "pr.submitReview",
     "tickets.comment",
     "tickets.transition",
     "tickets.create",

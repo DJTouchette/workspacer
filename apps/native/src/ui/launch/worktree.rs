@@ -13,6 +13,8 @@ impl Workspace {
     /// queued) into a folder the hub says is a git repository.
     pub(in crate::ui) fn worktree_offered(&self) -> bool {
         self.extras.resume.is_none()
+            // A review always has one of its own.
+            && self.reviews.start.is_none()
             && self.queued_launch().is_none()
             && matches!(self.inspection(), Some(Ok(Inspection::Repository { .. })))
     }

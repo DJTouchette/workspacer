@@ -392,6 +392,7 @@ fn check_methods(action: &Value) -> Result<()> {
         if let Some(Retired::Dropped(reason)) = retired::lookup(method) {
             bail!("{}", dropped(method, reason));
         }
+        refuse_personal(method)?;
         let namespace = method.split('.').next().unwrap_or("");
         let core = workspacer_kernel::vocabulary::ALL_METHODS
             .iter()
@@ -402,14 +403,33 @@ fn check_methods(action: &Value) -> Result<()> {
     }
     Ok(())
 }
-/// The name a run calls: renamed methods are followed even if the spec on
-/// disk has not been rewritten yet; a dropped one fails the run.
-fn runnable(method: &str) -> Result<&str> {
-    match retired::lookup(method) {
-        None => Ok(method),
-        Some(Retired::Replaced(new)) => Ok(new),
-        Some(Retired::Dropped(reason)) => bail!("{}", dropped(method, reason)),
+/// A job runs with the owner's authority, and an agent may propose one: what
+/// only the user may say in person is not a job's to call, by any name.
+fn refuse_personal(method: &str) -> Result<()> {
+    if crate::auth::personal(method) {
+        bail!("{method} is only the user's to call, never a job's");
     }
+    Ok(())
+}
+/// The name a run calls: renamed methods are followed even if the spec on
+/// disk has not been rewritten yet; a dropped one fails the run. A spec that
+/// was not saved through this hub is held to the same limits as one that was.
+fn runnable(method: &str) -> Result<&str> {
+    refuse_personal(method)?;
+    let method = match retired::lookup(method) {
+        None => method,
+        Some(Retired::Replaced(new)) => new,
+        Some(Retired::Dropped(reason)) => bail!("{}", dropped(method, reason)),
+    };
+    refuse_target(method)?;
+    Ok(method)
+}
+/// A job changes no jobs, and reaches no other hub.
+fn refuse_target(method: &str) -> Result<()> {
+    if method.starts_with("jobs.") || method.starts_with("hub:") {
+        bail!("call may not target {method:?}");
+    }
+    Ok(())
 }
 fn validate_step(action: &Value) -> Result<()> {
     match string(action, "kind") {
@@ -426,9 +446,7 @@ fn validate_step(action: &Value) -> Result<()> {
             if method.trim().is_empty() {
                 bail!("call action needs a method");
             }
-            if method.starts_with("jobs.") || method.starts_with("hub:") {
-                bail!("call may not target {method:?}");
-            }
+            refuse_target(method)?;
         }
         _ => bail!("unknown context step kind"),
     }
@@ -1711,6 +1729,27 @@ pub(crate) fn install(
 mod tests {
     use super::*;
     use crate::Options;
+    /// A job runs as the owner and an agent may propose one, so what the user
+    /// says in person is refused both when it is written and when it would run.
+    #[test]
+    fn no_job_speaks_for_the_user() {
+        for method in crate::auth::PERSONAL_METHODS {
+            let call = json!({"method":method,"params":{}});
+            let step = json!({"kind":"call","call":call});
+            for action in [
+                step.clone(),
+                json!({"kind":"spawn","spawn":{"prompt":"x","context":[
+                    {"kind":"shell","shell":{"command":"true"}}, step]}}),
+            ] {
+                let error = check_methods(&action).unwrap_err().to_string();
+                assert!(error.contains("only the user's"), "{error}");
+            }
+            assert!(runnable(method).is_err());
+            assert!(runnable(&format!("hub:peer/{method}")).is_err());
+        }
+        assert!(runnable("pr.inbox").is_ok());
+        assert!(runnable("jobs.upsert").is_err() && runnable("hub:peer/pr.inbox").is_err());
+    }
     struct Recording {
         calls: Mutex<Vec<(String, Value)>>,
         output: String,
@@ -1770,6 +1809,29 @@ mod tests {
             calls[4].1,
             json!({"sessionId":"child","text":"Build diff / {\"count\":1}"})
         );
+    }
+    /// A spec that got onto disk some other way: its run calls nothing.
+    #[tokio::test]
+    async fn a_stored_job_that_speaks_for_the_user_fails_before_it_calls() {
+        for method in crate::auth::PERSONAL_METHODS {
+            let step = json!({"kind":"call","call":{"method":method}});
+            for action in [
+                step.clone(),
+                json!({"kind":"spawn","spawn":{"cwd":"/project","prompt":"x","context":[step]}}),
+            ] {
+                let job: Job = serde_json::from_value(
+                    json!({"name":"n","trigger":{"kind":"manual"},"action":action}),
+                )
+                .unwrap();
+                let runner = Recording {
+                    calls: Mutex::new(vec![]),
+                    output: String::new(),
+                    config: json!({}),
+                };
+                assert!(perform(&job, &runner).await.is_err());
+                assert!(runner.calls.lock().unwrap().is_empty(), "{method}");
+            }
+        }
     }
     #[tokio::test]
     async fn job_full_access_setting_launches_without_provider_prompts() {

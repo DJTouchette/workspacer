@@ -6,12 +6,14 @@ use crate::services::{
     launch::agent_lifecycle::Lifecycle,
     launch::dispatch_templates,
     launch::fleet_hooks::{DispatchAdmission, LaunchLineage, WorkflowClaim},
+    launch::review::ReviewSource,
     launch::spawn_plan::{self, Plan},
     platform::paths,
     sessions::session_references::{self, SessionReferences},
     shell::config::Config,
+    workspace::git::foreign_code_guard,
     workspace::library::Library,
-    workspace::worktrees::{Reservation, Worktrees},
+    workspace::worktrees::{Reservation, Worktrees, review_worktree},
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -107,6 +109,8 @@ pub struct SpawnCoordinator {
     lookout_session: Mutex<Option<LookoutSession>>,
     /// Where a launch's `references` are kept (Sessions' store).
     references: Mutex<Option<Arc<SessionReferences>>>,
+    /// Finds and links the pull request a `reviewPullRequest` launch is about.
+    reviews: Mutex<Option<Arc<dyn ReviewSource>>>,
     accepting: Mutex<bool>,
     active: AtomicUsize,
     idle: tokio::sync::Notify,
@@ -152,6 +156,10 @@ impl SpawnCoordinator {
     pub fn set_references(&self, store: Arc<SessionReferences>) {
         *self.references.lock().unwrap() = Some(store);
     }
+    /// Let launches review pull requests `source` finds.
+    pub fn set_reviews(&self, source: Arc<dyn ReviewSource>) {
+        *self.reviews.lock().unwrap() = Some(source);
+    }
     pub fn new(
         directory: PathBuf,
         home: PathBuf,
@@ -173,6 +181,7 @@ impl SpawnCoordinator {
             launch_integrations: Mutex::new(None),
             lookout_session: Mutex::new(None),
             references: Mutex::new(None),
+            reviews: Mutex::new(None),
             accepting: Mutex::new(true),
             active: AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
@@ -778,6 +787,7 @@ impl SpawnCoordinator {
                     "template",
                     "workflowStepId",
                     "launchIntegrationId",
+                    "reviewPullRequest",
                 ]
                 .iter()
                 .any(|key| {
@@ -948,6 +958,26 @@ impl SpawnCoordinator {
         {
             bail!("leased remote directory changed before launch");
         }
+        let reviewing = params
+            .get("reviewPullRequest")
+            .is_some_and(|v| !v.is_null());
+        if reviewing
+            && (previous.is_some()
+                || remote.is_some()
+                || fork.is_some()
+                || lookout
+                || params["manager"] == true
+                || !text(&params, "resumeSessionId").is_empty()
+                || !text(&params, "workflowStepId").is_empty())
+        {
+            bail!("reviewPullRequest starts a new, ordinary session of its own");
+        }
+        // Somebody else's code: started without loading its settings, and
+        // with no more access than the caller spells out.
+        let foreign = reviewing || review_worktree(std::path::Path::new(&project));
+        if foreign && !params["skipPermissions"].is_boolean() {
+            params["skipPermissions"] = json!(false);
+        }
         let config = self.config.get();
         let operation = uuid::Uuid::new_v4().to_string();
         // Held to the end of this launch, whichever way it leaves.
@@ -974,7 +1004,25 @@ impl SpawnCoordinator {
         self.workflow
             .validate_admission(&self.tracking_input(&params, &project))?;
         // Validate provider/profile/model before any checkout or reservation.
-        let preliminary = self.resolve(&params, &config, &id, fork.is_some())?;
+        let preliminary = self.resolve(&params, &config, &id, fork.is_some() || foreign)?;
+        if foreign {
+            spawn_plan::can_isolate(&preliminary.provider)?;
+        }
+        let review_source = if reviewing {
+            let selection: super::review::Selection =
+                serde_json::from_value(params["reviewPullRequest"].clone()).map_err(|error| {
+                    anyhow!("reviewPullRequest must be {{ url, provider? }}: {error}")
+                })?;
+            let source = self
+                .reviews
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| anyhow!("pull requests are not available on this hub"))?;
+            Some((source, selection))
+        } else {
+            None
+        };
         let resolved = params.clone();
         if let Some(remote) = &remote
             && preliminary.provider != remote.provider()
@@ -1040,7 +1088,21 @@ impl SpawnCoordinator {
             if let Some(template)=&template&& admission.is_some()&&!template["resultSchema"].is_null(){params["resultSchema"]=template["resultSchema"].clone();}
             if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::result_contracts::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
-            if params["worktree"]==true{
+            let mut review=None;
+            if let Some((reviews,selection))=&review_source{
+                let directory=PathBuf::from(&project);
+                let found=self.preparation(reviews.find(&directory,selection)).await?;
+                let name=match text(&params,"label").trim(){""=>format!("review-{}",found.number),label=>label.to_owned()};
+                // Unlike an ordinary worktree launch there is no falling back
+                // to the project's folder: the review would read other code.
+                let created=self.preparation(self.worktrees.create_review(&directory,&name,&found.head)).await?;
+                if !*self.accepting.lock().unwrap(){bail!("spawn coordinator is closing");}
+                let result=created.result;
+                if result["ok"]!=true{bail!("the pull request could not be checked out: {}",text(&result,"error"));}
+                reservation=created.reservation;execution=text(&result,"path").into();
+                worktree=Some(json!({"projectCwd":project,"executionCwd":execution,"requested":true,"allocated":true,"fallback":false,"branch":result["branch"],"commit":result["commit"]}));
+                review=Some((found,text(&result,"commit").to_owned()));
+            }else if params["worktree"]==true{
                 let started=std::time::Instant::now();
                 let created=self.preparation(self.worktrees.create_reserved(json!({"repoCwd":project,"name":params["label"]}))).await;
                 launch_timing("worktree",started,created.is_ok());
@@ -1057,7 +1119,12 @@ impl SpawnCoordinator {
             // have changed the params.
             // Nothing ran between the two when no worktree was made and no
             // integration was awaited, so unchanged params resolve the same.
-            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some())?};plan.request["cwd"]=json!(execution);
+            let mut plan=if params==resolved&&params["worktree"]!=true&&integration.is_empty()&&review.is_none(){preliminary.clone()}else{self.resolve(&params,&config,&id,fork.is_some()||foreign)?};plan.request["cwd"]=json!(execution);
+            // Asked again of the folder it really runs in.
+            let runs_in=PathBuf::from(&execution);
+            if foreign||review_worktree(&runs_in){
+                spawn_plan::isolate(&mut plan,&runs_in,&foreign_code_guard(&runs_in).await?)?;
+            }
             if lookout {
                 let name = crate::services::shell::config::lookout_name(&config);
                 spawn_plan::lookout_role(&mut plan, &name)?;
@@ -1123,6 +1190,11 @@ impl SpawnCoordinator {
                 let (store,id,references)=(store.clone(),id.clone(),references.clone());
                 tokio::task::spawn_blocking(move||store.attach_all(&id,&references)).await??;
             }
+            // Linked before it starts too: a review that lost its link would be
+            // told to fix what it only reads.
+            if let (Some((reviews,_)),Some((found,commit)))=(&review_source,&review){
+                reviews.link(&id,found,commit,source==session_references::Source::Agent)?;
+            }
             if let Some(state)=&replacements {
                 let mut metadata=plan.metadata.clone();metadata["sessionId"]=json!(id);metadata["cwd"]=json!(execution);metadata["provider"]=json!(plan.provider);
                 state.remember_child(metadata)?;
@@ -1173,14 +1245,19 @@ impl SpawnCoordinator {
         }.await;
         // A session that certainly never started is about nothing. One that
         // may be running keeps its references, and so does a resumed one.
-        if result.is_err()
-            && let Some(store) = &reference_store
+        let never_started = result.is_err()
             && text(&params, "resumeSessionId").is_empty()
             && !self
                 .lifecycle
                 .record(&id)
-                .is_some_and(|r| r.engine_attempted && !r.definitive_rejection)
+                .is_some_and(|r| r.engine_attempted && !r.definitive_rejection);
+        if never_started
+            && let Some((reviews, _)) = &review_source
+            && let Err(error) = reviews.unlink(&id)
         {
+            tracing::debug!(%error, "a failed launch's pull request link was not cleared");
+        }
+        if never_started && let Some(store) = &reference_store {
             let (store, id) = (store.clone(), id.clone());
             if let Ok(Err(error)) = tokio::task::spawn_blocking(move || store.forget(&id)).await {
                 tracing::debug!(%error, "a failed launch's references were not cleared");

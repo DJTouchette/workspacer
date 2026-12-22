@@ -47,6 +47,25 @@ impl Source {
     }
 }
 
+/// What the session is to its pull request. Links from hubs before reviews
+/// were theirs to say are authors'.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    /// It works on it: comments, reviews and CI are its to act on.
+    #[default]
+    Author,
+    /// It reviews somebody else's: only what changes the code under review,
+    /// or ends it, concerns it.
+    Review,
+}
+
+impl Role {
+    fn is_author(&self) -> bool {
+        *self == Self::Author
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Link {
@@ -54,6 +73,8 @@ pub(crate) struct Link {
     #[serde(default)]
     pub url: Option<String>,
     pub source: Source,
+    #[serde(default, skip_serializing_if = "Role::is_author")]
+    pub role: Role,
     pub linked_at: i64,
     /// The last details read from the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +105,9 @@ pub(crate) struct Told {
     pub reviews: Option<BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci: Option<ToldCi>,
+    /// The head commit a reviewing session knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,6 +131,7 @@ impl Link {
         Self {
             url: Some(url),
             source,
+            role: Role::Author,
             linked_at: chrono::Utc::now().timestamp_millis(),
             pull_request: pull_request.map(|pr| pr.brief()),
             unresolved: None,
@@ -116,10 +141,25 @@ impl Link {
         }
     }
 
+    /// The link of a session that reviews `commit` of the pull request.
+    pub(crate) fn review(url: String, source: Source, details: PullRequest, commit: &str) -> Self {
+        let told = Told {
+            state: Some(details.state),
+            head: Some(commit.to_owned()),
+            ..Default::default()
+        };
+        Self {
+            role: Role::Review,
+            told,
+            ..Self::new(url, source, Some(details))
+        }
+    }
+
     pub(crate) fn unlinked() -> Self {
         Self {
             url: None,
             source: Source::User,
+            role: Role::Author,
             linked_at: chrono::Utc::now().timestamp_millis(),
             pull_request: None,
             unresolved: None,
@@ -152,6 +192,9 @@ impl Link {
     pub(crate) fn wire(&self) -> Option<Value> {
         let url = self.url.as_ref()?;
         let mut value = json!({"url": url, "source": self.source});
+        if self.role == Role::Review {
+            value["role"] = json!(self.role);
+        }
         if let Some(pr) = &self.pull_request {
             value["provider"] = json!(pr.provider);
             value["repo"] = json!(pr.repo);

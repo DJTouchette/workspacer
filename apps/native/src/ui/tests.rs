@@ -40,6 +40,7 @@ mod new_agent;
 mod palette;
 mod phone_notifications;
 mod portrait;
+mod pr_inbox;
 mod preferences;
 mod prewarm;
 mod project_groups;

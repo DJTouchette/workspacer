@@ -3,7 +3,7 @@
   "vocabulary": {
     "blocks": {
       "messages": {
-        "why": "A link update is a stored wire format: the hub writes it into a conversation and every client reads it back as a card. `expected` is the exact text for these threads and `news` (what else happened) and `card` what each client's parser makes of it. An entry with an `event` is something that happened, one without is a discussion.",
+        "why": "A link update is a stored wire format: the hub writes it into a conversation and every client reads it back as a card. `expected` is the exact text for these threads and `news` (what else happened) and `card` what each client's parser makes of it. `role: review` is a session that reviews somebody else's pull request. An entry with an `event` is something that happened, one without is a discussion.",
         "required": [
           "name",
           "url",
@@ -13,7 +13,8 @@
         ],
         "optional": [
           "pullRequest",
-          "news"
+          "news",
+          "role"
         ],
         "loaders": [
           "services/hub-rs/src/services/sessions/service/pull_request_watch.rs::shared_link_update_contract",
@@ -781,6 +782,76 @@
                 "body": "Hm"
               }
             ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "new commits, for a reviewer",
+      "role": "review",
+      "pullRequest": {
+        "provider": "github",
+        "url": "https://github.com/acme/app/pull/12",
+        "repo": "acme/app",
+        "number": 12,
+        "title": "Add export",
+        "state": "open",
+        "sourceBranch": "export",
+        "targetBranch": "main",
+        "author": "sam"
+      },
+      "url": "https://github.com/acme/app/pull/12",
+      "threads": [],
+      "news": {
+        "pushed": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "expected": "[pull request] Updates on acme/app #12 https://github.com/acme/app/pull/12 (1 new):\n\n- New commits: the head is now 01234567 (event pushed)\n\nYou are reviewing this pull request. This is for your information: tell the user what it changes for the review when they ask, and do not start new work, push or post because of it.",
+      "card": {
+        "source": "pull-request",
+        "subject": "acme/app #12",
+        "url": "https://github.com/acme/app/pull/12",
+        "count": 1,
+        "truncated": false,
+        "entries": [
+          {
+            "place": "New commits: the head is now 01234567",
+            "event": "pushed",
+            "comments": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "merged, for a reviewer",
+      "role": "review",
+      "pullRequest": {
+        "provider": "github",
+        "url": "https://github.com/acme/app/pull/12",
+        "repo": "acme/app",
+        "number": 12,
+        "title": "Add export",
+        "state": "merged",
+        "sourceBranch": "export",
+        "targetBranch": "main",
+        "author": "sam"
+      },
+      "url": "https://github.com/acme/app/pull/12",
+      "threads": [],
+      "news": {
+        "ended": "merged"
+      },
+      "expected": "[pull request] Updates on acme/app #12 https://github.com/acme/app/pull/12 (1 new):\n\n- Merged (event merged)\n\nYou are reviewing this pull request. This is for your information: tell the user what it changes for the review when they ask, and do not start new work, push or post because of it.",
+      "card": {
+        "source": "pull-request",
+        "subject": "acme/app #12",
+        "url": "https://github.com/acme/app/pull/12",
+        "count": 1,
+        "truncated": false,
+        "entries": [
+          {
+            "place": "Merged",
+            "event": "merged",
+            "comments": []
           }
         ]
       }

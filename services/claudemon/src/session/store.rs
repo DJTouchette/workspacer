@@ -154,6 +154,11 @@ pub struct SessionStore {
     /// after spawn reliable instead of racing a raw PTY write against the TUI's
     /// cold-start render (the "typed but not sent" bug).
     pending_messages: Arc<DashMap<String, Vec<PendingMessage>>>,
+    /// The message each session was spawned with, for as long as the session
+    /// lives. Its driver records it in the conversation only once it has
+    /// started, so until then this is all there is of the conversation (see
+    /// `first_message`).
+    first_messages: Arc<DashMap<String, String>>,
     /// When each session last transitioned into `Input`. The scheduled flush
     /// settles [`FLUSH_DELAY_MS`] past this instant, so a send into a prompt
     /// that has been idle for a while injects immediately while a send racing
@@ -238,6 +243,7 @@ impl SessionStore {
             pending_spawns_by_cwd: Arc::new(DashMap::new()),
             aliases: Arc::new(DashMap::new()),
             pending_messages: Arc::new(DashMap::new()),
+            first_messages: Arc::new(DashMap::new()),
             input_since: Arc::new(DashMap::new()),
             flush_epochs: Arc::new(DashMap::new()),
             client_input_at: Arc::new(DashMap::new()),

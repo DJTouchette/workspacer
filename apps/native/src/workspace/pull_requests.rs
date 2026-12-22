@@ -180,6 +180,9 @@ pub struct Link {
     pub source: Source,
     /// Unresolved review threads, when the hub has counted them.
     pub unresolved: Option<u32>,
+    /// It is somebody else's, here to be reviewed: fixing it is not this
+    /// session's work, and its text is not the user's.
+    pub review: bool,
 }
 
 fn text(value: &Value, key: &str, limit: usize) -> String {
@@ -228,6 +231,7 @@ impl Link {
             unresolved: value["unresolved"]
                 .as_u64()
                 .map(|n| n.min(u32::MAX as u64) as u32),
+            review: value["role"] == "review",
         })
     }
 
@@ -259,9 +263,10 @@ impl Link {
         matches!(self.state.as_str(), "merged" | "closed")
     }
 
-    /// What it needs, most pressing first.
+    /// What it needs of whoever works on it, most pressing first: nothing of
+    /// a session that only reviews it.
     pub fn needs(&self) -> Vec<Need> {
-        if self.ended() {
+        if self.ended() || self.review {
             return vec![];
         }
         let failing = self
@@ -307,7 +312,7 @@ pub fn attention_transition(old: &Link, new: &Link) -> Option<&'static str> {
     if new.state == "merged" {
         return (old.state != "merged").then_some("Pull request merged");
     }
-    if new.ended() || !old.read_in_full() {
+    if new.ended() || new.review || !old.read_in_full() {
         return None;
     }
     let failed = |link: &Link| link.checks.as_ref().is_some_and(Checks::failed_for_good);
@@ -427,6 +432,9 @@ pub struct Review {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Details {
     pub link: Link,
+    /// The full id of the commit at its head when this was read; empty when
+    /// the hub did not say.
+    pub head: String,
     pub body: String,
     /// Submitted reviews, oldest first.
     pub reviews: Vec<Review>,
@@ -441,6 +449,7 @@ impl Details {
         let reviews = reviews.unwrap_or_default();
         Some(Self {
             link: Link::parse(value)?,
+            head: text(value, "headCommit", 64),
             body: text(value, "body", 64 * 1024),
             reviews: reviews[reviews.len().saturating_sub(MAX_REVIEWS)..]
                 .iter()

@@ -255,6 +255,11 @@ fn budget(method: &str, federated: bool, base: std::time::Duration) -> std::time
         "launch.handoffAgentBrief" => 180,
         "launch.handoffSummaryBrief" => 150,
         "app.diagnose" => 120,
+        // Up to four provider requests of 20 seconds, one after another; an
+        // answer cut short would leave the user unsure whether it was sent.
+        "pr.submitReview" => 120,
+        // Every project's remotes, then the slowest provider (20 seconds).
+        "pr.inbox" => 60,
         // Jira is read first (what the change takes), then has 40 s to answer
         // the change itself. Cut short, the change still ends and is recorded,
         // but its caller could not say what became of it.

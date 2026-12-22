@@ -409,7 +409,22 @@ impl SessionStore {
         if text.trim().is_empty() {
             return false;
         }
-        self.enqueue_pending_message(session_id, PendingMessage::chat(text.to_string(), uuid))
+        let queued =
+            self.enqueue_pending_message(session_id, PendingMessage::chat(text.to_string(), uuid));
+        if queued {
+            self.first_messages
+                .insert(session_id.to_string(), text.to_string());
+        }
+        queued
+    }
+
+    /// The message a live session was spawned with. Read it where the
+    /// conversation is still empty: the user already sent it, but a driver
+    /// that is starting has not recorded it yet.
+    pub fn first_message(&self, session_id: &str) -> Option<String> {
+        self.first_messages
+            .get(session_id)
+            .map(|text| text.value().clone())
     }
 
     /// Enqueue one classified input without ever displacing an accepted model
@@ -643,6 +658,7 @@ impl SessionStore {
 
     pub(super) fn clear_pending_messages(&self, session_id: &str) {
         self.pending_messages.remove(session_id);
+        self.first_messages.remove(session_id);
         // Abort any in-flight flush/verify task — its corrective CR must not
         // fire on whatever state the session is in now.
         self.bump_flush_epoch(session_id);

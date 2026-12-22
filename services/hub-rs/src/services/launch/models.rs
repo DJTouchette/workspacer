@@ -211,15 +211,26 @@ fn provider_request(
         None
     };
     let requested = params["cwd"].as_str().unwrap_or("");
+    let at_home = || {
+        let home = home.ok_or_else(|| anyhow::anyhow!("Hub home directory unavailable"))?;
+        paths::canonicalize(home)
+    };
     // The initial Codex/Antigravity/ACP picker has no project yet. Resolve this explicit
     // discovery request on the hub, never against the client's filesystem.
     let cwd = if matches!(provider, "codex" | "antigravity" | "acp")
         && requested.is_empty()
         && params["useHomeDirectory"].as_bool() == Some(true)
     {
-        paths::canonicalize(home.ok_or_else(|| anyhow::anyhow!("Hub home directory unavailable"))?)?
+        at_home()?
     } else {
-        paths::canonicalize(Path::new(requested))?
+        let cwd = paths::canonicalize(Path::new(requested))?;
+        // Asking starts the CLI, and some load plugins or settings from the
+        // folder they start in: never from somebody else's pull request.
+        if crate::services::workspace::worktrees::review_worktree(&cwd) {
+            at_home()?
+        } else {
+            cwd
+        }
     };
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.append_pair("cwd", &cwd.to_string_lossy());
@@ -545,6 +556,50 @@ mod tests {
         ] {
             assert!(provider_request(&params, &json!({}), None).is_err());
         }
+    }
+
+    #[test]
+    fn a_review_worktree_is_never_where_a_cli_is_asked_for_its_models() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        git(&project, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let tree = root.path().join("tree");
+        git(&project, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+        let asked_in = |home: Option<&Path>| {
+            let params = json!({"provider":"opencode","cwd":tree});
+            let (_, command) = provider_request(&params, &json!({}), home)?;
+            let Command::Request { path, .. } = command else {
+                panic!("wrong engine command")
+            };
+            let url = url::Url::parse(&format!("http://fixture{path}")).unwrap();
+            let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+            anyhow::Ok(query["cwd"].clone())
+        };
+        let shown = |path: &Path| {
+            paths::canonicalize(path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(asked_in(Some(home.path())).unwrap(), shown(&tree));
+        let git_dir = git(&tree, &["rev-parse", "--absolute-git-dir"]);
+        let mark = Path::new(&git_dir).join("workspacer-allocation.json");
+        std::fs::write(mark, r#"{"review":true}"#).unwrap();
+        assert_eq!(asked_in(Some(home.path())).unwrap(), shown(home.path()));
+        assert!(asked_in(None).is_err());
     }
 
     #[test]

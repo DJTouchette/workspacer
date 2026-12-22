@@ -223,6 +223,8 @@ fn operation_budgets_match_the_legacy_provider_contract() {
         ("launch.handoffAgentBrief", 180),
         ("launch.handoffSummaryBrief", 150),
         ("app.diagnose", 120),
+        ("pr.submitReview", 120),
+        ("pr.inbox", 60),
         ("tickets.create", 150),
         ("tickets.approveProposal", 150),
         ("tickets.propose", 110),

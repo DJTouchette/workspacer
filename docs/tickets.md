@@ -62,7 +62,7 @@ session carries on.
 
 The changes are made as the Jira account you signed in with, and Jira's own
 permissions decide what it allows. The controls show only on the hub owner's
-own connection. Other devices you gave a token, plugins and agents cannot
+own connection. Other devices you gave a token, plugins, jobs and agents cannot
 change tickets; an agent can [ask you to](#what-agents-can-do).
 
 - **Comment.** Write Markdown in the box above the comments and press
@@ -146,7 +146,7 @@ While a tool or a question also waits in the session, the proposal shows as one
 line with Review, which opens it on the Tickets page.
 
 Only the hub owner's own connection sees and decides proposals, unless you
-allow a phone to.
+allow a phone to. A scheduled job cannot decide one.
 
 ### Decide on your phone
 

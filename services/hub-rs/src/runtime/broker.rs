@@ -797,6 +797,14 @@ impl Core {
             self.send(caller, Frame::error(frame.id, error));
             return;
         }
+        // The hub's own services hold the owner's authority, and act for agents.
+        // A relayed connection is internal too, but carries its own caller.
+        let peer = &self.peers[&caller];
+        if peer.internal && peer.delegated.is_none() && crate::auth::personal(bare) {
+            let error = format!("{bare} is only the user's to call, never the hub's own");
+            self.send(caller, Frame::error(frame.id, error));
+            return;
+        }
         let external_provider = qualified.is_none()
             && self.options.control_plane_only
             && self.providers.contains_key(bare)

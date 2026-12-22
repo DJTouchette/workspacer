@@ -15,6 +15,7 @@
       "reviewed": "Read the review and act on what it asks for.",
       "ci-failed": "CI failed: open the failing checks, find out why, and fix what this branch broke. If the failure has another cause, say so instead of working around it.",
       "information": "This is for your information: do not start new work because of it.",
+      "review": "You are reviewing this pull request. This is for your information: tell the user what it changes for the review when they ask, and do not start new work, push or post because of it.",
       "rest": "The rest is for your information: do not start new work because of it."
     },
     "ticket-proposal": {

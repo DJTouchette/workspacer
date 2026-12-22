@@ -455,6 +455,19 @@
       }
     },
     {
+      "name": "reviewPullRequest",
+      "rust": {
+        "observed": true,
+        "disposition": "supported",
+        "reason": "The pull request a new session reviews: its head is checked out into a worktree of its own that runs no setup, hook or filter, the provider starts there without the checkout's settings, and the link is stored with the review role before the process starts. Never falls back to the project folder and grants nothing.",
+        "evidenceKind": "implementation",
+        "evidence": [
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_review(&directory,&name,&found.head)",
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|spawn_plan::isolate(&mut plan,&runs_in,&foreign_code_guard(&runs_in).await?)?;"
+        ]
+      }
+    },
+    {
       "name": "role",
       "rust": {
         "observed": true,
