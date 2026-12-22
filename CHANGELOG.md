@@ -33,6 +33,12 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Change Jira tickets from the native app: a Markdown comment box, a status
+  menu with the moves the ticket's workflow offers, and New ticket (also in
+  the command palette). Start work can move the ticket to its in-progress
+  status once the session has started. Only the hub's owner can do this, not
+  agents, plugins or shared devices. A change is sent once, and an answer
+  that gets lost is reported as unknown. Needs a Jira API token.
 - Native Tickets page: "Start work" opens the New session form filled in from
   the ticket (name, message, isolated worktree, the folder last used for that
   Jira project). The ticket is attached as part of the launch
