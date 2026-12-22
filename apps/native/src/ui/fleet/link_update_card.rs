@@ -30,6 +30,12 @@ fn face(source: LinkSource) -> Face {
             open: "Open ticket",
             rest: "This message was shortened. The rest is on the ticket.",
         },
+        LinkSource::TicketProposal => Face {
+            overline: "Workspacer · your decision on a ticket",
+            icon: crate::ui::workspace::tickets::icon(),
+            open: "Open ticket",
+            rest: "This message was shortened. The rest is on the ticket.",
+        },
     }
 }
 
@@ -37,7 +43,7 @@ fn face(source: LinkSource) -> Face {
 fn event_color(kind: &str, p: Palette) -> u32 {
     match kind {
         "ci-failed" => p.error,
-        "changes-requested" | "closed" | "ticket-reopened" => p.warning,
+        "changes-requested" | "closed" | "ticket-reopened" | "rejected" | "dismissed" => p.warning,
         "approved" | "ci-recovered" | "ticket-done" => p.success,
         "merged" => p.accent,
         _ => p.text,

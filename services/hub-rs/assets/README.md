@@ -18,6 +18,7 @@ agents act on: keep the method names and paths they cite current.
 stores, kept so the Rust stores keep importing what those installs left on disk.
 
 `link-update-messages.json` holds the headers and closing instructions of the
-updates a session gets about its linked pull request and attached tickets
+updates a session gets about its linked pull request, its attached tickets, and
+ticket changes it proposed that the user decided on
 (`services/sessions/link_updates.rs`); every client recognises them by header,
 as it does the fleet wakes.

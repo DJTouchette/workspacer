@@ -1,5 +1,5 @@
 //! `native-harness serve --catalog`: a small issue tracker for the Tickets
-//! page, which the user can change. Replies mirror the Rust hub's
+//! page, which the user can change, and what agents propose to change in it. Replies mirror the Rust hub's
 //! `services/workspace/tickets`; nothing here reaches a real tracker.
 use crate::kernel::methods;
 use serde_json::{Value, json};
@@ -9,6 +9,63 @@ const SITE: &str = "https://jira.example.test";
 pub struct Tickets {
     tickets: Vec<Value>,
     next: u32,
+    proposals: Vec<Value>,
+}
+
+/// One an agent is waiting on. `session` is an id the fixture serves.
+fn proposal(id: &str, session: [&str; 3], reason: &str, write: Value, shown: Value) -> Value {
+    json!({"id": id, "revision": format!("{id}-1"), "reason": reason, "write": write,
+        "session": {"id": session[0], "name": session[1], "project": session[2]},
+        "shown": shown, "state": "pending", "created": 1_796_000_000_000i64,
+        "updated": 1_796_000_000_000i64})
+}
+
+/// Newest first.
+fn proposals() -> Vec<Value> {
+    let mine = ["demo-0000", "Native client experiment", "native"];
+    let page = |key: &str| format!("{SITE}/browse/{key}");
+    let mut decided = proposal(
+        "p1",
+        mine,
+        "The certificate runs out on Friday.",
+        json!({"op": "comment", "key": "OPS-3", "body": "Rotating it tonight."}),
+        json!({"title": "Rotate the staging certificate", "url": page("OPS-3")}),
+    );
+    decided["state"] = json!("rejected");
+    decided["rejection"] = json!("I rotated it this morning.");
+    let mut rows = vec![
+        proposal(
+            "p4",
+            ["gone", "Upgrade notes", "docs"],
+            "Found while writing the upgrade notes; it is not covered by another ticket.",
+            json!({"op": "create", "project": "PROJ", "issueType": "1",
+                "title": "Settings lose the theme after an upgrade",
+                "description": "Steps:\n\n1. Pick a custom theme\n2. Upgrade\n\nThe default theme is back.",
+                "fields": {"severity": "2"}}),
+            json!({"url": page("PROJ"), "issueType": "Bug",
+                "fields": [{"name": "Severity", "value": "Minor"}]}),
+        ),
+        proposal(
+            "p3",
+            mine,
+            "The fix is merged and the tests pass on Safari 17 and 18.",
+            json!({"op": "transition", "key": "PROJ-7", "transitionId": "41",
+                "fields": {"resolution": "1"}}),
+            json!({"title": "Login fails on Safari", "url": page("PROJ-7"), "from": "To Do",
+                "to": "Done", "fields": [{"name": "Resolution", "value": "Fixed"}]}),
+        ),
+        proposal(
+            "p2",
+            mine,
+            "Sam asked for a note once the cause is known.",
+            json!({"op": "comment", "key": "PROJ-7",
+                "body": "Found it: Safari drops the session cookie because it is set without `Secure`.\n\nThe fix is in **#482** and ships with the next release."}),
+            json!({"title": "Login fails on Safari", "url": page("PROJ-7")}),
+        ),
+        decided,
+    ];
+    rows[1]["edited"] = json!(true);
+    rows
 }
 
 fn ticket(key: &str, kind: &str, title: &str, status: &str, category: &str) -> Value {
@@ -78,6 +135,7 @@ impl Default for Tickets {
                 ),
             ],
             next: 40,
+            proposals: proposals(),
         }
     }
 }
@@ -88,6 +146,63 @@ impl Tickets {
             .iter_mut()
             .find(|t| t["key"] == params["key"])
             .ok_or_else(|| "Jira has no such ticket".into())
+    }
+
+    /// The user's decision, as the hub takes it: about the revision shown.
+    fn decide(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        let at = self
+            .proposals
+            .iter()
+            .position(|p| p["id"] == params["id"])
+            .ok_or("no such proposal")?;
+        let mut row = self.proposals[at].clone();
+        if params
+            .get("revision")
+            .is_some_and(|r| *r != row["revision"])
+        {
+            return Err("this proposal changed since it was shown; read it again".into());
+        }
+        row["updated"] = json!(row["updated"].as_i64().unwrap_or_default() + 1);
+        match method {
+            methods::TICKETS_EDIT_PROPOSAL => {
+                row["write"] = params["write"].clone();
+                row["revision"] = json!(format!("{}+", row["revision"].as_str().unwrap_or("")));
+                row["edited"] = json!(true);
+                row["state"] = json!("pending");
+                let fields = &row["write"]["fields"];
+                let word = |id: &str, of: [&str; 2]| match fields[id].as_str() {
+                    Some("1") => json!(of[0]),
+                    _ => json!(of[1]),
+                };
+                row["shown"]["fields"] = if fields.get("severity").is_some() {
+                    json!([{"name": "Severity", "value": word("severity", ["Major", "Minor"])}])
+                } else if fields.get("resolution").is_some() {
+                    json!([{"name": "Resolution", "value": word("resolution", ["Fixed", "Won't fix"])}])
+                } else {
+                    json!([])
+                };
+            }
+            methods::TICKETS_REJECT_PROPOSAL => {
+                row["state"] = json!("rejected");
+                row["rejection"] = params["reason"].clone();
+            }
+            methods::TICKETS_RESOLVE_PROPOSAL => {
+                let done = params["done"] == true;
+                row["state"] = json!(if done { "applied" } else { "dismissed" });
+            }
+            _ => {
+                let method = match row["write"]["op"].as_str() {
+                    Some("comment") => methods::TICKETS_COMMENT,
+                    Some("transition") => methods::TICKETS_TRANSITION,
+                    _ => methods::TICKETS_CREATE,
+                };
+                let write = row["write"].clone();
+                row["outcome"] = self.call(method, &write).ok_or("not a change")??;
+                row["state"] = json!("applied");
+            }
+        }
+        self.proposals[at] = row.clone();
+        Ok(row)
     }
 
     pub fn call(&mut self, method: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -175,6 +290,11 @@ impl Tickets {
                 self.tickets.insert(0, made);
                 Ok(answer)
             }
+            methods::TICKETS_PROPOSALS => Ok(json!({"proposals": self.proposals})),
+            methods::TICKETS_EDIT_PROPOSAL
+            | methods::TICKETS_APPROVE_PROPOSAL
+            | methods::TICKETS_REJECT_PROPOSAL
+            | methods::TICKETS_RESOLVE_PROPOSAL => self.decide(method, params),
             _ => return None,
         })
     }

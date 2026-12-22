@@ -1603,6 +1603,16 @@ fn link_update_events_render_with_their_text(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("link-update-entry-3").is_some());
     assert!(visual.debug_bounds("link-update-comment-0-0").is_some());
     assert!(visual.debug_bounds("link-update-comment-1-0").is_none());
+    // The user's decision about a ticket change draws the same way.
+    let text = "[ticket proposal] The user decided on PROJ-7 https://j.test/browse/PROJ-7 (1 new):\n\n- Rejected: comment on PROJ-7 (event rejected)\n  > Too early.\n\nTake it into account.";
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(fleet_wake_view(text, false)), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("link-update-card").is_some());
+    assert!(visual.debug_bounds("link-update-comment-0-0").is_some());
 }
 
 #[gpui::test]

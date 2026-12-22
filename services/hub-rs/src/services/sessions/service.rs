@@ -9,6 +9,7 @@ mod queue;
 mod references;
 mod send;
 mod sidebar_fill;
+mod ticket_decisions;
 mod ticket_watch;
 mod titles;
 mod watch;
@@ -63,6 +64,8 @@ struct Sessions {
     idle_resumes: send::Resumes,
     /// Pull request links (see `pull_requests`).
     pull_requests: Option<Arc<crate::services::workspace::pull_requests::Service>>,
+    /// The ticket changes agents proposed (see `ticket_decisions`).
+    ticket_proposals: Option<Arc<crate::services::workspace::tickets::proposals::Proposals>>,
     /// Tickets, pull requests and links attached to sessions (see `references`).
     references: Option<Arc<crate::services::sessions::session_references::SessionReferences>>,
     /// Sidebar sessions claudemon evicted from memory (see `sidebar_fill`).
@@ -102,6 +105,7 @@ pub(crate) async fn install(
         idle_resumes: Default::default(),
         evicted: Default::default(),
         pull_requests: services.pull_requests.clone(),
+        ticket_proposals: services.ticket_proposals.clone(),
         references: services.session_references(),
         titles: title_offers,
         workflow_artifacts: services.fleet_hooks.workflow_artifacts(),
@@ -194,6 +198,10 @@ pub(crate) async fn install(
     // and overflowed a worker's stack in debug builds.
     let link_watch = (service.pull_requests.is_some() || services.tickets.is_some())
         .then(|| Box::pin(service.clone().run_link_watch(services.tickets.clone())));
+    let decisions = service
+        .ticket_proposals
+        .clone()
+        .map(|proposals| Box::pin(service.clone().run_ticket_decisions(proposals)));
     let task = tokio::spawn(async move {
         let observe = async move {
             // Either worker stopping is as fatal as the observer stopping.
@@ -209,10 +217,17 @@ pub(crate) async fn install(
                     None => std::future::pending().await,
                 }
             };
+            let decisions = async move {
+                match decisions {
+                    Some(decisions) => decisions.await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 result = service.observe(updates) => result,
                 () = queue => bail!("message queue worker stopped"),
                 () = watch => bail!("link watch stopped"),
+                () = decisions => bail!("ticket decision delivery stopped"),
             }
         };
         let Some(titles) = titles else {
@@ -1249,6 +1264,7 @@ mod projection_tests {
         )?;
         let service = Arc::new(Sessions {
             pull_requests: None,
+            ticket_proposals: None,
             references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
@@ -1379,6 +1395,7 @@ mod projection_tests {
         viewer.topics(["sessions.snapshot".into()].into()).await?;
         let service = Arc::new(Sessions {
             pull_requests: None,
+            ticket_proposals: None,
             references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
@@ -1490,6 +1507,7 @@ mod projection_tests {
             }
             Ok(Arc::new(Sessions {
                 pull_requests: None,
+                ticket_proposals: None,
                 references: None,
                 dismissals: Default::default(),
                 confirmed: Default::default(),
@@ -1652,6 +1670,7 @@ mod projection_tests {
         ));
         let service = Arc::new(Sessions {
             pull_requests: None,
+            ticket_proposals: None,
             references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
@@ -1837,6 +1856,7 @@ mod projection_tests {
         open.set(json!({"sessionId":"evicted","open":true}))?;
         let service = Arc::new(Sessions {
             pull_requests: None,
+            ticket_proposals: None,
             references: None,
             dismissals: Default::default(),
             confirmed: Default::default(),
@@ -1943,6 +1963,7 @@ mod projection_tests {
             Arc::new(crate::services::sessions::session_references::SessionReferences::default());
         let service = Arc::new(Sessions {
             pull_requests: Some(pull_requests.clone()),
+            ticket_proposals: None,
             references: Some(references.clone()),
             dismissals: Default::default(),
             confirmed: Default::default(),

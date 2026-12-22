@@ -196,6 +196,14 @@
     "tickets.comment",
     "tickets.transition",
     "tickets.create",
+    "tickets.propose",
+    "tickets.ownProposals",
+    "tickets.withdrawProposal",
+    "tickets.proposals",
+    "tickets.editProposal",
+    "tickets.approveProposal",
+    "tickets.rejectProposal",
+    "tickets.resolveProposal",
     "sessions.unlinkPullRequest",
     "launch.providers",
     "launch.models",
@@ -560,6 +568,38 @@
     "tickets.create": {
       "authority": "git.push",
       "reason": "Rust ticket create: an external write as the signed-in user, comparable to git.push. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. project and parent must be Jira keys, issueType one of the project's types, title one line of at most 255 characters, description inert Markdown of at most 32,767 characters, and each entry of fields a field of the type's create screen with a value of its kind. A required field without a control is named and nothing is sent. Sent at most once: requestId names the submit, redirects are not followed, and a lost answer is reported as uncertain, never retried. The hub records the change's id, ticket and time in its own ticket-writes.json. The credential is a Jira API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile (sent only to the configured tickets.jira.site, an https origin that only the host owner can set: tickets is host-trusted config); acli is refused. Nothing is held after the call, persisted or returned."
+    },
+    "tickets.propose": {
+      "authority": "sessions.rename",
+      "reason": "Rust ticket proposal: an agent's session asks for a Jira change that only the server owner can approve; nothing is written to Jira. The change is resolved and checked with reads only (keys must match Jira's shapes, status, type, field and choice names must be ones Jira lists), then stored in the hub's own ticket-proposals.json: at most 100 KB each, 10 open per session, 40 in all. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; a device, plugin or Peer is no session and is refused. Jira is reached with the API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile, sent only to the configured tickets.jira.site (host-trusted config); acli is refused. The token is never held after the call, persisted or returned."
+    },
+    "tickets.ownProposals": {
+      "authority": "sessions.references",
+      "reason": "Rust read of the calling session's own ticket proposals from the hub's ticket-proposals.json: at most 20, state and outcome in words. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; a device, plugin or Peer is no session and is refused. No path, network or process access."
+    },
+    "tickets.withdrawProposal": {
+      "authority": "sessions.rename",
+      "reason": "Rust ticket proposal withdrawal: a session takes back its own undecided proposal in the hub's ticket-proposals.json; another session's id is answered as unknown. The session is admission::sanitize's stamp from the caller's own session token, never a parameter; a device, plugin or Peer is no session and is refused. No path, network or process access."
+    },
+    "tickets.proposals": {
+      "authority": "sessions.references",
+      "reason": "Rust read of every ticket change agents propose, from the hub's ticket-proposals.json (bounded: 40 open, 50 decided, 100 KB each). Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. No path, network or process access."
+    },
+    "tickets.editProposal": {
+      "authority": "sessions.rename",
+      "reason": "Rust ticket proposal edit: the owner's version of an undecided proposal, checked with Jira by the same reads as tickets.propose and stored in ticket-proposals.json; it must stay the same kind of change to the same ticket, and revision must be the stored one. Nothing is written to Jira. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. Jira is reached with the API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile, sent only to the configured tickets.jira.site (host-trusted config); acli is refused. The token is never held after the call, persisted or returned."
+    },
+    "tickets.approveProposal": {
+      "authority": "git.push",
+      "reason": "Rust ticket proposal approval: an external write as the signed-in user, comparable to git.push. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. revision is the hash of the change exactly as it was shown; a proposal that changed since is refused. Sent at most once through tickets::Service::apply under a request id derived from the proposal: stored as applying before anything is sent, uncertain after a lost answer or a restart, never retried. Jira is reached with the API token read at call time from JIRA_API_TOKEN or the configured tickets.jira.tokenFile, sent only to the configured tickets.jira.site (host-trusted config); acli is refused. The token is never held after the call, persisted or returned."
+    },
+    "tickets.rejectProposal": {
+      "authority": "sessions.rename",
+      "reason": "Rust ticket proposal rejection: marks an undecided proposal in the hub's ticket-proposals.json with an optional reason of at most 1,000 characters, which its session is told, quoted. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. No path, network or process access."
+    },
+    "tickets.resolveProposal": {
+      "authority": "sessions.rename",
+      "reason": "Rust ticket proposal settlement: the owner, having looked in Jira, says whether a proposal of unknown outcome was made. Changes only the hub's ticket-proposals.json. Owner only: listed in contracts/desktop-service-methods.json, so the bus answers it to the server owner's own connection alone, and tickets::write::owner checks the caller again; a session token, plugin, device or peer is refused. No path, network or process access."
     },
     "pr.reply": {
       "authority": "git.push",

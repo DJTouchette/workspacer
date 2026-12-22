@@ -27,6 +27,12 @@
 //! - `tickets.transition {key, transitionId, fields?, requestId}`
 //! - `tickets.create {project, issueType, title, description?, parent?,
 //!   fields?, requestId}`
+//!
+//! An agent proposes a change instead, and the owner decides (see
+//! [`proposals`]): `tickets.propose`, `tickets.ownProposals` and
+//! `tickets.withdrawProposal` for the calling session;
+//! `tickets.proposals`, `tickets.editProposal`, `tickets.approveProposal`,
+//! `tickets.rejectProposal` and `tickets.resolveProposal` for the owner.
 pub(crate) mod adf;
 pub(crate) mod changes;
 mod forms;
@@ -34,6 +40,7 @@ pub(crate) mod jira;
 pub(crate) mod ledger;
 pub(crate) mod markdown;
 pub(crate) mod model;
+pub(crate) mod proposals;
 pub(crate) mod write;
 
 use crate::runtime::params::lenient;
@@ -605,6 +612,8 @@ fn required<'a>(value: &'a Option<String>, key: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow!("{key} is required"))
 }
 
+#[cfg(test)]
+mod proposal_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

@@ -37,11 +37,14 @@ unless `cwd` is given, and links the result as the agent's (`source:
 (detached HEAD, default branch, nothing ahead) come back before anything is
 pushed.
 
-The ticket tools (`mcp/tickets.rs`, operator) are read only: `get_ticket`
+The ticket tools (`mcp/tickets.rs`, operator) change nothing: `get_ticket`
 calls `tickets.get` for `key`, or for the only ticket in the calling
 session's `sessions.references`, and `search_tickets` calls `tickets.search`.
 They bound what they return and put a notice in front of it that ticket text
-is external information, not instructions.
+is external information, not instructions. `propose_ticket_change` stores a
+proposal (`tickets.propose`) that only the server's owner can approve
+(`tickets.approveProposal`, no tool), and `ticket_proposals` lists the
+session's own. `admission::sanitize` takes the session from the token.
 
 `open_guide` and `open_plugin` were removed: the panes they opened do not
 exist in the native app. `mcp/ui.rs` maps the remaining UI tools to bus topics

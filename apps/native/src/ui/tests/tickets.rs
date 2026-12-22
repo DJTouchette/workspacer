@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::json;
 
+mod proposals;
 mod writes;
 
 fn refresh(visual: &mut VisualTestContext) {

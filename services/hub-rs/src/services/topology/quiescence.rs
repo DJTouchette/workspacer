@@ -635,6 +635,8 @@ pub(crate) fn passive_request(method: &str, params: Option<&Value>) -> bool {
             | "tickets.projects"
             | "tickets.issueTypes"
             | "tickets.createFields"
+            | "tickets.proposals"
+            | "tickets.ownProposals"
             | "sessions.pullRequest"
             | "fleet.tasks"
             | "fleet.workers"

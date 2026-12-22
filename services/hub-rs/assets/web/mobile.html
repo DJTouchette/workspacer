@@ -3539,7 +3539,7 @@
     </div>`;
   }
 
-  // ── link updates: what the hub says about a linked pull request or ticket ─
+  // ── link updates: news on a pull request or ticket, a ticket decision ────
   // Same idea as a wake: the hub (sessions/link_updates.rs) writes plain text,
   // recognized by its header. Every line of a comment or review is quoted
   // ("  > "), so nothing it says can pass for another part. Pinned by
@@ -3548,6 +3548,7 @@
   const LINK_UPDATE_HEADERS = {
     'pull-request': { comments: '[pull request] New review comments on ', updates: '[pull request] Updates on ' },
     ticket: { updates: '[ticket] Updates on ' },
+    'ticket-proposal': { decision: '[ticket proposal] The user decided on ' },
   };
 
   /** Recognize a link update; null when malformed. A message cut short still
@@ -3616,6 +3617,7 @@
   const LINK_UPDATE_META = {
     'pull-request': { badge: 'WORKSPACER · PULL REQUEST UPDATE', icon: '⇅', color: C.blue, open: 'open pull request', rest: 'The rest are on the pull request.' },
     ticket: { badge: 'WORKSPACER · TICKET UPDATE', icon: '⇅', color: C.blue, open: 'open ticket', rest: 'The rest is on the ticket.' },
+    'ticket-proposal': { badge: 'WORKSPACER · YOUR DECISION ON A TICKET', icon: '◈', color: C.blue, open: 'open ticket', rest: 'The rest is on the ticket.' },
   };
 
   /** An event's colour. A kind from a newer hub is drawn in the plain one. */
@@ -3623,6 +3625,7 @@
     'ci-failed': C.red, 'changes-requested': C.amber, closed: C.amber,
     approved: C.green, 'ci-recovered': C.green, merged: C.blue,
     'ticket-done': C.green, 'ticket-reopened': C.amber,
+    rejected: C.amber, dismissed: C.amber,
   };
 
   /** A link update in the fleet card's shell: one row per event or discussion. */

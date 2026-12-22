@@ -1157,6 +1157,7 @@ impl Workspace {
                     }),
                 )
             })
+            .children(self.render_proposals_chip(true, cx))
             .child(
                 self.icon_button("nav-menu-rail", "Workspace", IconName::Menu, true)
                     .relative()
@@ -1969,6 +1970,7 @@ impl Workspace {
                             })),
                     )
                     .child(div().flex_1())
+                    .children(self.render_proposals_chip(false, cx))
                     .child(
                         self.icon_button("nav-settings", "Settings", IconName::Settings, true)
                             .debug_selector(|| "nav-settings".into())
@@ -2135,6 +2137,7 @@ impl Workspace {
     ) -> Option<gpui::AnyElement> {
         let at = self.nav_menu?;
         let p = self.palette();
+        let waiting = self.proposals_waiting();
         let hints = self.settings.vim_navigation;
         let workspace = cx.entity().downgrade();
         let close = move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -2189,6 +2192,15 @@ impl Workspace {
                                     .text_color(rgb(p.muted)),
                             )
                             .child(div().flex_1().child(label))
+                            .when(screen == Screen::Tickets && waiting > 0, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "nav-tickets-waiting".into())
+                                        .text_size(px(chrome::scale::CAPTION))
+                                        .text_color(rgb(p.warning))
+                                        .child(format!("{waiting} to approve")),
+                                )
+                            })
                             .when(hints, |d| {
                                 d.child(
                                     div()

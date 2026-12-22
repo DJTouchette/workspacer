@@ -53,6 +53,28 @@ pub(crate) fn sanitize(identity: &Identity, method: &str, mut params: Value) -> 
         }
         return Ok(params);
     }
+    // A ticket proposal is its session's, which only a credential names: a
+    // session's own token is stamped here whatever its params say, and only
+    // the hub's own connections (a facade that checked the token itself) may
+    // name another's.
+    if matches!(
+        method,
+        "tickets.propose" | "tickets.ownProposals" | "tickets.withdrawProposal"
+    ) {
+        if params.is_null() {
+            params = json!({});
+        }
+        let own = identity.session();
+        if let Some(map) = params.as_object_mut()
+            && (own.is_some() || !identity.may_assert_session())
+        {
+            map.retain(|key, _| !key.eq_ignore_ascii_case("callerSessionId"));
+            if let Some(own) = own {
+                map.insert("callerSessionId".into(), json!(own));
+            }
+        }
+        return Ok(params);
+    }
     // Progress goes to the reporting session's parent: only an identity
     // that may assert a session names it. An operator credential (a paired
     // device, a Peer hub's link) reports as no one's worker.
@@ -272,6 +294,49 @@ mod tests {
                     "{method}"
                 );
             }
+        }
+    }
+    #[test]
+    fn a_ticket_proposal_is_stamped_with_its_tokens_session() {
+        let forged = json!({"callerSessionId":"other","CallerSessionID":"x","id":"p"});
+        let named = |label: &str, facade: bool| {
+            let mut identity = scoped("operator", facade);
+            if let Kind::Scoped(record) = &mut identity.kind {
+                record.label = label.into();
+            }
+            identity
+        };
+        for method in [
+            "tickets.propose",
+            "tickets.ownProposals",
+            "tickets.withdrawProposal",
+        ] {
+            for facade in [false, true] {
+                let own = named("session:worker", facade);
+                assert_eq!(
+                    sanitize(&own, method, forged.clone()).unwrap(),
+                    json!({"callerSessionId":"worker","id":"p"}),
+                    "{method}"
+                );
+                assert_eq!(
+                    sanitize(&own, method, Value::Null).unwrap(),
+                    json!({"callerSessionId":"worker"})
+                );
+            }
+            // A device, a Peer (even presenting a session's token): no one's.
+            let mut peer = named("session:worker", false);
+            peer.federated = true;
+            for identity in [named("Remote Control: phone", false), peer] {
+                assert_eq!(
+                    sanitize(&identity, method, forged.clone()).unwrap(),
+                    json!({"id":"p"}),
+                    "{method}"
+                );
+            }
+            assert_eq!(
+                sanitize(&Identity::host("host"), method, forged.clone()).unwrap(),
+                forged
+            );
         }
     }
     #[test]

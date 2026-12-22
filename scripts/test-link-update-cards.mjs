@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The phone pages' link-update cards (what is new on a linked pull request or
-// ticket) against contracts/link-update-message-cases.json: /m-next's
+// an attached ticket, and what the user decided about a proposed ticket
+// change) against contracts/link-update-message-cases.json: /m-next's
 // js/fleet.js and the copy inside mobile.html must read every message the hub
 // writes, and every damaged or older one, into the same card.
 import fs from 'node:fs';
@@ -22,7 +23,13 @@ const mobile = Function('esc', 'C', 'S', 'fleetChip',
   `${html.slice(from, to)}\nreturn { headers: LINK_UPDATE_HEADERS, parseLinkUpdate, linkUpdateCardHtml };`)(esc, { blue: 'blue', red: 'red', green: 'green', amber: 'amber' }, S, (t) => esc(t));
 
 const contract = JSON.parse(read('contracts/link-update-message-cases.json'));
-const cases = [...[...contract.messages, ...contract.tickets].map((c) => ({ ...c, text: c.expected })), ...contract.stored];
+const written = [...contract.messages, ...contract.tickets, ...contract.decisions];
+const cases = [...written.map((c) => ({ ...c, text: c.expected })), ...contract.stored];
+const titles = {
+  'pull-request': /workspacer · pull request update/i,
+  ticket: /workspacer · ticket update/i,
+  'ticket-proposal': /workspacer · your decision on a ticket/i,
+};
 const failures = [];
 const { headers } = JSON.parse(read('services/hub-rs/assets/link-update-messages.json'));
 if (!isDeepStrictEqual(headers, mobile.headers)) failures.push('mobile.html: headers differ from the hub asset');
@@ -37,8 +44,7 @@ for (const [page, { parse, card }] of Object.entries(pages)) {
     if (!isDeepStrictEqual(got, c.card)) { failures.push(`${page}: ${c.name}: ${JSON.stringify(got)}`); continue; }
     if (!got) continue;
     const out = card(got, new Set());
-    const kind = got.source === 'ticket' ? /workspacer · ticket update/i : /workspacer · pull request update/i;
-    if (!kind.test(out)) failures.push(`${page}: ${c.name}: the card does not say it is Workspacer's`);
+    if (!titles[got.source].test(out)) failures.push(`${page}: ${c.name}: the card does not say it is Workspacer's`);
     if (!out.includes(`href="${esc(got.url)}"`)) failures.push(`${page}: ${c.name}: no link to what it is about`);
     const what = got.entries.some((e) => e.event) ? 'update' : 'new comment';
     if (!out.includes(`${got.count} ${what}`)) failures.push(`${page}: ${c.name}: no count`);

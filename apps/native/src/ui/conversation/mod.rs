@@ -571,6 +571,11 @@ impl Workspace {
             .when_some(selected.filter(|s| s.questions.is_some()), |d, session| {
                 d.child(self.render_questions(session, layout.enabled, compact, window, cx))
             })
+            .children(
+                selected
+                    .filter(|_| self.view.sessions.child.is_none())
+                    .and_then(|session| self.render_session_proposals(session, cx)),
+            )
             .children(self.render_child_bar(cx))
             // Closest to the composer: what will be sent from it next.
             .children(selected.and_then(|session| {

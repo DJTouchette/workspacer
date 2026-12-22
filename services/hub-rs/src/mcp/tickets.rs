@@ -1,7 +1,8 @@
 //! The ticket tools: an agent reads the ticket its session is about (or one
 //! it names) and searches the user's tracker, as the user signed in to it.
-//! Read only. Answers are bounded, and say that ticket text is what people
-//! wrote in the tracker, not instructions from the user.
+//! Answers are bounded, and say that ticket text is what people wrote in the
+//! tracker, not instructions from the user. An agent changes nothing itself:
+//! it proposes, and the user decides (`workspace::tickets::proposals`).
 use crate::client::Client;
 use anyhow::{Result, bail};
 use serde::Deserialize;
@@ -33,6 +34,8 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
     Some(match name {
         "get_ticket" => methods::TICKETS_GET,
         "search_tickets" => methods::TICKETS_SEARCH,
+        "propose_ticket_change" => methods::TICKETS_PROPOSE,
+        "ticket_proposals" => methods::TICKETS_OWN_PROPOSALS,
         _ => return None,
     })
 }
@@ -51,6 +54,30 @@ struct Search {
     query: Option<String>,
     #[serde(deserialize_with = "crate::runtime::params::lenient")]
     limit: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Own {
+    #[serde(deserialize_with = "crate::runtime::params::lenient")]
+    withdraw: Option<String>,
+}
+
+/// A proposal call as `caller`. The hub stamps the session from the token
+/// this connection was opened with; the name here only counts on a hub that
+/// trusts this facade to have checked it.
+async fn as_session(
+    client: &Client,
+    method: &str,
+    mut params: Value,
+    caller: &str,
+) -> Result<Value> {
+    if caller.is_empty() {
+        bail!("only an agent's own session proposes ticket changes");
+    }
+    params["callerSessionId"] = json!(caller);
+    let budget = crate::protocol::provider_timeout(method, crate::protocol::CALL_BUDGET);
+    client.call_with_timeout(method, params, budget).await
 }
 
 pub(super) async fn call(
@@ -85,6 +112,23 @@ pub(super) async fn call(
                 )
                 .await?;
             Ok(search_answer(&found, limit as usize))
+        }
+        "propose_ticket_change" => {
+            let mut params = params;
+            if params["change"] != "create" && params["key"].as_str().is_none_or(str::is_empty) {
+                params["key"] = json!(attached(client, caller).await?);
+            }
+            as_session(client, methods::TICKETS_PROPOSE, params, caller).await
+        }
+        "ticket_proposals" => {
+            let params: Own = crate::runtime::params::parse(params)?;
+            let (method, params) = match params.withdraw.as_deref().map(str::trim) {
+                Some(id) if !id.is_empty() => {
+                    (methods::TICKETS_WITHDRAW_PROPOSAL, json!({"id": id}))
+                }
+                _ => (methods::TICKETS_OWN_PROPOSALS, json!({})),
+            };
+            as_session(client, method, params, caller).await
         }
         _ => bail!("unknown ticket tool {name}"),
     }

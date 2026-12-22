@@ -1524,6 +1524,56 @@
       "type": "@object",
       "passthrough": "freeform object: original addObjectTool/addConfigSaveTool never projected map entries"
     },
+    "propose_ticket_change": {
+      "type": "proposeTicketChangeIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "body": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "change": {
+            "kind": "string"
+          },
+          "description": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "fields": {
+            "kind": "map",
+            "omit": "empty"
+          },
+          "issueType": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "key": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "parent": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "project": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "reason": {
+            "kind": "string"
+          },
+          "status": {
+            "kind": "string",
+            "omit": "zero"
+          },
+          "title": {
+            "kind": "string",
+            "omit": "zero"
+          }
+        }
+      }
+    },
     "pull_request": {
       "type": "pullRequestIn",
       "rule": {
@@ -2054,6 +2104,18 @@
           },
           "query": {
             "kind": "string"
+          }
+        }
+      }
+    },
+    "ticket_proposals": {
+      "type": "ticketProposalsIn",
+      "rule": {
+        "kind": "object",
+        "fields": {
+          "withdraw": {
+            "kind": "string",
+            "omit": "zero"
           }
         }
       }

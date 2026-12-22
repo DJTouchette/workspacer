@@ -1891,6 +1891,8 @@ async fn live_harness_targets_and_cleans_up_only_its_disposable_session() {
                         // The Tickets page's trackers, read on connect:
                         // none configured.
                         "tickets.providers" => json!([]),
+                        // What agents propose to change there: nothing.
+                        "tickets.proposals" => json!({"proposals":[]}),
                         // The linked machines, read with the fleet: none.
                         "federation.peers" => json!([]),
                         other => panic!("unexpected live harness method {other}"),
