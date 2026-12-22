@@ -1604,7 +1604,17 @@ impl LinuxClient for X11Client {
             return;
         };
 
-        event_loop.run(None, &mut self.clone(), |_| {}).log_err();
+        // Waiting for a reply reads whatever the server sent into xcb's own
+        // queue, where it no longer makes the connection readable. Take what
+        // is left there before each sleep, or a window mapped before the loop
+        // started stays black until the next input.
+        let xcb_connection = self.0.borrow().xcb_connection.clone();
+        let take_queued = |client: &mut Self| {
+            client.process_x11_events(&xcb_connection).log_err();
+        };
+        let mut client = self.clone();
+        take_queued(&mut client);
+        event_loop.run(None, &mut client, take_queued).log_err();
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {

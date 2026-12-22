@@ -341,7 +341,7 @@ pub(super) struct Reparent {
     pub(super) to_session_id: Option<SessionId>,
 }
 
-/// `sessions.transcript { sessionId, cwd? }`.
+/// `sessions.transcript { sessionId, cwd?, view?, known? }`.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Transcript {
@@ -349,6 +349,55 @@ struct Transcript {
     session_id: Option<SessionId>,
     #[serde(deserialize_with = "lenient")]
     cwd: Option<String>,
+    /// `"chat"`: only what a chat page draws (see [`chat_view`]), with a
+    /// `hash` of it.
+    #[serde(deserialize_with = "lenient")]
+    view: Option<String>,
+    /// The `hash` of the chat view the caller holds: a transcript that still
+    /// has it answers `{same: true, hash}` instead of itself.
+    #[serde(deserialize_with = "lenient")]
+    known: Option<String>,
+}
+
+/// How much of a tool call's input the chat view keeps, per string.
+const CHAT_INPUT_CHARS: usize = 200;
+
+/// A transcript as `/remote` draws it: who said what, and which tools ran.
+/// Left out are the raw transcript rows (a second copy of everything), tool
+/// results, thinking and images; a tool's input keeps the head of its strings.
+fn chat_view(transcript: Value, known: Option<&str>) -> Value {
+    let Value::Object(mut transcript) = transcript else {
+        return transcript;
+    };
+    if let Some(Value::Array(messages)) = transcript.get_mut("messages") {
+        for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+            message.remove("raw");
+            let Some(Value::Array(blocks)) = message.get_mut("content") else {
+                continue;
+            };
+            blocks.retain(|block| block["type"] == "text" || block["type"] == "tool_use");
+            for block in blocks {
+                let Some(Value::Object(input)) = block.get_mut("input") else {
+                    continue;
+                };
+                input.retain(|_, value| value.is_string());
+                for value in input.values_mut() {
+                    if let Some(text) = value.as_str()
+                        && let Some((end, _)) = text.char_indices().nth(CHAT_INPUT_CHARS)
+                    {
+                        *value = text[..end].into();
+                    }
+                }
+            }
+        }
+        messages.retain(|message| message["content"].as_array().is_none_or(|b| !b.is_empty()));
+    }
+    let hash = super::fleet_list::row_hash(&Value::Object(transcript.clone()));
+    if known == Some(hash.as_str()) {
+        return json!({ "same": true, "hash": hash });
+    }
+    transcript.insert("hash".into(), hash.into());
+    Value::Object(transcript)
 }
 
 /// `sessions.conversation { sessionId, sinceSeq?, limit?, beforeSeq?, resultChars?, inputChars?, clip?, messageUuid? }`.
@@ -856,7 +905,14 @@ impl Sessions {
                     .finish(),
             );
         }
-        self.request("GET", path, None).await
+        let transcript = self.request("GET", path, None).await?;
+        if params.view.as_deref() != Some("chat") {
+            return Ok(transcript);
+        }
+        Ok(
+            tokio::task::spawn_blocking(move || chat_view(transcript, params.known.as_deref()))
+                .await?,
+        )
     }
 
     async fn conversation(self: Arc<Self>, params: Conversation) -> Result<Value> {
@@ -1359,6 +1415,36 @@ mod tests {
 
     fn task(params: Value) -> Task {
         parse(params).unwrap()
+    }
+
+    #[test]
+    fn chat_view_keeps_what_was_said_and_which_tools_ran() {
+        let transcript = json!({"path":"/t.jsonl","messages":[
+            {"role":"user","content":"hello","raw":{"big":"copy"}},
+            {"role":"assistant","raw":{},"content":[
+                {"type":"thinking","thinking":"hm"},
+                {"type":"text","text":"reading"},
+                {"type":"tool_use","id":"t","name":"Edit","input":{"file_path":"/a","new_string":"é".repeat(500),"edits":[1]}},
+            ]},
+            {"role":"user","raw":{},"content":[{"type":"tool_result","tool_use_id":"t","content":"a whole file"}]},
+        ]});
+        let view = chat_view(transcript.clone(), None);
+        assert_eq!(
+            view["messages"],
+            json!([
+                {"role":"user","content":"hello"},
+                {"role":"assistant","content":[
+                    {"type":"text","text":"reading"},
+                    {"type":"tool_use","id":"t","name":"Edit","input":{"file_path":"/a","new_string":"é".repeat(200)}},
+                ]},
+            ])
+        );
+        let hash = view["hash"].as_str().unwrap();
+        assert_eq!(
+            chat_view(transcript.clone(), Some(hash)),
+            json!({"same":true,"hash":hash})
+        );
+        assert!(chat_view(transcript, Some("stale"))["messages"].is_array());
     }
 
     #[test]

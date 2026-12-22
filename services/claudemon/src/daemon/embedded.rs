@@ -34,6 +34,31 @@ fn is_status_command(command: &Command) -> bool {
                 || (path.starts_with("/sessions/")
                     && (path.ends_with("/mcp-status") || path.ends_with("/mcp-reconnect")))))
 }
+/// Requests that start a provider CLI and wait for its answer (tens of
+/// seconds). They get as many slots as they had among the commands, but their
+/// own: a few title or model calls must not hold back every message, approval
+/// and snapshot read.
+const PROVIDER_CONCURRENCY: usize = 8;
+
+/// Whether `command` runs a provider CLI (see [`PROVIDER_CONCURRENCY`]).
+fn is_provider_command(command: &Command) -> bool {
+    matches!(command, Command::Request { method, path, .. } if match method.as_str() {
+        "POST" => path == "/oneshot",
+        "GET" => {
+            let path = path.split('?').next().unwrap_or_default();
+            path.starts_with("/providers/") && path.ends_with("/models")
+        }
+        _ => false,
+    })
+}
+
+/// Why an envelope beyond a lane's backlog is refused.
+fn lane_full(envelope: Envelope, message: &str) {
+    let _ = envelope.reply.send(Err(anyhow!(CommandRejected {
+        status: 503,
+        message: message.into(),
+    })));
+}
 /// The longest one [`EmbeddedClient::request`] takes to answer.
 pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -550,6 +575,8 @@ pub(super) fn serve_commands(
         let mut pending = FuturesUnordered::new();
         let mut status = FuturesUnordered::new();
         let mut status_backlog = std::collections::VecDeque::<Envelope>::new();
+        let mut provider = FuturesUnordered::new();
+        let mut provider_backlog = std::collections::VecDeque::<Envelope>::new();
         let run = |router: Router, envelope: Envelope| async move {
             // Once started, caller cancellation does not undo a
             // possible effect. Keep the existing unknown-outcome
@@ -561,7 +588,13 @@ pub(super) fn serve_commands(
         };
         let mut receiving = true;
         loop {
-            if !receiving && pending.is_empty() && status.is_empty() && status_backlog.is_empty() {
+            if !receiving
+                && pending.is_empty()
+                && status.is_empty()
+                && status_backlog.is_empty()
+                && provider.is_empty()
+                && provider_backlog.is_empty()
+            {
                 break;
             }
             while status.len() < STATUS_CONCURRENCY {
@@ -572,10 +605,19 @@ pub(super) fn serve_commands(
                     status.push(run(router.clone(), envelope));
                 }
             }
+            while provider.len() < PROVIDER_CONCURRENCY {
+                let Some(envelope) = provider_backlog.pop_front() else {
+                    break;
+                };
+                if !envelope.reply.is_closed() {
+                    provider.push(run(router.clone(), envelope));
+                }
+            }
             tokio::select! {
                 biased;
                 _ = pending.next(), if !pending.is_empty() => {},
                 _ = status.next(), if !status.is_empty() => {},
+                _ = provider.next(), if !provider.is_empty() => {},
                 envelope = control.receiver.recv(), if receiving && pending.len() < COMMAND_CONCURRENCY => {
                     let Some(envelope) = envelope else {
                         receiving = false;
@@ -586,12 +628,17 @@ pub(super) fn serve_commands(
                     }
                     if is_status_command(&envelope.command) {
                         if status_backlog.len() >= COMMAND_QUEUE {
-                            let _ = envelope.reply.send(Err(anyhow!(CommandRejected {
-                                status: 503,
-                                message: "too many MCP status requests are waiting".into(),
-                            })));
+                            lane_full(envelope, "too many MCP status requests are waiting");
                         } else {
                             status_backlog.push_back(envelope);
+                        }
+                        continue;
+                    }
+                    if is_provider_command(&envelope.command) {
+                        if provider_backlog.len() >= COMMAND_QUEUE {
+                            lane_full(envelope, "too many provider requests are waiting");
+                        } else {
+                            provider_backlog.push_back(envelope);
                         }
                         continue;
                     }

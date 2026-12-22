@@ -787,7 +787,7 @@ impl Workspace {
         Some(
             div()
                 .debug_selector(|| "child-read-only-bar".into())
-                .occlude()
+                .block_mouse_except_scroll()
                 .w_full()
                 .px_4()
                 .py_3()

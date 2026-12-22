@@ -132,6 +132,9 @@ pub struct Session {
     /// (its `sleep` tool: waiting between checks, spending no tokens). Still
     /// mid-turn; a past value means it is due to wake.
     pub resting_until: Option<i64>,
+    /// When the turn before the current one ended (epoch ms). It changes
+    /// while the session works when a queued message began a new turn.
+    pub previous_turn_ended_at: Option<i64>,
     /// Codex: the thread's goal, its own name, Windows sandbox readiness and
     /// collaboration mode (`plan` / `default`; absent while plan mode is
     /// unavailable). See [`crate::sessions::codex_extras`].

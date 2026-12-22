@@ -1,5 +1,32 @@
 # Native client validation — 2026-09-27
 
+## Linux launch and idle cost (2026-12-22)
+
+Three changes to the vendored GPUI (`vendor/gpui/WORKSPACER-PATCHES.md`):
+fonts scanned beside the GPU start, render pipelines built once per Wayland
+window instead of twice, and no frame loop while a Wayland window has nothing
+to draw. Measured under headless sway with lavapipe (a software GPU), 4 cores,
+1,952 installed font faces, release builds without LTO; medians.
+
+| Launch to first frame | before | after |
+| --- | --- | --- |
+| `--rust-local-dir`, warm (10 runs each) | 266 ms | 218 ms |
+| `--demo`, warm (12) | 192 ms | 170 ms |
+| `--demo`, page cache dropped (5) | 614 ms | 534 ms |
+
+| Idle window, no sessions, 60 Hz (2 runs each, mean) | before | after |
+| --- | --- | --- |
+| UI thread | 8.6 ms/s, 68 wakeups/s | 1.9 ms/s, 8 wakeups/s |
+| Compositor | 7.7 ms/s, 124 wakeups/s | 1.1 ms/s, 2 wakeups/s |
+
+A key pressed after the loop had stopped drew a frame 12 times of 12, in
+16-22 ms (before: 14-33 ms). The window also redrew after being hidden on
+another workspace and after a resize. One launch, the first after the test
+machine was restored from a snapshot, drew nothing for 16 s until a resize;
+about 90 more (cold, loaded, fresh compositor) all drew, so a slow first read
+of the binary is the likely cause but is not proven. Not measured: a real GPU,
+Hyprland, or refresh rates above 60 Hz.
+
 ## Stable model names (2026-11-29)
 
 Every model label goes through `model::model_display_name`, so one model reads
@@ -2184,3 +2211,39 @@ High" and Diagnose's "Sonnet 5.5 (default)" note, which are separate helpers.
 Checks: `cargo test --features ui-tests -- --test-threads=1` (343 library,
 373 GPUI with 1 ignored, 59 protocol, all other suites passed) and strict
 Clippy (`--all-targets --features ui-tests`) clean. Linux only.
+
+## Long chats (2026-12-22)
+
+Measured with `make bench-native-long-chat PROFILE=release`: 250 turns
+(809 rows, 4.2 MB), 1400 x 1000, real text shaping, no GPU. 4-core Linux,
+release without LTO, median of three alternating runs, p50 / p95 / max in ms:
+
+| | before | after |
+| --- | --- | --- |
+| switched chat (240 earlier rows), idle frame | 228 / 297 / 314 | 3.0 / 3.6 / 3.8 |
+| switched chat, opening | 750 / 800 / 891 | 7.3 / 7.9 / 434 |
+| a reply streaming in to 60 KB, frame | 20.3 / 73 / 89 | 4.5 / 22 / 32 |
+| six steps open, idle frame | 23.0 / 24 / 24 | 8.1 / 9.2 / 11 |
+| opening the chat | 24.6 / 28 / 74 | 9.7 / 13 / 58 |
+| idle frame | 5.7 / 5.9 / 7.2 | 3.0 / 3.3 / 4.4 |
+| scrolling up | 4.9 / 8.2 / 18 | 3.7 / 8.6 / 22 |
+| scrolling back down | 4.9 / 9.0 / 19 | 3.1 / 4.6 / 13 |
+| opening one step | 26 / 56 / 59 | 28 / 38 / 39 |
+
+`native-harness bench-long-chat --items 3000`: publishing while older pages are
+held, worst 1.0 ms before, 0.05 ms after. Loading an older page still refolds
+the whole window (0.8 ms for the first page, 5 ms for the twelfth), on the
+controller thread. Peak memory after scrolling the chat is flat: 84 MB at 25
+turns and 97 MB at 600 before, 81 and 92 MB after.
+
+The first drawing of a switched chat still measures every earlier message once.
+First-time scrolling up still parses each message on the UI thread.
+
+Real windows (private Xvfb, lavapipe, `native-harness serve --turns 400
+--rich-transcript`), old and new builds: scrolled up they are pixel-identical;
+at the newest message some lines sit one pixel away, because a block laid out
+on its own rounds to whole pixels by itself. Tests: every native suite passes
+in release with debug assertions on for the GPUI suite, except
+`wheel_notches_glide_instead_of_jumping` and
+`file_viewer_contains_keys_over_a_nonempty_draft`, which fail the same way in a
+release build without this change. Clippy clean. Linux only.

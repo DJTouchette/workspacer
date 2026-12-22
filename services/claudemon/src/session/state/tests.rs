@@ -292,6 +292,7 @@ fn empty_stopped_gates_only_unused_claude_sessions() {
     used.apply(&make_event("UserPromptSubmit"));
     used.apply(&make_event("SessionEnd"));
     assert_eq!(used.user_prompts, 1);
+    assert_eq!(used.previous_turn_ended_at, None, "its first turn");
     assert!(
         !used.is_empty_stopped(),
         "a prompted session is never empty"

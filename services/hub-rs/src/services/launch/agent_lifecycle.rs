@@ -170,14 +170,75 @@ pub struct LaunchRecord {
     pub definitive_rejection: bool,
 }
 
+/// The journal in memory. A copy shares every record with the original, and
+/// each record keeps its own JSON until it changes: a launch rewrites the file
+/// several times, and there is a record for every launch ever made, so only
+/// the ones that changed may cost anything beyond the write itself.
+#[derive(Clone, Default)]
+struct Records(BTreeMap<String, Entry>);
+#[derive(Clone)]
+struct Entry {
+    record: Arc<LaunchRecord>,
+    json: Arc<std::sync::OnceLock<String>>,
+}
+impl From<LaunchRecord> for Entry {
+    fn from(record: LaunchRecord) -> Self {
+        Self {
+            record: Arc::new(record),
+            json: Default::default(),
+        }
+    }
+}
+impl Records {
+    fn get(&self, session: &str) -> Option<&LaunchRecord> {
+        self.0.get(session).map(|entry| &*entry.record)
+    }
+    fn get_mut(&mut self, session: &str) -> Option<&mut LaunchRecord> {
+        self.0.get_mut(session).map(|entry| {
+            entry.json = Default::default();
+            Arc::make_mut(&mut entry.record)
+        })
+    }
+    fn insert(&mut self, session: String, record: LaunchRecord) {
+        self.0.insert(session, record.into());
+    }
+    fn iter(&self) -> impl Iterator<Item = (&String, &LaunchRecord)> {
+        self.0.iter().map(|(id, entry)| (id, &*entry.record))
+    }
+    /// The journal file: what serializing the whole map would write.
+    fn document(&self) -> Result<Vec<u8>> {
+        let mut out = vec![b'{'];
+        for (id, entry) in &self.0 {
+            if out.len() > 1 {
+                out.push(b',');
+            }
+            serde_json::to_writer(&mut out, id)?;
+            out.push(b':');
+            let json = match entry.json.get() {
+                Some(json) => json,
+                None => {
+                    let json = serde_json::to_string(&*entry.record)?;
+                    entry.json.get_or_init(|| json)
+                }
+            };
+            out.extend_from_slice(json.as_bytes());
+        }
+        out.extend_from_slice(b"}\n");
+        Ok(out)
+    }
+}
+
 pub struct Lifecycle {
     path: PathBuf,
-    rows: Mutex<BTreeMap<String, LaunchRecord>>,
+    rows: Mutex<Records>,
     engine: Arc<dyn LaunchEngine>,
     preparation: Arc<dyn LaunchPreparation>,
     // Serializes all side effects, including stop versus resume. This is kept
     // separate from the read lock so snapshots can observe Preparing metadata.
     operations: tokio::sync::Mutex<()>,
+    /// A reconcile is already waiting for `operations` (see
+    /// [`Self::reconcile_soon`]).
+    reconcile_waiting: std::sync::atomic::AtomicBool,
     closing: std::sync::atomic::AtomicBool,
     stopping: tokio::sync::Notify,
     /// The resume pre-warms held, per client (see [`prewarm`]).
@@ -196,17 +257,22 @@ impl Lifecycle {
         engine: Arc<dyn LaunchEngine>,
         preparation: Arc<dyn LaunchPreparation>,
     ) -> Result<Arc<Self>> {
-        let rows = match std::fs::read(&path) {
+        let rows: BTreeMap<String, LaunchRecord> = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
         Ok(Arc::new(Self {
             path,
-            rows: Mutex::new(rows),
+            rows: Mutex::new(Records(
+                rows.into_iter()
+                    .map(|(session, record)| (session, record.into()))
+                    .collect(),
+            )),
             engine,
             preparation,
             operations: tokio::sync::Mutex::new(()),
+            reconcile_waiting: std::sync::atomic::AtomicBool::new(false),
             closing: std::sync::atomic::AtomicBool::new(false),
             stopping: tokio::sync::Notify::new(),
             warm: Mutex::new(Default::default()),
@@ -216,12 +282,15 @@ impl Lifecycle {
     pub(crate) async fn mutation_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.operations.lock().await
     }
-    /// Every record, deep-copied. The journal holds hundreds of records with
-    /// their launch metadata (megabytes), so one-session lookups use
-    /// [`Self::record`] or [`Self::generation`] instead: cloning it all per
-    /// row cost seconds of every startup seed.
-    pub fn records(&self) -> BTreeMap<String, LaunchRecord> {
-        self.rows.lock().unwrap().clone()
+    /// Every record, shared rather than copied. The journal holds hundreds of
+    /// them, so one-session lookups still use [`Self::record`] or
+    /// [`Self::generation`] instead.
+    pub fn records(&self) -> BTreeMap<String, Arc<LaunchRecord>> {
+        let rows = self.rows.lock().unwrap();
+        rows.0
+            .iter()
+            .map(|(session, entry)| (session.clone(), entry.record.clone()))
+            .collect()
     }
     pub fn record(&self, session: &str) -> Option<LaunchRecord> {
         self.rows.lock().unwrap().get(session).cloned()
@@ -234,7 +303,7 @@ impl Lifecycle {
             .map(|record| record.generation.clone())
     }
     pub fn contains(&self, session: &str) -> bool {
-        self.rows.lock().unwrap().contains_key(session)
+        self.rows.lock().unwrap().get(session).is_some()
     }
     /// Whether the execution engine holds a row for `session`, live or
     /// stopped. An inventory that cannot be read is an error, never "no".
@@ -265,12 +334,9 @@ impl Lifecycle {
             })
     }
     pub fn session_ids(&self) -> Vec<String> {
-        self.rows.lock().unwrap().keys().cloned().collect()
+        self.rows.lock().unwrap().0.keys().cloned().collect()
     }
-    fn update(
-        &self,
-        change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
-    ) -> Result<()> {
+    fn update(&self, change: impl FnOnce(&mut Records) -> Result<()>) -> Result<()> {
         self.commit(change, true)
     }
     /// Apply `change` to the records, all or nothing. `durable` also rewrites
@@ -280,11 +346,7 @@ impl Lifecycle {
     /// Every caller holds `operations`, so no other change can interleave:
     /// the records lock is released across the file write, and readers keep
     /// seeing the previous state until the write has landed.
-    fn commit(
-        &self,
-        change: impl FnOnce(&mut BTreeMap<String, LaunchRecord>) -> Result<()>,
-        durable: bool,
-    ) -> Result<()> {
+    fn commit(&self, change: impl FnOnce(&mut Records) -> Result<()>, durable: bool) -> Result<()> {
         debug_assert!(
             self.operations.try_lock().is_err(),
             "launch records change only under the operations lock"
@@ -297,15 +359,14 @@ impl Lifecycle {
             // is an fsync, during which this hub's other requests would wait.
             let mut bytes = 0;
             let written = crate::services::platform::blocking(|| {
-                let mut document = serde_json::to_vec(&next)?;
-                document.push(b'\n');
+                let document = next.document()?;
                 bytes = document.len();
                 atomic_bytes(&self.path, &document, true)
             });
             tracing::info!(
                 phase = "journal write",
                 elapsed_ms = started.elapsed().as_millis() as u64,
-                records = next.len(),
+                records = next.0.len(),
                 bytes,
                 ok = written.is_ok(),
                 "agent launch"
@@ -629,14 +690,17 @@ impl Lifecycle {
         let _operation = self.operations.lock().await;
         let mut changed = Vec::new();
         self.update(|rows| {
-            for (id, row) in rows {
-                if id != to
-                    && row.metadata["parentSessionId"] == from
-                    && (live.contains(id) || row.phase == Phase::Preparing)
-                {
-                    row.metadata["parentSessionId"] = json!(to);
-                    changed.push(id.clone());
-                }
+            changed = rows
+                .iter()
+                .filter(|(id, row)| {
+                    *id != to
+                        && row.metadata["parentSessionId"] == from
+                        && (live.contains(*id) || row.phase == Phase::Preparing)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &changed {
+                rows.get_mut(id).unwrap().metadata["parentSessionId"] = json!(to);
             }
             Ok(())
         })?;
@@ -903,7 +967,42 @@ impl Lifecycle {
     /// recover a launch interrupted between engine acceptance and journal commit.
     /// A failed inventory request changes nothing and is retried by the observer.
     pub async fn reconcile(&self) -> Result<()> {
-        let _operation = self.operations.lock().await;
+        let operation = self.operations.lock().await;
+        self.reconcile_held(&operation).await
+    }
+    /// [`Self::reconcile`] for the session observer, which publishes every
+    /// session's snapshots: it never waits there behind a launch. With one in
+    /// progress the reconcile takes its place in line and runs on its own
+    /// (`Ok` then says only that it is due). A resume asked for later queues
+    /// behind it, so it still finds the stopped life's credential revoked.
+    pub async fn reconcile_soon(self: &Arc<Self>) -> Result<()> {
+        use std::{sync::atomic::Ordering, task::Poll};
+        if let Ok(operation) = self.operations.try_lock() {
+            return self.reconcile_held(&operation).await;
+        }
+        // One still waiting reads the inventory after this call, so it
+        // covers whatever this caller saw.
+        if self.reconcile_waiting.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let this = self.clone();
+        let mut due = Box::pin(async move {
+            let operation = this.operations.lock().await;
+            this.reconcile_waiting.store(false, Ordering::Release);
+            this.reconcile_held(&operation).await
+        });
+        // Polled here once: the lock is fair, so this fixes its place in line.
+        if let Poll::Ready(result) = futures_util::poll!(&mut due) {
+            return result;
+        }
+        tokio::spawn(async move {
+            if let Err(error) = due.await {
+                eprintln!("session credential reconciliation failed; will retry: {error}");
+            }
+        });
+        Ok(())
+    }
+    async fn reconcile_held(&self, _operation: &tokio::sync::MutexGuard<'_, ()>) -> Result<()> {
         let inventory = self
             .phase("engine inventory", self.engine.sessions())
             .await?;
@@ -929,18 +1028,28 @@ impl Lifecycle {
         // One journal write for every phase change, and one for every settled
         // revocation, rather than an fsync'd rewrite per record: a restart
         // reconciles every launch the last run left behind.
-        let records = self.records();
-        let phases: Vec<(String, Phase)> = records
-            .iter()
-            .filter_map(|(session, row)| {
-                let next = if active.contains(session) {
-                    (row.phase == Phase::Preparing).then_some(Phase::Running)
-                } else {
-                    (row.phase != Phase::Stopped).then_some(Phase::Stopped)
-                };
-                next.map(|phase| (session.clone(), phase))
-            })
-            .collect();
+        // Read in place: this runs every few seconds over every launch ever
+        // made, and almost always finds nothing to do.
+        let (phases, revocations) = {
+            let records = self.rows.lock().unwrap();
+            let phases: Vec<(String, Phase)> = records
+                .iter()
+                .filter_map(|(session, row)| {
+                    let next = if active.contains(session) {
+                        (row.phase == Phase::Preparing).then_some(Phase::Running)
+                    } else {
+                        (row.phase != Phase::Stopped).then_some(Phase::Stopped)
+                    };
+                    next.map(|phase| (session.clone(), phase))
+                })
+                .collect();
+            let revocations: Vec<(String, String)> = records
+                .iter()
+                .filter(|(session, row)| row.revocation_pending && !active.contains(*session))
+                .map(|(session, row)| (session.clone(), row.generation.clone()))
+                .collect();
+            (phases, revocations)
+        };
         if !phases.is_empty() {
             self.update(|rows| {
                 for (session, phase) in &phases {
@@ -953,22 +1062,19 @@ impl Lifecycle {
         }
         let mut failures = Vec::new();
         let mut revoked = Vec::new();
-        for (session, row) in records {
-            if active.contains(&session) || !row.revocation_pending {
-                continue;
-            }
+        for (session, generation) in revocations {
             if self.closing.load(std::sync::atomic::Ordering::Acquire) {
                 break;
             }
             match tokio::time::timeout(
                 std::time::Duration::from_secs(5),
-                self.preparation.revoke(&session, &row.generation),
+                self.preparation.revoke(&session, &generation),
             )
             .await
             .map_err(|_| anyhow!("credential reconciliation timed out"))
             .and_then(|r| r)
             {
-                Ok(()) => revoked.push((session, row.generation)),
+                Ok(()) => revoked.push((session, generation)),
                 Err(error) => failures.push(format!("{session}: {error}")),
             }
         }

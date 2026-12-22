@@ -4,6 +4,7 @@ pub(crate) mod policy;
 pub(crate) mod session;
 pub mod tls;
 mod web;
+mod wire;
 use crate::{Connection, Handle, protocol::Frame, runtime::Outgoing};
 use axum::{
     Json, Router,
@@ -74,6 +75,11 @@ struct Credential {
     /// from builds before it existed.
     #[serde(default, rename = "hubProtocol")]
     hub_protocol: String,
+    /// What this client can take smaller: see [`wire::Wire`].
+    #[serde(default)]
+    z: String,
+    #[serde(default)]
+    rows: String,
 }
 
 /// The bearer a header or query token presented. A query token that is a
@@ -198,44 +204,63 @@ async fn bus(
         eprintln!("hub: refused a federation link: {mismatch}");
         return (StatusCode::CONFLICT, mismatch.to_string()).into_response();
     }
+    let wire = wire::Wire::asked(&query.z, &query.rows);
     ws.max_message_size(64 << 20)
         .max_frame_size(64 << 20)
-        .on_upgrade(move |socket| connected(socket, connection))
+        .on_upgrade(move |socket| connected(socket, connection, wire))
         .into_response()
 }
 
-async fn connected(socket: WebSocket, mut connection: Connection) {
+async fn connected(socket: WebSocket, mut connection: Connection, wire: wire::Wire) {
     connection.mark_network_transport();
+    let inbound = connection.inbound();
     let (mut writer, mut reader) = socket.split();
-    loop {
-        let outgoing = tokio::select! {
-            frame = connection.recv_outgoing() => match frame { Some(f) => f, None => break },
-            incoming = reader.next() => match incoming {
-                Some(Ok(Message::Text(text))) => match Frame::decode(text.as_bytes()) {
-                    Ok(frame) => { if connection.send(frame).is_err() { break; } continue; }
-                    Err(_) => Outgoing::Frame(Box::new(Frame::error("", "bad frame: invalid JSON frame"))),
-                },
-                Some(Ok(Message::Binary(bytes))) => match Frame::decode(&bytes) {
-                    Ok(frame) => { if connection.send(frame).is_err() { break; } continue; }
-                    Err(_) => Outgoing::Frame(Box::new(Frame::error("", "bad frame: invalid JSON frame"))),
-                },
-                Some(Ok(Message::Ping(bytes))) => {
-                    if !matches!(tokio::time::timeout(Duration::from_secs(5), writer.send(Message::Pong(bytes))).await, Ok(Ok(()))) { break; }
-                    continue;
+    // Read and write side by side: a large reply crossing a slow link must
+    // not hold back an approval or a stop arriving on the same socket. The
+    // socket answers pings itself while it is read.
+    let (refused, mut refusals) = tokio::sync::mpsc::channel(4);
+    let read = async {
+        while let Some(Ok(message)) = reader.next().await {
+            let decoded = match &message {
+                Message::Text(text) => Frame::decode(text.as_bytes()),
+                Message::Binary(bytes) => Frame::decode(bytes),
+                Message::Ping(_) | Message::Pong(_) => continue,
+                Message::Close(_) => break,
+            };
+            match decoded {
+                Ok(frame) => {
+                    if inbound.send(frame).is_err() {
+                        break;
+                    }
                 }
-                Some(Ok(Message::Pong(_))) => continue,
-                _ => break,
-            },
-        };
-        let Ok(text) = outgoing.to_json() else {
-            break;
-        };
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(5), writer.send(Message::Text(text))).await,
-            Ok(Ok(()))
-        ) {
-            break;
+                Err(_) => {
+                    let frame = Frame::error("", "bad frame: invalid JSON frame");
+                    let _ = refused.send(Outgoing::Frame(Box::new(frame))).await;
+                }
+            }
         }
+    };
+    let write = async {
+        loop {
+            let outgoing = tokio::select! {
+                Some(frame) = refusals.recv() => frame,
+                frame = connection.recv_outgoing() => match frame { Some(f) => f, None => break },
+            };
+            let Some(message) = wire.encode(outgoing).await else {
+                break;
+            };
+            let budget = wire::write_budget(&message);
+            if !matches!(
+                tokio::time::timeout(budget, writer.send(message)).await,
+                Ok(Ok(()))
+            ) {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = read => (),
+        () = write => (),
     }
     if let Some(code) = connection.close_code() {
         let frame = axum::extract::ws::CloseFrame {

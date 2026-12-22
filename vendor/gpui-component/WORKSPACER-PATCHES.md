@@ -276,3 +276,29 @@ Multi-line placeholders (`src/input/element.rs`, `layout_lines`, 2026-12-22):
   launch profile has one). Regression test: native
   `the_claude_tab_draws_a_profile_with_a_two_line_placeholder`,
   through the run-length assertion in gpui's test text system.
+
+Long chats (`src/lazy_block.rs`, `src/text/`, 2026-12-22). `gpui::list` skips
+whole items that are off screen but builds, lays out and paints a visible item
+in full, so one reply many screens tall cost its full height on every frame:
+
+- `LazyBlock` and `BlockHeights`: a child of a tall list item that remembers
+  the height it was laid out at. While the list width, rem size, text style and
+  mono font are unchanged it takes that room without being built, and is built
+  during prepaint only where it meets the content mask. If the built height
+  differs (an image loaded, a card was opened) it is corrected on the next
+  frame; one device pixel is ignored, since layout rounds by position. Outside a `gpui::list` everything is built, as upstream.
+- `TextView` renders its root blocks through it once the view is taller than
+  400px. A view with a selection builds every block, so copying is complete.
+  After a reparse the heights of the unchanged leading blocks are kept, so a
+  streaming reply only measures its end.
+- Retained views: GPUI drops an element's state on the first frame it is not
+  drawn, so scrolling back or switching chats parsed and highlighted the text
+  again on the UI thread. The parsed state of up to 64 views (512 KB of source)
+  is kept, and used again only when its text is exactly the new text.
+- Text and style are sent to the background parser only when they change, and
+  the pause between parses grows to four times what the last parse took.
+- `CodeBlock` keeps its combined syntax and link highlights between frames, and
+  its equality compares the code (the unchanged-prefix check relies on it).
+
+`parsed_while_drawing()` and `blocks_built()` are counters for tests. Native
+tests: `apps/native/src/ui/tests/long_chat.rs`.

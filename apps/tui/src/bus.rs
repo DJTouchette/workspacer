@@ -22,7 +22,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 use workspacer_kernel::methods;
 
 use crate::types::{HostName, SessionId};
@@ -181,7 +181,11 @@ async fn run(
 
     loop {
         let conn = match dial_request(&url, &token) {
-            Ok(request) => connect_async(request).await.map_err(anyhow::Error::from),
+            // No Nagle: a keystroke or an approval must not wait for the ACK of
+            // the frame before it, which a remote hub sends a round trip later.
+            Ok(request) => connect_async_with_config(request, None, true)
+                .await
+                .map_err(anyhow::Error::from),
             Err(error) => Err(error),
         };
         let ws = match conn {

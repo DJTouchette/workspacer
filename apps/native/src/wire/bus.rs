@@ -23,6 +23,45 @@ use tokio_tungstenite::{
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// A link that has said nothing for this long is pinged...
+const PING_EVERY: Duration = Duration::from_secs(10);
+/// ...and one still silent after this long is dead: redial.
+const SILENT_FOR: Duration = Duration::from_secs(35);
+/// How long a ping sent on resuming from sleep may go unanswered.
+const RESUME_PROOF: Duration = Duration::from_secs(5);
+/// The clock that notices a sleep ticks this often.
+const PULSE: Duration = Duration::from_secs(2);
+
+/// The URL to dial. A hub on another machine is asked to deflate its larger
+/// frames (`?z=deflate`; hub `server/wire.rs`): transcripts and session rows
+/// shrink several times over. An older hub ignores it and sends text. On this
+/// machine bytes cost nothing, so nothing is asked.
+fn dial_url(url: &str) -> String {
+    let local = url::Url::parse(url).is_ok_and(|url| match url.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    });
+    if local {
+        url.to_owned()
+    } else {
+        format!("{url}?z=deflate")
+    }
+}
+
+/// The JSON of a deflated frame, never past the size a text one may have.
+fn inflate(bytes: &[u8]) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    let limit = MAX_FRAME_BYTES as u64;
+    let read = flate2::read::DeflateDecoder::new(bytes)
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (read as u64 <= limit).then_some(text)
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub url: String,
@@ -341,7 +380,7 @@ async fn run(
         if detached {
             continue;
         }
-        let mut request = match config.url.as_str().into_client_request() {
+        let mut request = match dial_url(&config.url).into_client_request() {
             Ok(r) => r,
             Err(_) => return,
         };
@@ -420,8 +459,13 @@ async fn run(
             // "unknown method".
             let mut mismatched = false;
             let mut last_received = Instant::now();
-            let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
-            heartbeat.tick().await;
+            let mut last_ping = Instant::now();
+            // Set when the machine slept: the socket must answer by then.
+            let mut proof_by: Option<Instant> = None;
+            let mut last_pulse = (Instant::now(), std::time::SystemTime::now());
+            let mut pulse = tokio::time::interval(PULSE);
+            pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            pulse.tick().await;
             loop {
                 let deadline = pending
                     .values()
@@ -433,10 +477,30 @@ async fn run(
                     _ = tokio::time::sleep_until(deadline), if !pending.is_empty() => {
                         pending.retain(|_, (at, reply)| *at > Instant::now() && !reply.is_closed());
                     }
-                    _ = heartbeat.tick() => {
-                        if last_received.elapsed() > Duration::from_secs(60)
-                            || socket.send(Message::Ping(Vec::new())).await.is_err()
+                    _ = pulse.tick() => {
+                        if last_received.elapsed() > SILENT_FOR
+                            || proof_by.is_some_and(|by| Instant::now() >= by)
                         {
+                            break;
+                        }
+                        // The wall clock ran on while this one stood still: the
+                        // machine slept, and the far end may have gone since.
+                        // Ask now instead of finding out by silence.
+                        let slept = last_pulse
+                            .1
+                            .elapsed()
+                            .unwrap_or_default()
+                            .saturating_sub(last_pulse.0.elapsed())
+                            > Duration::from_secs(10);
+                        last_pulse = (Instant::now(), std::time::SystemTime::now());
+                        if slept {
+                            proof_by = Some(Instant::now() + RESUME_PROOF);
+                        } else if last_ping.elapsed() < PING_EVERY {
+                            continue;
+                        }
+                        last_ping = Instant::now();
+                        let ping = timeout(Duration::from_secs(5), socket.send(Message::Ping(Vec::new())));
+                        if !matches!(ping.await, Ok(Ok(()))) {
                             break;
                         }
                     }
@@ -493,6 +557,16 @@ async fn run(
                     },
                     message = socket.next() => {
                         last_received = Instant::now();
+                        proof_by = None;
+                        let message = match message {
+                            // Only a deflated frame is binary; the hub sends
+                            // them to a client that asked (`dial_url`).
+                            Some(Ok(Message::Binary(bytes))) => match inflate(&bytes) {
+                                Some(text) => Some(Ok(Message::Text(text))),
+                                None => break,
+                            },
+                            other => other,
+                        };
                         match message {
                             Some(Ok(Message::Text(text))) => {
                                 let Ok(mut v) = serde_json::from_str::<Value>(&text) else {
@@ -633,4 +707,42 @@ pub fn hello_methods(hello: &Value) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect()
     })
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_hub_on_another_machine_is_asked_to_deflate() {
+        for local in [
+            "ws://127.0.0.1:7895/bus",
+            "ws://localhost:7895/bus",
+            "ws://[::1]:7895/bus",
+        ] {
+            assert_eq!(dial_url(local), local);
+        }
+        assert_eq!(
+            dial_url("wss://host.up.railway.app/bus"),
+            "wss://host.up.railway.app/bus?z=deflate"
+        );
+    }
+
+    #[test]
+    fn a_deflated_frame_reads_back_and_never_past_the_frame_limit() {
+        use std::io::Write;
+        let pack = |text: &[u8]| {
+            let mut out =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            out.write_all(text).unwrap();
+            out.finish().unwrap()
+        };
+        assert_eq!(
+            inflate(&pack(b"{\"op\":\"event\"}")).unwrap(),
+            "{\"op\":\"event\"}"
+        );
+        assert!(inflate(&pack(&vec![b' '; MAX_FRAME_BYTES])).is_some());
+        assert!(inflate(&pack(&vec![b' '; MAX_FRAME_BYTES + 1])).is_none());
+        assert!(inflate(b"not deflate").is_none());
+    }
 }

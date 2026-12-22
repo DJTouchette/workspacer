@@ -102,7 +102,18 @@ impl TestPlatform {
             )
         };
 
-        let text_system = Arc::new(NoopTextSystem);
+        let text_system: Arc<dyn PlatformTextSystem> = {
+            // Workspacer: benchmarks opt in to real shaping and wrapping
+            // (WORKSPACER-PATCHES.md); tests keep the no-op system.
+            #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
+            if std::env::var_os("WKS_BENCH_REAL_TEXT").is_some() {
+                Arc::new(crate::CosmicTextSystem::new())
+            } else {
+                Arc::new(NoopTextSystem)
+            }
+            #[cfg(not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))))]
+            Arc::new(NoopTextSystem)
+        };
 
         Rc::new_cyclic(|weak| TestPlatform {
             background_executor: executor,

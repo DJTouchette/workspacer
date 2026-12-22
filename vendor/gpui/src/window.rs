@@ -839,6 +839,8 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    /// The width a [`List`](crate::List) is laying its items out at (Workspacer patch).
+    pub(crate) list_item_width: Option<Pixels>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -1016,6 +1018,20 @@ impl Window {
                 let _ = cx.update(|cx| {
                     SystemWindowTabController::remove_tab(cx, window_id);
                 });
+            }
+        }));
+        platform_window.on_wants_frame(Box::new({
+            let invalidator = invalidator.clone();
+            let active = active.clone();
+            let needs_present = needs_present.clone();
+            let next_frame_callbacks = next_frame_callbacks.clone();
+            let last_input_timestamp = last_input_timestamp.clone();
+            move || {
+                invalidator.is_dirty()
+                    || needs_present.get()
+                    || !next_frame_callbacks.borrow().is_empty()
+                    || (active.get()
+                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1))
             }
         }));
         platform_window.on_request_frame(Box::new({
@@ -1225,6 +1241,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            list_item_width: None,
             element_opacity: 1.0,
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -2642,6 +2659,13 @@ impl Window {
                     size: self.viewport_size,
                 },
             })
+    }
+
+    /// The exact width the enclosing [`List`](crate::List) lays its items out
+    /// at, while it does: an element that caches its height can tell, before
+    /// layout, whether it still holds (Workspacer patch).
+    pub fn list_item_width(&self) -> Option<Pixels> {
+        self.list_item_width
     }
 
     /// Provide elements in the called function with a new namespace in which their identifiers must be unique.

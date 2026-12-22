@@ -345,12 +345,19 @@ pub struct CodeBlock {
     /// Spans `TextViewStyle::linkify` found (Workspacer patch), sorted and
     /// disjoint; drawn over the syntax colors and routed like any link.
     links: Vec<(Range<usize>, LinkMark)>,
+    /// `styles` under the link style, for the link style they were last
+    /// combined with (Workspacer patch).
+    combined: Arc<Mutex<Option<(HighlightStyle, Vec<(Range<usize>, HighlightStyle)>)>>>,
     state: Arc<Mutex<InlineState>>,
 }
 
 impl PartialEq for CodeBlock {
     fn eq(&self, other: &Self) -> bool {
-        self.lang == other.lang && self.styles == other.styles && self.links == other.links
+        // Workspacer: the code too; plain fences have no styles to differ in.
+        self.lang == other.lang
+            && self.styles == other.styles
+            && self.links == other.links
+            && self.code() == other.code()
     }
 }
 
@@ -402,6 +409,7 @@ impl CodeBlock {
             lang,
             styles,
             links,
+            combined: Arc::default(),
             state,
         }
     }
@@ -419,11 +427,20 @@ impl CodeBlock {
             }),
             ..Default::default()
         };
-        gpui::combine_highlights(
-            self.styles.clone(),
-            self.links.iter().map(|(range, _)| (range.clone(), link)),
-        )
-        .collect()
+        // Workspacer: worked out once per link color, not on every frame.
+        let mut combined = self.combined.lock().unwrap();
+        match &*combined {
+            Some((held, highlights)) if *held == link => highlights.clone(),
+            _ => {
+                let highlights: Vec<_> = gpui::combine_highlights(
+                    self.styles.clone(),
+                    self.links.iter().map(|(range, _)| (range.clone(), link)),
+                )
+                .collect();
+                *combined = Some((link, highlights.clone()));
+                highlights
+            }
+        }
     }
 
     pub(super) fn selected_text(&self) -> String {
@@ -1592,6 +1609,31 @@ impl Node {
         })
         .size_full()
         .into_any()
+    }
+
+    /// The blocks of a root (Workspacer patch).
+    pub(super) fn blocks(&self) -> &[Node] {
+        match self {
+            Node::Root { children } => children,
+            _ => &[],
+        }
+    }
+
+    /// Block `ix` of a root, as [`Self::render_block`] draws it there
+    /// (Workspacer patch).
+    pub(super) fn render_root_block(
+        &self,
+        ix: usize,
+        node_cx: &NodeContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let blocks = self.blocks();
+        let Some(node) = blocks.get(ix) else {
+            return div().into_any_element();
+        };
+        let options = NodeRenderOptions::default().is_last(ix + 1 == blocks.len());
+        node.render_block(options, node_cx, window, cx)
     }
 
     fn render_block(

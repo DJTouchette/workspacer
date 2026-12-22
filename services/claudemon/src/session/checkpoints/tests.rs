@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use super::git::{Budget, Capture, Repo, Skip, Untracked};
 use super::*;
+use crate::session::conversation::ConversationItem;
 use crate::session::{PendingOwner, PendingWrite, Provider};
 
 impl Checkpoints {
@@ -1170,6 +1171,66 @@ async fn approval_pauses_and_mode_flapping_stay_one_turn() {
     assert_eq!(complete_turns(&list).len(), 2);
 }
 
+/// The hub sends a queued message the moment the prompt returns, well inside
+/// the settle window: each turn still keeps its own changes and place.
+#[tokio::test]
+async fn a_queued_message_begins_a_turn_of_its_own() {
+    let fx = Fixture::new();
+    let id = "sess-queued";
+    let (store, conv) = session(&fx.top, id);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    store.register_managed_prompt(id, tx);
+    let stamp = || {
+        time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .ok()
+    };
+    mode(&store, id, SessionMode::Responding);
+    until_working(&store, id).await;
+    fx.write("first.txt", "first\n");
+    // Steering the running turn does not split it.
+    store.submit_message(id, "also this".into());
+    conv.push(
+        id,
+        vec![ConversationItem::AssistantText {
+            text: "Done".into(),
+            timestamp: stamp(),
+        }],
+    );
+    mode(&store, id, SessionMode::Input);
+    assert_eq!(store.get(id).unwrap().previous_turn_ended_at, None);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    store.submit_message(id, "queued".into());
+    conv.push(
+        id,
+        vec![ConversationItem::UserMessage {
+            text: "queued".into(),
+            uuid: None,
+            receipt_uuid: None,
+            timestamp: stamp(),
+        }],
+    );
+    let ended = store.get(id).unwrap().previous_turn_ended_at.unwrap();
+    mode(&store, id, SessionMode::Responding);
+    let list = until_list(&store, id, |l| !complete_turns(l).is_empty()).await;
+    let first = complete_turns(&list).remove(0);
+    assert_eq!(first["files"], 1, "{list:#}");
+    assert!(first["anchorAt"].as_i64().unwrap() <= ended, "{first:#}");
+    until_working(&store, id).await;
+    fx.write("second.txt", "second\n");
+    fx.write("third.txt", "third\n");
+    mode(&store, id, SessionMode::Input);
+    let list = until_list(&store, id, |l| {
+        complete_turns(l).len() == 2 && l["working"] == false
+    })
+    .await;
+    let files: Vec<_> = complete_turns(&list)
+        .iter()
+        .map(|t| t["files"].as_u64().unwrap())
+        .collect();
+    assert!(files == [1, 2] || files == [2, 1], "{list:#}");
+}
+
 #[tokio::test]
 async fn the_end_capture_waits_for_the_session_to_go_quiet() {
     let fx = Fixture::new();
@@ -2278,4 +2339,43 @@ async fn unreadable_rules_hold_every_deletion_and_a_confirm_must_match_its_previ
         .unwrap();
     assert!(fx.read("c.txt").is_none());
     assert_eq!(fx.read(".gitignore").unwrap(), "ignored/\n*.log\n*.o\n");
+}
+
+/// `add -A` is skipped when nothing differs from the index. What a turn
+/// already staged, and a submodule it only moved to another commit, must
+/// still be in its snapshot.
+#[tokio::test]
+async fn staged_work_and_a_moved_submodule_alone_are_still_recorded() {
+    let fx = Fixture::new();
+    let inner = fx.top.join("vendor/lib");
+    std::fs::create_dir_all(&inner).unwrap();
+    git_in(&inner, &["init", "-q", "--template="]);
+    git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    fx.git(&["add", "vendor/lib"]);
+    fx.git(&["commit", "-q", "-m", "embed"]);
+    let id = "sess-only";
+    let (store, _conv) = session(&fx.top, id);
+    let moved = turn(&store, id, || {
+        git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    })
+    .await;
+    let staged = turn(&store, id, || {
+        fx.write("a.txt", "staged\n");
+        fx.git(&["add", "-A"]);
+    })
+    .await;
+    for (number, path) in [(moved, "vendor/lib"), (staged, "a.txt")] {
+        let diff = store
+            .checkpoints()
+            .turn_diff(&store, None, id, number)
+            .await
+            .unwrap();
+        let files: Vec<_> = diff["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(files, [path], "{diff:#}");
+    }
 }

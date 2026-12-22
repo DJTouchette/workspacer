@@ -214,9 +214,13 @@ impl TaskStore {
     }
     pub fn observe_batch(&self, snapshots: &[Value]) -> Result<()> {
         let mut observed = self.observations.lock().unwrap();
+        // Most sessions belong to no task: the locked read-modify-write below
+        // is only for one an attempt names.
+        let attempted = self.attempted()?;
         let snapshots: Vec<Value> = snapshots
             .iter()
             .filter(|s| !SessionRow::new(s).is_remote())
+            .filter(|s| attempted.contains(SessionRow::new(s).id_str()))
             .filter_map(|s| {
                 let mut reading = json!({});
                 for key in [

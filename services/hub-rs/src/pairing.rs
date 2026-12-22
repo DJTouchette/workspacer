@@ -3,7 +3,7 @@
 //!
 //! The owner mints a code for one scope (`remote.pairingCode`, or
 //! `workspacer token pair`). The link carries it in the fragment
-//! (`/m#pair=<code>`), which browsers never send to a server; the page posts
+//! (`/m-next/#pair=<code>`), which browsers never send to a server; the page posts
 //! it to `/auth/pair`, which redeems it once and answers with a device session
 //! credential in an HttpOnly cookie. A code lives [`CODE_TTL`], works once,
 //! and is stored only as its SHA-256 in `pairing-codes.json` beside the token

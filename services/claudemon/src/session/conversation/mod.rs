@@ -445,6 +445,9 @@ struct SideCursor {
 pub struct ConversationStore {
     logs: Arc<DashMap<String, TailLog>>,
     tx: broadcast::Sender<ConversationDelta>,
+    /// Sessions whose transcript the tailer has not found yet, and when it may
+    /// next look through every project folder (see [`tail`]).
+    searches: Arc<DashMap<String, tail::Search>>,
     /// Per session, the launch preambles its user messages may carry: every
     /// item that enters a log loses them (see [`super::launch_preamble`]).
     preambles: Arc<DashMap<String, Preambles>>,
@@ -459,6 +462,7 @@ impl ConversationStore {
         Self {
             logs: Arc::new(DashMap::new()),
             tx,
+            searches: Arc::new(DashMap::new()),
             preambles: Arc::new(DashMap::new()),
             idle: idle::IdleMemo::default(),
         }

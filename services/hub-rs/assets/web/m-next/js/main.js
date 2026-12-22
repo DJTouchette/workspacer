@@ -6,7 +6,7 @@
 //   #/s/<id>              Chat            #/history      Session history
 //   #/s/<id>/a/<agent>    Subagent view   #/projects  #/jobs  #/settings  #/briefs
 //   #/tickets[/<id>]      Ticket changes agents propose
-import { bus, connect, authenticate, on as onBus } from './bus.js';
+import { bus, start, on as onBus } from './bus.js';
 import { onChange, changed, drafts } from './store.js';
 import { apply as applyTheme } from './theme.js';
 import { registerSW, onOpenAgent, onOpenTicket, onShellUpdate } from './push.js';
@@ -189,9 +189,8 @@ document.addEventListener('visibilitychange', reloadIfUnseen);
 
 registerSW();
 route();
-authenticate().then((error) => {
+start().then((error) => {
   route();
-  connect();
   if (error) document.querySelector('[data-error]')?.replaceChildren(error);
 });
 onBus('open', openPending);
