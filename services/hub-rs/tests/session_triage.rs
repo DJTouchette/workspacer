@@ -223,29 +223,43 @@ async fn done_many_and_restore_many_are_one_change_each() {
         row("asks", None, "input"),
         asking,
     ];
-    // The observer subscribes after `ready()`: publish until triage knows
-    // the rows. The probe names only the last row, whose lineage waits on the
-    // user, so it is always skipped and never changes the document: once it
-    // is skipped as `needsYou` (not `unknown`), every row before it is known
-    // too. (Probing with the real ids could apply a partial set when the
-    // observer has learned only some of them, as it did on Windows.)
+    // The observer subscribes after `ready()`, possibly partway through a
+    // round of rows, so knowing the last row says nothing about the ones
+    // before it (macOS learned only `asks-w`). Publish a waiting sentinel
+    // until triage knows it: the observer is listening. Then publish every
+    // row once, in order, and wait for the last. Both probes name only a
+    // lineage that waits on the user, so they are always skipped and never
+    // change the document. (Probing with the real ids could apply a partial
+    // set, as it did on Windows.)
+    let mut sentinel = row("sentinel", None, "approval");
+    sentinel["pendingApproval"] = json!({"toolName":"Bash"});
+    let known = async |id: &str| {
+        let probe = client
+            .call(
+                "sessionTriage.doneMany",
+                json!({"sessionIds":[id],"ifVersion":0}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(probe["version"], 0, "{probe}");
+        assert_eq!(probe["applied"], json!([]), "{probe}");
+        probe["skipped"][0]["reason"] == "needsYou"
+    };
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            for row in &rows {
-                handle.publish_wait(snapshot(row.clone())).await.unwrap();
-            }
-            let probe = client
-                .call(
-                    "sessionTriage.doneMany",
-                    json!({"sessionIds":["asks-w"],"ifVersion":0}),
-                )
+            handle
+                .publish_wait(snapshot(sentinel.clone()))
                 .await
                 .unwrap();
-            assert_eq!(probe["version"], 0, "{probe}");
-            assert_eq!(probe["applied"], json!([]), "{probe}");
-            if probe["skipped"][0]["reason"] == "needsYou" {
-                return;
+            if known("sentinel").await {
+                break;
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for row in &rows {
+            handle.publish_wait(snapshot(row.clone())).await.unwrap();
+        }
+        while !known("asks-w").await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
