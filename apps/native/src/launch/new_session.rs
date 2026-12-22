@@ -33,6 +33,9 @@ pub struct NewSession {
     /// switch): `launch.spawn {continuesFrom}`, so clients show the two as
     /// one conversation.
     pub continues_from: Option<String>,
+    /// The tickets and links a fresh session starts about: `launch.spawn
+    /// {references}`, which the hub attaches as the user's before it starts.
+    pub references: Vec<crate::sessions::session_references::Attach>,
 }
 
 impl NewSession {
@@ -70,6 +73,9 @@ impl NewSession {
         } else if self.worktree {
             // A resume continues where the session already runs.
             params["worktree"] = json!(true);
+        }
+        if self.resume_session_id.is_none() && !self.references.is_empty() {
+            params["references"] = self.references.iter().map(|r| r.fields()).collect();
         }
         if !agent.is_empty() {
             params["acpAgent"] = json!(agent);
@@ -140,6 +146,27 @@ mod tests {
         // A resume continues in the folder the session already runs in.
         launch.resume_session_id = Some("s1".into());
         assert!(launch.params().unwrap().get("worktree").is_none());
+    }
+
+    #[test]
+    fn a_fresh_launch_carries_what_it_is_about() {
+        let mut launch = NewSession {
+            provider: "codex".into(),
+            cwd: "/work/project".into(),
+            ..Default::default()
+        };
+        assert!(launch.params().unwrap().get("references").is_none());
+        launch.references = vec![crate::sessions::session_references::Attach {
+            key: Some("PROJ-7".into()),
+            title: Some("Fix login".into()),
+            ..Default::default()
+        }];
+        assert_eq!(
+            launch.params().unwrap()["references"],
+            json!([{"key": "PROJ-7", "title": "Fix login"}])
+        );
+        launch.resume_session_id = Some("s1".into());
+        assert!(launch.params().unwrap().get("references").is_none());
     }
 
     #[test]

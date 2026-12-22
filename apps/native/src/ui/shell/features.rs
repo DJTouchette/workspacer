@@ -1199,6 +1199,7 @@ impl Workspace {
             return;
         }
         self.show_new_session(window, cx);
+        self.drop_ticket_start(window, cx);
         self.extras.resume = Some(session.id.to_string());
         if session.provider == Provider::Acp {
             // The hub relaunches the agent the session recorded.
