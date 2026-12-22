@@ -101,7 +101,7 @@ impl Sessions {
     /// The checks every link makes: a local, known session, and a link an
     /// agent asks for never replaces one the user chose. `Err(refusal)` is
     /// the `{ok: false, …}` answer.
-    fn admit_link(
+    async fn admit_link(
         &self,
         id: &Option<SessionId>,
         source: Source,
@@ -109,10 +109,10 @@ impl Sessions {
     ) -> Result<std::result::Result<(Arc<PullRequests>, String, Option<Link>), Value>> {
         let (service, id) = self.pull_request_session(id)?;
         let service = service.clone();
-        let existing = service.links.get(&id);
-        if !self.rows.read().unwrap().contains_key(id.as_str()) {
+        if !self.known(&id).await? {
             bail!("unknown session");
         }
+        let existing = service.links.get(&id);
         // The agent may link or move a link, but never undo a person's choice.
         if source != Source::User
             && let Some(existing) = &existing
@@ -179,11 +179,13 @@ impl Sessions {
             .filter(|u| !u.is_empty())
             .ok_or_else(|| anyhow!("url is required"))?;
         let pr = service.parse(url, hint)?;
-        let (service, id, existing) =
-            match self.admit_link(&params.session_id, source, &pr.url())? {
-                Ok(admitted) => admitted,
-                Err(refusal) => return Ok(refusal),
-            };
+        let (service, id, existing) = match self
+            .admit_link(&params.session_id, source, &pr.url())
+            .await?
+        {
+            Ok(admitted) => admitted,
+            Err(refusal) => return Ok(refusal),
+        };
         // Linking works offline; details fill in once the provider answers.
         let (details, warning) = match service.pull_request(&pr).await {
             Ok(details) => (Some(details), None),
@@ -205,7 +207,7 @@ impl Sessions {
         source: Source,
     ) -> Result<Value> {
         let id = Some(SessionId::new(session.as_str()));
-        let (service, id, existing) = match self.admit_link(&id, source, &pull_request.url)? {
+        let (service, id, existing) = match self.admit_link(&id, source, &pull_request.url).await? {
             Ok(admitted) => admitted,
             Err(refusal) => return Ok(refusal),
         };

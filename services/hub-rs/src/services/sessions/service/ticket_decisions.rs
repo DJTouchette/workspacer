@@ -6,8 +6,10 @@
 //! only once it was delivered. Unlike the watch, nothing is polled for and
 //! nobody waits minutes: a decision goes out as soon as its session is idle.
 //! One made while the session is busy or not running waits for it, however
-//! long that takes, for as long as the proposal is kept.
+//! long that takes, for as long as the proposal is kept. The two share one
+//! `Pace`, so they never both message a session at one idle moment.
 use super::Sessions;
+use super::pace::Pace;
 use super::send::MessageOutcome;
 use super::watch::{Host, Timers, contained};
 use crate::services::sessions::link_updates::{self, TICKET_PROPOSAL};
@@ -19,9 +21,9 @@ use std::{sync::Arc, time::Duration};
 
 /// How often a waiting decision's session is looked at.
 const TICK: Duration = Duration::from_secs(5);
-/// Between two messages to one session: time for its row to say it is busy
-/// with the first.
-const GAP: Duration = Duration::from_secs(20);
+/// After any message to the session, the link watch's too: time for its row
+/// to say it is busy with that one.
+pub(super) const GAP: Duration = Duration::from_secs(20);
 /// After a send that may or may not have arrived.
 const UNSURE_GAP: Duration = Duration::from_secs(5 * 60);
 const MESSAGE_LIMIT: usize = 8_000;
@@ -125,13 +127,21 @@ fn message(proposals: &[Proposal]) -> (String, usize) {
 
 /// Sessions that were just told something, and for how long they are left.
 #[derive(Default)]
-struct Told {
-    recent: Timers<String>,
+pub(super) struct Told {
+    pace: Arc<Pace>,
     unsure: Timers<String>,
 }
 
-async fn pass(told: &mut Told, host: &impl Host, proposals: &Proposals) {
-    told.recent.retain(|_, at| at.elapsed() < GAP);
+impl Told {
+    pub(super) fn new(pace: Arc<Pace>) -> Self {
+        Self {
+            pace,
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) async fn pass(told: &mut Told, host: &impl Host, proposals: &Proposals) {
     told.unsure.retain(|_, at| at.elapsed() < UNSURE_GAP);
     let mut waiting = proposals.untold(&host.live());
     while let Some(first) = waiting.first().cloned() {
@@ -140,17 +150,17 @@ async fn pass(told: &mut Told, host: &impl Host, proposals: &Proposals) {
         let (own, rest): (Vec<_>, Vec<_>) =
             waiting.into_iter().partition(|p| p.session.id == session);
         waiting = rest;
-        if !told.recent.due(&session, GAP)
-            || !told.unsure.due(&session, UNSURE_GAP)
-            || !host.idle(&session)
-        {
+        if !told.unsure.due(&session, UNSURE_GAP) || !host.idle(&session) {
             continue;
         }
+        // Held over the send and counted from before it is made, so one that
+        // panics is not repeated at once.
+        let Some(_turn) = told.pace.turn(&session, GAP) else {
+            continue;
+        };
         let about = subject(&first);
         let own: Vec<_> = own.into_iter().filter(|p| subject(p) == about).collect();
         let (text, count) = message(&own);
-        // From before the send, so one that panics is not repeated at once.
-        told.recent.mark(session.clone());
         match host.tell(&session, &text).await {
             MessageOutcome::Delivered(_) => {
                 let ids: Vec<String> = own[..count].iter().map(|p| p.id.clone()).collect();
@@ -169,8 +179,12 @@ async fn pass(told: &mut Told, host: &impl Host, proposals: &Proposals) {
 
 impl Sessions {
     /// Delivers decisions for as long as the session service runs.
-    pub(super) async fn run_ticket_decisions(self: Arc<Self>, proposals: Arc<Proposals>) {
-        let mut told = Told::default();
+    pub(super) async fn run_ticket_decisions(
+        self: Arc<Self>,
+        proposals: Arc<Proposals>,
+        pace: Arc<Pace>,
+    ) {
+        let mut told = Told::new(pace);
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {

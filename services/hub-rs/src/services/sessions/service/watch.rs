@@ -9,12 +9,14 @@
 //! - an agent is told only while it is idle, judged when the message is
 //!   about to go out, not when the pass began;
 //! - a session is told something at most every [`NOTIFY_GAP`], whichever
-//!   source it comes from;
+//!   source it comes from, and not right after a ticket decision either
+//!   (`pace`);
 //! - what a session was told is recorded only once it was delivered;
 //! - a panic ends the step it happened in: the hub and every other subject,
 //!   session and source go on, and the subject waits its usual interval.
 use super::{
-    Sessions, pull_request_watch::PullRequests, send::MessageOutcome, ticket_watch::Tickets,
+    Sessions, pace::Pace, pull_request_watch::PullRequests, send::MessageOutcome,
+    ticket_watch::Tickets,
 };
 use crate::services::{sessions::row::SessionRow, workspace::tickets};
 use anyhow::Result;
@@ -31,7 +33,7 @@ use std::{
 use tokio::time::Instant;
 
 const TICK: Duration = Duration::from_secs(60);
-const NOTIFY_GAP: Duration = Duration::from_secs(5 * 60);
+pub(super) const NOTIFY_GAP: Duration = Duration::from_secs(5 * 60);
 
 /// One session watching one subject.
 pub(super) struct Watched {
@@ -171,11 +173,19 @@ pub(super) async fn contained<T>(step: &str, work: impl Future<Output = T>) -> O
 pub(super) struct Watch {
     /// When each (source, subject) was last read.
     fetched: Timers<(&'static str, String)>,
-    /// When each session was last told something, by any source.
-    notified: Timers<String>,
+    /// When each session was last told something, by any source or by
+    /// another teller.
+    pace: Arc<Pace>,
 }
 
 impl Watch {
+    pub(super) fn new(pace: Arc<Pace>) -> Self {
+        Self {
+            pace,
+            ..Self::default()
+        }
+    }
+
     /// Read `adapter`'s due subjects and tell the sessions watching them.
     pub(super) async fn pass<A: Adapter>(&mut self, host: &impl Host, adapter: &A) {
         let Some(watched) = contained(A::NAME, async { adapter.watched(&host.live()) }).await
@@ -195,7 +205,6 @@ impl Watch {
         }
         self.fetched
             .retain(|(source, subject), _| *source != A::NAME || subjects.contains_key(subject));
-        self.notified.retain(|_, at| at.elapsed() < NOTIFY_GAP);
         for (subject, (every, sessions)) in subjects {
             let key = (A::NAME, subject.clone());
             if !self.fetched.due(&key, every) {
@@ -230,9 +239,8 @@ impl Watch {
         snapshot: &A::Snapshot,
     ) {
         adapter.observe(session, subject, snapshot).await;
-        let key = session.to_owned();
         // Nothing is awaited between these checks and the send.
-        if !self.notified.due(&key, NOTIFY_GAP) || !host.idle(session) {
+        if !self.pace.free(session, NOTIFY_GAP) || !host.idle(session) {
             return;
         }
         let Some(text) = adapter.news(session, subject, snapshot) else {
@@ -240,10 +248,12 @@ impl Watch {
         };
         // From before the send: one that panics or whose outcome is unknown
         // may have woken the session, and is not repeated right away.
-        self.notified.mark(key);
+        let Some(turn) = self.pace.turn(session, NOTIFY_GAP) else {
+            return;
+        };
         match host.tell(session, &text).await {
             MessageOutcome::Delivered(_) => adapter.delivered(session, subject, snapshot),
-            MessageOutcome::Rejected(_) => self.notified.retain(|told, _| told != session),
+            MessageOutcome::Rejected(_) => turn.refused(),
             MessageOutcome::Uncertain(_) => {}
         }
     }
@@ -251,8 +261,12 @@ impl Watch {
 
 impl Sessions {
     /// Watches every source for as long as the session service runs.
-    pub(super) async fn run_link_watch(self: Arc<Self>, tickets: Option<Arc<tickets::Service>>) {
-        let mut watch = Watch::default();
+    pub(super) async fn run_link_watch(
+        self: Arc<Self>,
+        tickets: Option<Arc<tickets::Service>>,
+        pace: Arc<Pace>,
+    ) {
+        let mut watch = Watch::new(pace);
         let mut pull_requests = self
             .pull_requests
             .clone()

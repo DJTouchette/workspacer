@@ -668,7 +668,7 @@ impl Proposals {
 
     /// `tickets.propose` as `session` makes it.
     #[cfg(test)]
-    pub(super) async fn propose_call(&self, session: &str, call: Value) -> Result<Value> {
+    pub(crate) async fn propose_call(&self, session: &str, call: Value) -> Result<Value> {
         let call: ProposeCall = serde_json::from_value(call)?;
         let reason = call.reason.clone();
         self.propose(session, &reason, call.wish()?).await
@@ -848,7 +848,7 @@ impl Proposals {
     }
 
     /// `tickets.proposals`: all of them, newest first.
-    pub(super) fn all(&self) -> Value {
+    pub(crate) fn all(&self) -> Value {
         let list = self.list();
         let rows: Vec<&Proposal> = list.iter().rev().collect();
         json!({"proposals": rows})
@@ -891,7 +891,7 @@ impl Proposals {
     /// with the proposal as it then is.
     ///
     /// The caller must already be known to be the owner.
-    pub(super) async fn approve(self: &Arc<Self>, id: &str, revision: &str) -> Result<Value> {
+    pub(crate) async fn approve(self: &Arc<Self>, id: &str, revision: &str) -> Result<Value> {
         let started = self.change(|list| {
             // A second press, or another window's: nothing more is sent.
             if let Some(same) = list.iter().find(|p| {
@@ -943,7 +943,7 @@ impl Proposals {
     }
 
     /// `tickets.rejectProposal`.
-    pub(super) fn reject(&self, id: &str, reason: &str) -> Result<Value> {
+    pub(crate) fn reject(&self, id: &str, reason: &str) -> Result<Value> {
         let reason = words(reason, "the reason")?;
         self.decide(id, |proposal| {
             if !proposal.state.undecided() {
@@ -956,7 +956,7 @@ impl Proposals {
     }
 
     /// `tickets.resolveProposal`: the user looked in Jira.
-    pub(super) fn resolve(&self, id: &str, done: bool) -> Result<Value> {
+    pub(crate) fn resolve(&self, id: &str, done: bool) -> Result<Value> {
         self.decide(id, |proposal| {
             if proposal.state != State::Uncertain {
                 bail!("only a change nobody knows the outcome of can be settled this way");

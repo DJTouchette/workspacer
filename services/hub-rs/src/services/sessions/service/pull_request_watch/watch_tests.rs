@@ -116,6 +116,22 @@ impl Rig {
         std::mem::take(&mut self.sent.lock().unwrap())
     }
 
+    /// A provider hook reaches the engine; the rows here do not follow.
+    pub(in crate::services::sessions::service) async fn hook(
+        &mut self,
+        event: &str,
+        session: &str,
+    ) -> Result<()> {
+        let hooks = self.engine.ready().await?.hook_addr;
+        reqwest::Client::new()
+            .post(format!("http://{hooks}/hook"))
+            .json(&json!({"hook_event_name": event, "session_id": session, "cwd": "/nowhere"}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     pub(in crate::services::sessions::service) async fn close(self) -> Result<()> {
         self.hub.shutdown()?;
         self.engine.shutdown().await?;
@@ -704,7 +720,11 @@ async fn the_watch_task_outlives_a_panicking_pass() -> Result<()> {
         panic!("every later read of the rows panics too");
     });
     assert!(poisoned.join().is_err());
-    let watch = tokio::spawn(rig.sessions.clone().run_link_watch(None));
+    let watch = tokio::spawn(
+        rig.sessions
+            .clone()
+            .run_link_watch(None, Default::default()),
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!watch.is_finished());
     watch.abort();

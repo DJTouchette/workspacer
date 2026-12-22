@@ -2,6 +2,7 @@
 mod codex;
 pub(crate) mod fleet_list;
 mod handlers;
+mod pace;
 mod params;
 mod pull_request_watch;
 mod pull_requests;
@@ -21,7 +22,7 @@ use crate::services::sessions::{
 use crate::{Handle, Registrar, protocol::Event};
 use anyhow::{Result, anyhow, bail};
 use claudemon::{
-    daemon::embedded::{Command, EmbeddedClient},
+    daemon::embedded::{Command, CommandRejected, EmbeddedClient},
     session::store::SessionUpdate,
 };
 use serde_json::{Value, json};
@@ -196,12 +197,18 @@ pub(crate) async fn install(
     // service runs. It contains its own panics (see `watch`). Boxed: held by
     // value, its state is copied through every layer of this task's future
     // and overflowed a worker's stack in debug builds.
-    let link_watch = (service.pull_requests.is_some() || services.tickets.is_some())
-        .then(|| Box::pin(service.clone().run_link_watch(services.tickets.clone())));
+    let pace = Arc::<pace::Pace>::default();
+    let link_watch = (service.pull_requests.is_some() || services.tickets.is_some()).then(|| {
+        Box::pin(
+            service
+                .clone()
+                .run_link_watch(services.tickets.clone(), pace.clone()),
+        )
+    });
     let decisions = service
         .ticket_proposals
         .clone()
-        .map(|proposals| Box::pin(service.clone().run_ticket_decisions(proposals)));
+        .map(|proposals| Box::pin(service.clone().run_ticket_decisions(proposals, pace)));
     let task = tokio::spawn(async move {
         let observe = async move {
             // Either worker stopping is as fatal as the observer stopping.
@@ -327,6 +334,25 @@ impl Sessions {
                 .unwrap()
                 .get(id)
                 .is_some_and(|row| SessionRow::new(row).is_remote())
+    }
+    /// Whether `id` is a session here that the user has not closed. The
+    /// projection follows the engine's updates, so a session can be real (a
+    /// launch answered with its id, `sessions.snapshot` reads it) before its
+    /// row is here: the engine decides then, as it does for the snapshot.
+    /// One that ended without a row is history, not a session to act on.
+    async fn known(&self, id: &str) -> Result<bool> {
+        if self.rows.read().unwrap().contains_key(id) {
+            return Ok(true);
+        }
+        let row = match self
+            .request("GET", format!("/sessions/{}", segment(id)?), None)
+            .await
+        {
+            Ok(row) => snapshots::compat(row),
+            Err(error) if error.is::<CommandRejected>() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        Ok(!SessionRow::new(&row).ended() && self.dismissals.allows(id, &self.generation(id)))
     }
     async fn request(&self, method: &str, path: String, payload: Option<Value>) -> Result<Value> {
         self.engine

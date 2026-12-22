@@ -164,7 +164,7 @@ impl Sessions {
                     "queued messages cannot carry images or attachments; send them with sessions.sendMessage"
                 );
             }
-            if !self.rows.read().unwrap().contains_key(id.as_str()) {
+            if !self.known(&id).await? {
                 bail!("unknown session");
             }
             let entry = self.queue.add(&id, required(&params.text, "text")?).await?;
@@ -418,6 +418,32 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::sessions::service::pull_request_watch::watch_tests::Rig;
+
+    /// The engine has a session before its update reaches the rows here;
+    /// the snapshot already shows it, so it can be queued for.
+    #[tokio::test]
+    async fn a_session_whose_row_has_not_arrived_takes_a_queued_message() -> Result<()> {
+        let mut rig = Rig::new(&[], "/nowhere").await?;
+        for event in ["SessionStart", "UserPromptSubmit"] {
+            rig.hook(event, "early").await?;
+        }
+        let add = |id: &str| {
+            let params = serde_json::from_value(json!({"sessionId": id, "text": "next"}));
+            rig.sessions.clone().queue_add(params.unwrap())
+        };
+        assert!(rig.sessions.rows.read().unwrap().is_empty());
+        let added = add("early").await?;
+        assert_eq!(added["queue"][0]["text"], "next");
+        let error = add("never").await.unwrap_err();
+        assert_eq!(error.to_string(), "unknown session");
+        // Closed by the user while the engine is still ending it.
+        let generation = rig.sessions.generation("early");
+        let dismissals = &rig.sessions.dismissals;
+        dismissals.dismiss("early", generation, json!({"sessionId": "early"}));
+        assert!(add("early").await.is_err());
+        rig.close().await
+    }
 
     #[test]
     fn classification_follows_the_typed_outcome_not_the_wording() {

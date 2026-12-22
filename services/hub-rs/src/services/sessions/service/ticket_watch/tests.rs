@@ -3,11 +3,17 @@
 use super::*;
 use crate::services::{
     sessions::{
-        service::{pull_request_watch::watch_tests::Rig, watch::Watch},
+        service::{
+            pace::Pace,
+            pull_request_watch::watch_tests::Rig,
+            ticket_decisions::{self, Told},
+            watch::{NOTIFY_GAP, Watch},
+        },
         session_references::{Draft, Source, admit},
     },
     workspace::tickets::{
         jira::Api,
+        proposals::Proposals,
         tests::{Reply, Seen, decoded, rest},
         write::{Outcome, Write},
     },
@@ -232,8 +238,31 @@ impl Desk {
     }
 
     async fn pass_of(&self, tickets: &mut Tickets<'_>) -> Vec<(String, String)> {
+        self.pass_with(&mut Watch::default(), tickets).await
+    }
+
+    async fn pass_with(
+        &self,
+        watch: &mut Watch,
+        tickets: &mut Tickets<'_>,
+    ) -> Vec<(String, String)> {
         tickets.look().await;
-        Watch::default().pass(&self.rig, tickets).await;
+        watch.pass(&self.rig, tickets).await;
+        std::mem::take(&mut self.rig.sent.lock().unwrap())
+    }
+
+    fn proposals(&self) -> Arc<Proposals> {
+        Proposals::open(
+            self.service.clone(),
+            Arc::new(|_| None),
+            Box::new(|_| {}),
+            Some(self.rig.dir.path().join("ticket-proposals.json")),
+        )
+    }
+
+    /// One pass over the user's decisions: who was told what.
+    async fn decide(&self, told: &mut Told, proposals: &Proposals) -> Vec<(String, String)> {
+        ticket_decisions::pass(told, &self.rig, proposals).await;
         std::mem::take(&mut self.rig.sent.lock().unwrap())
     }
 
@@ -417,6 +446,99 @@ async fn what_this_hub_changed_is_not_news_but_what_followed_is() -> Result<()> 
     // Back to where we once put it: somebody else did that.
     desk.board().move_to("PROJ-7", "ada", "In Review");
     assert!(desk.pass().await[0].1.contains("(event ticket-reopened)"));
+    desk.rig.close().await
+}
+
+/// `a`'s proposal, approved as the card shows it.
+async fn approve(proposals: &Arc<Proposals>, call: Value) -> Result<Value> {
+    let id = proposals.propose_call("a", call).await?["id"].clone();
+    let revision = proposal(proposals, &id)["revision"].clone();
+    proposals
+        .approve(id.as_str().unwrap(), revision.as_str().unwrap())
+        .await
+}
+
+fn proposal(proposals: &Proposals, id: &Value) -> Value {
+    let all = proposals.all();
+    let mut rows = all["proposals"].as_array().unwrap().iter();
+    rows.find(|p| p["id"] == *id).cloned().unwrap()
+}
+
+#[tokio::test]
+async fn an_approved_proposal_is_told_as_a_decision_and_never_as_news() -> Result<()> {
+    let desk = Desk::new(&["a", "b"], &["PROJ-7"]).await?;
+    // The session that proposes, and another with the ticket, both unmuted.
+    desk.attach("a", "PROJ-7", Source::User);
+    desk.attach("b", "PROJ-7", Source::User);
+    assert!(desk.pass().await.is_empty());
+    let proposals = desk.proposals();
+    let comment = json!({"change": "comment", "key": "PROJ-7", "body": "Mine", "reason": "why"});
+    let go = json!({"change": "move", "key": "PROJ-7", "status": "In Review", "reason": "why"});
+    for (call, count) in [(comment, 2), (go, 2)] {
+        let done = approve(&proposals, call).await?;
+        assert_eq!(done["state"], "applied", "{done}");
+        assert_eq!(desk.board().tickets["PROJ-7"].comments.len(), count);
+        assert!(desk.pass().await.is_empty(), "the watch has nothing to say");
+        let told = desk.decide(&mut Told::default(), &proposals).await;
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].0, "a");
+        assert!(told[0].1.starts_with("[ticket proposal] The user decided"));
+        assert!(desk.pass().await.is_empty());
+    }
+    assert_eq!(desk.board().tickets["PROJ-7"].status, "In Review");
+    // Jira made it but its answer was lost: only what was recorded before
+    // sending tells it is ours.
+    desk.board().lose_answers = true;
+    let lost = json!({"change": "comment", "key": "PROJ-7", "body": "Lost", "reason": "why"});
+    let lost = approve(&proposals, lost).await?;
+    assert_eq!(lost["state"], "uncertain", "{lost}");
+    assert_eq!(desk.board().tickets["PROJ-7"].comments.len(), 3);
+    assert!(desk.pass().await.is_empty());
+    desk.rig.close().await
+}
+
+#[tokio::test]
+async fn the_watch_and_a_decision_never_share_one_idle_moment() -> Result<()> {
+    let desk = Desk::new(&["a"], &["PROJ-7"]).await?;
+    desk.attach("a", "PROJ-7", Source::User);
+    let pace = Arc::<Pace>::default();
+    let mut watch = Watch::new(pace.clone());
+    let mut told = Told::new(pace);
+    let mut tickets = desk.tickets();
+    let proposals = desk.proposals();
+    let ask = json!({"change": "comment", "key": "PROJ-7", "body": "Mine", "reason": "why"});
+    desk.pass_with(&mut watch, &mut tickets).await;
+    let sources = |sent: Vec<(String, String)>| -> Vec<bool> {
+        let ours = |(_, text): &(String, String)| text.starts_with("[ticket proposal]");
+        sent.iter().map(ours).collect()
+    };
+
+    // Both have something to say, and the row goes on saying "idle".
+    desk.board().comment("PROJ-7", "ada", json!("Hello"));
+    let id = proposals.propose_call("a", ask.clone()).await?["id"].clone();
+    proposals.reject(id.as_str().unwrap(), "")?;
+    later(READ_EVERY).await;
+    assert_eq!(
+        sources(desk.pass_with(&mut watch, &mut tickets).await),
+        [false]
+    );
+    assert!(desk.decide(&mut told, &proposals).await.is_empty());
+    later(ticket_decisions::GAP).await;
+    assert_eq!(sources(desk.decide(&mut told, &proposals).await), [true]);
+
+    // The other way round: the news waits, and is not lost.
+    later(NOTIFY_GAP).await;
+    let id = proposals.propose_call("a", ask).await?["id"].clone();
+    proposals.reject(id.as_str().unwrap(), "")?;
+    desk.board().comment("PROJ-7", "ada", json!("Again"));
+    assert_eq!(sources(desk.decide(&mut told, &proposals).await), [true]);
+    assert!(desk.pass_with(&mut watch, &mut tickets).await.is_empty());
+    assert!(!desk.asked().is_empty(), "it was read, only not told");
+    later(NOTIFY_GAP).await;
+    assert_eq!(
+        sources(desk.pass_with(&mut watch, &mut tickets).await),
+        [false]
+    );
     desk.rig.close().await
 }
 

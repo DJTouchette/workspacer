@@ -120,7 +120,6 @@ impl Sessions {
         if reference.kind == Kind::PullRequest
             && let (Some(url), Some(prs)) = (&reference.url, &self.pull_requests)
             && prs.links.get(&id).is_none()
-            && self.rows.read().unwrap().contains_key(id.as_str())
         {
             let service = self.clone();
             let params = super::pull_requests::LinkPullRequest::new(
