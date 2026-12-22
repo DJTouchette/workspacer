@@ -534,6 +534,21 @@ impl Reply for crate::workspace::ticket_writes::Outcome {
     }
 }
 
+/// `tickets.proposals`.
+impl Reply for crate::workspace::ticket_proposals::Proposals {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
+/// `tickets.editProposal`, `tickets.approveProposal`,
+/// `tickets.rejectProposal` and `tickets.resolveProposal`.
+impl Reply for crate::workspace::ticket_proposals::Proposal {
+    fn parse(reply: &Value) -> Option<Self> {
+        Self::parse(reply)
+    }
+}
+
 /// `tickets.attachment`, prepared by `tickets::prepare`.
 impl Reply for crate::workspace::tickets::AttachmentContent {
     fn parse(reply: &Value) -> Option<Self> {

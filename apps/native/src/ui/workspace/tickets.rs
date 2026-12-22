@@ -44,6 +44,8 @@ pub(in crate::ui) struct TicketsUi {
     pub start: Option<crate::ui::launch::ticket::TicketStart>,
     /// Changes being written and made.
     pub writes: super::ticket_writes::TicketWrites,
+    /// Deciding about changes agents ask for.
+    pub proposals: super::ticket_proposals::ProposalsUi,
     /// The previewed image, decoded once: (attachment id, image).
     image: std::cell::RefCell<Option<(String, Arc<gpui::Image>)>>,
 }
@@ -161,6 +163,9 @@ impl Workspace {
                 .debug_selector(|| "tickets-unavailable".into()),
             );
         }
+        // Whatever the tracker's state: they wait for the user all the same.
+        let list = self.tickets.selected.is_none() && !self.ticket_form_open();
+        let page = page.children(list.then(|| self.render_proposals(cx)).flatten());
         let providers = &self.view.workspace.ticket_providers;
         if !self.view.shell.connected && self.tracker().is_none() {
             return page.child(chrome::notice_line(

@@ -12,8 +12,8 @@ use crate::workspace::projects::{DirListing, Icons, Inspection, Listing};
 use crate::workspace::pull_requests::{
     BranchLookup, Details, Detected, Opened, Proposal, ProviderClis, Threads,
 };
-use crate::workspace::ticket_writes;
 use crate::workspace::tickets::{AttachmentContent, SavedAttachment, Ticket, TicketList, Trackers};
+use crate::workspace::{ticket_proposals, ticket_writes};
 
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceState {
@@ -89,6 +89,13 @@ pub struct WorkspaceState {
     /// session's launch made.
     pub ticket_write: Slot<ticket_writes::Outcome, WorkspaceRequest>,
     pub ticket_launch_write: Slot<ticket_writes::Outcome, WorkspaceRequest>,
+    /// What agents propose to change; the last list stays while it is read
+    /// again.
+    pub ticket_proposals: Slot<ticket_proposals::Proposals, WorkspaceRequest>,
+    /// The user's last decision about one, answered with it as it then is.
+    pub ticket_decision: Slot<ticket_proposals::Proposal, WorkspaceRequest>,
+    /// The fields of the proposal being edited.
+    pub ticket_proposal_form: Slot<ticket_writes::CreateForm, WorkspaceRequest>,
     /// An attachment prepared to show; its request names it.
     pub ticket_attachment: Slot<AttachmentContent, WorkspaceRequest>,
     /// An attachment saved to the downloads folder (`{path}`).
@@ -155,6 +162,9 @@ crate::typed_slots!(WorkspaceState {
     "ticket-form" => ticket_form,
     "ticket-write" => ticket_write,
     "ticket-launch-write" => ticket_launch_write,
+    "ticket-proposals" => ticket_proposals,
+    "ticket-decision" => ticket_decision,
+    "ticket-proposal-form" => ticket_proposal_form,
     "ticket-attachment" => ticket_attachment,
     "ticket-attachment-save" => ticket_attachment_save,
     "file-preview" => file_preview,

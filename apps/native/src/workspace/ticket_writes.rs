@@ -239,6 +239,43 @@ pub enum Answer {
 
 pub type Answers = BTreeMap<String, Answer>;
 
+/// The answers as the hub takes them.
+pub fn answers_json(fields: &Answers) -> Value {
+    fields
+        .iter()
+        .map(|(id, answer)| {
+            let answer = match answer {
+                Answer::Text(text) => json!(text),
+                Answer::List(list) => json!(list),
+            };
+            (id.clone(), answer)
+        })
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+/// Answers as the hub gives them; `None` for one that is neither text nor a
+/// list of words.
+pub fn answers_parse(value: &Value) -> Option<Answers> {
+    let Some(rows) = value.as_object() else {
+        return value.is_null().then(Answers::new);
+    };
+    rows.iter()
+        .map(|(id, answer)| {
+            let answer = match answer {
+                Value::String(text) => Answer::Text(text.clone()),
+                Value::Array(list) => Answer::List(
+                    list.iter()
+                        .map(|w| w.as_str().map(str::to_owned))
+                        .collect::<Option<_>>()?,
+                ),
+                _ => return None,
+            };
+            Some((id.clone(), answer))
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Comment {
@@ -283,24 +320,11 @@ impl Write {
     }
 
     pub fn params(&self) -> Value {
-        let answers = |fields: &Answers| -> Value {
-            fields
-                .iter()
-                .map(|(id, answer)| {
-                    let answer = match answer {
-                        Answer::Text(text) => json!(text),
-                        Answer::List(list) => json!(list),
-                    };
-                    (id.clone(), answer)
-                })
-                .collect::<Map<_, _>>()
-                .into()
-        };
         let mut params = match &self.change {
             Change::Comment { key, body } => json!({"key": key, "body": body}),
             Change::Move {
                 key, id, fields, ..
-            } => json!({"key": key, "transitionId": id, "fields": answers(fields)}),
+            } => json!({"key": key, "transitionId": id, "fields": answers_json(fields)}),
             Change::Create {
                 project,
                 issue_type,
@@ -310,7 +334,7 @@ impl Write {
                 fields,
             } => {
                 let mut params = json!({"project": project, "issueType": issue_type,
-                    "title": title, "description": description, "fields": answers(fields)});
+                    "title": title, "description": description, "fields": answers_json(fields)});
                 if let Some(parent) = parent {
                     params["parent"] = json!(parent);
                 }

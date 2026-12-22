@@ -33,9 +33,11 @@ const TICKET_ANSWER_WITHIN: Duration = Duration::from_secs(155);
 
 fn answer_within(method: &str) -> Duration {
     match method {
-        methods::TICKETS_COMMENT | methods::TICKETS_TRANSITION | methods::TICKETS_CREATE => {
-            TICKET_ANSWER_WITHIN
-        }
+        methods::TICKETS_COMMENT
+        | methods::TICKETS_TRANSITION
+        | methods::TICKETS_CREATE
+        | methods::TICKETS_APPROVE_PROPOSAL
+        | methods::TICKETS_EDIT_PROPOSAL => TICKET_ANSWER_WITHIN,
         methods::SESSIONS_SEND_MESSAGE | methods::LOOKOUT_OPEN => LAUNCH_ANSWER_WITHIN,
         _ => ANSWER_WITHIN,
     }

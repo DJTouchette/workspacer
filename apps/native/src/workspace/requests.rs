@@ -297,6 +297,14 @@ pub enum Request {
     /// Change a ticket or make one, as the user. Never superseded, never
     /// sent again by itself.
     TicketWrite(Box<crate::workspace::ticket_writes::Write>),
+    /// What agents propose to change in the tracker (`tickets.proposals`).
+    TicketProposals,
+    /// The user's decision about one. Never superseded, never sent again by
+    /// itself.
+    TicketDecision(Box<crate::workspace::ticket_proposals::Decide>),
+    /// What a proposed move or new ticket takes, to edit it
+    /// (`tickets.transitions` or `tickets.createFields`).
+    TicketProposalForm(Box<crate::workspace::ticket_proposals::Change>),
     /// An attachment, prepared to show: a viewer-sized image or text
     /// (`tickets.attachment`).
     TicketAttachment {
@@ -410,6 +418,9 @@ impl Policy for Request {
             | Self::TicketTypes { .. }
             | Self::TicketForm { .. }
             | Self::TicketWrite(_)
+            | Self::TicketProposals
+            | Self::TicketDecision(_)
+            | Self::TicketProposalForm(_)
             | Self::TicketAttachment { .. }
             | Self::SaveTicketAttachment { .. }
             | Self::Changes { .. }
@@ -458,6 +469,9 @@ impl Policy for Request {
             Self::TicketForm { .. } => "ticket-form",
             Self::TicketWrite(write) if write.launch => "ticket-launch-write",
             Self::TicketWrite(_) => "ticket-write",
+            Self::TicketProposals => "ticket-proposals",
+            Self::TicketDecision(_) => "ticket-decision",
+            Self::TicketProposalForm(_) => "ticket-proposal-form",
             Self::TicketAttachment { .. } => "ticket-attachment",
             Self::SaveTicketAttachment { .. } => "ticket-attachment-save",
             Self::Changes { .. } => "changes",
@@ -489,6 +503,7 @@ impl Policy for Request {
                 | Self::SaveFile { .. }
                 | Self::SaveTicketAttachment { .. }
                 | Self::TicketWrite(_)
+                | Self::TicketDecision(_)
         )
     }
 
@@ -518,6 +533,8 @@ impl Policy for Request {
             Self::TicketTypes { .. } => Some(methods::TICKETS_ISSUE_TYPES),
             Self::TicketForm { .. } => Some(methods::TICKETS_CREATE_FIELDS),
             Self::TicketWrite(write) => Some(write.method()),
+            Self::TicketProposals => Some(methods::TICKETS_PROPOSALS),
+            Self::TicketDecision(decide) => Some(decide.method()),
             Self::TicketAttachment { .. } | Self::SaveTicketAttachment { .. } => {
                 Some(methods::TICKETS_ATTACHMENT)
             }
@@ -558,6 +575,7 @@ impl Policy for Request {
             }
             // A refresh keeps the list, and the same ticket, on screen.
             (Self::TicketsMine, Self::TicketsMine) => !before_failed,
+            (Self::TicketProposals, Self::TicketProposals) => !before_failed,
             (Self::Ticket { key }, Self::Ticket { key: was }) => key == was && !before_failed,
             // Project links stay on screen while a re-read (a refresh, a link
             // change) is running.
@@ -774,6 +792,9 @@ impl Request {
                     .await
             }
             Self::TicketWrite(write) => backend.call(write.method(), write.params()).await,
+            Self::TicketProposals => backend.call(methods::TICKETS_PROPOSALS, json!({})).await,
+            Self::TicketDecision(decide) => backend.call(decide.method(), decide.params()).await,
+            Self::TicketProposalForm(change) => proposal_form(backend, change).await,
             Self::TicketAttachment { id } => {
                 let reply = backend
                     .call(methods::TICKETS_ATTACHMENT, json!({"id":id}))
@@ -965,6 +986,41 @@ pub fn apply(
         // A saved or removed link changes what the matrix resolves.
         Request::LinkAction(_) => Some(FollowUp::LinksChanged),
         _ => None,
+    }
+}
+
+/// The fields a proposed change takes, in the shape of a create form.
+async fn proposal_form(
+    backend: &Backend,
+    change: &crate::workspace::ticket_proposals::Change,
+) -> Result<Value> {
+    use crate::workspace::ticket_proposals::Change;
+    match change {
+        Change::Comment { .. } => Ok(json!({"fields": []})),
+        Change::Move { key, id, .. } => {
+            let moves = backend
+                .call(methods::TICKETS_TRANSITIONS, json!({"key": key}))
+                .await?;
+            let chosen = moves["transitions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|m| m["id"] == id.as_str())
+                .ok_or_else(|| anyhow::anyhow!("{key} can no longer make that move"))?;
+            Ok(json!({"fields": chosen["fields"]}))
+        }
+        Change::Create {
+            project,
+            issue_type,
+            ..
+        } => {
+            backend
+                .call(
+                    methods::TICKETS_CREATE_FIELDS,
+                    json!({"project": project, "issueType": issue_type}),
+                )
+                .await
+        }
     }
 }
 

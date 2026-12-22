@@ -1,5 +1,6 @@
 //! Link updates: messages the hub sends a session about something it is
-//! linked to (a pull request; tickets next). Like a fleet wake, one arrives
+//! linked to (a pull request) or asked for (a ticket change the user decided
+//! on). Like a fleet wake, one arrives
 //! as an ordinary user message and is recognized from its text alone. The
 //! grammar is pinned by `contracts/link-update-message-cases.json`; the hub's
 //! `sessions/link_updates.rs` writes it and the phone pages read it too.
@@ -7,15 +8,21 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkSource {
     PullRequest,
+    /// The user's decision about a ticket change the session proposed.
+    TicketProposal,
 }
 
 /// Each source's message headers (the hub's `link-update-messages.json`).
-const HEADERS: [(LinkSource, &str); 2] = [
+const HEADERS: [(LinkSource, &str); 3] = [
     (
         LinkSource::PullRequest,
         "[pull request] New review comments on ",
     ),
     (LinkSource::PullRequest, "[pull request] Updates on "),
+    (
+        LinkSource::TicketProposal,
+        "[ticket proposal] The user decided on ",
+    ),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,7 +197,10 @@ mod tests {
 
     fn wire(update: &LinkUpdate) -> Value {
         json!({
-            "source": match update.source { LinkSource::PullRequest => "pull-request" },
+            "source": match update.source {
+                LinkSource::PullRequest => "pull-request",
+                LinkSource::TicketProposal => "ticket-proposal",
+            },
             "subject": update.subject,
             "url": update.url,
             "count": update.count,
@@ -214,7 +224,11 @@ mod tests {
         ))
         .unwrap();
         let mut seen = 0;
-        for (block, text) in [("messages", "expected"), ("stored", "text")] {
+        for (block, text) in [
+            ("messages", "expected"),
+            ("decisions", "expected"),
+            ("stored", "text"),
+        ] {
             for case in contract[block].as_array().unwrap() {
                 let card = link_update(case[text].as_str().unwrap());
                 let got = card.as_ref().map_or(Value::Null, wire);
@@ -222,7 +236,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert!(seen >= 25);
+        assert!(seen >= 30);
     }
 
     #[test]
@@ -249,7 +263,8 @@ mod tests {
             "../../../../contracts/link-update-message-cases.json"
         ))
         .unwrap();
-        for case in contract["messages"].as_array().unwrap() {
+        let written = ["messages", "decisions"].map(|block| contract[block].as_array().unwrap());
+        for case in written.into_iter().flatten() {
             let text = case["expected"].as_str().unwrap();
             let whole = link_update(text).unwrap();
             for (at, _) in text.char_indices() {

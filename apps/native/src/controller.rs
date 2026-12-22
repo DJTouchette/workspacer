@@ -1202,6 +1202,11 @@ impl ControllerLoop {
                 } else {
                     self.view.sessions.set_triage(None);
                 }
+                // What agents propose to change in the issue tracker: the
+                // hub shows it to its owner only, and an older one to nobody.
+                if self.view.may_call(methods::TICKETS_PROPOSALS) {
+                    self.request(WorkspaceRequest::TicketProposals);
+                }
                 // The Lookout's status: never one held from another hub or
                 // from before this connection. A hub without the Lookout
                 // refuses the read, and its row stays hidden.
@@ -1310,6 +1315,15 @@ impl ControllerLoop {
                 } else if topic == events::PROJECT_GROUPS_CHANGED {
                     if self.view.status("project-groups").is_some() {
                         self.request(WorkspaceRequest::ProjectGroups);
+                    }
+                } else if topic == events::TICKETS_PROPOSALS_CHANGED {
+                    // A hub that refused the first read refuses every one.
+                    let refused = self
+                        .view
+                        .status("ticket-proposals")
+                        .is_some_and(|s| !s.loading && s.error.is_some());
+                    if !refused && self.view.may_call(methods::TICKETS_PROPOSALS) {
+                        self.request(WorkspaceRequest::TicketProposals);
                     }
                 } else if topic == events::SESSION_OPEN_CHANGED {
                     if self.view.sessions.adopt_open_document(&data) {
@@ -1525,6 +1539,7 @@ impl ControllerLoop {
             events::SESSION_SEEN_CHANGED.into(),
             events::SESSION_TRIAGE_CHANGED.into(),
             events::LOOKOUT_CHANGED.into(),
+            events::TICKETS_PROPOSALS_CHANGED.into(),
             events::HUB_PEER_CONNECTED.into(),
             events::HUB_PEER_DISCONNECTED.into(),
         ]);

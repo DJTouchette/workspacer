@@ -78,6 +78,15 @@ pub(in crate::ui) struct FieldUi {
     pub control: Control,
 }
 
+/// The form a row of fields belongs to.
+#[derive(Clone, Copy)]
+pub(super) enum Form {
+    Move,
+    Create,
+    /// The proposal being edited.
+    Proposal,
+}
+
 pub(in crate::ui) enum Control {
     Text(Entity<InputState>),
     Select(Picker),
@@ -134,7 +143,7 @@ fn fill_picker(
 }
 
 impl FieldUi {
-    fn new(field: Field, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub(super) fn new(field: Field, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let control = match field.kind {
             FieldKind::Select => Control::Select(picker(
                 "ticket-option",
@@ -155,7 +164,27 @@ impl FieldUi {
         Self { field, control }
     }
 
-    fn answer(&self, cx: &App) -> Option<Answer> {
+    /// Fill in what was answered before.
+    pub(super) fn set(
+        &mut self,
+        answer: &Answer,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let text = match answer {
+            Answer::Text(text) => text.clone(),
+            Answer::List(words) => words.join(" "),
+        };
+        match &mut self.control {
+            Control::Text(input) => input.update(cx, |i, cx| i.set_value(text, window, cx)),
+            Control::Select(picker) => {
+                picker.update(cx, |p, cx| p.set_selected_value(&text, window, cx))
+            }
+            Control::Me(on) => *on = text == "me",
+        }
+    }
+
+    pub(super) fn answer(&self, cx: &App) -> Option<Answer> {
         match &self.control {
             Control::Text(input) => {
                 let text = input.read(cx).value().trim().to_owned();
@@ -286,7 +315,7 @@ impl Workspace {
     }
 
     /// A read behind the page: it leaves the page's notice alone.
-    fn read_tickets(&mut self, request: WorkspaceRequest, cx: &mut Context<Self>) {
+    pub(super) fn read_tickets(&mut self, request: WorkspaceRequest, cx: &mut Context<Self>) {
         self.command(Command::Request(request.into()), cx);
     }
 
@@ -754,7 +783,7 @@ impl Workspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("Move to {}", form.mv.status)),
                         )
-                        .children(self.render_ticket_fields(&form.fields, true, busy, cx))
+                        .children(self.render_ticket_fields(&form.fields, Form::Move, busy, cx))
                         .child(
                             div()
                                 .flex()
@@ -793,11 +822,10 @@ impl Workspace {
 
     // ---- fields ----
 
-    /// `moving`: the fields are the move form's, else the create form's.
-    fn render_ticket_fields(
+    pub(super) fn render_ticket_fields(
         &self,
         fields: &[FieldUi],
-        moving: bool,
+        form: Form,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
@@ -821,11 +849,11 @@ impl Workspace {
                         .checked(*on)
                         .disabled(busy)
                         .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            let writes = &mut this.tickets.writes;
-                            let fields = if moving {
-                                writes.moving.as_mut().map(|m| &mut m.fields)
-                            } else {
-                                writes.create.as_mut().map(|c| &mut c.fields)
+                            let page = &mut this.tickets;
+                            let fields = match form {
+                                Form::Move => page.writes.moving.as_mut().map(|m| &mut m.fields),
+                                Form::Create => page.writes.create.as_mut().map(|c| &mut c.fields),
+                                Form::Proposal => page.proposals.fields(),
                             };
                             if let Some(field) = fields.and_then(|f| f.get_mut(ix)) {
                                 field.control = Control::Me(*on);
@@ -844,7 +872,7 @@ impl Workspace {
             .collect()
     }
 
-    fn ticket_field(
+    pub(super) fn ticket_field(
         &self,
         label: impl Into<SharedString>,
         selector: String,
@@ -1324,7 +1352,7 @@ impl Workspace {
                     Input::new(&form.description).small().disabled(creating),
                 ))
             })
-            .children(self.render_ticket_fields(&form.fields, false, creating, cx))
+            .children(self.render_ticket_fields(&form.fields, Form::Create, creating, cx))
             .children(reading)
             .children(blocked)
             .children(
