@@ -370,7 +370,7 @@ impl Workspace {
                 // Its composer is not the one on screen.
                 let mut roster = view.sessions.roster.iter();
                 let title = roster.find(|s| s.id == settled.session).map(|s| s.title());
-                format!("{}: {words}", title.as_deref().unwrap_or("Another session"))
+                format!("{}: {words}", title.unwrap_or("Another session"))
             };
             self.restore_sent_draft(session, &sent, window, cx);
             cx.notify();
