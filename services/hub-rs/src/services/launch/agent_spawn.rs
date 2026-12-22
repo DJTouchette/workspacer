@@ -1248,8 +1248,13 @@ fn resume_selection(params: &mut Value, previous: &Value) {
         params["model"] = json!(prior_model);
     }
     let requested = text(params, "model").trim().to_owned();
-    if requested.is_empty() || requested == prior_model {
-        let selection = &previous["launchSelection"];
+    let selection = &previous["launchSelection"];
+    // Clients name the model by its identity (`opus`), the record by its
+    // launch spelling (`opus[1m]`): the same model either way.
+    if requested.is_empty()
+        || requested == prior_model
+        || requested == text(selection, "modelIdentity")
+    {
         for key in ["contextWindow", "effort", "modelIdentity", "exactModel"] {
             let value = &selection[key];
             if absent(params, key) && !value.is_null() && value.as_str() != Some("") {
@@ -1328,6 +1333,13 @@ mod resume_selection_tests {
             params.get("skipPermissions").is_none(),
             "access is all or nothing"
         );
+
+        // The identity of a model launched as `opus[1m]` is that model.
+        let mut previous = launched();
+        previous["settings"]["model"] = json!("opus[1m]");
+        let mut params = json!({"model": "opus"});
+        resume_selection(&mut params, &previous);
+        assert_eq!(params["contextWindow"], 1000000);
 
         let mut params = json!({"model": "sonnet"});
         resume_selection(&mut params, &launched());

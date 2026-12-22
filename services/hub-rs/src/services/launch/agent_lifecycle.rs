@@ -334,24 +334,47 @@ impl Lifecycle {
             else {
                 return Ok(());
             };
-            for key in ["model", "effort", "permissionMode"] {
-                if let Some(value) = patch["settings"][key].as_str() {
-                    if !row.metadata["settings"].is_object() {
-                        row.metadata["settings"] = json!({});
-                    }
-                    row.metadata["settings"][key] = value.into();
-                    if key == "effort" {
-                        // Only this confirmed-control path supplies liveEffort;
-                        // configured/requested launch effort is not observation.
-                        row.metadata["liveEffort"] = value.into();
-                    }
-                }
+            merge_controls(&mut row.metadata, patch);
+            if let Some(effort) = patch["settings"]["effort"].as_str() {
+                // Only this confirmed-control path supplies liveEffort;
+                // configured/requested launch effort is not observation.
+                row.metadata["liveEffort"] = effort.into();
             }
             if let Some(value) = patch["livePermissionMode"].as_str() {
                 row.metadata["livePermissionMode"] = value.into();
             }
-            if patch["requestedSelection"].is_object() {
-                row.metadata["requestedSelection"] = patch["requestedSelection"].clone();
+            changed = true;
+            Ok(())
+        })?;
+        Ok(changed)
+    }
+    /// Record the model or effort a stopped session starts with next: what its
+    /// resume inherits ([`super::agent_spawn`]'s `resume_selection`). `false`
+    /// when that launch is no longer the session's last, or is starting.
+    pub async fn note_next_start(
+        &self,
+        session: &str,
+        generation: &str,
+        patch: &Value,
+    ) -> Result<bool> {
+        let _operation = self.operations.lock().await;
+        if self.closing.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(false);
+        }
+        let mut changed = false;
+        self.update(|rows| {
+            let Some(row) = rows
+                .get_mut(session)
+                .filter(|r| r.generation == generation && r.phase != Phase::Preparing)
+            else {
+                return Ok(());
+            };
+            merge_controls(&mut row.metadata, patch);
+            if patch["settings"]["effort"].is_string()
+                && let Some(metadata) = row.metadata.as_object_mut()
+            {
+                // What the ended process ran at; no longer what is shown.
+                metadata.remove("liveEffort");
             }
             changed = true;
             Ok(())
@@ -1008,6 +1031,49 @@ impl Lifecycle {
             })?;
         }
         Ok(true)
+    }
+}
+/// Fold a model, effort or access change into a launch record: `settings` and
+/// `requestedSelection` for display, `launchSelection` for the next resume or
+/// fork, which would otherwise pair the new model with the old one's window
+/// and identity.
+fn merge_controls(metadata: &mut Value, patch: &Value) {
+    for key in ["model", "effort", "permissionMode"] {
+        if let Some(value) = patch["settings"][key].as_str() {
+            if !metadata["settings"].is_object() {
+                metadata["settings"] = json!({});
+            }
+            metadata["settings"][key] = value.into();
+        }
+    }
+    let requested = &patch["requestedSelection"];
+    if requested.is_object() {
+        metadata["requestedSelection"] = requested.clone();
+    }
+    let mut selection = metadata["launchSelection"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if patch["settings"]["model"].is_string() {
+        if selection.get("modelIdentity") != requested.get("model") {
+            selection.remove("exactModel");
+        }
+        for (key, value) in [
+            ("modelIdentity", &requested["model"]),
+            ("contextWindow", &requested["contextWindow"]),
+        ] {
+            if value.is_null() {
+                selection.remove(key);
+            } else {
+                selection.insert(key.into(), value.clone());
+            }
+        }
+    }
+    if let Some(effort) = patch["settings"]["effort"].as_str() {
+        selection.insert("effort".into(), effort.into());
+    }
+    if !selection.is_empty() {
+        metadata["launchSelection"] = selection.into();
     }
 }
 fn validate(plan: &Plan) -> Result<()> {
