@@ -80,6 +80,7 @@ dedicated rename PRs listed in §7 of the plan.
 | **Worker** | A Child session dispatched by a Fleet Manager. Only this. | worker for machines; the native controller's `Worker` struct |
 | **Dispatch** | A Fleet Manager handing work to a Worker; **Dispatch record** is its history. | `TaskStore`, `taskId` for this |
 | **Wake** | The Hub nudging a Fleet Manager when watched Workers change. | |
+| **Link update** | The Hub telling a Session about something it is linked to (a pull request's new comments). A user message by transport, never the user's words: clients draw a card, the Lookout skips it. | `wake`, `notification` for this |
 | **Manager replacement** | Succession of a Fleet Manager role to a new Session. No longer started (dropped with Electron); its journal still records lineage. | handoff for this |
 | **Workflow** | A multi-agent recipe run by the Hub. | |
 | **Job** | A scheduled spec on the Hub; each execution is a **Run**. A job an agent proposes stays disabled until the owner approves it. The Lookout writes its own (`createdBy: lookout`, a plain spawn that usually names a **Skill**): on demand without approval, on a schedule only as a proposal. | `job` for in-flight futures (native `Worker.jobs`), `child_job::Job` (an OS job object, rename to `ProcessJob`) |

@@ -1,0 +1,8 @@
+{
+  "headers": {
+    "pull-request": "[pull request] New review comments on "
+  },
+  "tails": {
+    "pull-request": "Read the full threads with the pull_request tool. Address each comment, reply_pull_request with what you changed, and resolve_pull_request_thread once it is fully handled."
+  }
+}

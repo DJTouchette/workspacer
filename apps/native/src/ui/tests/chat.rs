@@ -1520,6 +1520,68 @@ fn multi_worker_wakes_share_a_title_and_guard_foreign_sessions(cx: &mut TestAppC
     assert!(matches!(next_effect(&mut commands), Some(Command::Select(id)) if id == "worker-2"));
 }
 
+/// The hub's update about a linked pull request is Workspacer's card, not a
+/// "You" bubble: it opens the pull request and collapses a long comment.
+#[gpui::test]
+fn link_updates_render_as_workspacer_cards_not_user_bubbles(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    let long = "  > word\n".repeat(20);
+    let text = format!(
+        "[pull request] New review comments on acme/app #12 https://github.com/acme/app/pull/12 (3 new):\n\n- src/a.rs:3 (thread T1)\n  rev:\n  > Rename it\n  sam:\n{long}\n- src/b.rs:9 (thr\n  … (more in the pull_request tool)\n\nRead the full threads."
+    );
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.update_view(Arc::new(fleet_wake_view(&text, false)), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    let card = visual.debug_bounds("link-update-card").unwrap();
+    let column = visual.debug_bounds("chat-content-column").unwrap();
+    assert!(card.size.width >= column.size.width - px(8.));
+    assert!(visual.debug_bounds("fleet-card").is_none());
+    assert!(visual.debug_bounds("link-update-card-status").is_some());
+    assert!(visual.debug_bounds("link-update-shortened").is_some());
+    assert!(visual.debug_bounds("link-update-entry-1").is_none());
+    // The chat follows its end; bring the card's header into view.
+    workspace.update(&mut visual, |this, cx| {
+        this.list.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    });
+    visual.run_until_parked();
+    let open = visual.debug_bounds("link-update-open").unwrap();
+    visual.simulate_click(open.center(), gpui::Modifiers::default());
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://github.com/acme/app/pull/12")
+    );
+    let closed = visual.debug_bounds("link-update-comment-0-1").unwrap();
+    let toggle = visual.debug_bounds("fleet-toggle-Full comment").unwrap();
+    visual.simulate_click(toggle.center(), gpui::Modifiers::default());
+    visual.run_until_parked();
+    let opened = visual.debug_bounds("link-update-comment-0-1").unwrap();
+    assert!(opened.size.height > closed.size.height * 2.);
+}
+
+#[gpui::test]
+fn malformed_link_updates_keep_the_ordinary_bubble(cx: &mut TestAppContext) {
+    let (workspace, mut visual, _, _) = fixture(cx);
+    visual.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let view = fleet_wake_view(
+                "[pull request] New review comments on acme/app #12 https://github.com/acme/app/pull/12 (1 new):\n\n- not a thread\n  rev:\n  > Hi",
+                false,
+            );
+            this.update_view(Arc::new(view), window, cx)
+        })
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("link-update-card").is_none());
+    assert!(visual.debug_bounds("last-transcript-row").is_some());
+}
+
 #[gpui::test]
 fn ordinary_user_messages_keep_their_bubble(cx: &mut TestAppContext) {
     // A fresh window: no card has ever rendered (see debug_bounds note).

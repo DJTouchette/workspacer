@@ -21,7 +21,7 @@ const names = ['plus', 'folder', 'folder-open', 'book-open', 'settings', 'search
   'circle-check', 'circle-x', 'eye-off', 'inbox', 'square-terminal', 'bot', 'file', 'copy', 'external-link',
   'loader-circle', 'calendar', 'star', 'redo', 'info', 'palette', 'globe', 'bell', 'user-round', 'file-diff',
   'message-square-plus', 'reply', 'megaphone', 'gallery-vertical-end', 'square', 'pause', 'play', 'snowflake',
-  'sparkles', 'git-branch', 'paperclip', 'ellipsis', 'archive', 'history', 'shield-check', 'type', 'smartphone',
+  'sparkles', 'git-branch', 'git-pull-request', 'paperclip', 'ellipsis', 'archive', 'history', 'shield-check', 'type', 'smartphone',
   'server', 'zap', 'list-checks', 'clock', 'refresh-cw', 'circle-stop', 'pin', 'trash-2', 'rotate-ccw', 'wifi-off',
   'image', 'moon', 'sun', 'power', 'file-text', 'pencil', 'list-todo'];
 let out = '<svg xmlns="http://www.w3.org/2000/svg">\n';
