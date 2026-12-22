@@ -1586,8 +1586,8 @@ impl Workspace {
             // A composer resume reports here, on the conversation it resumes,
             // not in the New Agent form; the draft is only cleared once it took.
             if let Some(resumed) = self.resuming.take() {
-                let resume = self.resume_answered().unwrap_or_default();
-                let sent = &resume.sent;
+                let out = self.extras.resume_out.take();
+                let sent = &out.map(|out| out.1).unwrap_or_default();
                 // The hub took the resume but not its message: the draft
                 // comes back the way a refusal returns it, ahead of anything
                 // typed since, rather than replacing that.
@@ -1612,26 +1612,29 @@ impl Workspace {
                         } else {
                             // Held until the session shows the resume took: a
                             // provider that finds nothing to resume says so
-                            // only once its CLI has started (`watch_resumes`).
+                            // only once its CLI has started (`settle_resumes`).
                             self.let_sent_draft_go(&resumed, sent, window, cx);
-                            self.watch_resume(resume);
+                            let sent = sent.clone().cleared();
+                            self.extras.resumed.insert(receipt.number, sent);
                         }
                     }
                 }
             } else if self.spawn_pending
-                && let Some(resume) = self.resume_answered()
+                && let Some((session, sent)) = self.extras.resume_out.take()
             {
                 // A resume from the form (Session details › Resume session…):
                 // settled the same way, its message the form's prompt. A
                 // refused one leaves the prompt on the form.
                 match &receipt.error {
                     Some(error) if kept::says_no_conversation(error) => {
-                        self.mark_no_conversation(&resume.session);
+                        self.mark_no_conversation(&session);
                     }
                     Some(_) => {}
                     // Also one with no first message: its CLI may find no
                     // conversation just the same.
-                    None if receipt.unsent_message.is_none() => self.watch_resume(resume),
+                    None if receipt.unsent_message.is_none() => {
+                        self.extras.resumed.insert(receipt.number, sent);
+                    }
                     None => {}
                 }
             }
@@ -1995,7 +1998,7 @@ impl Workspace {
         // below reads what needs you.
         self.mark_viewed_seen(window, cx);
         self.note_conversation_read();
-        self.watch_resumes(window, cx);
+        self.settle_resumes(window, cx);
         self.sync_triage(cx);
         self.sync_lookout(cx);
         self.sync_first_tidy(cx);
@@ -2438,15 +2441,8 @@ impl Workspace {
         }
         // The hub resumes a paused manager or Lookout conversation itself,
         // or the one that took its place.
-        let hub_resumes = self
-            .selected_session()
-            .filter(|s| self.hub_resumes(s))
-            .cloned();
-        if let Some(session) = &hub_resumes {
-            if kind == Submit::Queue {
-                return;
-            }
-            self.hub_resume_out(session);
+        if kind == Submit::Queue && self.selected_session().is_some_and(|s| self.hub_resumes(s)) {
+            return;
         }
         let images = self.attachment_images(id.as_str());
         if kind == Submit::Queue && !images.is_empty() {
@@ -2650,25 +2646,20 @@ impl Workspace {
             return;
         }
         let cwd = request.cwd.clone();
-        // A resume from here is watched like the composer's: its prompt is
-        // the message whose echo settles it (`watch_resumes`).
-        let resume = request.resume_session_id.as_deref().map(|id| {
-            let shown = (self.view.is_selected(id)
-                && self.view.sessions.child.is_none()
-                && !self.view.conversation.loading)
-                .then_some(&self.view.conversation.transcript.rows);
+        // A resume from here is settled like the composer's, its prompt the
+        // draft it took (`settle_resumes`).
+        let resume = request.resume_session_id.clone().map(|id| {
             let message = request.message.clone();
-            let sent = sessions::sent::SentDraft::new(message.clone(), message).cleared();
-            let row = self.view.sessions.roster.iter().find(|s| s.id == *id);
-            kept::Resume::new(id, row, sent, shown)
+            let sent = sessions::sent::SentDraft::new(message.clone(), message);
+            (id, sent.cleared())
         });
         match request
             .params()
             .and_then(|_| self.controller.command(Command::Create(request)))
         {
             Ok(()) => {
-                if let Some(resume) = resume {
-                    self.resume_out(resume);
+                if resume.is_some() {
+                    self.extras.resume_out = resume;
                 }
                 self.spawn_pending = true;
                 self.launched_cwd = cwd;

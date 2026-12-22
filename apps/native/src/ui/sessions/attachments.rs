@@ -78,7 +78,6 @@ impl Workspace {
                 // Refused: it stays in the composer, with its attachments,
                 // quotes and references.
                 self.extras.sent_drafts.remove(session);
-                self.extras.hub_resumes.remove(session);
             }
         }
     }

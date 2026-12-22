@@ -499,6 +499,17 @@ impl Backend {
             .await
     }
 
+    /// [`Self::conversation`], also asking whether the provider's own
+    /// transcript holds the message sent with `uuid` (`message_recorded` in
+    /// the reply; a hub or daemon that cannot say leaves it out).
+    pub async fn message_read(&self, id: &str, limit: usize, uuid: Option<&str>) -> Result<Value> {
+        let mut params = json!({"sessionId":id,"limit":limit});
+        if let Some(uuid) = uuid {
+            params["messageUuid"] = json!(uuid);
+        }
+        self.hub.call(methods::SESSIONS_CONVERSATION, params).await
+    }
+
     /// The items updated after sequence `since` (the newest `limit` of
     /// them): a poll where no push feed exists. Coalesced fragments advance
     /// their item's sequence, so the newest item held comes back grown.
@@ -609,8 +620,17 @@ impl Backend {
         self.hub.topics(topics).await
     }
 
-    pub async fn action(&self, id: &str, action: &Action, _stream: bool) -> Result<Value> {
-        let (method, params) = action.wire(id);
+    /// `message_uuid`: this client's own id for a sent message.
+    pub async fn action(
+        &self,
+        id: &str,
+        action: &Action,
+        message_uuid: Option<&str>,
+    ) -> Result<Value> {
+        let (method, mut params) = action.wire(id);
+        if let Some(uuid) = message_uuid {
+            params["messageUuid"] = json!(uuid);
+        }
         let mut reply = self.call(method, params).await?;
         // Model then effort: the effort call only follows an accepted model
         // change, and its refusal is reported without hiding that the model

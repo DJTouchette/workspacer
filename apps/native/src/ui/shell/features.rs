@@ -174,9 +174,6 @@ pub(in crate::ui) struct Extras {
     pub slash_list_height: gpui::Pixels,
     /// Each session's draft out as a send, until its receipt.
     pub sent_drafts: HashMap<String, crate::ui::sessions::sent::SentDraft>,
-    /// Sends to a stopped session the hub may resume with them, until their
-    /// receipt: each knows where the conversation ended.
-    pub hub_resumes: HashMap<String, crate::ui::sessions::kept::Resume>,
     /// Where the composer's caret or selection started when last seen
     /// (UTF-16): where the next change to it begins.
     pub composer_from: usize,
@@ -315,10 +312,13 @@ pub(in crate::ui) struct Extras {
     /// whether it was seen at rest since: shown stopped meanwhile
     /// ([`Workspace::end_refused`]).
     pub refused_live: std::collections::BTreeMap<String, bool>,
-    /// Resumes out or taken by the hub, one per session, each with the draft
-    /// it carried until its conversation says whether it took: a provider
-    /// that then finds no conversation to resume gives the draft back.
-    pub resumes: Vec<crate::ui::sessions::kept::Resume>,
+    /// The resume this window has out (one launch at a time): its session,
+    /// and the draft it took until its receipt.
+    pub resume_out: Option<(String, crate::ui::sessions::sent::SentDraft)>,
+    /// The drafts of the resumes the hub took, by the number they went out
+    /// as, until the controller says what became of each
+    /// ([`Workspace::settle_resumes`]).
+    pub resumed: std::collections::BTreeMap<u64, crate::ui::sessions::sent::SentDraft>,
     /// The paused session opened to resume, or whose composer took focus:
     /// it is pre-warmed while it stays open ([`Workspace::sync_prewarm`]).
     pub prewarm_asked: Option<String>,
@@ -456,7 +456,6 @@ impl Extras {
             slash_menu_height: gpui::Pixels::ZERO,
             slash_list_height: gpui::Pixels::ZERO,
             sent_drafts: HashMap::new(),
-            hub_resumes: HashMap::new(),
             composer_from: 0,
             answer_watches: Vec::new(),
             quotes: HashMap::new(),
@@ -543,7 +542,8 @@ impl Extras {
             no_conversation: Default::default(),
             no_resume: Default::default(),
             refused_live: Default::default(),
-            resumes: Vec::new(),
+            resume_out: None,
+            resumed: Default::default(),
             rename_sent: None,
             prewarm_asked: None,
             prewarm_sent: None,

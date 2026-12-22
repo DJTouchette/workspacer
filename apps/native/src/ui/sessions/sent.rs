@@ -104,13 +104,9 @@ impl Workspace {
         };
         let from = self.extras.composer_from;
         let sent = self.extras.sent_drafts.get_mut(id.as_str());
-        let resumes = self
-            .extras
-            .resumes
-            .iter_mut()
-            .filter(|r| r.session == id.as_str())
-            .map(|r| &mut r.sent);
-        for sent in sent.into_iter().chain(resumes) {
+        let out = self.extras.resume_out.as_mut();
+        let out = out.filter(|out| out.0 == id.as_str()).map(|out| &mut out.1);
+        for sent in sent.into_iter().chain(out) {
             sent.edited(self.composer.read(cx).value().as_ref(), from);
         }
     }

@@ -234,13 +234,29 @@ A typed refusal (`error` frame `code`) also carries `sessionId`: the session it
 was routed to, which may be the successor of the one written to. Native then
 names and opens that one.
 
-Native settles a resumed message only on what the hub said since it took the
-resume (`Workspace::watch_resumes`). The Starting row is native's own patch, and
-the roster can say `stopped` (and `resumeRefused`) from the life before for a
-while. So a stop counts once the hub has reported the session running, or from
-a roster read begun `UNCONFIRMED_AFTER` (60 s) later; that one gives the message
-back without claiming it was unread. Transcript times are compared with the
-row's `lastActivity` (same host), never with this machine's clock.
+Native keeps one record per message a resume carried
+(`apps/native/src/sessions/resumes.rs`, owned by the controller loop); the
+window only holds the draft until the record's outcome (`resumes_settled`).
+
+- The message carries the client's own id (`messageUuid` on `launch.spawn` and
+  `sessions.sendMessage`, `first_message_uuid` at the engine), which a stream
+  Claude writes to its transcript. The hub's reply repeats it only when the
+  engine and provider keep it; without that echo there is no proof either way.
+- Read is settled at once, on a `started` or `completed` receipt or the agent at
+  work under the message on screen. Nothing else is concluded from what is
+  shown: it may be older than the stop.
+- Once the hub says the session stopped (it was up since, or the word is from a
+  roster read begun `UNCONFIRMED_AFTER`, 60 s, after the resume was taken), or a
+  whole roster leaves it out, native reads its conversation once more, with
+  `messageUuid`. `message_recorded: false` there is the only proof that it was
+  not read. Anything short of it gives the text back saying nothing shows
+  whether it was read.
+- `resumeRefused`, or the CLI's "No conversation found" error under the message,
+  makes it Ended instead.
+
+A linked machine's roster read keeps the snapshot events that arrived while it
+was on its way (`PeerSeed::overlay`), like the local one, so it cannot roll a
+running row back to stopped.
 
 A resume inherits the launch record's model selection (`contextWindow`,
 `effort`, `modelIdentity`, `exactModel`, for the same model only) and, when

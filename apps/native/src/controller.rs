@@ -259,6 +259,8 @@ pub(crate) enum Completion {
     Child(u64, u64, Result<Value>),
     Conversation(u64, u64, Result<Value>),
     Action(u64, SessionId, Action, Result<Value>),
+    /// (epoch, resume, its session's conversation after it ended).
+    ResumeRead(u64, u64, Result<Value>),
     /// (epoch, agent, shell generation, step)
     Terminal(u64, String, u64, ShellStep),
 }
@@ -285,8 +287,9 @@ pub(crate) struct ControllerLoop {
     /// over its reply so it cannot roll them back.
     pub(crate) fleet_overlay: BTreeMap<SessionId, SessionPatch>,
     /// Linked machines whose roster read is in flight.
-    /// (by when each was begun).
-    pub(crate) peer_seeds: BTreeMap<String, Instant>,
+    pub(crate) peer_seeds: BTreeMap<String, crate::sessions::peer_controller::PeerSeed>,
+    /// Resumes whose message is not yet known read or not, oldest first.
+    pub(crate) resumes: Vec<crate::sessions::resumes::Resume>,
     pub(crate) conversation_pending: bool,
     /// The read in flight is a linked machine's poll from this cursor: only
     /// what changed after it, folded onto the transcript held.
@@ -466,6 +469,7 @@ impl ControllerLoop {
             fleet_again: false,
             fleet_overlay: BTreeMap::new(),
             peer_seeds: BTreeMap::new(),
+            resumes: Vec::new(),
             conversation_pending: false,
             conversation_since: None,
             remote_was_busy: false,
@@ -755,6 +759,7 @@ impl ControllerLoop {
 
     /// Sends the latest view, replacing it even when no window is open.
     pub(crate) fn publish(&mut self, updates: &tokio::sync::watch::Sender<Arc<View>>) {
+        self.settle_shown_resumes();
         // Bubbles first: an echo that retires a launch's bubble ends its
         // session's starting overlay in this same roster.
         self.reconcile_messages();
@@ -1174,6 +1179,7 @@ impl ControllerLoop {
                 self.usage_pending = false;
                 self.installed_pending = false;
                 self.peer_seeds.clear();
+                self.resume_reads_lost();
                 self.view.topology.peers = Default::default();
                 self.fetch_fleet();
                 self.fetch_usage(false);
@@ -1286,6 +1292,7 @@ impl ControllerLoop {
                         && let Some(id) = crate::wire::dto::session_id(&data)
                     {
                         self.launch_session_described(id);
+                        self.resumed_session_described(&id.into());
                     }
                     return;
                 }
@@ -1488,6 +1495,11 @@ impl ControllerLoop {
                     self.terminal_done(agent, generation, step).await;
                 }
                 if routine {
+                    return;
+                }
+            }
+            Completion::ResumeRead(epoch, number, reply) if epoch == self.epoch => {
+                if !self.resume_read(number, reply) {
                     return;
                 }
             }

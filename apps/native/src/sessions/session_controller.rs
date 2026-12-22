@@ -62,7 +62,7 @@ impl LaunchTaken {
     /// that ended since the launch was taken: a mark other than the one it
     /// had then, or (the marks were not read then) one set no earlier than
     /// the launch, give or take the two clocks' difference.
-    fn marks_a_turn(&self, at: i64) -> bool {
+    pub(crate) fn marks_a_turn(&self, at: i64) -> bool {
         if self.unseen_loaded {
             Some(at) != self.unseen
         } else {
@@ -410,12 +410,19 @@ impl ControllerLoop {
         self.upsert(&patch.row());
     }
 
-    /// Folds a snapshot event into the fleet read in flight, so its reply
-    /// cannot roll this newer state back.
+    /// Folds a snapshot event into the roster read in flight for its
+    /// session's machine, so its reply cannot roll this newer state back.
     pub(crate) fn overlay_snapshot(&mut self, data: &Value) {
-        if !self.fleet_pending || self.fleet_overlay.len() >= MAX_SESSIONS {
+        let host = crate::wire::dto::session_id(data)
+            .and_then(crate::topology::federation::host_of)
+            .map(str::to_owned);
+        let overlay = match host {
+            None => self.fleet_pending.then_some(&mut self.fleet_overlay),
+            Some(host) => self.peer_seeds.get_mut(&host).map(|seed| &mut seed.overlay),
+        };
+        let Some(overlay) = overlay.filter(|overlay| overlay.len() < MAX_SESSIONS) else {
             return;
-        }
+        };
         // Store the projection rather than retaining rich transcripts.
         let mut newer = SessionPatch::project(data);
         let Some(id) = newer.id().cloned() else {
@@ -439,8 +446,11 @@ impl ControllerLoop {
                 newer.workflows =
                     Some(crate::wire::dto::session::workflow_rows(&session.workflows));
             }
+            if SessionPatch::carries(data, "mode") {
+                newer.resume_refused = Some(session.status.resume_refused);
+            }
         }
-        self.fleet_overlay.entry(id).or_default().absorb(newer);
+        overlay.entry(id).or_default().absorb(newer);
     }
 
     pub(crate) fn act(&mut self, session: SessionId, action: Action) {
@@ -619,13 +629,20 @@ impl ControllerLoop {
             } else {
                 self.view.shell.busy = true;
             }
+            // A message to a stopped session may resume it.
+            let resumes = self.sessions.get(&session).is_some_and(Session::stopped);
+            let uuid = match action.sent_text().filter(|_| resumes) {
+                Some(text) => {
+                    self.resume_out(number, &session, text);
+                    crate::launch::launch_controller::mint_uuid()
+                }
+                None => None,
+            };
             let backend = self.backend.clone();
-            let stream = self
-                .sessions
-                .get(&session)
-                .is_some_and(|s| s.transport.is_stream());
             self.push_in_flight(Box::pin(async move {
-                let result = backend.action(session.as_str(), &action, stream).await;
+                let result = backend
+                    .action(session.as_str(), &action, uuid.as_deref())
+                    .await;
                 Completion::Action(number, session, action, result)
             }));
         }
@@ -747,9 +764,6 @@ impl ControllerLoop {
                     .and_then(|shown| self.sessions.get(&shown.session))
                     .cloned();
                 self.fleet_landed = self.fleet_reads;
-                let begun = self.last_fleet.into_std();
-                let begun_by = &mut self.view.sessions.roster_begun;
-                begun_by.insert(String::new(), begun);
                 // What the hub listed (or said of since the read was asked),
                 // for a launch bubble whose session has left the roster:
                 // read from the reply, not the rows kept here regardless.
@@ -783,6 +797,9 @@ impl ControllerLoop {
                 for (_, patch) in std::mem::take(&mut self.fleet_overlay) {
                     self.upsert_patch(&patch);
                 }
+                self.resumed_sessions_listed(None, self.last_fleet.into_std(), |id| {
+                    whole && !listed.contains(id)
+                });
                 // A launch's bubble that this read and a later one both say
                 // is stopped (or, read whole, left out), well after the hub
                 // took it (`UNCONFIRMED_AFTER`), and that nothing retired (a
@@ -964,7 +981,7 @@ impl ControllerLoop {
         {
             pending.accepted = true;
             pending.queued |= queued && !pending.now;
-            pending.uuid = message_uuid;
+            pending.uuid = message_uuid.clone();
         }
         let delivered = reply
             .as_ref()
@@ -977,6 +994,18 @@ impl ControllerLoop {
                 resumed: false,
                 went_to: refused_by,
             });
+        // The hub knew it had stopped before this client did.
+        if delivered.resumed
+            && !self.resumes.iter().any(|r| r.number == number)
+            && let Some(text) = action.sent_text()
+        {
+            self.resume_out(number, &session, text);
+        }
+        let resumed = delivered.went_to.as_ref().unwrap_or(&session);
+        self.resume_answered(
+            number,
+            (error.is_none() && delivered.resumed).then_some((resumed, message_uuid)),
+        );
         if delivered.went_to.is_some() {
             // It is echoed there, never here.
             self.view

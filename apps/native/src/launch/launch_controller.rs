@@ -48,10 +48,10 @@ pub(crate) struct LaunchShown {
     pub(crate) proposals: u8,
 }
 
-/// A fresh session id in the one form a hub accepts from a client: a
-/// version 4 UUID, lowercase and hyphenated. `None` without randomness
-/// (the launch then goes out with no proposal, as it always did).
-pub(crate) fn mint_session_id() -> Option<String> {
+/// A fresh id (a session's, or a message's) in the one form a hub accepts
+/// from a client: a version 4 UUID, lowercase and hyphenated. `None` without
+/// randomness (what it was for then goes out with none, as it always did).
+pub(crate) fn mint_uuid() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).ok()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -308,6 +308,12 @@ impl ControllerLoop {
                     request.resume_session_id.as_deref().map(SessionId::from);
                 // A resume of the session held warm adopts it at the hub.
                 self.prewarm_launched(request.resume_session_id.as_deref());
+                if let Some(id) = request.resume_session_id.as_deref() {
+                    self.resume_out(number, &id.into(), request.message.trim());
+                    if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
+                        params["messageUuid"] = json!(uuid);
+                    }
+                }
                 self.show_resume(number, &request);
                 if let Some(id) = self.show_launch(number, &request).await {
                     params["sessionId"] = json!(id.as_str());
@@ -346,7 +352,7 @@ impl ControllerLoop {
         {
             return None;
         }
-        let id = SessionId::from(mint_session_id()?.as_str());
+        let id = SessionId::from(mint_uuid()?.as_str());
         // Only what the hub reports at work while this one is shown counts.
         self.seen_at_work.clear();
         self.launch_shown = Some(LaunchShown {
@@ -569,7 +575,7 @@ impl ControllerLoop {
         let number = shown.number;
         self.unshow_launch(&shown).await;
         let again = (refusal.contains("already in use") && shown.proposals < 3)
-            .then(mint_session_id)
+            .then(mint_uuid)
             .flatten();
         if let Some(id) = again {
             let id = SessionId::from(id.as_str());
@@ -1058,6 +1064,12 @@ impl ControllerLoop {
                     self.upsert_patch(&SessionPatch::resume_taken(id.clone()));
                 }
                 self.keep_created_row(row);
+                // One the hub took without its message has nothing to follow:
+                // the words are back already.
+                self.resume_answered(
+                    number,
+                    (unsent_message.is_none()).then(|| (&id, spawned.message_uuid.clone())),
+                );
                 // The first message of the user's own launch shows as theirs
                 // until the transcript echoes it. A handoff's takeover
                 // message is the app's, and a resume that was not on screen
@@ -1149,6 +1161,7 @@ impl ControllerLoop {
                     self.unshow_launch(shown).await;
                 }
                 self.settle_launch_message(number, None, false);
+                self.resume_answered(number, None);
                 if let Some(resume) = resume_shown {
                     // The row still reads Starting (as shown here, or by a
                     // snapshot the hub sent before it refused): it goes back

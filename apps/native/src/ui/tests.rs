@@ -75,11 +75,20 @@ pub(super) fn fixture(
     tokio::sync::mpsc::Receiver<Command>,
     tokio::sync::watch::Sender<Arc<View>>,
 ) {
+    let (controller, commands, updates) = Controller::test_channels();
+    let (workspace, visual) = fixture_on(cx, controller);
+    (workspace, visual, commands, updates)
+}
+
+/// [`fixture`]'s window over `controller`.
+pub(super) fn fixture_on(
+    cx: &mut TestAppContext,
+    controller: Controller,
+) -> (Entity<Workspace>, VisualTestContext) {
     cx.update(|cx| {
         gpui_component::init(cx);
         bind_keys(cx);
     });
-    let (controller, commands, updates) = Controller::test_channels();
     let mut workspace = None;
     let window = cx.add_window(|window, cx| {
         let view = cx.new(|cx| {
@@ -94,7 +103,7 @@ pub(super) fn fixture(
     });
     let visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(size(px(1000.), px(700.)));
-    (workspace.unwrap(), visual, commands, updates)
+    (workspace.unwrap(), visual)
 }
 
 /// Reads the launch form and project list issue on their own (including

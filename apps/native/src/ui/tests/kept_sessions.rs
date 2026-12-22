@@ -2,7 +2,9 @@
 //! open set (`sessionOpen`) lists, without an `ended` mark, is paused and
 //! picks back up from its composer. A row the hub marks `starting` (or still
 //! in `unknown`) reads Starting. This device keeps no list of its own.
+use super::resumed_messages::settled;
 use super::*;
+use wks_native::sessions::resumes::Fate;
 
 pub(super) fn fleet(sessions: Vec<Session>, selected: &str) -> View {
     let mut view = View::default();
@@ -453,16 +455,14 @@ pub(super) fn refused(view: &View, number: u64, session: &str, text: &str, error
 
 /// The draft of the resume of `session` that waits for its receipt.
 fn resume_out(this: &Workspace, session: &str) -> Option<String> {
-    let mut resumes = this.extras.resumes.iter();
-    let resume = resumes.find(|r| r.taken.is_none() && r.session == session)?;
-    Some(resume.sent.draft.clone())
+    let (resumed, sent) = this.extras.resume_out.as_ref()?;
+    (resumed == session).then(|| sent.draft.clone())
 }
 
-/// The hub took a resume of `session`, and nothing says yet whether the
-/// provider did.
-pub(super) fn watched(this: &Workspace, session: &str) -> bool {
-    let mut resumes = this.extras.resumes.iter();
-    resumes.any(|r| r.taken.is_some() && r.session == session)
+/// The hub took the resume that went out as `number`, whose draft is held
+/// until the controller says what became of it.
+pub(super) fn watched(this: &Workspace, number: u64) -> bool {
+    this.extras.resumed.contains_key(&number)
 }
 
 /// Type `text` after what the composer holds.
@@ -614,7 +614,7 @@ fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAp
             show(&workspace, &mut visual, next.clone());
             workspace.read_with(&visual, |this, _| {
                 assert!(
-                    watched(this, "a"),
+                    watched(this, 1),
                     "{case}: rows from before the resume prove nothing"
                 );
             });
@@ -626,12 +626,13 @@ fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAp
             workspace.read_with(&visual, |this, cx| {
                 assert!(this.view.sessions.roster[0].working(), "{case}");
                 assert_eq!(this.composer.read(cx).value(), "", "{case}: on its way");
-                assert!(watched(this, "a"), "{case}: at work proves nothing yet");
+                assert!(watched(this, 1), "{case}: at work proves nothing yet");
             });
             // Then the CLI's refusal under the message, and the stop.
             next.conversation = responding.conversation.clone();
             let refusal = format!("⚠️ Error: {error}\n");
             push_rows(&mut next, &[("Assistant", refusal.as_str())]);
+            next = settled(&next, 1, "a", Fate::NoConversation);
         }
         show(&workspace, &mut visual, next);
         workspace.read_with(&visual, |this, cx| {
@@ -653,7 +654,7 @@ fn a_resume_with_no_conversation_reads_ended_and_keeps_the_draft(cx: &mut TestAp
                 "carry on",
                 "{case}: draft kept"
             );
-            assert!(!watched(this, "a"), "{case}");
+            assert!(!watched(this, 1), "{case}");
         });
     }
 }
@@ -694,7 +695,7 @@ fn a_form_resume_with_no_conversation_reads_ended(cx: &mut TestAppContext) {
     push_rows(&mut next, &[("You", "carry on")]);
     show(&workspace, &mut visual, next.clone());
     workspace.read_with(&visual, |this, _| {
-        assert!(watched(this, "a"), "at work proves nothing");
+        assert!(watched(this, 1), "at work proves nothing");
     });
     next.sessions.roster = Arc::new(vec![session("a", "stopped")]);
     push_rows(
@@ -704,6 +705,7 @@ fn a_form_resume_with_no_conversation_reads_ended(cx: &mut TestAppContext) {
             "⚠️ Error: No conversation found with session ID: a\n",
         )],
     );
+    let next = settled(&next, 1, "a", Fate::NoConversation);
     show(&workspace, &mut visual, next);
     workspace.read_with(&visual, |this, cx| {
         let a = &this.view.sessions.roster[0];
@@ -765,6 +767,12 @@ fn a_refused_resume_never_reads_idle_before_it_ends(cx: &mut TestAppContext) {
         };
         // As the bus sends them: the row, the prompt, then the exit.
         push_rows(&mut next, &[("Assistant", reply)]);
+        let fate = if refused {
+            Fate::NoConversation
+        } else {
+            Fate::Read
+        };
+        next = settled(&next, 1, "a", fate);
         let check = |visual: &VisualTestContext, at: &str, expected: &str| {
             workspace.read_with(visual, |this, _| {
                 let a = &this.view.sessions.roster[0];
@@ -835,12 +843,13 @@ fn a_resume_that_took_lets_its_draft_go_on_its_reply(cx: &mut TestAppContext) {
     push_rows(&mut next, &[("You", "carry on")]);
     show(&workspace, &mut visual, next.clone());
     workspace.read_with(&visual, |this, _| {
-        assert!(watched(this, "a"), "not yet");
+        assert!(watched(this, 1), "not yet");
     });
     push_rows(&mut next, &[("Assistant", "On it.")]);
+    let next = settled(&next, 1, "a", Fate::Read);
     show(&workspace, &mut visual, next);
     workspace.read_with(&visual, |this, cx| {
-        assert!(!watched(this, "a"), "it took");
+        assert!(!watched(this, 1), "it took");
         assert_eq!(this.composer.read(cx).value(), "");
         assert!(!this.nothing_to_resume(&this.view.sessions.roster[0]));
     });
@@ -1051,7 +1060,7 @@ fn a_typed_refusal_decides_the_resume_not_its_words(cx: &mut TestAppContext) {
         visual.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 this.resuming = None;
-                this.extras.resumes.clear();
+                this.extras.resume_out = None;
                 this.composer
                     .update(cx, |input, cx| input.set_value("", window, cx))
             })
@@ -1288,78 +1297,6 @@ pub(super) fn no_conversation_said(this: &Workspace) -> bool {
     this.extras.notice == crate::ui::sessions::kept::NO_CONVERSATION_FOUND
 }
 
-/// Only the CLI's own error, before the agent did anything, is a refusal.
-/// The words in a thought, a tool's output, a reply or a later message of
-/// yours leave a live session live, its composer open.
-#[gpui::test]
-fn the_refusals_words_in_a_live_conversation_refuse_nothing(cx: &mut TestAppContext) {
-    let quote = "it printed: No conversation found with session ID: x";
-    for (case, rows) in [
-        (
-            "thinking",
-            &[("Thinking", quote), ("Assistant", "On it.")][..],
-        ),
-        ("reply", &[("Assistant", quote)]),
-        ("tool output", &[("Tool", "grep"), ("Tool result", quote)]),
-        ("your words", &[("You", quote), ("Assistant", "Sure.")]),
-        (
-            "an error after a reply",
-            &[("Assistant", "On it."), ("Assistant", NO_CONVERSATION_ROW)],
-        ),
-    ] {
-        let (workspace, mut visual, _commands, _updates) = fixture(cx);
-        let view = fleet(vec![session("a", "stopped")], "a");
-        show(&workspace, &mut visual, view.clone());
-        send_text(&workspace, &mut visual, "carry on");
-        let mut next = taken(&view, 1, "a");
-        next.sessions.roster = Arc::new(vec![session("a", "responding")]);
-        push_rows(&mut next, &[("You", "carry on")]);
-        for row in rows {
-            push_rows(&mut next, &[*row]);
-            show(&workspace, &mut visual, next.clone());
-        }
-        workspace.read_with(&visual, |this, cx| {
-            let a = &this.view.sessions.roster[0];
-            assert!(!a.stopped(), "{case}: live");
-            assert!(this.extras.no_resume.is_empty(), "{case}");
-            assert!(!no_conversation_said(this), "{case}");
-            assert_eq!(this.composer.read(cx).value(), "", "{case}");
-            assert!(!watched(this, "a"), "{case}: it took");
-        });
-    }
-}
-
-/// The agent replied, then ran a tool that printed the words, all while
-/// another session was on screen: what comes first under the message
-/// decides, not what was seen first.
-#[gpui::test]
-fn a_session_read_later_is_judged_by_what_came_first(cx: &mut TestAppContext) {
-    let (workspace, mut visual, _commands, _updates) = fixture(cx);
-    let roster = |mode: &str| vec![session("a", mode), session("b", "input")];
-    show(&workspace, &mut visual, fleet(roster("stopped"), "a"));
-    send_text(&workspace, &mut visual, "carry on");
-    let away = taken(&fleet(roster("responding"), "b"), 1, "a");
-    show(&workspace, &mut visual, away.clone());
-    workspace.read_with(&visual, |this, _| assert!(watched(this, "a")));
-    let mut back = taken(&fleet(roster("responding"), "a"), 1, "a");
-    push_rows(
-        &mut back,
-        &[
-            ("You", "carry on"),
-            ("Assistant", "Looking."),
-            ("Tool", "grep"),
-            ("Tool result", NO_CONVERSATION_ROW),
-            ("Assistant", NO_CONVERSATION_ROW),
-        ],
-    );
-    show(&workspace, &mut visual, back);
-    workspace.read_with(&visual, |this, _| {
-        assert!(!this.view.sessions.roster[0].stopped());
-        assert!(this.extras.no_resume.is_empty() && !no_conversation_said(this));
-        assert!(!watched(this, "a"));
-    });
-}
-
 /// A session once refused is not refused for good: its conversation showing
 /// the agent at work since (another client resumed it) takes it back, and
 /// it is live, then resumable, again.
@@ -1375,6 +1312,7 @@ fn a_reply_after_a_refusal_takes_the_refusal_back(cx: &mut TestAppContext) {
         &mut next,
         &[("You", "carry on"), ("Assistant", NO_CONVERSATION_ROW)],
     );
+    next = settled(&next, 1, "a", Fate::NoConversation);
     show(&workspace, &mut visual, next.clone());
     show(&workspace, &mut visual, next.clone());
     workspace.read_with(&visual, |this, _| {
@@ -1413,13 +1351,13 @@ fn two_resumes_are_each_settled_when_shown(cx: &mut TestAppContext) {
     let mut both = taken(&roster("input", "responding", "b"), 2, "b");
     show(&workspace, &mut visual, both.clone());
     workspace.read_with(&visual, |this, _| {
-        assert!(watched(this, "a"), "{:?}", this.extras.resumes);
-        assert!(watched(this, "b"), "{:?}", this.extras.resumes);
+        assert!(watched(this, 1) && watched(this, 2));
     });
     push_rows(&mut both, &[("You", "second"), ("Assistant", "On it.")]);
+    let both = settled(&both, 2, "b", Fate::Read);
     show(&workspace, &mut visual, both);
     workspace.read_with(&visual, |this, _| {
-        assert!(watched(this, "a") && !watched(this, "b"));
+        assert!(watched(this, 1) && !watched(this, 2));
     });
     // A's refusal landed while B was open.
     let mut back = taken(&roster("stopped", "responding", "a"), 2, "b");
@@ -1427,49 +1365,14 @@ fn two_resumes_are_each_settled_when_shown(cx: &mut TestAppContext) {
         &mut back,
         &[("You", "first"), ("Assistant", NO_CONVERSATION_ROW)],
     );
+    let back = settled(&back, 1, "a", Fate::NoConversation);
     show(&workspace, &mut visual, back);
     workspace.read_with(&visual, |this, cx| {
         assert!(this.nothing_to_resume(&this.view.sessions.roster[0]));
         assert!(no_conversation_said(this));
         assert_eq!(this.composer.read(cx).value(), "first", "draft back");
-        assert!(!watched(this, "a"));
+        assert!(!watched(this, 1));
     });
-}
-
-/// Resumed before its conversation was read, with words it holds from
-/// before: that older message and its reply are not this resume's, so its
-/// refusal is still heard.
-#[gpui::test]
-fn the_same_words_from_before_an_unread_resume_settle_nothing(cx: &mut TestAppContext) {
-    for timed in [true, false] {
-        let (workspace, mut visual, _commands, _updates) = fixture(cx);
-        let mut view = fleet(vec![session("a", "stopped")], "a");
-        view.conversation.loading = true;
-        show(&workspace, &mut visual, view.clone());
-        send_text(&workspace, &mut visual, "continue");
-        let mut next = taken(&view, 1, "a");
-        next.conversation.loading = false;
-        next.sessions.roster = Arc::new(vec![session("a", "responding")]);
-        push_rows(&mut next, &[("You", "continue"), ("Assistant", "Done.")]);
-        if timed {
-            for row in next.conversation.transcript.rows.iter_mut() {
-                Arc::make_mut(row).timestamp_ms = Some(1_000);
-            }
-        }
-        show(&workspace, &mut visual, next.clone());
-        workspace.read_with(&visual, |this, _| {
-            assert!(watched(this, "a"), "timed {timed}: not this resume's reply");
-        });
-        push_rows(
-            &mut next,
-            &[("You", "continue"), ("Assistant", NO_CONVERSATION_ROW)],
-        );
-        show(&workspace, &mut visual, next);
-        workspace.read_with(&visual, |this, cx| {
-            assert!(no_conversation_said(this), "timed {timed}");
-            assert_eq!(this.composer.read(cx).value(), "continue");
-        });
-    }
 }
 
 /// What a resume's message carried goes with it once the hub takes it, and
@@ -1513,6 +1416,7 @@ fn a_resumes_attachments_go_with_it_and_come_back_refused(cx: &mut TestAppContex
             ("Assistant", NO_CONVERSATION_ROW),
         ],
     );
+    let next = settled(&next, 1, "a", Fate::NoConversation);
     show(&workspace, &mut visual, next);
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value(), "read this");
@@ -1548,13 +1452,14 @@ fn a_form_resume_without_a_message_is_watched(cx: &mut TestAppContext) {
     next.sessions.roster = Arc::new(vec![session("a", "input")]);
     show(&workspace, &mut visual, next.clone());
     workspace.read_with(&visual, |this, _| {
-        assert!(watched(this, "a"), "its earlier life says nothing");
+        assert!(watched(this, 1), "its earlier life says nothing");
     });
     push_rows(&mut next, &[("Assistant", NO_CONVERSATION_ROW)]);
+    let next = settled(&next, 1, "a", Fate::NoConversation);
     show(&workspace, &mut visual, next);
     workspace.read_with(&visual, |this, _| {
         assert!(this.extras.no_resume.contains("a") && no_conversation_said(this));
-        assert!(!watched(this, "a"));
+        assert!(!watched(this, 1));
     });
 }
 
@@ -1588,7 +1493,7 @@ fn left_after_resuming(
     show(workspace, visual, answered);
     workspace.read_with(visual, |this, cx| {
         assert!(
-            watched(this, "a"),
+            watched(this, 1),
             "the last life's refusal is not this one's"
         );
         assert_eq!(this.composer.read(cx).value(), "");
@@ -1607,11 +1512,12 @@ fn a_resume_refused_while_another_session_is_shown_keeps_its_message(cx: &mut Te
     let at = left_after_resuming(&workspace, &mut visual);
     type_on(&workspace, &mut visual, "for b");
     for mode in ["input", "stopped"] {
-        show(&workspace, &mut visual, at(mode, true, "b"));
+        let refused = settled(&at(mode, true, "b"), 1, "a", Fate::NoConversation);
+        show(&workspace, &mut visual, refused);
         workspace.read_with(&visual, |this, cx| {
             let a = &this.view.sessions.roster[0];
             assert_eq!(this.status_of(a, this.palette()).0, "Ended", "{mode}");
-            assert!(!watched(this, "a"), "{mode}");
+            assert!(!watched(this, 1), "{mode}");
             assert!(!no_conversation_said(this), "{mode}: not b's");
             assert_eq!(this.composer.read(cx).value(), "for b", "{mode}");
         });
@@ -1630,82 +1536,6 @@ fn a_resume_refused_while_another_session_is_shown_keeps_its_message(cx: &mut Te
         assert_eq!(this.status_of(a, this.palette()).0, "Ended");
         assert_eq!(this.drafts.get("b").map(String::as_str), Some("for b"));
     });
-}
-
-/// The same with no word from the engine (an older one, or a CLI that
-/// died): once the session is read again, and holds nothing of the message,
-/// the message comes back, not before.
-#[gpui::test]
-fn a_resume_that_left_no_trace_gives_its_message_back(cx: &mut TestAppContext) {
-    for never_written in [true, false] {
-        let (workspace, mut visual, _commands, _updates) = fixture(cx);
-        let at = left_after_resuming(&workspace, &mut visual);
-        show(&workspace, &mut visual, at("stopped", false, "b"));
-        let mut back = at("stopped", false, "a");
-        // Selected, then asked for: neither says it is empty.
-        for loading in [false, true] {
-            back.conversation.loading = loading;
-            show(&workspace, &mut visual, back.clone());
-            workspace.read_with(&visual, |this, cx| {
-                assert!(watched(this, "a"), "{never_written}: not read yet");
-                assert_eq!(this.composer.read(cx).value(), "", "{never_written}");
-            });
-        }
-        back.conversation.loading = false;
-        read_conversation(&mut back, &[]);
-        back.conversation.transcript.never_written = never_written;
-        show(&workspace, &mut visual, back);
-        workspace.read_with(&visual, |this, cx| {
-            let a = &this.view.sessions.roster[0];
-            assert!(!watched(this, "a"), "{never_written}");
-            assert_eq!(this.composer.read(cx).value(), "carry on");
-            assert_eq!(this.nothing_to_resume(a), never_written);
-            assert_eq!(
-                this.extras.notice,
-                if never_written {
-                    crate::ui::sessions::kept::NO_CONVERSATION_FOUND
-                } else {
-                    crate::ui::sessions::kept::RESUME_STOPPED
-                }
-            );
-        });
-    }
-}
-
-/// A message the provider did read is not put back when its session has
-/// stopped by the time it is shown again: its transcript has it, or its CLI
-/// gave a receipt, or a long conversation shows only the work since. The
-/// engine's own echo of a message proves nothing.
-#[gpui::test]
-fn a_message_the_provider_read_is_not_put_back(cx: &mut TestAppContext) {
-    let now = wks_native::conversation::timing::now_ms();
-    for (case, role, text, timed, receipt, put_back) in [
-        ("in its transcript", "You", "carry on", true, false, false),
-        ("receipt", "You", "carry on", false, true, false),
-        ("work since", "Assistant", "Done.", true, false, false),
-        ("only echoed", "You", "carry on", false, false, true),
-    ] {
-        let (workspace, mut visual, _commands, _updates) = fixture(cx);
-        let at = left_after_resuming(&workspace, &mut visual);
-        let mut back = at("stopped", false, "a");
-        push_rows(&mut back, &[(role, text)]);
-        let row = Arc::make_mut(&mut back.conversation.transcript.rows[0]);
-        row.uuid = "m1".into();
-        row.timestamp_ms = timed.then_some(now + 1_000);
-        if receipt {
-            let sessions = Arc::make_mut(&mut back.sessions.roster);
-            sessions[0].status.merge(
-                &serde_json::json!({"messageReceipts":[{"uuid":"m1","state":"started"}]}),
-                false,
-            );
-        }
-        show(&workspace, &mut visual, back);
-        workspace.read_with(&visual, |this, cx| {
-            assert!(!watched(this, "a"), "{case}");
-            let expected = if put_back { "carry on" } else { "" };
-            assert_eq!(this.composer.read(cx).value(), expected, "{case}");
-        });
-    }
 }
 
 /// A send of "carry on" from `session`'s composer, answered: `row` is how
@@ -1875,13 +1705,14 @@ fn a_message_the_hub_resumed_with_comes_back_refused(cx: &mut TestAppContext) {
     show(&workspace, &mut visual, up.clone());
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value(), "", "delivered");
-        assert!(watched(this, "m"));
+        assert!(watched(this, 1));
     });
     row(&mut up, "stopped", true);
+    let up = settled(&up, 1, "m", Fate::NoConversation);
     show(&workspace, &mut visual, up);
     workspace.read_with(&visual, |this, cx| {
         assert_eq!(this.composer.read(cx).value(), "carry on");
-        assert!(no_conversation_said(this) && !watched(this, "m"));
+        assert!(no_conversation_said(this) && !watched(this, 1));
     });
 }
 
@@ -1910,17 +1741,13 @@ fn a_replaced_managers_message_is_followed_to_its_successor(cx: &mut TestAppCont
             this.extras.notice
         );
         assert_eq!(this.composer.read(cx).value(), "");
-        assert!(watched(this, "n") && !watched(this, "m"));
+        assert!(watched(this, 1));
     });
     let mut gone = paused_by_closing("m");
     let row = &mut Arc::make_mut(&mut gone.sessions.roster)[3];
     row.mode = Some(wks_native::kernel::SessionMode::Stopped);
     row.status.resume_refused = true;
-    workspace.update(&mut visual, |this, _| {
-        for resume in &mut this.extras.resumes {
-            resume.seen_live();
-        }
-    });
+    let gone = settled(&gone, 1, "n", Fate::NoConversation);
     show(&workspace, &mut visual, gone);
     workspace.read_with(&visual, |this, _| {
         assert_eq!(this.drafts.get("n").map(String::as_str), Some("carry on"));

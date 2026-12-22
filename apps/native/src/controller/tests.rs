@@ -2366,31 +2366,114 @@ mod republish_tests {
         }
     }
 
-    /// The roster is as new as the read that landed, from when it was asked
-    /// for: not one still on its way, nor one that failed, and a linked
-    /// machine's rows by that machine's own.
+    /// A resume whose session was never seen running is judged only by a
+    /// roster read begun well after the hub took it: not one still on its
+    /// way, one that failed or one begun sooner, nor another machine's. A
+    /// session its machine no longer lists is over as well.
     #[tokio::test]
-    async fn the_roster_is_as_new_as_the_read_that_landed() {
+    async fn a_stop_never_seen_running_counts_only_from_a_late_roster() {
+        use crate::sessions::peer_controller::PeerSeed;
+        use crate::sessions::state::UNCONFIRMED_AFTER;
+        for listed in [true, false] {
+            for id in ["a", "hub:box/a"] {
+                let mut ctl = controller_loop();
+                ctl.event(Event::Connected).await;
+                ctl.upsert(&row(id, "stopped", json!({})));
+                ctl.resume_out(7, &id.into(), "carry on");
+                ctl.event(data("sessions.snapshot", row("a", "stopped", json!({}))))
+                    .await;
+                ctl.resume_answered(7, Some((&id.into(), None)));
+                let rows = if listed {
+                    json!([row("a", "stopped", json!({}))])
+                } else {
+                    json!([])
+                };
+                let roster = |ctl: &mut ControllerLoop, peer: bool| {
+                    ctl.fleet_pending = false;
+                    ctl.fetch_fleet();
+                    if peer {
+                        ctl.peer_seeds.insert("box".into(), PeerSeed::begun_now());
+                    }
+                };
+                let peer = id != "a";
+                let land = async |ctl: &mut ControllerLoop, peer: bool, reply| {
+                    if peer {
+                        ctl.peer_fleet_read("box".into(), reply);
+                    } else {
+                        ctl.fleet_read(reply).await;
+                    }
+                };
+                roster(&mut ctl, peer);
+                land(&mut ctl, peer, Ok(rows.clone())).await;
+                assert!(!ctl.resumes[0].reading, "{id}: too soon");
+                // Two minutes on.
+                let (taken, _) = ctl.resumes[0].taken.as_mut().unwrap();
+                *taken = taken.checked_sub(UNCONFIRMED_AFTER * 2).unwrap();
+                ctl.event(data("sessions.snapshot", row("a", "stopped", json!({}))))
+                    .await;
+                assert!(!ctl.resumes[0].reading, "{id}: an event may be old");
+                roster(&mut ctl, peer);
+                land(&mut ctl, peer, Err(anyhow!("timed out"))).await;
+                assert!(!ctl.resumes[0].reading, "{id}: failed");
+                roster(&mut ctl, !peer);
+                land(&mut ctl, !peer, Ok(json!([]))).await;
+                assert!(!ctl.resumes[0].reading, "{id}: another machine's");
+                roster(&mut ctl, peer);
+                land(&mut ctl, peer, Ok(rows)).await;
+                assert!(ctl.resumes[0].reading, "{id}: listed {listed}");
+            }
+        }
+    }
+
+    /// The machine a resumed session is on was unlinked: nothing more will
+    /// be heard of it, and its message comes back unclaimed.
+    #[tokio::test]
+    async fn an_unlinked_machines_resume_is_given_back() {
+        use crate::sessions::resumes::Fate;
         let mut ctl = controller_loop();
         ctl.event(Event::Connected).await;
-        ctl.fleet_pending = false;
-        let before = std::time::Instant::now();
-        ctl.fetch_fleet();
-        let asked = std::time::Instant::now();
-        assert!(!ctl.view.sessions.read_since("a", before), "on its way");
-        ctl.fleet_read(Err(anyhow!("timed out"))).await;
-        assert!(!ctl.view.sessions.read_since("a", before), "failed");
-        ctl.fleet_read(Ok(json!([]))).await;
-        assert!(ctl.view.sessions.read_since("a", before));
-        assert!(!ctl.view.sessions.read_since("a", asked), "not its arrival");
-        assert!(!ctl.view.sessions.read_since("hub:box/a", before));
-        let begun = tokio::time::Instant::now();
-        ctl.peer_seeds.insert("box".into(), begun);
-        ctl.peer_fleet_read("box".into(), Err(anyhow!("timed out")));
-        assert!(!ctl.view.sessions.read_since("hub:box/a", before));
-        ctl.peer_seeds.insert("box".into(), begun);
-        ctl.peer_fleet_read("box".into(), Ok(json!([])));
-        assert!(ctl.view.sessions.read_since("hub:box/a", before));
+        let id = SessionId::from("hub:box/a");
+        ctl.resume_out(7, &id, "carry on");
+        ctl.resume_answered(7, Some((&id, None)));
+        ctl.peers_read(Ok(json!([{"name":"box","connected":false}])));
+        assert_eq!(ctl.resumes.len(), 1, "only out of reach");
+        ctl.peers_read(Ok(json!([])));
+        assert!(ctl.resumes.is_empty());
+        assert_eq!(ctl.view.sessions.resumes_settled[0].fate, Fate::Unsure);
+    }
+
+    /// Without an id, a turn the hub marks finished since is the message's.
+    /// Not a Claude one's: a resume it refuses may be marked so too.
+    #[tokio::test]
+    async fn a_finished_turn_reads_a_message_without_an_id() {
+        let (updates, _views) = tokio::sync::watch::channel(Arc::new(View::default()));
+        for (provider, open) in [("codex", 0), ("claude", 1)] {
+            let mut ctl = controller_loop();
+            ctl.event(Event::Connected).await;
+            ctl.upsert(&row("a", "input", json!({"provider":provider})));
+            ctl.resume_out(7, &"a".into(), "carry on");
+            ctl.resume_answered(7, Some((&"a".into(), None)));
+            let now = chrono::Utc::now().timestamp_millis();
+            let marks = crate::wire::dto::session_sets::unseen_set(
+                &json!({"version":1,"unseen":{"a":now}}),
+            );
+            ctl.view.sessions.set_unseen(Some(marks.unwrap()));
+            ctl.publish(&updates);
+            assert_eq!(ctl.resumes.len(), open, "{provider}");
+        }
+    }
+
+    /// The oldest of too many is given back, never dropped.
+    #[tokio::test]
+    async fn too_many_resumes_give_the_oldest_back() {
+        use crate::sessions::resumes::{Fate, MAX_RESUMES};
+        let mut ctl = controller_loop();
+        for number in 0..=MAX_RESUMES as u64 {
+            ctl.resume_out(number, &"a".into(), "carry on");
+        }
+        assert_eq!(ctl.resumes.len(), MAX_RESUMES);
+        let settled = &ctl.view.sessions.resumes_settled;
+        assert_eq!((settled[0].number, settled[0].fate), (0, Fate::Unsure));
     }
 
     /// The user picks another session while a new one is starting: its

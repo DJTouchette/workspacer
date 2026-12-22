@@ -533,6 +533,10 @@ pub struct SessionPatch {
     pub subagents: Option<Value>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub workflows: Option<Value>,
+    /// Whether its latest life was refused a resume, as folded: a roster
+    /// read may still say so of the life before.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub resume_refused: Option<bool>,
 }
 
 impl SessionPatch {
@@ -593,7 +597,8 @@ impl SessionPatch {
             pending_questions,
             tool_calls,
             subagents,
-            workflows
+            workflows,
+            resume_refused
         );
     }
 

@@ -29,10 +29,6 @@ use crate::sessions::{
 pub struct SessionsState {
     pub roster: Arc<Vec<Session>>,
     pub selected: Option<SessionId>,
-    /// When the newest roster read that landed was begun, by whose sessions
-    /// it lists: a linked machine's name, or "" for the connected hub's own.
-    /// See [`Self::read_since`].
-    pub roster_begun: BTreeMap<String, std::time::Instant>,
     /// The roster is being (re-)read.
     pub loading: bool,
     pub pending_messages: Vec<PendingMessage>,
@@ -52,6 +48,9 @@ pub struct SessionsState {
     /// (`receipt` is the newest). Use `action_receipts`. Shared, as the
     /// view is cloned on every publish and a send carries its text.
     pub receipts: VecDeque<Arc<ActionReceipt>>,
+    /// The messages of the last [`MAX_RESUMES`](super::resumes::MAX_RESUMES)
+    /// resumes whose fate became known, oldest first.
+    pub resumes_settled: VecDeque<super::resumes::Settled>,
     /// When set, the conversation shows this subagent, not the selected
     /// session; the parent stays `selected`.
     pub child: Option<ChildTarget>,
@@ -439,13 +438,6 @@ impl SessionsState {
         let adopted = self.adopt_archive(set, !self.synced.archive);
         self.synced.archive |= adopted;
         adopted
-    }
-
-    /// The row held for `session` is at least as new as a roster read begun
-    /// at or after `since`.
-    pub fn read_since(&self, session: &str, since: std::time::Instant) -> bool {
-        let host = crate::topology::federation::host_of(session).unwrap_or_default();
-        self.roster_begun.get(host).is_some_and(|at| *at >= since)
     }
 
     /// [`Self::adopt_archive_document`] for a `sessionOpen` document (an

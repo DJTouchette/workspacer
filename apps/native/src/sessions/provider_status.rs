@@ -62,6 +62,11 @@ pub struct MessageReceipt {
 }
 
 impl MessageReceipt {
+    /// The agent took it up: not while it waits, nor once it was cancelled.
+    pub fn read(&self) -> bool {
+        matches!(self.state.as_str(), "started" | "completed")
+    }
+
     /// The words on the user's bubble. The CLI queues every message it
     /// reads, also one it starts at once (a resume's sits there while the
     /// CLI loads): "Queued by the agent" is said only of one sent while a

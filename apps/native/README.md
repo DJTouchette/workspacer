@@ -1084,6 +1084,9 @@ be expanded, and attachment controls share the composer action row.
   A message written to a paused session resumes it. For a paused manager or
   Lookout conversation the hub does that, or passes the message to the one that
   took its place, which this window then opens.
+  If the session stops before the agent read the message, it comes back to that
+  session's composer with what it carried, and the notice says whether it was
+  not read or nothing shows it.
   **Session…** renames, archives/restores, and offers a confirmed **End session**;
   Interrupt remains a separate control. Names are saved on this device, scoped
   to the connection; where the hub offers `sessions.rename` the name is also sent
