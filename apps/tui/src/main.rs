@@ -307,3 +307,28 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result
     terminal.show_cursor()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One redraw covers everything queued, in order, but a flood that never
+    /// ends still hands the loop back to the keyboard and the screen.
+    #[test]
+    fn queued_output_is_applied_together_and_a_flood_does_not_hold_the_loop() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        (1..100).for_each(|n| tx.send(n).unwrap());
+        let mut seen = Vec::new();
+        drain_ready(0, &mut rx, |n| seen.push(n));
+        assert_eq!(seen, (0..100).collect::<Vec<_>>());
+
+        let mut applied = 0;
+        drain_ready(0, &mut rx, |_| {
+            applied += 1;
+            assert!(applied < 1000, "the flood was never interrupted");
+            tx.send(0).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        });
+        assert!(applied > 1);
+    }
+}
