@@ -127,10 +127,14 @@ impl Rig {
             .await
             .unwrap()
     }
+    /// Waits until a sample that began after this call has been filed. The
+    /// first read to finish may have begun earlier, and a read is counted
+    /// before the watcher files it, so the second is only certain to be filed
+    /// once a third is done.
     async fn next_sample(&self) {
         let before = self.source.reads.load(Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while self.source.reads.load(Ordering::SeqCst) <= before {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.source.reads.load(Ordering::SeqCst) < before + 3 {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
