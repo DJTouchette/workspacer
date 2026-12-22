@@ -276,7 +276,7 @@ pub fn admit_launch(value: &Value, source: Source, now: i64) -> Result<Vec<Refer
     entries
         .iter()
         .map(|entry| {
-            let entry = LaunchEntry::deserialize(entry)
+            let entry = serde_json::from_value::<LaunchEntry>(entry.clone())
                 .map_err(|error| anyhow::anyhow!("references: {error}"))?;
             let reference = admit(
                 Draft {

@@ -386,7 +386,7 @@
         "reason": "The tickets and links a session starts about: checked before anything starts and attached to the new session's id before its process does. Routes and grants nothing.",
         "evidenceKind": "implementation",
         "evidence": [
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|let references = session_references::admit_launch(",
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|let references = session_references::admit_launch",
           "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|store.attach_all(&id,&references)"
         ]
       }
