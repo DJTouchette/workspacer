@@ -107,3 +107,26 @@ Test support only (2026-12-22): `NoopTextSystem::layout_line`
 line's text. DirectWrite slices by those lengths and aborts the app when they
 pass the end, while the other platforms ignore the excess, so UI tests on any
 platform now catch it.
+
+Linux launch and idle cost (2026-12-22):
+
+- `src/platform/linux/text_system.rs`: installed fonts are scanned on their own
+  thread while the platform connects to the display and the GPU; the first use
+  of the text system waits for the rest. Upstream scanned them first (about
+  2,000 faces: 26 ms, or 300 ms with a cold disk cache). Scanning on several
+  threads was slower with a warm cache (they contend on `mmap`).
+- `src/platform/blade/blade_renderer.rs`: the render pipelines are built by the
+  first frame drawn, and again only when the surface's format or alpha mode
+  changes. Upstream built them with the window and on every transparency
+  change; a Wayland window opens transparent and turns opaque before it first
+  draws, so it compiled all of them twice.
+- `src/platform/linux/wayland/{window,client}.rs`, with
+  `PlatformWindow::on_wants_frame` (`src/platform.rs`, `src/window.rs`): the
+  frame loop stops when a frame would do nothing, and `resume_frames` restarts
+  it after the event loop pass that made one needed. Upstream asked for a frame
+  callback on every display refresh, waking an idle app and the compositor.
+  Pending surface state (an acked configure, an opaque region) counts as
+  needing a frame, since it is applied by the commit. X11 keeps its timer.
+
+These need a real compositor, so no unit test pins them: see
+`apps/native/VALIDATION.md`, 2026-12-22, for how they were measured.

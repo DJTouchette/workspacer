@@ -794,7 +794,17 @@ impl LinuxClient for WaylandClient {
             .run(
                 None,
                 &mut WaylandClientStatePtr(Rc::downgrade(&self.0)),
-                |_| {},
+                |client| {
+                    // Workspacer patch: see `WaylandWindowStatePtr::frame_done`.
+                    let Some(client) = client.0.upgrade() else {
+                        return;
+                    };
+                    let windows: SmallVec<[_; 4]> =
+                        client.borrow().windows.values().cloned().collect();
+                    for window in windows {
+                        window.resume_frames();
+                    }
+                },
             )
             .log_err();
     }
@@ -968,7 +978,7 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
         drop(state);
 
         if let wl_callback::Event::Done { .. } = event {
-            window.frame();
+            window.frame_done();
         }
     }
 }
