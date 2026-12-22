@@ -4,6 +4,8 @@
 //! The Omarchy ports use their themes' editor conventions (Tokyo Night,
 //! Catppuccin, Gruvbox Material, Everforest) with Omarchy's colors.toml hues;
 //! Latte's tokens are darkened slightly to stay readable on its code blocks.
+//! Rose Pine uses Rosé Pine's own roles, with keywords in the Moon variant's
+//! brighter pine and comments in subtle so both stay readable.
 use gpui::HighlightStyle;
 use gpui_component::Rope;
 use gpui_component::highlighter::{
@@ -108,6 +110,19 @@ const GRUVBOX_MATERIAL: Syntax = Syntax {
     heading: "#7daea3",
 };
 
+const ROSE_PINE: Syntax = Syntax {
+    foreground: "#e0def4",
+    keyword: "#3e8fb0",
+    string: "#f6c177",
+    escape: "#eb6f92",
+    comment: "#908caa",
+    function: "#ebbcba",
+    constant: "#c4a7e7",
+    kind: "#9ccfd8",
+    tag: "#9ccfd8",
+    heading: "#c4a7e7",
+};
+
 const EVERFOREST: Syntax = Syntax {
     foreground: "#d3c6aa",
     keyword: "#e67e80",
@@ -142,6 +157,7 @@ fn syntax(appearance: Appearance) -> &'static Syntax {
         Appearance::TokyoNight => &TOKYO_NIGHT,
         Appearance::Catppuccin => &CATPPUCCIN_MOCHA,
         Appearance::Gruvbox => &GRUVBOX_MATERIAL,
+        Appearance::RosePine => &ROSE_PINE,
         Appearance::Everforest => &EVERFOREST,
         Appearance::CatppuccinLatte => &CATPPUCCIN_LATTE,
     }
@@ -431,7 +447,7 @@ diff --git a/notes.unknown b/notes.unknown
     /// Highlighted code stays readable on its block and the chat, and still
     /// reads once a selection tints the background beneath the glyphs.
     #[test]
-    fn omarchy_syntax_tokens_read_on_code_blocks_and_under_selection() {
+    fn ported_syntax_tokens_read_on_code_blocks_and_under_selection() {
         for appearance in &Appearance::ALL[3..] {
             let p = appearance.palette();
             let s = syntax(*appearance);

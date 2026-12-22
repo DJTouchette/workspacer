@@ -449,6 +449,7 @@ fn theme_picker_offers_all_eight_palettes_within_a_narrow_window(cx: &mut TestAp
         "theme-Tokyo Night",
         "theme-Catppuccin Mocha",
         "theme-Gruvbox",
+        "theme-Rose Pine",
         "theme-Everforest",
         "theme-Catppuccin Latte",
     ];
@@ -466,7 +467,12 @@ fn theme_picker_offers_all_eight_palettes_within_a_narrow_window(cx: &mut TestAp
     // 't' in Normal mode cycles through every palette and back.
     visual.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            for appearance in Appearance::ALL.iter().cycle().skip(1).take(8) {
+            for appearance in Appearance::ALL
+                .iter()
+                .cycle()
+                .skip(1)
+                .take(Appearance::ALL.len())
+            {
                 let index = Appearance::ALL
                     .iter()
                     .position(|a| *a == this.appearance)

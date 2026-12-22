@@ -88,7 +88,7 @@ def main():
     parser.add_argument("--sample-seconds", type=float, default=3)
     parser.add_argument("--screen", choices=("conversation", "projects", "settings", "history", "jobs", "changes", "setup", "session", "model", "design", "tickets", "pull-requests"), default="conversation")
     parser.add_argument("--theme", choices=("dark", "light", "nord", "tokyo-night", "catppuccin", "gruvbox",
-                                            "everforest", "catppuccin-latte"), default="dark")
+                                            "rose-pine", "everforest", "catppuccin-latte"), default="dark")
     parser.add_argument("--width", type=int, default=1000)
     parser.add_argument("--height", type=int, default=700)
     parser.add_argument("--scroll-pages", type=int, default=0, help="Scroll chat upward by this many half-pages before capture")

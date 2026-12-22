@@ -7,6 +7,7 @@ export const THEMES = [
   { slug: 'tokyo-night', label: 'Tokyo Night', dark: true, chat: '#1a1b26' },
   { slug: 'catppuccin', label: 'Catppuccin Mocha', dark: true, chat: '#1e1e2e' },
   { slug: 'gruvbox', label: 'Gruvbox', dark: true, chat: '#282828' },
+  { slug: 'rose-pine', label: 'Rose Pine', dark: true, chat: '#191724' },
   { slug: 'everforest', label: 'Everforest', dark: true, chat: '#2d353b' },
   { slug: 'catppuccin-latte', label: 'Catppuccin Latte', dark: false, chat: '#eff1f5' },
 ];

@@ -471,7 +471,7 @@ Existing-hub mode does not own or stop backend processes on exit. The connected 
 
 ## Typography
 
-Native appearance uses Dark, Light and Nord semantic palettes plus five ported
+Native appearance uses Dark, Light, Nord and Rose Pine semantic palettes plus five ported
 from Omarchy's stock themes (Tokyo Night, Catppuccin Mocha, Catppuccin Latte,
 Gruvbox, Everforest), selected in **Settings → Appearance** and saved on this
 device. **Settings → Custom themes** forks the theme in use so you can change any
@@ -947,10 +947,10 @@ python3 scripts/smoke.py --bus ws://127.0.0.1:17996/bus --no-input --scroll-page
 ```
 
 Choose **Dark**, **Light**, **Nord**, **Tokyo Night**, **Catppuccin Mocha**,
-**Catppuccin Latte**, **Gruvbox** or **Everforest** under **Settings →
+**Catppuccin Latte**, **Gruvbox**, **Rose Pine** or **Everforest** under **Settings →
 Appearance**. The Omarchy ports take their UI, syntax, diff and selection
 colors from `/usr/share/omarchy/themes/<slug>/colors.toml` and each theme's
-editor conventions; a few values are darkened or brightened where the
+editor conventions; Rose Pine uses the main (dark) Rosé Pine palette. A few values are darkened or brightened where the
 originals fall short of the native contrast checks (see `appearance.rs`).
 Omarchy itself is not required and the system theme is never read or changed.
 Text selection is translucent and drawn beneath the glyphs, so selected code
@@ -1472,7 +1472,8 @@ Repeat the capture with an isolated appearance preference:
 ```sh
 python3 scripts/smoke.py --binary target/debug/wks-native --theme light --output light.png
 python3 scripts/smoke.py --binary target/debug/wks-native --theme nord --width 720 --height 480 --output compact.png
-# Any palette slug (tokyo-night, catppuccin, catppuccin-latte, gruvbox, everforest);
+# Any palette slug (tokyo-night, catppuccin, catppuccin-latte, gruvbox, rose-pine,
+# everforest);
 # --drag x1,y1,x2,y2 drag-selects text before the capture.
 python3 scripts/smoke.py --binary target/debug/wks-native --theme everforest --drag 420,476,700,512 --output selected.png
 # Against an isolated native-harness serve fixture (no agent/model calls):

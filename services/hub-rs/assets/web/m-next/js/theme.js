@@ -1,4 +1,4 @@
-// Appearance: one of native's eight themes (generated tokens), or "Match the
+// Appearance: one of native's nine themes (generated tokens), or "Match the
 // phone" — Dark/Light following prefers-color-scheme, the default here. The
 // choice is stored with native's slugs (wks.mnext.theme) so a later "follow my
 // desktop" setting is a straight copy. boot.js applies it before first paint.

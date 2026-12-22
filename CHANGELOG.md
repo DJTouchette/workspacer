@@ -41,6 +41,9 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   or their `createdBy` to run the file's jobs again.
 
 ### Added
+- Rose Pine, a built-in theme for the native app and the `/m-next` phone client:
+  Rosé Pine's main dark palette with matching code colors. Pick it in Settings,
+  Appearance.
 - An agent is told what other people change on the Jira tickets you attach to
   its session: comments, status changes and description edits, as a Workspacer
   card. Mute a ticket in Session details or on its page; one the agent attached

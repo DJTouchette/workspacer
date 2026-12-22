@@ -276,7 +276,7 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .child(
-                // Eight palettes: equal tiles that wrap rather than one row
+                // Nine palettes: equal tiles that wrap rather than one row
                 // squeezed to unreadable previews in a narrow window.
                 div()
                     .debug_selector(|| "theme-picker".into())
@@ -325,8 +325,8 @@ impl Workspace {
             S::Appearance,
             "theme",
             "Theme",
-            "Dark, Light, Nord, or Omarchy's Tokyo Night, Catppuccin Mocha and Latte, Gruvbox and Everforest. Press t in Normal mode to cycle.",
-            "palette color colour dark light nord mode omarchy tokyo night catppuccin mocha latte gruvbox everforest",
+            "Dark, Light, Nord, Rose Pine, or Omarchy's Tokyo Night, Catppuccin Mocha and Latte, Gruvbox and Everforest. Press t in Normal mode to cycle.",
+            "palette color colour dark light nord rose pine rosé mode omarchy tokyo night catppuccin mocha latte gruvbox everforest",
             Layout::Block,
             themes,
         ));

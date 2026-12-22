@@ -14,6 +14,9 @@ pub enum Appearance {
     TokyoNight,
     Catppuccin,
     Gruvbox,
+    /// Rosé Pine's main (dark) variant, from its published palette. Not an
+    /// Omarchy port: Omarchy's `rose-pine` is the light Dawn variant.
+    RosePine,
     Everforest,
     CatppuccinLatte,
 }
@@ -54,13 +57,14 @@ pub struct Palette {
 }
 
 impl Appearance {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Dark,
         Self::Light,
         Self::Nord,
         Self::TokyoNight,
         Self::Catppuccin,
         Self::Gruvbox,
+        Self::RosePine,
         Self::Everforest,
         Self::CatppuccinLatte,
     ];
@@ -73,6 +77,7 @@ impl Appearance {
             Self::TokyoNight => "Tokyo Night",
             Self::Catppuccin => "Catppuccin Mocha",
             Self::Gruvbox => "Gruvbox",
+            Self::RosePine => "Rose Pine",
             Self::Everforest => "Everforest",
             Self::CatppuccinLatte => "Catppuccin Latte",
         }
@@ -273,6 +278,39 @@ impl Appearance {
                 selection: 0x7daea334,
                 shadow: 0x161616,
                 shadow_opacity: 0.36,
+                control_radius: 12.,
+                panel_radius: 16.,
+                composer_radius: 24.,
+            },
+            // Rosé Pine (main): base 191724 is the conversation, overlay the
+            // raised cards, iris the accent. It has no green, so foam is
+            // success; busy is rose. Chrome and code sit a step below base.
+            Self::RosePine => Palette {
+                base: 0x12101b,
+                surface: 0x26233a,
+                chat: 0x191724,
+                selected: 0x35324a,
+                border: 0x403d52,
+                text: 0xe0def4,
+                prose: 0xcfcce6,
+                muted: 0x908caa,
+                disabled: 0x6e6a86,
+                accent: 0xc4a7e7,
+                primary: 0xc4a7e7,
+                primary_hover: 0xb596dc,
+                primary_pressed: 0xa686d0,
+                on_primary: 0x191724,
+                warning: 0xf6c177,
+                error: 0xeb6f92,
+                success: 0x9ccfd8,
+                busy: 0xebbcba,
+                user: 0x211f30,
+                code_inline: 0x26233a,
+                code_block: 0x12101b,
+                code_header: 0x1f1d2e,
+                selection: 0xc4a7e738,
+                shadow: 0x0c0b12,
+                shadow_opacity: 0.34,
                 control_radius: 12.,
                 panel_radius: 16.,
                 composer_radius: 24.,
@@ -942,7 +980,7 @@ mod tests {
 
     /// Shortfalls the original Dark/Light/Nord palettes shipped with, kept
     /// so this change does not restyle them. Each still has its own floor;
-    /// the Omarchy ports have none of these exceptions.
+    /// the Omarchy ports and Rose Pine have none of these exceptions.
     const BASELINE_EXCEPTIONS: [(Appearance, &str, f64); 3] = [
         // White on the brand blue button.
         (Appearance::Dark, "primary label", 3.6),
@@ -997,8 +1035,9 @@ mod tests {
     }
 
     #[test]
-    fn omarchy_ports_keep_their_signature_colors() {
-        // Spot-check against /usr/share/omarchy/themes/<slug>/colors.toml.
+    fn ported_themes_keep_their_signature_colors() {
+        // Spot-check against /usr/share/omarchy/themes/<slug>/colors.toml, and
+        // Rosé Pine's published palette (foam stands in for green).
         for (appearance, background, accent, red, green) in [
             (
                 Appearance::TokyoNight,
@@ -1015,6 +1054,7 @@ mod tests {
                 0xa6e3a1,
             ),
             (Appearance::Gruvbox, 0x282828, 0x7daea3, 0xea6962, 0xa9b665),
+            (Appearance::RosePine, 0x191724, 0xc4a7e7, 0xeb6f92, 0x9ccfd8),
             (
                 Appearance::Everforest,
                 0x2d353b,
@@ -1048,6 +1088,7 @@ mod tests {
                 "\"tokyo-night\"",
                 "\"catppuccin\"",
                 "\"gruvbox\"",
+                "\"rose-pine\"",
                 "\"everforest\"",
                 "\"catppuccin-latte\""
             ]
@@ -1121,7 +1162,11 @@ mod tests {
             assert_eq!(parse_hex(&hex, token.key == "selection"), p.get(token.key));
         }
         // Every built-in passes its own checks except the documented exceptions.
-        for appearance in [Appearance::TokyoNight, Appearance::Gruvbox] {
+        for appearance in [
+            Appearance::TokyoNight,
+            Appearance::Gruvbox,
+            Appearance::RosePine,
+        ] {
             assert!(
                 contrast_checks(&appearance.palette())
                     .iter()
