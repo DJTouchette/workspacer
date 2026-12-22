@@ -314,6 +314,7 @@ pub fn agent_from_snapshot(hub: &str, row: &Value) -> Option<Agent> {
         // No local PTY can exist for a remote session whatever its transport
         // is at home, and "stream" is exactly the TUI's transcript-only path.
         transport: Transport::Stream,
+        transport_assumed: false,
         mode,
         pending,
         // Rich rows spell it `totalToolCalls`; a sparse brain row keeps

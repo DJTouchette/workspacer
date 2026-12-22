@@ -51,6 +51,7 @@
       "description": "Kernel Provider: claude, codex, copilot, antigravity, pi, opencode, acp (a configured ACP agent; which one is the launch's acpAgent), or an id a newer engine knows (kept verbatim)."
     },
     "transport": { "enum": ["pty", "stream"], "description": "Kernel Transport." },
+    "transport_assumed": { "const": true, "description": "Present (true) when nothing recorded the transport and `transport` is only the default." },
     "permission_mode": { "type": "string" },
     "stop_reason": { "type": "string", "description": "Only \"idle\" today: idle shutdown, resumes on the next message." },
     "plan": { "$ref": "#/$defs/plan" },

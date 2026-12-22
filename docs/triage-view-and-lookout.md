@@ -280,8 +280,10 @@ the assistant's fresh conversation <id>`), but the delivery
 itself is never cut: it runs to its end, an idle-stopped target's resume
 and the Lookout's record of what it was shown included, and holds the
 conversation until it is done, so a reset never ends the conversation a
-message is still going into. A delivery wedged past 180 s lets the
-conversation go (and still runs on). A Peer's forwarded send never
+message is still going into. Only a delivery wedged past the sum of what
+its steps may take (`delivery_hold_cap`: two resumes, each a launch and the
+sends after it, one behind the other) lets the conversation go (and still
+runs on); one that crashes lets go at once. A Peer's forwarded send never
 reaches the Lookout and keeps the 30 s budget, as does an agent's send
 through the MCP facade. If routing itself fails, the message is refused, not delivered
 to the conversation it named.

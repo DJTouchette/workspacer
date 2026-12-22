@@ -2153,6 +2153,7 @@ async fn a_session_that_never_bound_is_dropped_whole() {
     // No SessionStart, no prompt, and no transcript under the config root it
     // ran with: claude died before it ever came up.
     let root = crate::testtmp::dir().join(format!("ghost-root-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
     store.set_config_root("ghost", &root.to_string_lossy());
     assert!(store.prove_unused("ghost").await);
     assert!(!store.is_resumable("ghost"));
@@ -3416,4 +3417,42 @@ async fn quiesce_pauses_quiet_sessions_and_optionally_waiting_ones() {
         "a turn in flight keeps its process"
     );
     assert_eq!(store.held_sessions(), vec!["busy".to_string()]);
+}
+
+/// A proof of disuse that turns out wrong is taken back, and everyone who
+/// was told it hears so: on a later look, and when a copy is made.
+#[tokio::test]
+async fn a_withdrawn_never_used_answer_is_published() {
+    let root = crate::testtmp::dir().join(format!("withdrawn-{}", std::process::id()));
+    let project = root.join("projects/-work-withdrawn");
+    std::fs::create_dir_all(&project).unwrap();
+    for by_look in [true, false] {
+        let store = SessionStore::new();
+        let id = format!("withdrawn-{by_look}");
+        store.register_managed_as(
+            &id,
+            "/work/withdrawn",
+            "claude",
+            Some(Transport::Stream),
+            Some(&root.to_string_lossy()),
+        );
+        store.set_managed_mode(&id, SessionMode::Stopped, PendingWrite::Keep);
+        let mut updates = store.subscribe();
+        store.settle_restored().await;
+        assert!(updates.try_recv().unwrap().state.is_empty_stopped());
+        // Answered: not looked at again so soon, and not published again.
+        store.settle_restored().await;
+        store.settle_stopped(&id).await;
+        assert!(updates.try_recv().is_err());
+        if by_look {
+            std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+            store.settle_stopped(&id).await;
+        } else {
+            store.note_conversation_on_record(&id);
+        }
+        let update = updates.try_recv().expect("published");
+        assert!(!update.state.is_empty_stopped() && !update.state.never_written);
+        assert!(!store.get(&id).unwrap().is_empty_stopped());
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

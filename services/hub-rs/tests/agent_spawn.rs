@@ -23,6 +23,9 @@ use workspacer_hub::services::{
 type HeldRead = (usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 /// A terminal session only the engine knows: this hub did not launch it.
 const RAN_IN_A_TERMINAL: &str = "6f0c2f4e-3a51-4a7c-9d0a-5a1f5f2b7c11";
+const STREAMED: &str = "0b7f3d1c-52d5-4f0e-8a77-0d5a8e6a9c42";
+/// One from before the engine kept the transport: it reads as `pty`.
+const UNRECORDED: &str = "3d9a6e55-0c1b-4e0f-b1f7-7f0a4c2f9d10";
 #[derive(Default)]
 struct Fake {
     plans: Mutex<Vec<Plan>>,
@@ -95,12 +98,12 @@ impl LaunchEngine for Fake {
     }
     fn session<'a>(&'a self, session: &'a str) -> Operation<'a, Value> {
         Box::pin(async move {
-            let transport = if session == RAN_IN_A_TERMINAL {
-                "pty"
-            } else {
-                "stream"
-            };
-            Ok(json!({"session_id":session,"provider":"claude","transport":transport}))
+            let transport = if session == STREAMED { "stream" } else { "pty" };
+            let mut row = json!({"session_id":session,"provider":"claude","transport":transport});
+            if session == UNRECORDED {
+                row["transport_assumed"] = json!(true);
+            }
+            Ok(row)
         })
     }
     fn spawn<'a>(&'a self, plan: &'a Plan) -> Operation<'a, Value> {
@@ -455,8 +458,12 @@ async fn a_claude_launch_is_a_stream_unless_a_terminal_is_asked_for() {
     assert!(!launched(json!({})).await);
     assert!(launched(json!({"transport":"pty"})).await);
     assert!(launched(json!({"resumeSessionId":RAN_IN_A_TERMINAL})).await);
-    let streamed = "0b7f3d1c-52d5-4f0e-8a77-0d5a8e6a9c42";
-    assert!(!launched(json!({"resumeSessionId":streamed})).await);
+    assert!(!launched(json!({"resumeSessionId":STREAMED})).await);
+    assert!(!launched(json!({"resumeSessionId":UNRECORDED})).await);
+    // The native app and the phone pages name stream for every resume.
+    let other = "a41c07d2-8e55-4b0b-9c6e-2f3d1a7b5e90";
+    let named = json!({"resumeSessionId":other,"transport":"stream"});
+    assert!(!launched(named).await);
     // One this hub launched keeps its own, whatever the engine says.
     let spawned = fixture
         .coordinator

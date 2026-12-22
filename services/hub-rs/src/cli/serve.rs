@@ -459,17 +459,9 @@ pub(super) async fn run(
     if dev.is_some() {
         options.plugin_examples_dir = None;
     }
+    // The backend cleans this file and every configured Claude profile's.
     if !serve.hub_only && !serve.no_claudemon_init {
-        match tokio::time::timeout(
-            Duration::from_secs(15),
-            claudemon::daemon::init::strip_legacy_global(),
-        )
-        .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => writeln!(err, "legacy hook cleanup failed: {error:#}; continuing")?,
-            Err(_) => writeln!(err, "legacy hook cleanup timed out; continuing")?,
-        }
+        options.claude_hook_settings = Some(plan.home.join(".claude/settings.json"));
     }
     let engine_options = claudemon::daemon::embedded::Options {
         usage_poll_on_boot: plan.usage_poll_on_boot,

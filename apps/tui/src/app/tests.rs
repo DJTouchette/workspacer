@@ -79,6 +79,16 @@ fn respawn_inherits_the_existing_rows_transport() {
         app.respawn_transport("stream-row"),
         crate::config::Transport::Stream
     );
+    // One nothing recorded only reads as pty: the config's choice again.
+    app.all_agents[0] = serde_json::from_value(serde_json::json!({
+        "session_id": "pty-row", "mode": "stopped", "transport": "pty",
+        "transport_assumed": true
+    }))
+    .unwrap();
+    assert_eq!(
+        app.respawn_transport("pty-row"),
+        crate::config::Transport::Stream
+    );
     // A row we've never seen has no transport to inherit — the config's
     // choice is the best guess there is.
     assert_eq!(

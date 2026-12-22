@@ -179,10 +179,11 @@ workspacer serve --json          # ready banner as one JSON object on stdout</co
 <pre><code>claudemon serve
 claudemon serve --host 127.0.0.1 --hook-port 7890 --api-port 7891</code></pre>
 <p>Two ports, and they do different jobs. <code>--api-port</code> (7891) is <em>this API</em>, the one your client talks to. <code>--hook-port</code> (7890) is where Claude Code's hooks POST their lifecycle events <em>in</em>; you never call it, but the daemon needs it to observe PTY-transport Claude sessions. <code>--db-path</code> overrides the SQLite store.</p>
-<p>The standalone daemon is also a release asset, <code>workspacer-claudemon-&lt;os&gt;-&lt;arch&gt;</code>. To have it observe <code>claude</code> sessions you start yourself in a terminal, install its hooks once:</p>
+<p>The standalone daemon is also a release asset, <code>workspacer-claudemon-&lt;os&gt;-&lt;arch&gt;</code>. To have it observe <code>claude</code> sessions you start yourself in a terminal, you can still install its hooks. This is deprecated and will go away; sessions started through the engine need none of it:</p>
 <pre><code>claudemon init            # merge hooks + statusLine into ~/.claude/settings.json
-claudemon init --dry-run  # print the merged document instead of writing it</code></pre>
-<p>The merge is atomic and idempotent, and leaves your own settings alone. If you'd rather not touch the global file at all, <code>--overlay &lt;path&gt;</code> writes a standalone claudemon-owned settings file to pass to <code>claude --settings</code> instead. This step is for the standalone daemon only: <code>workspacer serve</code> and the apps hand their hooks to each Claude launch, and <code>serve</code> removes claudemon entries an older version left in the global file.</p>
+claudemon init --dry-run  # print the merged document instead of writing it
+claudemon init --remove   # take claudemon's entries out again</code></pre>
+<p>The merge is atomic and idempotent, and leaves your own settings alone. If you'd rather not touch the global file at all, <code>--overlay &lt;path&gt;</code> writes a standalone claudemon-owned settings file to pass to <code>claude --settings</code> instead. This step is for the standalone daemon only: with <code>workspacer serve</code> and the apps, normal sessions use no hooks and a terminal-mode session gets its own at launch. Both remove claudemon entries an older version left in your Claude settings.</p>
 <h3>3. alongside a running app</h3>
 <p>Which API you can join depends on the app.</p>
 <ul>

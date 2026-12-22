@@ -110,7 +110,9 @@ pub struct Options {
     pub mcp_untokened: Option<crate::mcp::UntokenedAccess>,
     pub mcp_static_token: Option<String>,
     /// Claude settings file to strip legacy claudemon hook entries from at
-    /// startup. Nothing is written into it; PTY launches carry their hooks.
+    /// startup, with every configured Claude profile's; `None` strips none.
+    /// Nothing is added to them: normal sessions use no hooks, and terminal
+    /// sessions carry theirs per launch.
     pub claude_hook_settings: Option<std::path::PathBuf>,
     pub network_admin_socket: Option<std::path::PathBuf>,
     pub network_admin_token_file: Option<std::path::PathBuf>,

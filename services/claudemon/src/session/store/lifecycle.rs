@@ -102,12 +102,14 @@ impl SessionStore {
             entry.mode = SessionMode::Input;
             entry.stop_reason = None;
             entry.never_written = false;
+            entry.looked_at = None;
             // With the row's first word of this life, not after it: a client
             // must not read the last life's refusal as this one's.
             entry.provider_status.resume_refused = false;
             entry.provider = provider;
             if let Some(transport) = transport {
                 entry.transport = transport;
+                entry.transport_assumed = false;
             }
             if let Some(root) = config_root {
                 entry.config_root = Some(crate::session::account_usage::normalize_root(root));
@@ -814,6 +816,27 @@ impl SessionStore {
     /// activity clock), are never stopped here.
     pub fn stop_idle_sessions(&self, max_idle: std::time::Duration) -> Vec<String> {
         self.stop_quiet_sessions(max_idle, false)
+    }
+
+    /// End a session its idle shutdown stopped: nothing runs any more, but
+    /// until now its next message would resume it. Published, so every client
+    /// reads it Ended. Whether there was such a session in memory.
+    pub fn end_idle_stopped(&self, session_id: &str) -> bool {
+        let state = {
+            let Some(mut entry) = self.states.get_mut(session_id) else {
+                return false;
+            };
+            if entry.stop_reason.take().is_none() {
+                return false;
+            }
+            entry.clone()
+        };
+        let _ = self.update_tx.send(SessionUpdate {
+            session_id: session_id.to_owned(),
+            event: "Managed".to_string(),
+            state,
+        });
+        true
     }
 
     /// A session parked on the user: a permission prompt or a question, with

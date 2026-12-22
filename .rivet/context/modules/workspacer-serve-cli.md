@@ -45,10 +45,13 @@ process, hooks, database or lifetime. A control plane can also start without a
 borrowed daemon; external capability providers may register later.
 
 Full mode strips claudemon hook entries an earlier version merged into
-`~/.claude/settings.json` (`init::strip_legacy_global`), bounded to 15 seconds,
-unless `--no-claudemon-init` is selected. Failure warns and continues. Nothing is
-written into the global file any more: PTY Claude launches carry their hooks per
-launch through `--settings` (see `claudemon-http-api`).
+`~/.claude/settings.json` and every configured Claude profile's settings
+(`profiles::claude_settings_files`) unless `--no-claudemon-init` is selected,
+which also stops a launch from cleaning its own profile's file. Each file has a
+thread of its own that neither readiness nor shutdown waits for, so a dead mount
+fails nothing. Failure warns and continues. Nothing is
+written into those files any more: normal sessions use no hooks, and terminal
+(PTY) launches carry theirs per launch through `--settings` (see `claudemon-http-api`).
 The owned engine binds loopback; `--host` selects the hub listener. Startup errors
 clean up the owned graph. The readiness check verifies MCP service identity,
 Rust implementation, listener, expected hub and initial catalog readiness.

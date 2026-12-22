@@ -49,9 +49,26 @@ async fn lifecycle_commands_failure_cleanup_and_restart() {
             .unwrap()
             .record_history(&rows)
             .unwrap();
+        // A launch settings file nothing can still be using, and a used one.
+        let launches = config_one.db_path.with_file_name("claude-settings");
+        std::fs::create_dir_all(&launches).unwrap();
+        let [unused, recent] = ["embedded-old", "embedded-new"].map(|name| {
+            let path = launches.join(format!("claude-settings-{name}.json"));
+            std::fs::write(&path, "{}").unwrap();
+            path
+        });
+        let month = Duration::from_secs(30 * 24 * 60 * 60);
+        std::fs::File::options()
+            .append(true)
+            .open(&unused)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - month)
+            .unwrap();
         let mut daemon = start(config_one).unwrap();
         assert!(start(config()).is_err());
         let ready = daemon.ready().await.unwrap();
+        assert!(!unused.exists(), "boot deletes unused launch settings");
+        assert!(recent.exists());
         assert_ne!(ready.api_addr.port(), 0);
         assert_ne!(ready.hook_addr.port(), 0);
         assert_eq!(

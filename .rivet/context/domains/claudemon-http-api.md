@@ -128,11 +128,31 @@ Claude only) writes `type: "http"` hooks when the CLI is >= 2.1.63
 (`HTTP_HOOKS_SINCE`, probed via the cached `cli_version`), else the curl command.
 Global command hooks fired for every Claude process, stream sessions included,
 and on Windows each started Git Bash plus curl; that was the bursty slowdown with
-several agents. Claude stream launches strip legacy entries from their
-account's settings (`strip_legacy_for`) and register no hooks. Claude sessions
+several agents. Launch files (`<db dir>/claude-settings/`) unused for a week and named by no
+shim record are deleted at boot. Claude stream launches strip legacy entries from their
+account's settings (`strip_legacy_for`, off until the owner calls
+`set_clean_at_launch`) and register no hooks. Claude sessions
 started outside Workspacer are no longer adopted through hooks.
 
-`claudemon init` uses marker-based merges to preserve unrelated hook/status-line
+Stripping edits the user's own file unattended (`init.rs`,
+`settings_file.rs`), so when in doubt it leaves the file and warns:
+
+- Only commands in a shape some version wrote are removed (`is_our_hook`,
+  `status_line`; the shapes are listed there). A tag on anything else is not proof.
+- Entries are cut out of the text, never re-serialized: this crate's
+  `serde_json` sorts keys. The result must equal the same removal on the parsed
+  document. A file that names a key twice is left.
+- The file is read again right before the rename and retried if it changed. A
+  save between that read and the rename can still be lost; nothing prevents it.
+- The first change keeps `settings.json.claudemon-backup` beside the file; it is
+  never overwritten.
+- Left alone: files of another user, read-only, hard-linked or not regular.
+  Extended attributes and ACLs are not carried over to the new file.
+- Temporaries (`<file>.claudemon.<pid>.<n>.tmp`) are removed on failure, and
+  swept when over an hour old.
+
+`claudemon init` is deprecated (it warns, and still works); `init --remove` only
+removes. It uses marker-based merges to preserve unrelated hook/status-line
 configuration. Overlay mode writes the standalone overlay and removes previously
 installed Workspacer entries from the global file to avoid double reporting.
 Check registration lists, subroute vocabulary, overlay behavior and parse-failure

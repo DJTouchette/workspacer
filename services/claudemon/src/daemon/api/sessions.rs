@@ -289,6 +289,47 @@ mod tests {
         assert_eq!(sessions[0]["provider"], "codex");
     }
 
+    /// A row from before the transport was kept reads as a terminal one, says
+    /// that nothing recorded it, and the guess is not written back.
+    #[tokio::test]
+    async fn an_unrecorded_transport_is_marked_and_stays_unrecorded() {
+        use crate::store::history::HistoryFacts;
+        let state = test_state();
+        let event = crate::session::HookEvent {
+            event: "UserPromptSubmit".into(),
+            session_id: "old-row".into(),
+            cwd: Some("/tmp/proj".into()),
+            timestamp: None,
+            payload: serde_json::Map::new(),
+        };
+        state.db.record_event(&event).unwrap();
+        let restored = SessionStore::new();
+        restored.hydrate(state.db.load_recent_sessions(10).unwrap());
+        let resident = ApiState {
+            store: restored.clone(),
+            db: state.db.clone(),
+            conv: ConversationStore::new(),
+        };
+        for state in [&state, &resident] {
+            let (_, body) = request(state.clone(), get("/sessions/old-row")).await;
+            let row: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["transport"], "pty");
+            assert_eq!(row["transport_assumed"], true, "{row}");
+        }
+        let rewrite = || {
+            let row = restored.get("old-row").unwrap();
+            let facts = HistoryFacts::from_state(&row);
+            state.db.record_history(&[(facts, true)]).unwrap();
+            state.db.history_row("old-row").unwrap().unwrap().transport
+        };
+        assert_eq!(rewrite(), None);
+        restored.set_transport("old-row", crate::session::state::Transport::Pty);
+        assert_eq!(rewrite().as_deref(), Some("pty"));
+        let (_, body) = request(resident, get("/sessions/old-row")).await;
+        let row: Value = serde_json::from_slice(&body).unwrap();
+        assert!(row.get("transport_assumed").is_none(), "{row}");
+    }
+
     /// What a restarted engine lists: every session that was used, whatever
     /// its row's counts say, and none that is proven never used. Rows a
     /// stream session left behind before it was counted all say 0/0.
@@ -738,5 +779,83 @@ mod tests {
             json!([{ "id": "h", "name": "Stop", "event": "Stop", "started_at": 7 }])
         );
         assert!(body.get("mcp_servers").is_none());
+    }
+
+    /// A session the idle shutdown stopped still says so once a week in
+    /// memory is over and only its history row answers for it: that is what
+    /// the hub resumes it on. One that ended does not, nor one ended while it
+    /// was paused, before its eviction or after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_evicted_idle_stop_is_still_told_apart_from_an_end() {
+        use crate::daemon::api::test_support::post_json;
+        use crate::session::{PendingWrite, SessionMode};
+        use std::time::Duration;
+        async fn until<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+            for _ in 0..500 {
+                if let Some(value) = probe() {
+                    return value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("condition never held");
+        }
+        let state = test_state();
+        let (store, db) = (state.store.clone(), state.db.clone());
+        crate::daemon::history::spawn(store.clone(), db.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut inputs = Vec::new();
+        for id in ["paused", "closed", "closed-late", "ended"] {
+            store.register_managed(id, "/w", "codex");
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let generation = store.claim_generation(id);
+            store.register_managed_input(id, tx);
+            store.set_managed_mode(id, SessionMode::Input, PendingWrite::Keep);
+            until(|| db.history_row(id).unwrap()).await;
+            inputs.push((id, rx, generation));
+        }
+        assert!(store.terminate_managed("ended"));
+        let mut stopped = store.stop_idle_sessions(Duration::ZERO);
+        stopped.sort();
+        assert_eq!(stopped, ["closed", "closed-late", "paused"]);
+        for (id, _, generation) in &inputs {
+            assert!(store.deregister_managed(id, *generation));
+        }
+        let reason = |id: &str| db.history_row(id).unwrap().unwrap().stop_reason;
+        until(|| reason("closed-late")).await;
+        let end = |id: &str| {
+            let end = post_json(
+                &format!("/sessions/{id}/signal"),
+                serde_json::json!({ "signal": "SIGTERM" }),
+            );
+            let state = state.clone();
+            async move { request(state, end).await.0.as_u16() }
+        };
+        assert_eq!(end("closed").await, 200);
+        assert_eq!(store.get("closed").unwrap().stop_reason, None);
+        until(|| reason("closed").is_none().then_some(())).await;
+        until(|| {
+            let ended = db.history_row("ended").unwrap().unwrap().ended_at;
+            ended.filter(|_| reason("paused").is_some())
+        })
+        .await;
+
+        let later = time::OffsetDateTime::now_utc().unix_timestamp()
+            + crate::session::state::ARCHIVE_AFTER_SECONDS
+            + 60;
+        assert_eq!(store.evict_stale_stopped_at(later), 4);
+        assert_eq!(end("closed-late").await, 200);
+        assert_eq!(end("ended").await, 404, "there is nothing left to end");
+        for (id, reason) in [
+            ("paused", Some("idle")),
+            ("closed", None),
+            ("closed-late", None),
+            ("ended", None),
+        ] {
+            let (status, body) = request(state.clone(), get(&format!("/sessions/{id}"))).await;
+            assert_eq!(status.as_u16(), 200);
+            let row: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(row["mode"], "stopped", "{row}");
+            assert_eq!(row["stop_reason"].as_str(), reason, "{id}: {row}");
+        }
     }
 }

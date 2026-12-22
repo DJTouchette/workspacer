@@ -34,7 +34,8 @@ fn is_status_command(command: &Command) -> bool {
                 || (path.starts_with("/sessions/")
                     && (path.ends_with("/mcp-status") || path.ends_with("/mcp-reconnect")))))
 }
-const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest one [`EmbeddedClient::request`] takes to answer.
+pub const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct ReadyInfo {

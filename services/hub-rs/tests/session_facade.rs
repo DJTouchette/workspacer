@@ -76,7 +76,7 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
         .find(|row| row.label == "session:claude")
         .unwrap();
     assert!(
-        !claude.request["argv"]
+        !claude.request["extra_args"]
             .to_string()
             .contains(&claude_token.token)
     );
@@ -100,11 +100,32 @@ async fn verified_facade_injects_generation_bound_credentials_and_revokes_only_i
             .contains("private-owner-health")
     );
     assert!(
-        claude.request["argv"]
+        claude.request["extra_args"]
             .as_array()
             .unwrap()
             .contains(&json!("--strict-mcp-config"))
     );
+    // Other users can read a terminal's command line too: the credential is in
+    // the config file it names, never on it.
+    let mut terminal = spawn_plan::resolve(
+        &json!({"cwd":dir.path(),"transport":"pty"}),
+        &json!({}),
+        None,
+        dir.path(),
+        "terminal",
+        false,
+    )
+    .unwrap();
+    facade.prepare(&mut terminal, "four").await.unwrap();
+    let argv = terminal.request["argv"].to_string();
+    assert!(argv.contains("--mcp-config"), "{argv}");
+    let record = auth::load(&facade.tokens)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.label == "session:terminal")
+        .unwrap();
+    assert!(!argv.contains(&record.token), "{argv}");
+    facade.revoke("terminal", "four").await.unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -786,8 +807,8 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
         home: dir.path().join("unused-home"),
         instructions: String::new(),
     };
-    let strict = |plan: &spawn_plan::Plan| {
-        plan.request["argv"]
+    let strict = |plan: &spawn_plan::Plan, arguments: &str| {
+        plan.request[arguments]
             .as_array()
             .is_some_and(|argv| argv.contains(&json!("--strict-mcp-config")))
     };
@@ -801,18 +822,21 @@ async fn ignore_external_mcp_makes_every_claude_launch_strict() {
         (json!({"agents":{"ignoreExternalMcp":true}}), "claude", true),
         (json!({"agents":{"ignoreExternalMcp":true}}), "codex", false),
     ] {
-        let mut plan = spawn_plan::resolve(
-            &json!({"cwd":dir.path(),"provider":provider}),
-            &config,
-            None,
-            dir.path(),
-            "session",
-            false,
-        )
-        .unwrap();
-        assert_eq!(plan.strict_mcp, expected, "{config} {provider}");
-        facade.prepare(&mut plan, "one").await.unwrap();
-        assert_eq!(strict(&plan), expected, "{config} {provider}");
+        for (transport, arguments) in [("stream", "extra_args"), ("pty", "argv")] {
+            let mut plan = spawn_plan::resolve(
+                &json!({"cwd":dir.path(),"provider":provider,"transport":transport}),
+                &config,
+                None,
+                dir.path(),
+                "session",
+                false,
+            )
+            .unwrap();
+            let case = format!("{config} {provider} {transport}");
+            assert_eq!(plan.strict_mcp, expected, "{case}");
+            facade.prepare(&mut plan, "one").await.unwrap();
+            assert_eq!(strict(&plan, arguments), expected, "{case}");
+        }
     }
 }
 /// Preparation's file steps run side by side; a failed one still fails the

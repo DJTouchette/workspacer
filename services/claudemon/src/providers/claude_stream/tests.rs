@@ -2781,9 +2781,19 @@ mod replay {
     /// no engine ran is counted once.
     #[test]
     fn a_replayed_journal_counts_nothing_twice() {
+        // Under an id of its sender's, which the CLI repeats back.
+        let named = |replayed: bool| {
+            let mut frame = user("one");
+            frame["uuid"] = json!("0a1b2c3d-0000-4000-8000-000000000001");
+            if replayed {
+                frame["isReplay"] = json!(true);
+            }
+            frame
+        };
         let journal = || {
             vec![
-                sent(user("one")),
+                sent(named(false)),
+                out(named(true)),
                 out(tool("t-1")),
                 sent(user("two")),
                 // While no engine was there.
@@ -2816,6 +2826,26 @@ mod replay {
         assert_eq!(count((2, 1), Some(json!([0, 0]))), (2, 2));
         // A shim an older engine started counted nothing and says nothing.
         assert_eq!(count((0, 0), None), (2, 2));
+    }
+
+    /// The first message is the session's first, on the first engine or a
+    /// later one's replay, unless there was a conversation before it.
+    #[test]
+    fn a_replay_keeps_the_first_prompt() {
+        let first = |fresh: bool| {
+            let mut line = Line::new(false);
+            line.totals.used =
+                UseTally::from(recorded_use(&json!({"use_before":[0, 0]}))).first_of(fresh);
+            let journal = vec![
+                sent(user("/compact")),
+                sent(user("fix the login")),
+                sent(user("and the logout")),
+            ];
+            let r = replay_into(line, false, journal);
+            r.line.store.session_use("sid-e").first_prompt
+        };
+        assert_eq!(first(true).as_deref(), Some("fix the login"));
+        assert_eq!(first(false), None, "a resumed conversation began earlier");
     }
 
     #[test]

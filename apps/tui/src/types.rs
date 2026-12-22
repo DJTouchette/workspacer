@@ -340,6 +340,10 @@ pub struct Agent {
     /// PTY (the kernel default), so older daemons deserialize unchanged.
     #[serde(default)]
     pub transport: Transport,
+    /// Set when nothing recorded the transport and `transport` is only the
+    /// daemon's default, so a respawn must not take it as the session's own.
+    #[serde(default)]
+    pub transport_assumed: bool,
     /// The current session mode (claudemon's `SessionMode`). Defaults to
     /// [`SessionMode::Unknown`] when the field is absent, and lands in
     /// [`SessionMode::Other`] for unrecognised values so deserialization never

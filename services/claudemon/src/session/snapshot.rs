@@ -78,6 +78,10 @@ pub struct SessionSnapshot<'a> {
     pub status_line: Option<&'a StatusLine>,
     pub provider: Provider,
     pub transport: Transport,
+    /// `true` when nothing recorded the transport and `transport` is only the
+    /// default. Omitted otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub transport_assumed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +156,7 @@ impl<'a> SessionSnapshot<'a> {
             status_line: state.status_line.as_ref(),
             provider: state.provider.clone(),
             transport: state.transport.clone(),
+            transport_assumed: state.transport_assumed,
             permission_mode: state.permission_mode.as_deref(),
             stop_reason: state.stop_reason.as_deref(),
             plan: state.plan.as_ref(),
@@ -224,6 +229,7 @@ mod tests {
             "displaced_pending",
             "first_prompt",
             "conversation_on_record",
+            "looked_at",
             "live_subagents",
             "parent_turn_ended",
             "model_selection_epoch",

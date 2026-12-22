@@ -547,6 +547,14 @@ pub(crate) fn all() -> Vec<Case> {
         cases.push(case("stopped_never_used", s));
     }
 
+    // Restored from a row that never recorded its transport.
+    {
+        let mut s = base("transport_not_recorded", Provider::Claude);
+        s.mode = SessionMode::Stopped;
+        s.transport_assumed = true;
+        cases.push(case("transport_not_recorded", s));
+    }
+
     // A canonical selection without a resolved window (unknown model).
     {
         let mut s = base("selection_without_window", Provider::OpenCode);
