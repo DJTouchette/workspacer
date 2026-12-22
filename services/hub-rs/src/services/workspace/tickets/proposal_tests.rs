@@ -5,7 +5,7 @@ use super::{
     jira::Api,
     proposals::{Proposals, State},
     tests::{Reply, Seen, issue, rest},
-    write::Write,
+    write::{Decider, Write},
 };
 use crate::protocol::Event;
 use serde_json::{Value, json};
@@ -16,6 +16,8 @@ use std::{
         atomic::{AtomicU16, Ordering},
     },
 };
+
+const COMPUTER: Decider = Decider::Computer;
 
 /// Jira with PROJ-7 (To Do), a Bug that wants a Severity, and a switch for
 /// how it answers a write (0: as it should).
@@ -316,7 +318,11 @@ async fn the_revision_shown_is_sent_once_exactly_as_shown() {
     assert_eq!(edited["edited"], true);
     assert_ne!(edited["revision"], json!(shown));
     // What another window still shows cannot be approved, nor edited.
-    let stale = desk.proposals.approve(&id, &shown).await.unwrap_err();
+    let stale = desk
+        .proposals
+        .approve(&id, &shown, COMPUTER)
+        .await
+        .unwrap_err();
     assert!(stale.to_string().contains("changed since it was shown"));
     let again = Write::Comment {
         key: "PROJ-7".into(),
@@ -345,12 +351,12 @@ async fn the_revision_shown_is_sent_once_exactly_as_shown() {
     assert!(desk.posts().is_empty());
 
     let (one, two) = tokio::join!(
-        desk.proposals.approve(&id, &now),
-        desk.proposals.approve(&id, &now)
+        desk.proposals.approve(&id, &now, COMPUTER),
+        desk.proposals.approve(&id, &now, COMPUTER)
     );
     let states = [one.unwrap()["state"].clone(), two.unwrap()["state"].clone()];
     assert!(states.contains(&json!("applied")), "{states:?}");
-    let third = desk.proposals.approve(&id, &now).await.unwrap();
+    let third = desk.proposals.approve(&id, &now, COMPUTER).await.unwrap();
     assert_eq!(third["state"], "applied");
     assert_eq!(third["outcome"]["commentId"], "900");
     let posts = desk.posts();
@@ -360,7 +366,10 @@ async fn the_revision_shown_is_sent_once_exactly_as_shown() {
         posts[0].body["body"]["content"],
         json!([{"type": "paragraph", "content": [{"type": "text", "text": "Fixed."}]}])
     );
-    assert!(desk.proposals.reject(&id, "").is_err(), "already decided");
+    assert!(
+        desk.proposals.reject(&id, "", COMPUTER).is_err(),
+        "already decided"
+    );
     assert_eq!(desk.untold(), [(id.clone(), State::Applied)]);
     desk.proposals.mark_told(&[id]);
     assert!(desk.untold().is_empty());
@@ -373,7 +382,7 @@ async fn a_refusal_can_be_edited_and_approved_again() {
     desk.refuse.store(400, Ordering::SeqCst);
     let failed = desk
         .proposals
-        .approve(&id, &desk.revision(&id))
+        .approve(&id, &desk.revision(&id), COMPUTER)
         .await
         .unwrap();
     assert_eq!(failed["state"], "failed");
@@ -398,7 +407,7 @@ async fn a_refusal_can_be_edited_and_approved_again() {
     assert!(edited.get("outcome").is_none());
     let done = desk
         .proposals
-        .approve(&id, &desk.revision(&id))
+        .approve(&id, &desk.revision(&id), COMPUTER)
         .await
         .unwrap();
     assert_eq!(done["state"], "applied");
@@ -416,7 +425,7 @@ async fn an_unanswered_one_is_left_to_the_user_and_never_sent_again() {
     for id in [&one, &two] {
         let row = desk
             .proposals
-            .approve(id, &desk.revision(id))
+            .approve(id, &desk.revision(id), COMPUTER)
             .await
             .unwrap();
         assert_eq!(row["state"], "uncertain");
@@ -426,23 +435,26 @@ async fn an_unanswered_one_is_left_to_the_user_and_never_sent_again() {
     for id in [&one, &two] {
         assert!(
             desk.proposals
-                .approve(id, &desk.revision(id))
+                .approve(id, &desk.revision(id), COMPUTER)
                 .await
                 .is_err()
         );
-        assert!(desk.proposals.reject(id, "").is_err());
+        assert!(desk.proposals.reject(id, "", COMPUTER).is_err());
     }
     assert_eq!(desk.posts().len(), 2);
     assert!(desk.untold().is_empty());
     assert_eq!(
-        desk.proposals.resolve(&one, true).unwrap()["state"],
+        desk.proposals.resolve(&one, true, COMPUTER).unwrap()["state"],
         "applied"
     );
     assert_eq!(
-        desk.proposals.resolve(&two, false).unwrap()["state"],
+        desk.proposals.resolve(&two, false, COMPUTER).unwrap()["state"],
         "dismissed"
     );
-    assert!(desk.proposals.resolve(&two, true).is_err(), "settled once");
+    assert!(
+        desk.proposals.resolve(&two, true, COMPUTER).is_err(),
+        "settled once"
+    );
     assert_eq!(
         desk.untold(),
         [(one, State::Applied), (two, State::Dismissed)]
@@ -470,12 +482,17 @@ async fn one_being_sent_when_the_hub_stopped_is_uncertain() {
             .contains("may have been done")
     );
     let revision = desk.revision(&sending);
-    assert!(desk.proposals.approve(&sending, &revision).await.is_err());
+    assert!(
+        desk.proposals
+            .approve(&sending, &revision, COMPUTER)
+            .await
+            .is_err()
+    );
     assert!(desk.posts().is_empty());
     // One whose session has ended waits for the user all the same.
     let done = desk
         .proposals
-        .approve(&waiting, &desk.revision(&waiting))
+        .approve(&waiting, &desk.revision(&waiting), COMPUTER)
         .await
         .unwrap();
     assert_eq!(done["state"], "applied");
@@ -502,7 +519,7 @@ async fn a_move_that_leads_elsewhere_now_is_not_made() {
     desk.restart();
     let row = desk
         .proposals
-        .approve(&id, &desk.revision(&id))
+        .approve(&id, &desk.revision(&id), COMPUTER)
         .await
         .unwrap();
     assert_eq!(row["state"], "failed");
@@ -541,8 +558,16 @@ async fn a_session_sees_and_withdraws_only_its_own() {
         "withdrawn"
     );
     let revision = desk.revision(&mine);
-    assert!(desk.proposals.approve(&mine, &revision).await.is_err());
-    let rejected = desk.proposals.reject(&theirs, " Not yet ").unwrap();
+    assert!(
+        desk.proposals
+            .approve(&mine, &revision, COMPUTER)
+            .await
+            .is_err()
+    );
+    let rejected = desk
+        .proposals
+        .reject(&theirs, " Not yet ", COMPUTER)
+        .unwrap();
     assert_eq!(rejected["rejection"], "Not yet");
     assert!(desk.proposals.withdraw("b", &theirs).is_err());
     assert_eq!(
@@ -625,7 +650,11 @@ async fn an_approval_that_cannot_be_recorded_sends_nothing() {
     std::fs::remove_file(&desk.path).unwrap();
     std::fs::create_dir(&desk.path).unwrap();
     std::fs::write(desk.path.join("in-the-way"), "").unwrap();
-    let error = desk.proposals.approve(&id, &revision).await.unwrap_err();
+    let error = desk
+        .proposals
+        .approve(&id, &revision, COMPUTER)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("could not be saved"), "{error}");
     assert_eq!(desk.read(&id)["state"], "pending");
     assert!(desk.posts().is_empty());

@@ -235,3 +235,93 @@ async fn legacy_provider_frames_stay_unchanged_until_explicit_negotiation() {
     assert!(wire.get("wantsCallerContext").is_none());
     hub.shutdown().unwrap();
 }
+#[tokio::test]
+async fn a_relayed_ticket_decision_carries_the_device_the_central_hub_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = dir.path().join("tokens.json");
+    let (secret, phone) =
+        crate::auth::mint_session(&tokens, crate::auth::Scope::Operator, "").unwrap();
+    let options = Options {
+        token: "host".into(),
+        scoped_tokens: Some(tokens.clone()),
+        control_plane_only: true,
+        ..Options::default()
+    };
+    let central = Hub::start(options).unwrap();
+    central.ready().await.unwrap();
+    let handle = central.handle();
+    let mut provider = handle.connect().await.unwrap();
+    provider.recv().await.unwrap();
+    let method = workspacer_kernel::methods::TICKETS_PROPOSALS;
+    provider
+        .send(Frame {
+            methods: vec![method.into(), "config.get".into()],
+            wants_caller_context: true,
+            ..Frame::op("register")
+        })
+        .unwrap();
+    provider.recv().await.unwrap();
+    let mut device = handle
+        .connect_authenticated(secret.clone(), false)
+        .await
+        .unwrap();
+    device.recv().await.unwrap();
+    let call = |method: &str| Frame {
+        id: "call".into(),
+        method: method.into(),
+        ..Frame::op("call")
+    };
+    // Without the right the call never leaves the central hub.
+    device.send(call(method)).unwrap();
+    assert_eq!(device.recv().await.unwrap().op, "error");
+    crate::auth::set_ticket_decider(&tokens, &phone.id(), true).unwrap();
+    device.send(call(method)).unwrap();
+    let decision = provider.recv().await.unwrap().provider_caller.unwrap();
+    assert!(!decision.authenticated_host);
+    assert!(decision.ticket_decider.starts_with("Device (paired "));
+    // Any other call says nothing of it.
+    device.send(call("config.get")).unwrap();
+    let other = provider.recv().await.unwrap().provider_caller.unwrap();
+    assert_eq!(other.ticket_decider, "");
+    let frame = serde_json::to_value(&other).unwrap();
+    assert!(frame.get("ticketDecider").is_none(), "{frame}");
+
+    let node = Hub::start(Options::default().handler(method, |caller, _| async move {
+        Ok(json!({"decider": caller.ticket_decider, "owner": caller.authenticated_host}))
+    }))
+    .unwrap();
+    node.ready().await.unwrap();
+    let scope = crate::provider_relay::Scope::Full;
+    let there = node.handle();
+    let connect = |proof| there.connect_provider_caller(proof, scope);
+    let relayed = crate::client::Client::from_connection(connect(decision.clone()).await.unwrap());
+    assert_eq!(
+        relayed.call(method, Value::Null).await.unwrap(),
+        json!({"decider": decision.ticket_decider, "owner": false})
+    );
+    let edit = workspacer_kernel::methods::TICKETS_EDIT_PROPOSAL;
+    assert!(relayed.call(edit, Value::Null).await.is_err());
+    let plain = crate::client::Client::from_connection(connect(other).await.unwrap());
+    assert!(plain.call(method, Value::Null).await.is_err());
+    // Nothing but an operator device can be said to hold it.
+    for change in [
+        |p: &mut crate::protocol::ProviderCaller| p.scope = "triage".into(),
+        |p: &mut crate::protocol::ProviderCaller| p.federated = true,
+        |p: &mut crate::protocol::ProviderCaller| p.may_assert_session = true,
+        |p: &mut crate::protocol::ProviderCaller| p.token_id = String::new(),
+        |p: &mut crate::protocol::ProviderCaller| p.ticket_decider = "a\nb".into(),
+        |p: &mut crate::protocol::ProviderCaller| {
+            p.plugin_id = "acme".into();
+            p.scope = String::new();
+        },
+    ] {
+        let mut proof = decision.clone();
+        change(&mut proof);
+        assert!(
+            Identity::from_provider_caller(proof.clone()).is_err(),
+            "{proof:?}"
+        );
+    }
+    node.shutdown().unwrap();
+    central.shutdown().unwrap();
+}

@@ -11,6 +11,7 @@
     "tickets.approveProposal",
     "tickets.rejectProposal",
     "tickets.resolveProposal",
+    "remote.setTicketApprovals",
     "ui.downloadProjectIcon"
   ],
   "assetMethods": [

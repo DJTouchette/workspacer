@@ -297,3 +297,340 @@ async fn nobody_but_the_owner_decides_and_nobody_proposes_as_another() {
     assert!(world.posts.lock().unwrap().is_empty());
     world.hub.shutdown().unwrap();
 }
+
+/// Everything a decision takes, on the one proposal there is.
+fn decisions(id: &Value, revision: &Value) -> [(&'static str, Value); 4] {
+    [
+        ("tickets.proposals", json!({})),
+        (
+            "tickets.approveProposal",
+            json!({"id": id, "revision": revision}),
+        ),
+        ("tickets.rejectProposal", json!({"id": id})),
+        ("tickets.resolveProposal", json!({"id": id, "done": true})),
+    ]
+}
+
+impl World {
+    /// A phone as `/auth/pair` makes one: its secret and its id.
+    fn phone(&self, scope: Scope) -> (String, String) {
+        let (secret, record) = auth::mint_session(&self.tokens, scope, "").unwrap();
+        auth::note_device(&self.tokens, &record, "Mozilla/5.0 (iPhone; CPU iPhone OS)").unwrap();
+        (secret, record.id())
+    }
+
+    /// Someone edits the stored record by hand.
+    fn edit(&self, id: &str, change: impl FnOnce(&mut auth::Record)) {
+        auth::update_records(&self.tokens, |records| {
+            change(records.iter_mut().find(|r| r.id() == id).unwrap());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn grant_by_hand(&self, id: &str) {
+        self.edit(id, |record| {
+            record
+                .metadata
+                .insert("approvesTickets".into(), json!(true));
+        });
+    }
+
+    /// One pending proposal from the session `worker`: its id and revision.
+    async fn proposal(&self, body: &str) -> (Value, Value) {
+        let worker = self.session("worker");
+        let made = self
+            .tool(&worker, "propose_ticket_change", comment(body))
+            .await
+            .unwrap();
+        let owner = self.client("ticket-owner").await;
+        let all = owner.call("tickets.proposals", json!({})).await.unwrap();
+        let shown = &all["proposals"][0];
+        assert_eq!(shown["id"], made["id"]);
+        (made["id"].clone(), shown["revision"].clone())
+    }
+}
+
+#[tokio::test]
+async fn a_paired_device_decides_only_while_the_owner_lets_it() {
+    let world = World::new().await;
+    let owner = world.client("ticket-owner").await;
+    let (secret, id) = world.phone(Scope::Operator);
+    let phone = world.client(&secret).await;
+    let (first, revision) = world.proposal("one").await;
+
+    // Off for a new device, which still hears that something waits.
+    let status = phone.call("tickets.proposalStatus", json!({})).await;
+    assert_eq!(
+        status.unwrap(),
+        json!({"waiting": 1, "sessions": {"worker": 1}, "mayDecide": false})
+    );
+    for (method, params) in decisions(&first, &revision) {
+        let error = phone.call(method, params).await.unwrap_err();
+        assert!(
+            error.to_string().contains("owner-only"),
+            "{method}: {error}"
+        );
+    }
+
+    // On: the open connection may, at once.
+    let grant = |enabled: bool| json!({"id": id, "enabled": enabled});
+    let answer = owner.call("remote.setTicketApprovals", grant(true)).await;
+    assert_eq!(answer.unwrap()["enabled"], true);
+    let status = phone.call("tickets.proposalStatus", json!({})).await;
+    assert_eq!(status.unwrap()["mayDecide"], true);
+    let list = phone.call("tickets.proposals", json!({})).await.unwrap();
+    assert_eq!(list["proposals"][0]["write"]["body"], "one");
+    // Exactly what was shown, as for the owner.
+    let stale = json!({"id": first, "revision": "0"});
+    assert!(phone.call("tickets.approveProposal", stale).await.is_err());
+    let approve = json!({"id": first, "revision": revision});
+    let approved = phone
+        .call("tickets.approveProposal", approve)
+        .await
+        .unwrap();
+    assert_eq!(approved["state"], "applied");
+    assert_eq!(approved["decidedBy"]["by"], "device");
+    let name = approved["decidedBy"]["name"].as_str().unwrap();
+    assert!(name.starts_with("iPhone (paired "), "{name}");
+    assert_eq!(world.posts.lock().unwrap().len(), 1);
+
+    // It covers deciding, and nothing else that is the owner's.
+    let write = json!({"op": "comment", "key": "PROJ-7", "body": "mine"});
+    for (method, params) in [
+        (
+            "tickets.editProposal",
+            json!({"id": first, "revision": revision, "write": write}),
+        ),
+        (
+            "tickets.comment",
+            json!({"key": "PROJ-7", "body": "x", "requestId": "request-1"}),
+        ),
+        (
+            "tickets.transition",
+            json!({"key": "PROJ-7", "transitionId": "1", "requestId": "request-2"}),
+        ),
+        (
+            "tickets.create",
+            json!({"project": "PROJ", "issueType": "1", "title": "x", "requestId": "request-3"}),
+        ),
+        ("remote.setTicketApprovals", grant(true)),
+        ("remote.tokensList", json!({})),
+        ("hub:peer/tickets.approveProposal", json!({"id": first})),
+    ] {
+        let error = phone.call(method, params).await.unwrap_err().to_string();
+        assert!(
+            error.contains("owner") || error.contains("peer"),
+            "{method}: {error}"
+        );
+    }
+
+    // Off again: the same connection may not, at once.
+    let (second, revision) = world.proposal("two").await;
+    let answer = owner.call("remote.setTicketApprovals", grant(false)).await;
+    assert_eq!(answer.unwrap()["enabled"], false);
+    for (method, params) in decisions(&second, &revision) {
+        assert!(phone.call(method, params).await.is_err(), "{method}");
+    }
+    // And unpaired while it had the right.
+    owner
+        .call("remote.setTicketApprovals", grant(true))
+        .await
+        .unwrap();
+    assert!(phone.call("tickets.proposals", json!({})).await.is_ok());
+    owner
+        .call("remote.tokenRevoke", json!({"id": id}))
+        .await
+        .unwrap();
+    for (method, params) in decisions(&second, &revision) {
+        assert!(phone.call(method, params).await.is_err(), "{method}");
+    }
+    assert_eq!(world.posts.lock().unwrap().len(), 1);
+    // The owner decides at the server, and the record says so.
+    let rejected = owner
+        .call("tickets.rejectProposal", json!({"id": second}))
+        .await
+        .unwrap();
+    assert_eq!(rejected["decidedBy"], json!({"by": "computer"}));
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn no_other_credential_decides_whatever_its_record_says() {
+    let world = World::new().await;
+    let owner = world.client("ticket-owner").await;
+    let (id, revision) = world.proposal("x").await;
+    let mut refused: Vec<(&str, String, String)> = Vec::new();
+
+    for (name, scope) in [
+        ("a triage phone", Scope::Triage),
+        ("a view phone", Scope::View),
+    ] {
+        let (secret, device) = world.phone(scope);
+        world.grant_by_hand(&device);
+        refused.push((name, secret, device));
+    }
+    for (name, label, scope) in [
+        ("a session's token", "session:worker", Scope::Operator),
+        (
+            "a shared pairing link",
+            "Remote Control: operator",
+            Scope::Operator,
+        ),
+        (
+            "a link labelled as a device",
+            "Remote Control: operator device",
+            Scope::Operator,
+        ),
+        ("a plain operator token", "laptop", Scope::Operator),
+        ("a provider", "Node: fly", Scope::Provider),
+    ] {
+        let record = auth::mint(&world.tokens, scope, label).unwrap();
+        world.grant_by_hand(&record.id());
+        refused.push((name, record.token.clone(), record.id()));
+    }
+    type Change = fn(&mut auth::Record);
+    let changes: [(&str, Change); 7] = [
+        ("a device relabelled as a session", |r| {
+            r.label = "session:worker".into()
+        }),
+        ("a device relabelled as anything", |r| {
+            r.label = "Remote Control: x".into()
+        }),
+        ("a device with a role", |r| {
+            r.metadata.insert("role".into(), json!("manager"));
+        }),
+        ("a device with facade authority", |r| {
+            r.facade_authority = true
+        }),
+        ("a device bound to a peer", |r| {
+            r.metadata.insert(
+                "peerLink".into(),
+                json!({"name": "peer", "credential": "a".repeat(64)}),
+            );
+        }),
+        ("a truthy word instead of true", |r| {
+            r.metadata.insert("approvesTickets".into(), json!("true"));
+        }),
+        ("a number instead of true", |r| {
+            r.metadata.insert("approvesTickets".into(), json!(1));
+        }),
+    ];
+    for (name, change) in changes {
+        let (secret, device) = world.phone(Scope::Operator);
+        world.grant_by_hand(&device);
+        world.edit(&device, change);
+        refused.push((name, secret, device));
+    }
+    // A session started from a device that has the right gets its own token,
+    // as every session does; so does a device paired again.
+    let (holder, holder_id) = world.phone(Scope::Operator);
+    let grant = json!({"id": holder_id, "enabled": true});
+    owner
+        .call("remote.setTicketApprovals", grant)
+        .await
+        .unwrap();
+    let spawned = world.session("spawned-by-the-phone");
+    refused.push(("a session its device started", spawned, String::new()));
+    let (again, again_id) = world.phone(Scope::Operator);
+    refused.push(("the same phone paired again", again, again_id.clone()));
+    world
+        .hub
+        .handle()
+        .register_plugin("plugin-token".into(), "acme".into(), vec!["*".into()])
+        .await
+        .unwrap();
+    refused.push(("a plugin", "plugin-token".into(), String::new()));
+
+    for (name, token, record) in &refused {
+        let client = world.client(token).await;
+        for (method, params) in decisions(&id, &revision) {
+            let error = client.call(method, params).await.unwrap_err();
+            assert!(
+                error.to_string().contains("owner-only methods"),
+                "{name} {method}: {error}"
+            );
+        }
+        if let Ok(status) = client.call("tickets.proposalStatus", json!({})).await {
+            assert_eq!(status["mayDecide"], false, "{name}");
+            assert!(!status.to_string().contains("PROJ"), "{name}");
+        }
+        // Nor can any of them be given it, but the phone paired again.
+        if !record.is_empty() && *record != again_id {
+            let grant = json!({"id": record, "enabled": true});
+            let answer = owner.call("remote.setTicketApprovals", grant).await;
+            let word = name.contains("instead of true");
+            assert_eq!(answer.is_ok(), word, "{name}: {answer:?}");
+        }
+        client.close();
+    }
+    // A peer hub's connection, even with the credential that has the right.
+    let peer = format!("{}?peer=1", world.bus);
+    if let Ok(peer) = Client::connect_remote(&peer, &holder).await {
+        for (method, params) in decisions(&id, &revision) {
+            assert!(peer.call(method, params).await.is_err(), "peer {method}");
+        }
+    }
+    // Nobody grants it but the owner, the holder included.
+    let grant = json!({"id": again_id, "enabled": true});
+    let holder = world.client(&holder).await;
+    assert!(holder.call("tickets.proposals", json!({})).await.is_ok());
+    let error = holder.call("remote.setTicketApprovals", grant).await;
+    assert!(error.is_err());
+    for wrong in [
+        json!({"id": again_id}),
+        json!({"id": again_id, "enabled": "yes"}),
+        json!({"id": "", "enabled": true}),
+        json!({"id": "unknown", "enabled": true}),
+        json!({"id": again_id, "enabled": true, "scope": "x"}),
+    ] {
+        let answer = owner.call("remote.setTicketApprovals", wrong.clone()).await;
+        assert!(answer.is_err(), "{wrong}");
+    }
+    assert!(world.posts.lock().unwrap().is_empty());
+    world.hub.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn the_owner_sees_which_devices_may_decide_and_phones_hear_of_a_change() {
+    let world = World::new().await;
+    let owner = world.client("ticket-owner").await;
+    let (_, full) = world.phone(Scope::Operator);
+    let (triage_secret, triage) = world.phone(Scope::Triage);
+    let phone = world.client(&triage_secret).await;
+    let mut heard = phone.events();
+    phone
+        .topics(["tickets.proposalsChanged".to_owned()].into())
+        .await
+        .unwrap();
+    // A record from before this right, with a value nobody wrote.
+    world.edit(&triage, |r| {
+        r.metadata.insert("approvesTickets".into(), json!(true));
+    });
+    let grant = json!({"id": full, "enabled": true});
+    owner
+        .call("remote.setTicketApprovals", grant)
+        .await
+        .unwrap();
+    let change = tokio::time::timeout(std::time::Duration::from_secs(5), heard.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.topic, "tickets.proposalsChanged");
+    let rows = owner.call("remote.tokensList", json!({})).await.unwrap();
+    let row = |id: &str| {
+        let rows = rows.as_array().unwrap();
+        rows.iter().find(|r| r["id"] == id).unwrap().clone()
+    };
+    let (full, triage) = (row(&full), row(&triage));
+    assert_eq!(
+        (&full["approvesTickets"], &full["mayApproveTickets"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(
+        (&triage["approvesTickets"], &triage["mayApproveTickets"]),
+        (&json!(false), &json!(false))
+    );
+    assert!(full["deviceName"].as_str().unwrap().starts_with("iPhone"));
+    world.hub.shutdown().unwrap();
+}

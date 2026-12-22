@@ -8,7 +8,9 @@ pub(super) enum ConnectMode {
     UserIdentity,
     Service,
     Facade,
-    Delegated(Identity, crate::provider_relay::Scope),
+    /// The upstream caller, the relay's scope, and the caller's name when the
+    /// upstream hub has verified that it may decide ticket changes.
+    Delegated(Identity, crate::provider_relay::Scope, String),
     EphemeralFacade(crate::mcp::access::Lease),
 }
 pub(super) enum Command {
@@ -48,6 +50,8 @@ pub(super) struct Peer {
     pub(super) facade_access: Option<crate::mcp::access::Lease>,
     /// The provider relay scope of a delegated (relayed) connection.
     pub(super) delegated: Option<crate::provider_relay::Scope>,
+    /// Of a delegated connection only: who the upstream hub says decides.
+    pub(super) ticket_decider: Option<String>,
     pub(super) wants_caller_context: bool,
     pub(super) close_code: Arc<AtomicU16>,
     pub(super) network: Arc<AtomicBool>,
@@ -370,6 +374,26 @@ impl Core {
             .values()
             .map(|p| p.deadline)
             .fold(self.last_revalidation + REVALIDATE_EVERY, Instant::min)
+    }
+    /// The name of the paired device behind `caller` when the owner lets it
+    /// decide ticket changes, read from its stored record now rather than
+    /// from what the connection opened with. A relayed call was read so by
+    /// the hub that holds the record.
+    fn ticket_decider(&self, caller: u64) -> Option<String> {
+        let peer = &self.peers[&caller];
+        if peer.identity.federated || peer.local_facade || peer.facade_access.is_some() {
+            return None;
+        }
+        if peer.delegated.is_some() {
+            return peer.ticket_decider.clone();
+        }
+        let (Kind::Scoped(_), Some(token)) = (&peer.identity.kind, &peer.credential) else {
+            return None;
+        };
+        let records = crate::auth::load(self.options.scoped_tokens.as_ref()?).ok()?;
+        crate::auth::find(&records, token)
+            .filter(|record| record.decides_ticket_changes())
+            .map(crate::auth::Record::device_name)
     }
     pub(super) fn sweep(&mut self) {
         if self.last_revalidation.elapsed() >= REVALIDATE_EVERY {
@@ -746,7 +770,11 @@ impl Core {
             );
             return;
         }
+        let ticket_decider = (qualified.is_none() && crate::auth::asks_ticket_decider(bare))
+            .then(|| self.ticket_decider(caller))
+            .flatten();
         if !self.peers[&caller].identity.may_call(bare)
+            && !crate::auth::may_decide_tickets(bare, ticket_decider.as_deref())
             && !(qualified.is_none()
                 && self.peers[&caller]
                     .facade_access
@@ -975,6 +1003,7 @@ impl Core {
                 plugin_id: identity.plugin_id().into(),
                 token_id: identity.token_id.clone(),
                 relay_scope: self.peers[&caller].delegated,
+                ticket_decider,
             };
             self.jobs.spawn(async move {
                 let result = tokio::time::timeout(
@@ -992,9 +1021,12 @@ impl Core {
                     id: key.to_string(),
                     method: frame.method,
                     params: frame.params,
-                    provider_caller: self.peers[&provider.unwrap()]
-                        .wants_caller_context
-                        .then(|| admission_identity.provider_caller(caller)),
+                    provider_caller: self.peers[&provider.unwrap()].wants_caller_context.then(
+                        || crate::protocol::ProviderCaller {
+                            ticket_decider: ticket_decider.unwrap_or_default(),
+                            ..admission_identity.provider_caller(caller)
+                        },
+                    ),
                     ..Frame::op("call")
                 },
             );

@@ -121,6 +121,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::QUEUE_TARGETS,
     methods::REMOTE_PAIRING_INFO,
     methods::REMOTE_PAIRING_CODE,
+    methods::REMOTE_SET_TICKET_APPROVALS,
     methods::REMOTE_SET_SHARING,
     methods::REMOTE_TAILSCALE_INFO,
     methods::REMOTE_TAILSCALE_SERVE,
@@ -240,6 +241,7 @@ pub const ALL_METHODS: &[&str] = &[
     methods::TICKETS_OWN_PROPOSALS,
     methods::TICKETS_WITHDRAW_PROPOSAL,
     methods::TICKETS_PROPOSALS,
+    methods::TICKETS_PROPOSAL_STATUS,
     methods::TICKETS_EDIT_PROPOSAL,
     methods::TICKETS_APPROVE_PROPOSAL,
     methods::TICKETS_REJECT_PROPOSAL,
@@ -524,6 +526,8 @@ pub mod methods {
     pub const REMOTE_PAIRING_INFO: &str = "remote.pairingInfo";
     /// `remote.pairingCode`
     pub const REMOTE_PAIRING_CODE: &str = "remote.pairingCode";
+    /// `remote.setTicketApprovals`
+    pub const REMOTE_SET_TICKET_APPROVALS: &str = "remote.setTicketApprovals";
     /// `remote.setSharing`
     pub const REMOTE_SET_SHARING: &str = "remote.setSharing";
     /// `remote.tailscaleInfo`
@@ -762,6 +766,8 @@ pub mod methods {
     pub const TICKETS_WITHDRAW_PROPOSAL: &str = "tickets.withdrawProposal";
     /// `tickets.proposals`
     pub const TICKETS_PROPOSALS: &str = "tickets.proposals";
+    /// `tickets.proposalStatus`
+    pub const TICKETS_PROPOSAL_STATUS: &str = "tickets.proposalStatus";
     /// `tickets.editProposal`
     pub const TICKETS_EDIT_PROPOSAL: &str = "tickets.editProposal";
     /// `tickets.approveProposal`

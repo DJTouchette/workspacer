@@ -132,6 +132,152 @@ impl Record {
     }
 }
 
+/// The token-store key of a paired device's right to decide the ticket changes
+/// agents propose. Only the server's owner writes it
+/// (`remote.setTicketApprovals`); no credential is ever minted with it, and
+/// none inherits it from the device that asked for it.
+const APPROVES_TICKETS: &str = "approvesTickets";
+/// The token-store key of what kind of device a session was paired from.
+const DEVICE: &str = "device";
+/// What [`device_kind`] can answer, and so all a name is ever built from.
+const DEVICES: [&str; 8] = [
+    "iPhone",
+    "iPad",
+    "Android device",
+    "Chromebook",
+    "Mac",
+    "Windows PC",
+    "Linux computer",
+    "Browser",
+];
+
+/// The owner-only methods a device with that right may call as well: reading
+/// what is proposed and deciding it. Not editing a proposal, not writing to a
+/// ticket directly, and not granting the right.
+pub const TICKET_DECISIONS: [&str; 4] = [
+    workspacer_kernel::methods::TICKETS_PROPOSALS,
+    workspacer_kernel::methods::TICKETS_APPROVE_PROPOSAL,
+    workspacer_kernel::methods::TICKETS_REJECT_PROPOSAL,
+    workspacer_kernel::methods::TICKETS_RESOLVE_PROPOSAL,
+];
+
+/// Whether a paired device that `decider` names (`None`: the caller holds no
+/// such right) may call `method` although it is the owner's. Both the bus and
+/// the handler ask this, and nothing else widens an owner-only method.
+pub fn may_decide_tickets(method: &str, decider: Option<&str>) -> bool {
+    decider.is_some() && TICKET_DECISIONS.contains(&method)
+}
+
+/// The methods whose answer depends on that right.
+pub(crate) fn asks_ticket_decider(method: &str) -> bool {
+    TICKET_DECISIONS.contains(&method)
+        || method == workspacer_kernel::methods::TICKETS_PROPOSAL_STATUS
+}
+
+/// The kind of device a browser's `User-Agent` names, for the owner to tell
+/// their devices apart by. One of a fixed set: the header is the device's own
+/// claim and is not stored.
+pub fn device_kind(user_agent: &str) -> &'static str {
+    let has = |word: &str| user_agent.contains(word);
+    if has("iPhone") {
+        DEVICES[0]
+    } else if has("iPad") {
+        DEVICES[1]
+    } else if has("Android") {
+        DEVICES[2]
+    } else if has("CrOS") {
+        DEVICES[3]
+    } else if has("Macintosh") {
+        DEVICES[4]
+    } else if has("Windows") {
+        DEVICES[5]
+    } else if has("Linux") {
+        DEVICES[6]
+    } else {
+        DEVICES[7]
+    }
+}
+
+impl Record {
+    /// Whether the owner may give this record the right to decide ticket
+    /// changes: one person's paired device with Full control. Never a shared
+    /// link, a session's token (`session:`), a provider, a peer's or a
+    /// facade's credential, or a view or triage device.
+    pub fn may_be_ticket_decider(&self) -> bool {
+        self.is_session()
+            && self.token.is_empty()
+            && self.scope() == Some(Scope::Operator)
+            && self.label == session_label(Scope::Operator)
+            && !self.metadata.contains_key(PEER_LINK)
+            && crate::services::topology::remote_admin::is_pairing(self)
+    }
+
+    /// Whether this record may decide ticket changes: the one test both the
+    /// bus and the handlers go by. What is stored counts only on a record
+    /// that may hold it, however it got there.
+    pub fn decides_ticket_changes(&self) -> bool {
+        self.may_be_ticket_decider()
+            && self.metadata.get(APPROVES_TICKETS) == Some(&Value::Bool(true))
+    }
+
+    /// "iPhone (paired 3 Dec 2026)": how the owner knows a paired device.
+    pub fn device_name(&self) -> String {
+        let kind = self
+            .metadata
+            .get(DEVICE)
+            .and_then(Value::as_str)
+            .and_then(|kind| DEVICES.into_iter().find(|known| *known == kind))
+            .unwrap_or("Device");
+        match chrono::DateTime::parse_from_rfc3339(&self.created) {
+            Ok(at) => format!(
+                "{kind} (paired {})",
+                at.with_timezone(&chrono::Utc).format("%-d %b %Y")
+            ),
+            Err(_) => kind.to_owned(),
+        }
+    }
+}
+
+/// Give the paired device `id` the right to decide ticket changes, or take it
+/// away. The caller must already be known to be the server's owner.
+pub fn set_ticket_decider(path: &Path, id: &str, enabled: bool) -> Result<Record> {
+    let now = chrono::Utc::now();
+    update_records(path, |records| {
+        let record = records
+            .iter_mut()
+            .find(|r| !id.is_empty() && r.is_session() && credential_eq(&r.token_hash, id))
+            .filter(|r| !r.expired(now))
+            .ok_or_else(|| anyhow!("no such paired device"))?;
+        if !enabled {
+            record.metadata.remove(APPROVES_TICKETS);
+        } else if record.may_be_ticket_decider() {
+            record.metadata.insert(APPROVES_TICKETS.into(), true.into());
+        } else {
+            bail!("only a device paired with Full control can approve ticket changes");
+        }
+        Ok(record.clone())
+    })
+}
+
+/// Remember what kind of device `id` is, once.
+pub fn note_device(path: &Path, record: &Record, user_agent: &str) -> Result<()> {
+    if !record.is_session() || record.metadata.contains_key(DEVICE) {
+        return Ok(());
+    }
+    update_records(path, |records| {
+        if let Some(found) = records
+            .iter_mut()
+            .find(|r| r.is_session() && r.token_hash == record.token_hash)
+        {
+            found
+                .metadata
+                .entry(DEVICE.into())
+                .or_insert_with(|| device_kind(user_agent).into());
+        }
+        Ok(())
+    })
+}
+
 pub fn load(path: &Path) -> Result<Vec<Record>> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice::<Option<Vec<Record>>>(&bytes)?.unwrap_or_default()),
@@ -734,6 +880,8 @@ impl Identity {
             plugin_id: self.plugin_id().into(),
             token_id: self.token_id.clone(),
             may_assert_session: self.may_assert_session(),
+            // Set by the broker, for the calls it verified it for.
+            ticket_decider: String::new(),
         }
     }
     /// Called only by the host-owned authenticated provider relay. There is no
@@ -751,6 +899,18 @@ impl Identity {
                         .bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
             "invalid provider caller fingerprint"
+        );
+        anyhow::ensure!(
+            proof.ticket_decider.is_empty()
+                || (proof.scope == "operator"
+                    && proof.token_id.len() == 64
+                    && !proof.authenticated_host
+                    && !proof.federated
+                    && !proof.may_assert_session
+                    && proof.plugin_id.is_empty()
+                    && proof.ticket_decider.chars().count() <= 80
+                    && !proof.ticket_decider.chars().any(char::is_control)),
+            "invalid ticket decision authority"
         );
         let kind = if !proof.plugin_id.is_empty() {
             anyhow::ensure!(

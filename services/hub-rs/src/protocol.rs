@@ -16,6 +16,11 @@ pub struct ProviderCaller {
     pub plugin_id: String,
     pub token_id: String,
     pub may_assert_session: bool,
+    /// The name of the paired device whose right to decide ticket changes the
+    /// broker has just verified, for exactly this call. A Node from before it
+    /// refuses the call.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ticket_decider: String,
 }
 fn zero(value: &u32) -> bool {
     *value == 0

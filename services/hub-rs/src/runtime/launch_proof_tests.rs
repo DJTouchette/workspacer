@@ -6,6 +6,7 @@ fn fixture() -> (Core, Caller) {
     let peer = Peer {
         facade_access: None,
         delegated: None,
+        ticket_decider: None,
         wants_caller_context: false,
         close_code: Arc::new(AtomicU16::new(0)),
         network: Arc::new(AtomicBool::new(false)),
@@ -52,6 +53,7 @@ fn fixture() -> (Core, Caller) {
         plugin_id: String::new(),
         token_id: String::new(),
         relay_scope: None,
+        ticket_decider: None,
     };
     (core, caller)
 }

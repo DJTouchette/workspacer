@@ -3,6 +3,7 @@
 //! transport, or point the real one at a local server; no live sends.
 mod crypto;
 mod delivery;
+mod tickets;
 mod watch;
 use crate::{Caller, Handle, Options, client::Client};
 use anyhow::{Result, anyhow, bail};
@@ -46,6 +47,8 @@ enum Kind {
     Finished,
     Ended,
     Checkpoint,
+    /// A ticket change an agent proposes, for devices that may decide it.
+    Ticket,
     Test,
 }
 #[derive(Clone, Debug)]
@@ -59,7 +62,7 @@ struct Notification {
     /// When the hub saw the change (epoch ms); the phone shows this time and
     /// never lets an older notification replace a newer one.
     at: i64,
-    /// Needs-you only: the request the session was blocked on.
+    /// The request a needs-you is about; the proposal's id of a ticket change.
     request: String,
     /// The session's notification count when this one was made.
     generation: u64,
@@ -79,6 +82,8 @@ struct Preferences {
     preview: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoints: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tickets: Option<bool>,
 }
 impl Preferences {
     fn wants(&self, event: &Notification) -> bool {
@@ -95,6 +100,7 @@ impl Preferences {
             }
             Kind::Ended => self.ended.unwrap_or(true),
             Kind::Checkpoint => self.checkpoints.unwrap_or(false),
+            Kind::Ticket => self.tickets.unwrap_or(true),
             Kind::Test => true,
         }
     }
@@ -262,6 +268,8 @@ struct Outcome {
     status: Option<u16>,
     reason: String,
 }
+/// Asks the token store about a credential's fingerprint.
+type Credentials = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub(crate) struct Manager {
     path: PathBuf,
     keys: crypto::Keys,
@@ -270,7 +278,10 @@ pub(crate) struct Manager {
     version: AtomicU64,
     writer: tokio::sync::Mutex<u64>,
     flush_pending: AtomicBool,
-    valid: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    valid: Credentials,
+    /// Whether a credential's record may decide ticket changes, now.
+    decides: Credentials,
+    tickets: Mutex<tickets::Proposals>,
     sender: Arc<dyn Sender>,
     policy: Policy,
     /// Attempts in flight (held only while a request is out, never during a
@@ -288,7 +299,8 @@ pub(crate) struct Manager {
 impl Manager {
     fn open(
         root: PathBuf,
-        valid: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+        valid: Credentials,
+        decides: Credentials,
         sender: Arc<dyn Sender>,
         policy: Policy,
     ) -> Result<Arc<Self>> {
@@ -334,6 +346,8 @@ impl Manager {
             writer: tokio::sync::Mutex::new(0),
             flush_pending: AtomicBool::new(false),
             valid,
+            decides,
+            tickets: Mutex::default(),
             sender,
             policy,
             sends: Arc::new(tokio::sync::Semaphore::new(8)),
@@ -494,8 +508,12 @@ impl Manager {
     }
     /// Whether a retry of `event` still says something true: a needs-you
     /// only while the session is blocked on the same request and has
-    /// produced nothing newer, a checkpoint only while nothing newer exists.
+    /// produced nothing newer, a checkpoint only while nothing newer exists,
+    /// a ticket change only while it waits for a decision.
     fn current(&self, event: &Notification) -> bool {
+        if event.kind == Kind::Ticket {
+            return self.tickets.lock().unwrap().waits(&event.request);
+        }
         let watcher = self.watcher.lock().unwrap();
         match event.kind {
             Kind::Needs => {
@@ -622,11 +640,11 @@ impl Manager {
                     reason: "the session moved on before a retry".into(),
                 };
             }
-            if !row.token_id.is_empty() && !(self.valid)(&row.token_id) {
+            if !self.may_receive(row, event) {
                 break Outcome {
                     ending: Ending::Revoked,
                     status: None,
-                    reason: "the device's pairing was revoked".into(),
+                    reason: "the device's pairing or its right was revoked".into(),
                 };
             }
             let result = {
@@ -729,14 +747,20 @@ impl Manager {
             .collect()
             .await
     }
+    /// Read from the token store each time: a device unpaired, or no longer
+    /// allowed to decide ticket changes, hears no more of them.
+    fn may_receive(&self, row: &Subscription, event: &Notification) -> bool {
+        if event.kind == Kind::Ticket {
+            return (self.decides)(&row.token_id);
+        }
+        row.token_id.is_empty() || (self.valid)(&row.token_id)
+    }
     fn recipients(&self, event: &Notification) -> Vec<Subscription> {
         self.subscriptions
             .lock()
             .unwrap()
             .values()
-            .filter(|row| {
-                (row.token_id.is_empty() || (self.valid)(&row.token_id)) && row.prefs.wants(event)
-            })
+            .filter(|row| self.may_receive(row, event) && row.prefs.wants(event))
             .cloned()
             .collect()
     }
@@ -934,6 +958,21 @@ pub(crate) fn install(
     }
     let host = crate::auth::fingerprint(&options.token);
     let scoped = options.scoped_tokens.clone();
+    let store = options.scoped_tokens.clone();
+    let decides = Arc::new(move |fingerprint: &str| {
+        let now = chrono::Utc::now();
+        !fingerprint.is_empty()
+            && store
+                .as_ref()
+                .and_then(|path| crate::auth::load(path).ok())
+                .is_some_and(|records| {
+                    records.iter().any(|record| {
+                        record.id() == fingerprint
+                            && !record.expired(now)
+                            && record.decides_ticket_changes()
+                    })
+                })
+    });
     let valid = Arc::new(move |fingerprint: &str| {
         fingerprint.is_empty()
             || (!host.is_empty() && fingerprint == host)
@@ -961,13 +1000,18 @@ pub(crate) fn install(
                 .build()?,
             origin: None,
         };
-        Manager::open(root, valid, Arc::new(sender), Policy::default())
+        Manager::open(root, valid, decides, Arc::new(sender), Policy::default())
     })();
     match opened {
         Ok(manager) => {
             manager.handlers(registrar);
             let running = manager.clone();
-            let task = tokio::spawn(async move { running.run(hub).await });
+            let task = tokio::spawn(async move {
+                tokio::select! {
+                    done = running.clone().run(hub.clone()) => done,
+                    () = running.watch_tickets(hub) => Ok(()),
+                }
+            });
             Some(Observer { manager, task })
         }
         Err(error) => {

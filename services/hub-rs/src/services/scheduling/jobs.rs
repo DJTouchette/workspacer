@@ -634,6 +634,7 @@ fn hub_owner() -> Caller {
         plugin_id: String::new(),
         token_id: String::new(),
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 /// `jobs.remove`, `jobs.run` and `jobs.history { id? }`.
@@ -2040,6 +2041,7 @@ mod tests {
             plugin_id: String::new(),
             token_id: String::new(),
             relay_scope: None,
+            ticket_decider: None,
         }
     }
     #[tokio::test]

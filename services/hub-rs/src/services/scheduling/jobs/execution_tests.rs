@@ -85,6 +85,7 @@ fn owner() -> Caller {
         token_id: String::new(),
         federated: false,
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 #[tokio::test]

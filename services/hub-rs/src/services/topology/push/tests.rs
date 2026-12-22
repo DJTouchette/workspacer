@@ -53,6 +53,7 @@ pub(super) fn caller() -> Caller {
         plugin_id: String::new(),
         token_id: "device-fingerprint".into(),
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 fn event(kind: Kind) -> Notification {
@@ -212,6 +213,7 @@ async fn preferences_revocation_proof_and_test_accounting_use_one_bounded_transp
     let manager = Manager::open(
         root.path().into(),
         Arc::new(move |_| flag.load(std::sync::atomic::Ordering::SeqCst)),
+        Arc::new(|_| false),
         fake.clone(),
         quick(),
     )
@@ -278,6 +280,7 @@ async fn history_persists_survives_resubscribe_and_resets_for_new_keys() {
     let manager = Manager::open(
         root.path().into(),
         Arc::new(|_| true),
+        Arc::new(|_| false),
         fake.clone(),
         quick(),
     )
@@ -298,7 +301,14 @@ async fn history_persists_survives_resubscribe_and_resets_for_new_keys() {
     .unwrap();
     assert_eq!(on_disk[0]["delivery"]["delivered"], 1);
     drop(manager);
-    let manager = Manager::open(root.path().into(), Arc::new(|_| true), fake, quick()).unwrap();
+    let manager = Manager::open(
+        root.path().into(),
+        Arc::new(|_| true),
+        Arc::new(|_| false),
+        fake,
+        quick(),
+    )
+    .unwrap();
     assert_eq!(
         manager.list()["subscriptions"][0]["delivery"]["delivered"],
         1
@@ -320,6 +330,7 @@ async fn one_browser_keeps_one_subscription_per_pairing() {
     let manager = Manager::open(
         root.path().into(),
         Arc::new(|_| true),
+        Arc::new(|_| false),
         fake.clone(),
         quick(),
     )
@@ -376,6 +387,7 @@ async fn keys_survive_restart_and_lost_keys_drop_only_unusable_subscriptions() {
     let manager = Manager::open(
         root.path().into(),
         Arc::new(|_| true),
+        Arc::new(|_| false),
         fake.clone(),
         quick(),
     )
@@ -389,6 +401,7 @@ async fn keys_survive_restart_and_lost_keys_drop_only_unusable_subscriptions() {
     let manager = Manager::open(
         root.path().into(),
         Arc::new(|_| true),
+        Arc::new(|_| false),
         fake.clone(),
         quick(),
     )
@@ -397,7 +410,14 @@ async fn keys_survive_restart_and_lost_keys_drop_only_unusable_subscriptions() {
     assert_eq!(manager.list()["subscriptions"].as_array().unwrap().len(), 1);
     drop(manager);
     std::fs::remove_file(root.path().join("vapid.json")).unwrap();
-    let manager = Manager::open(root.path().into(), Arc::new(|_| true), fake, quick()).unwrap();
+    let manager = Manager::open(
+        root.path().into(),
+        Arc::new(|_| true),
+        Arc::new(|_| false),
+        fake,
+        quick(),
+    )
+    .unwrap();
     assert_ne!(manager.keys.public_key, original);
     assert!(
         manager.list()["subscriptions"]
@@ -694,6 +714,7 @@ async fn a_lagged_observer_re_reads_sessions_and_notifies() {
     let manager = Manager::open(
         root.path().into(),
         Arc::new(|_| true),
+        Arc::new(|_| false),
         fake.clone(),
         quick(),
     )
@@ -817,4 +838,67 @@ async fn runtime_rpc_scope_and_subscription_identity_are_server_owned_without_se
         1
     );
     hub.shutdown().unwrap();
+}
+#[tokio::test]
+async fn a_ticket_change_reaches_only_devices_that_may_decide_it() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let may = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = may.clone();
+    let manager = Manager::open(
+        root.path().into(),
+        Arc::new(|_| true),
+        Arc::new(move |id| {
+            id == "device-fingerprint" && flag.load(std::sync::atomic::Ordering::SeqCst)
+        }),
+        fake.clone(),
+        quick(),
+    )
+    .unwrap();
+    manager
+        .subscribe(caller(), row("https://push.example/phone"))
+        .await
+        .unwrap();
+    let other = Caller {
+        token_id: "another".into(),
+        ..caller()
+    };
+    manager
+        .subscribe(other, row("https://push.example/other"))
+        .await
+        .unwrap();
+    let proposal = json!({"proposals": [{"id": "p1", "state": "pending", "created": 5,
+        "session": {"id": "worker", "name": "Fix login"},
+        "write": {"op": "comment", "key": "PROJ-7", "body": "private words"}}]});
+    let mut fresh = manager.tickets.lock().unwrap().read(&proposal, 0, 9);
+    let event = fresh.pop().unwrap();
+    let devices = manager.broadcast(event.clone()).await.unwrap()["devices"].clone();
+    assert_eq!(devices, 0, "off until the owner lets a device decide");
+    may.store(true, std::sync::atomic::Ordering::SeqCst);
+    manager.broadcast(event.clone()).await.unwrap();
+    {
+        let sent = fake.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "https://push.example/phone");
+        let message = &sent[0].1;
+        assert_eq!(message["kind"], "ticket");
+        assert_eq!(message["proposalId"], "p1");
+        assert_eq!(message["sessionId"], "worker");
+        assert!(message["title"].as_str().unwrap().contains("PROJ-7"));
+        assert!(message["body"].as_str().unwrap().contains("Fix login"));
+        assert!(!message.to_string().contains("private words"));
+    }
+    // Decided meanwhile: a retry says nothing more.
+    assert!(manager.current(&event));
+    manager
+        .tickets
+        .lock()
+        .unwrap()
+        .read(&json!({"proposals": []}), 0, 10);
+    assert!(!manager.current(&event));
+    // A kind of its own to turn off.
+    let mut quiet = row("https://push.example/phone");
+    quiet["prefs"] = json!({"tickets": false});
+    manager.subscribe(caller(), quiet).await.unwrap();
+    assert_eq!(manager.broadcast(event).await.unwrap()["devices"], 0);
 }

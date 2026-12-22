@@ -13,6 +13,7 @@ fn caller(trusted: bool, federated: bool) -> Caller {
         plugin_id: String::new(),
         token_id: "token-a".into(),
         relay_scope: None,
+        ticket_decider: None,
     }
 }
 

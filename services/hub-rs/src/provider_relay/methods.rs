@@ -128,6 +128,7 @@ const FULL: &[&str] = &[
     "tickets.createFields",
     "tickets.propose",
     "tickets.ownProposals",
+    "tickets.proposalStatus",
     "tickets.withdrawProposal",
     "pr.reply",
     "pr.comment",
@@ -158,6 +159,7 @@ pub(super) const TOPICS: &[&str] = &[
     "workflow.failed",
     "workflow.agent.finished",
     "agent.dispatch.update",
+    "tickets.proposalsChanged",
 ];
 pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<String, String> {
     let mut allowed: BTreeSet<String> = CATALOG.iter().map(|method| (*method).into()).collect();
@@ -165,7 +167,13 @@ pub(super) fn offered(scope: Scope, available: &BTreeSet<String>) -> BTreeMap<St
         allowed.extend(FULL.iter().map(|method| (*method).into()));
         // The owner-only methods (once `desktop.*`): the full relay offers
         // them, and the central hub still answers them only to its owner.
-        allowed.extend(crate::auth::owner_methods().map(str::to_string));
+        // `remote.*` is about the central hub's own paired devices, which it
+        // answers itself.
+        allowed.extend(
+            crate::auth::owner_methods()
+                .filter(|method| !method.starts_with("remote."))
+                .map(str::to_string),
+        );
     }
     let mut methods = allowed
         .into_iter()

@@ -390,11 +390,11 @@ pub(super) async fn run(
                     let facade_access=match &mode{ConnectMode::EphemeralFacade(lease)=>Some(lease.clone()),_=>None};
                     let local_facade=matches!(&mode,ConnectMode::Facade);
                     let internal=matches!(&mode,ConnectMode::Service|ConnectMode::Delegated(..));
-                    let delegated=match &mode{ConnectMode::Delegated(_,scope)=>Some(*scope),_=>None};
+                    let (delegated,ticket_decider)=match &mode{ConnectMode::Delegated(_,scope,decider)=>(Some(*scope),Some(decider.clone()).filter(|name|!name.is_empty())),_=>(None,None)};
                     let hello_identity=matches!(&mode,ConnectMode::UserIdentity);
                     let now=chrono::Utc::now().timestamp_millis();
                     if core.peers.len() >= MAX_CONNECTIONS { let _ = reply.send(Err(anyhow!("too many connections"))); continue; }
-                    let mut identity = match mode{ConnectMode::Delegated(identity,_)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
+                    let mut identity = match mode{ConnectMode::Delegated(identity,_,_)=>identity,ConnectMode::EphemeralFacade(lease)=>match lease.identity(){Ok(identity)=>identity,Err(error)=>{let _=reply.send(Err(error));continue;}},_=>Identity::host(&core.options.token)};
                     let mut credential = None;
                     if let Some((token, mut federated)) = credentials {
                         if let Some((plugin_id, provides)) = core.plugins.get(&token) {
@@ -418,7 +418,7 @@ pub(super) async fn run(
                     let close_code=Arc::new(AtomicU16::new(0));let network=Arc::new(AtomicBool::new(false));let (close_done,done)=watch::channel(false);
                     let desynced = Arc::new(Mutex::new(BTreeSet::new()));
                     let hello = Frame { provider_caller:hello_identity.then(||identity.provider_caller(id)),caller_context_version:if hello_identity{1}else{0},hub_protocol:crate::protocol::HUB_PROTOCOL,scope:identity.scope().into(), methods:identity.methods(), spawn_full_access:identity.may_call("launch.spawn"), sleeps_when_idle:core.options.server_mode.is_some(), ..Frame::op("hello") };
-                    core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
+                    core.peers.insert(id, Peer { facade_access,identity, credential, local_facade,delegated,ticket_decider,wants_caller_context:false, close_code:close_code.clone(),network:network.clone(),close_done:done,internal, activity_seq:1, last_active_ms:now, last_interaction_ms:now, reports_interaction:false, reliable, events, closed, topics: vec![], demand: vec![], held_demand:BTreeSet::new(), desynced: desynced.clone() });
                     core.send(id, hello);
                     let _ = reply.send(Ok(Connection { close_code,network,close_done,id, handle: handle.clone(), reliable: rx, events: erx, desynced,
                         desync_frames: VecDeque::new(), closed: closing, release: release.clone() }));
