@@ -9,8 +9,10 @@
 //! `Question`, and ends when it leaves them. Approval and question pauses
 //! are inside that set, so they never split a turn. Leaving it only opens a
 //! settle window: a re-entry within [`Timing::settle`] continues the same
-//! turn (mode flapping, a queued message sent the moment the prompt
-//! returns), and the end capture waits until the session's updates have
+//! turn (mode flapping), unless a message sent from the prompt caused it (a
+//! queued message goes out the moment the prompt returns): that ends the turn
+//! there and starts its own ([`SessionState::previous_turn_ended_at`]).
+//! Otherwise the end capture waits until the session's updates have
 //! been quiet for the window (bounded by [`Timing::settle_max`]) so it does
 //! not race the agent's last writes.
 //!
@@ -97,7 +99,7 @@ use self::git::{
     Budget, Capture, Earlier, Meta, RawEntry, RefRecord, Repo, Skip, Untracked, REF_ROOT,
 };
 use super::conversation::ConversationStore;
-use super::state::SessionMode;
+use super::state::{SessionMode, SessionState};
 use super::store::SessionStore;
 
 /// Restore safety snapshots kept per session.
@@ -170,7 +172,7 @@ pub(crate) fn now_ms() -> i64 {
     now.unix_timestamp() * 1000 + i64::from(now.millisecond())
 }
 
-fn is_working(mode: SessionMode) -> bool {
+pub(super) fn is_working(mode: SessionMode) -> bool {
     matches!(
         mode,
         SessionMode::Responding | SessionMode::Approval | SessionMode::Question
@@ -257,7 +259,12 @@ pub struct RestoreRequest {
 
 #[derive(Debug)]
 enum Obs {
-    Mode { active: bool, at: i64 },
+    /// `message`: a message sent from the prompt began this turn.
+    Mode {
+        active: bool,
+        at: i64,
+        message: bool,
+    },
     Touch,
 }
 
@@ -300,6 +307,8 @@ struct SlotState {
     skipped: VecDeque<SkipRecord>,
     /// The dispatcher's last forwarded working flag.
     last_working: Option<bool>,
+    /// The session's `previous_turn_ended_at` when it last went to work.
+    last_ended: Option<i64>,
     /// Captures skipped since the last one that worked.
     in_a_row: u32,
 }
@@ -396,17 +405,23 @@ impl Checkpoints {
     }
 
     /// Feed one session update to that session's worker.
-    fn observe(&self, store: &SessionStore, conv: &ConversationStore, id: &str, mode: SessionMode) {
+    fn observe(&self, store: &SessionStore, conv: &ConversationStore, now: &SessionState) {
+        let id = now.session_id.as_str();
         if !valid_session_ref(id) {
             return;
         }
-        let working = is_working(mode);
+        let working = is_working(now.mode);
         let slot = self.slot(id);
-        let changed = {
+        let (changed, message) = {
             let mut state = slot.state.lock().unwrap();
             let changed = state.last_working != Some(working);
             state.last_working = Some(working);
-            changed
+            let ended = now.previous_turn_ended_at;
+            let message = working && changed && state.last_ended != ended;
+            if working {
+                state.last_ended = ended;
+            }
+            (changed, message)
         };
         let tx = {
             let mut tx = slot.tx.lock().unwrap();
@@ -428,6 +443,7 @@ impl Checkpoints {
             let _ = tx.send(Obs::Mode {
                 active: working,
                 at: now_ms(),
+                message,
             });
         } else if !slot.touch_queued.swap(true, Ordering::AcqRel) {
             let _ = tx.send(Obs::Touch);
@@ -587,7 +603,7 @@ impl Checkpoints {
                 files: Some(files),
                 insertions: Some(insertions),
                 deletions: Some(deletions),
-                anchor_at: anchor(conv, id, active.conv_seq),
+                anchor_at: anchor(conv, id, active.conv_seq, active.ended_at),
                 restored_tree: None,
             };
             let commit = repo
@@ -1064,24 +1080,39 @@ fn session_cwd(
 }
 
 /// The timestamp of the last conversation item added since `since`, on the
-/// provider's own clock: where a client anchors the turn.
-fn anchor(conv: &ConversationStore, id: &str, since: Option<u64>) -> Option<i64> {
+/// provider's own clock: where a client anchors the turn. A message sent
+/// after the turn ended is the next turn's, and so is what follows it.
+fn anchor(
+    conv: &ConversationStore,
+    id: &str,
+    since: Option<u64>,
+    ended: Option<i64>,
+) -> Option<i64> {
     let window = conv.snapshot_window(id, since, None, Some(400))?;
-    window.items.iter().rev().find_map(|item| {
-        let value = serde_json::to_value(item).ok()?;
-        let kind = value["kind"].as_str()?;
+    let mut last = None;
+    for item in window.items.iter() {
+        let Ok(value) = serde_json::to_value(item) else {
+            continue;
+        };
+        let kind = value["kind"].as_str().unwrap_or("");
         if !matches!(
             kind,
             "user_message" | "assistant_text" | "tool_use" | "tool_result" | "command_output"
         ) {
-            return None;
+            continue;
         }
-        let stamp = value["timestamp"].as_str()?;
-        let parsed =
-            time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339)
-                .ok()?;
-        Some((parsed.unix_timestamp_nanos() / 1_000_000) as i64)
-    })
+        let Some(at) = value["timestamp"].as_str().and_then(|stamp| {
+            time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339).ok()
+        }) else {
+            continue;
+        };
+        let at = (at.unix_timestamp_nanos() / 1_000_000) as i64;
+        if kind == "user_message" && last.is_some() && ended.is_some_and(|ended| at > ended) {
+            break;
+        }
+        last = Some(at);
+    }
+    last
 }
 
 enum RefKind {
@@ -1670,13 +1701,11 @@ pub fn spawn(store: SessionStore, conv: ConversationStore) {
                 Ok(update) if update.event == "SessionRemoved" => {
                     checkpoints.close(&update.session_id)
                 }
-                Ok(update) => {
-                    checkpoints.observe(&store, &conv, &update.session_id, update.state.mode)
-                }
+                Ok(update) => checkpoints.observe(&store, &conv, &update.state),
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::warn!(skipped, "turn checkpoints lagged; re-reading modes");
                     for state in store.list() {
-                        checkpoints.observe(&store, &conv, &state.session_id, state.mode);
+                        checkpoints.observe(&store, &conv, &state);
                     }
                 }
                 Err(RecvError::Closed) => break,
@@ -1719,8 +1748,17 @@ async fn worker(
                     quiet = Instant::now() + timing.settle;
                 }
             }
-            Obs::Mode { active: true, at } => match phase {
+            Obs::Mode {
+                active: true,
+                at,
+                message,
+            } => match phase {
                 Phase::Idle => {
+                    slot.set_phase(Phase::Active);
+                    checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
+                }
+                Phase::Settling if message => {
+                    checkpoints.end_turn(&conv, &id, &slot).await;
                     slot.set_phase(Phase::Active);
                     checkpoints.start_turn(&store, &conv, &id, &slot, at).await;
                 }
@@ -1732,7 +1770,9 @@ async fn worker(
                 }
                 Phase::Active => {}
             },
-            Obs::Mode { active: false, at } => {
+            Obs::Mode {
+                active: false, at, ..
+            } => {
                 if phase == Phase::Active {
                     if let Some(turn) = slot.state.lock().unwrap().active.as_mut() {
                         turn.ended_at = Some(at);

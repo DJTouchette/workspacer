@@ -980,6 +980,11 @@ impl Session {
             None if full => self.resting_until = None,
             None => {}
         }
+        match field(&["previous_turn_ended_at", "previousTurnEndedAt"]) {
+            Some(at) => self.previous_turn_ended_at = at.as_i64().filter(|ms| *ms > 0),
+            None if full => self.previous_turn_ended_at = None,
+            None => {}
+        }
         match field(&["observedPermissionMode", "permission_mode"]) {
             Some(mode) => self.observed_permission_mode = text(mode, 32),
             None if full => self.observed_permission_mode.clear(),
