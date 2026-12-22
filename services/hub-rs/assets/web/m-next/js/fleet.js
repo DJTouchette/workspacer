@@ -251,3 +251,89 @@ export function fleetCardHtml(msg, { openKey = '', open = new Set(), known = () 
     ${rows}
   </div>`;
 }
+
+// ── link updates: what the hub says about a linked pull request ───────────
+// Same idea as a wake: the hub (sessions/link_updates.rs) writes plain text,
+// recognized by its header. Every comment line is quoted ("  > "), so nothing
+// a comment says can pass for an author, a thread or a header. Pinned by
+// contracts/link-update-message-cases.json; mobile.html and m-next/js/fleet.js
+// carry the same parser.
+const LINK_UPDATE_HEADERS = { 'pull-request': '[pull request] New review comments on ' };
+
+/** Recognize a link update; null when malformed. A message cut short still
+ *  gives what arrived whole, marked `truncated`. */
+export function parseLinkUpdate(text) {
+  const trimmed = String(text || '').trim();
+  const source = Object.keys(LINK_UPDATE_HEADERS).find((k) => trimmed.startsWith(LINK_UPDATE_HEADERS[k]));
+  if (!source) return null;
+  const lines = trimmed.split('\n').map((l) => l.replace(/\r$/, ''));
+  const head = /^(.+) (https?:\/\/\S+?)(?: \((\d+) new\))?:$/.exec(lines[0].slice(LINK_UPDATE_HEADERS[source].length));
+  if (!head) return null;
+  let entries = [];
+  let truncated = true, comment = null;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    if (/^\s*…/.test(line)) break;
+    const thread = /^- (.+) \(thread .*\)$/.exec(line);
+    if (thread) { entries.push({ place: thread[1], comments: [] }); comment = null; continue; }
+    const entry = entries[entries.length - 1];
+    if (entry && line.startsWith('  >')) {
+      let body = line.slice(3).replace(/^ /, '');
+      if (comment) { comment.lines.push(body); continue; }
+      // The first release's format: the author led the quote.
+      const at = body.indexOf(': ');
+      const author = at >= 0 ? body.slice(0, at) : '';
+      if (at >= 0) body = body.slice(at + 2);
+      comment = { author, lines: [body] };
+      entry.comments.push(comment);
+      continue;
+    }
+    const author = /^ {2}([^ ].*):$/.exec(line);
+    if (entry && author) { comment = { author: author[1], lines: [] }; entry.comments.push(comment); continue; }
+    if (!/^[ -]/.test(line)) { truncated = false; break; }
+    // Only a last line may be broken: the text was cut in the middle of it.
+    const next = lines.slice(i + 1).find((l) => l.trim());
+    if (next && !/^\s*…/.test(next)) return null;
+    break;
+  }
+  entries = entries.map((e) => ({ place: e.place, comments: e.comments.map((c) => ({ author: c.author, body: c.lines.join('\n') })) }));
+  const last = entries[entries.length - 1];
+  if (truncated && last && last.comments.length && !last.comments[last.comments.length - 1].body) last.comments.pop();
+  entries = entries.filter((e) => e.comments.length);
+  const shown = entries.reduce((n, e) => n + e.comments.length, 0);
+  if (!shown) return null;
+  return { source, subject: head[1], url: head[2], count: head[3] === undefined ? shown : Number(head[3]), truncated, entries };
+}
+
+/** What of a long comment shows before it is opened. */
+function clampComment(body) {
+  const short = body.split('\n').slice(0, 6).join('\n').slice(0, 280).trimEnd();
+  return short.length < body.trimEnd().length ? short + '…' : body;
+}
+
+const LINK_FACE = {
+  'pull-request': { title: 'Workspacer · pull request update', open: 'Open pull request', rest: 'The rest are on the pull request.', tone: 'accent', icon: 'git-pull-request' },
+};
+
+/** The wake card's shell for a link update: one row per discussion. */
+export function linkUpdateCardHtml(msg, { openKey = '', open = new Set() } = {}) {
+  const face = LINK_FACE[msg.source];
+  const rows = msg.entries.map((e, i) => {
+    const comments = e.comments.map((c, j) => {
+      const key = `${openKey}:link:${i}.${j}`;
+      const short = clampComment(c.body), isOpen = open.has(key);
+      return `<div class="fr-c"><div class="fr-by">${esc(c.author || 'Comment')}</div>
+        <div class="fr-note">${c.body.trim() ? esc(isOpen ? c.body : short) : '<span class="faint">No text</span>'}</div>
+        ${short !== c.body ? `<button class="disc" data-toggle="${esc(key)}">${ic(isOpen ? 'chevron-down' : 'chevron-right', 's12')}Full comment</button>` : ''}</div>`;
+    }).join('');
+    return `<div class="fr"><div class="fr-m mono">${esc(e.place)}</div>${comments}</div>`;
+  }).join('');
+  return `<div class="fleet" style="--tone:var(--wks-${face.tone})">
+    <div class="fh">${ic(face.icon, `s16 t-${face.tone}`)}<span class="overline" style="color:var(--wks-${face.tone})">${esc(face.title)}</span></div>
+    <div class="fr"><div class="fr-a"><span class="fr-nm">${esc(msg.subject)}</span><span class="badge ${face.tone}">${msg.count} new comment${msg.count === 1 ? '' : 's'}</span>
+      <span class="acts"><a class="ibtn sm" href="${esc(msg.url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(`${face.open} ${msg.subject}`)}">${ic('external-link', 's16')}</a></span></div></div>
+    ${rows}
+    ${msg.truncated ? `<div class="fr"><div class="fr-m">This message was shortened. ${esc(face.rest)}</div></div>` : ''}
+  </div>`;
+}

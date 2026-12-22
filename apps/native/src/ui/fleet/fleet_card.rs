@@ -133,7 +133,119 @@ fn short_id(id: &str) -> String {
     }
 }
 
+/// The frame of a card for something that is not the user or the agent
+/// speaking: a wake, a link update, a usage limit.
+pub(super) fn event_shell(selector: &'static str, tone: u32, p: Palette) -> Div {
+    div()
+        .debug_selector(move || selector.into())
+        .relative()
+        .w_full()
+        .overflow_hidden()
+        .rounded(px(p.panel_radius))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
+        .flex()
+        .flex_col()
+        // Tone rail, as the desktop Surface's: the kind before any words.
+        // Inset and rounded, because clipping is rectangular and a flush
+        // bar would poke past the card's rounded corners.
+        .child(
+            div()
+                .absolute()
+                .left(px(5.))
+                .top(px(10.))
+                .bottom(px(10.))
+                .w(px(3.))
+                .rounded_full()
+                .bg(rgb(tone)),
+        )
+}
+
+/// What heads an event card: whose event, about what, and its one mark.
+pub(super) struct EventHeader<'a> {
+    pub key: &'a str,
+    /// The card's debug selector; its parts are "<selector>-title" and so on.
+    pub selector: &'static str,
+    pub icon: Icon,
+    pub tone: u32,
+    pub overline: &'a str,
+    pub title: String,
+    pub badge: Option<(SharedString, u32)>,
+    pub copy_label: &'static str,
+    pub copy: String,
+}
+
 impl Workspace {
+    /// An event card's header row; `action` sits before its Copy button.
+    pub(super) fn event_header(
+        &self,
+        header: EventHeader<'_>,
+        action: Option<Stateful<Div>>,
+    ) -> Div {
+        let p = self.palette();
+        let EventHeader { selector, copy, .. } = header;
+        div()
+            .debug_selector(move || format!("{selector}-header"))
+            .pl_4()
+            .pr_2()
+            .pt_2()
+            .pb_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                header
+                    .icon
+                    .size(px(icon_size::LG))
+                    .text_color(rgb(header.tone))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(chrome::scale::OVERLINE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .child(header.overline.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("{selector}-title"))
+                            .truncate()
+                            .text_size(px(scale::LABEL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(header.title),
+                    ),
+            )
+            .when_some(header.badge, |d, (label, tone)| {
+                d.child(
+                    status_badge(label, tone).debug_selector(move || format!("{selector}-status")),
+                )
+            })
+            .children(action)
+            .child(
+                self.icon_button(
+                    SharedString::from(format!("copy-{}", header.key)),
+                    header.copy_label,
+                    IconName::Copy,
+                    true,
+                )
+                .size(px(24.))
+                .opacity(0.)
+                .group_hover("message", |style| style.opacity(1.))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                }),
+            )
+    }
+
     /// The card title: the worker's own name, or how many there are. The
     /// session's current label wins over the one frozen into the wake.
     pub(in crate::ui) fn fleet_title(&self, fleet: &Fleet) -> String {
@@ -182,87 +294,25 @@ impl Workspace {
         };
         let header_status = single.then(|| {
             let entry = &fleet.entries[0];
-            entry_status(fleet.kind, entry, lookup(&entry.session_id).as_ref(), p)
+            let (label, tone) =
+                entry_status(fleet.kind, entry, lookup(&entry.session_id).as_ref(), p);
+            (label.into(), tone)
         });
         let title = self.fleet_title(&fleet);
-        let mut card = div()
-            .debug_selector(|| "fleet-card".into())
-            .relative()
-            .w_full()
-            .overflow_hidden()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-            .flex()
-            .flex_col()
-            // Tone rail, as the desktop Surface's: the kind before any words.
-            // Inset and rounded, because clipping is rectangular and a flush
-            // bar would poke past the card's rounded corners.
-            .child(
-                div()
-                    .absolute()
-                    .left(px(5.))
-                    .top(px(10.))
-                    .bottom(px(10.))
-                    .w(px(3.))
-                    .rounded_full()
-                    .bg(rgb(tone)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "fleet-card-header".into())
-                    .pl_4()
-                    .pr_2()
-                    .pt_2()
-                    .pb_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icon.size(px(14.)).text_color(rgb(tone)).flex_shrink_0())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(chrome::scale::OVERLINE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.muted))
-                                    .child(overline.to_uppercase()),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "fleet-card-title".into())
-                                    .truncate()
-                                    .text_size(px(scale::LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child(title),
-                            ),
-                    )
-                    .when_some(header_status, |d, (label, tone)| {
-                        d.child(
-                            status_badge(label, tone).debug_selector(|| "fleet-card-status".into()),
-                        )
-                    })
-                    .child(
-                        self.icon_button(
-                            SharedString::from(format!("copy-{key}")),
-                            "Copy wake",
-                            IconName::Copy,
-                            true,
-                        )
-                        .size(px(24.))
-                        .opacity(0.)
-                        .group_hover("message", |style| style.opacity(1.))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        }),
-                    ),
-            );
+        let mut card = event_shell("fleet-card", tone, p).child(self.event_header(
+            EventHeader {
+                key,
+                selector: "fleet-card",
+                icon,
+                tone,
+                overline,
+                title,
+                badge: header_status,
+                copy_label: "Copy wake",
+                copy,
+            },
+            None,
+        ));
         for (index, entry) in fleet.entries.iter().enumerate() {
             let live = lookup(&entry.session_id);
             let (status, status_tone) = entry_status(fleet.kind, entry, live.as_ref(), p);
@@ -501,7 +551,7 @@ impl Workspace {
     }
 
     /// A small chevron toggle that keeps the reader's place, like tool cards.
-    fn fleet_disclosure(
+    pub(super) fn fleet_disclosure(
         &self,
         key: String,
         label: &'static str,
@@ -609,82 +659,61 @@ impl Workspace {
             Some(r) => ("Paused".into(), Some(r)),
             None => ("Paused".into(), None),
         };
-        let mut card = div()
-            .debug_selector(|| "usage-limit-card".into())
-            .relative()
-            .w_full()
-            .overflow_hidden()
-            .rounded(px(p.panel_radius))
-            .border_1()
-            .border_color(rgb(p.border))
-            .bg(gpui::Hsla::from(rgb(p.surface)).opacity(0.6))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .absolute()
-                    .left(px(5.))
-                    .top(px(10.))
-                    .bottom(px(10.))
-                    .w(px(3.))
-                    .rounded_full()
-                    .bg(rgb(tone)),
-            )
-            .child(
-                div()
-                    .pl_4()
-                    .pr_2()
-                    .pt_2()
-                    .pb_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::empty()
-                            .path("lucide/hourglass.svg")
-                            .size(px(icon_size::LG))
-                            .text_color(rgb(tone))
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(chrome::scale::OVERLINE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.muted))
-                                    .child(overline.to_uppercase()),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "usage-limit-title".into())
-                                    .truncate()
-                                    .text_size(px(scale::LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .child(limit.title()),
-                            ),
-                    )
-                    .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into()))
-                    .child(
-                        self.icon_button(
-                            SharedString::from(format!("copy-{key}")),
-                            "Copy message",
-                            IconName::Copy,
-                            true,
+        let mut card = event_shell("usage-limit-card", tone, p).child(
+            div()
+                .pl_4()
+                .pr_2()
+                .pt_2()
+                .pb_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    Icon::empty()
+                        .path("lucide/hourglass.svg")
+                        .size(px(icon_size::LG))
+                        .text_color(rgb(tone))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(chrome::scale::OVERLINE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child(overline.to_uppercase()),
                         )
-                        .size(px(24.))
-                        .opacity(0.)
-                        .group_hover("message", |style| style.opacity(1.))
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                        }),
-                    ),
-            );
+                        .child(
+                            div()
+                                .debug_selector(|| "usage-limit-title".into())
+                                .truncate()
+                                .text_size(px(scale::LABEL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                                .child(limit.title()),
+                        ),
+                )
+                .child(status_badge(badge, tone).debug_selector(|| "usage-limit-reset".into()))
+                .child(
+                    self.icon_button(
+                        SharedString::from(format!("copy-{key}")),
+                        "Copy message",
+                        IconName::Copy,
+                        true,
+                    )
+                    .size(px(24.))
+                    .opacity(0.)
+                    .group_hover("message", |style| style.opacity(1.))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    }),
+                ),
+        );
         let lines: Vec<(String, u32)> = reset_line
             .map(|r| (r, p.text))
             .into_iter()

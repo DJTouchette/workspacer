@@ -3,6 +3,7 @@
 pub mod conversation_controller;
 pub mod diff;
 pub mod document;
+pub mod link_updates;
 pub mod links;
 pub mod path_detect;
 pub mod plan;

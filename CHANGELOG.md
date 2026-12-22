@@ -15,6 +15,10 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
   Worker nodes in a nodes file can still be woken through the Fly Machines API.
 
 ### Changed
+- New review comments sent to an agent about its linked pull request show as a
+  Workspacer card in the native app and on the phone pages, not as a message
+  you typed: the pull request with a link, how many comments are new, and
+  each one's place, author and text.
 - Native app: the model, thinking level and access are one pill and one
   menu. New Agent's harness, model and access dropdowns became a popover
   with a rail (Favorites, each harness), a model search across every
