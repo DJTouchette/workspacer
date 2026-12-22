@@ -3,79 +3,253 @@
 //!
 //! - a session with no link (and no explicit unlink) is linked to the open
 //!   pull request for its branch (`pullRequests.autoLink`);
-//! - each linked pull request's threads are re-read every few minutes, which
-//!   refreshes the snapshot's state and unresolved count;
-//! - comments nobody has told the agent about yet are its news
-//!   (`pullRequests.notifyAgent`).
+//! - each linked pull request is re-read every few minutes, which refreshes
+//!   what its row shows: state, unresolved count, CI, review decision;
+//! - what its agent has not been told yet is news (`pullRequests.notifyAgent`):
+//!   comments, submitted reviews, CI failing or passing again, merged, closed.
 //!
-//! Comments present when a link is made are taken as read, and comments this
-//! hub posted (the app's or an agent's replies) are never news.
+//! What is there when a link is first read is taken as told, part by part:
+//! reviews that only became readable later are not news either. Comments this
+//! hub posted (the app's or an agent's replies) never are.
+//!
+//! CI is news only once no check is still running, so an agent hears of a
+//! failure once per commit, with every failing check named. Fixing the first
+//! of several failures would only restart the run it had not seen the rest of.
 use super::Sessions;
 use super::watch::{Adapter, Host, Timers, Watched, contained};
 use crate::services::sessions::link_updates::{self, PULL_REQUEST};
 use crate::services::sessions::row::SessionRow;
 use crate::services::workspace::pull_requests::{
     Service,
-    links::{Link, Source},
-    model::{PullRequest, State, Threads},
+    links::{Link, Source, Told, linked},
+    model::{CheckState, Checks, PullRequest, Reading, Review, State, Threads, Verdict},
     remote::PrRef,
 };
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 const BRANCH_EVERY: Duration = Duration::from_secs(5 * 60);
-const THREADS_EVERY: Duration = Duration::from_secs(2 * 60);
+const READ_EVERY: Duration = Duration::from_secs(2 * 60);
 /// A merged or closed pull request rarely changes again.
 const SETTLED_EVERY: Duration = Duration::from_secs(30 * 60);
 const MESSAGE_LIMIT: usize = 8_000;
 
-/// The agent's message for `fresh` comments: where each one is, who wrote
-/// it, and what to do.
-fn message(link: &Link, threads: &Threads, fresh: &[(String, String)]) -> String {
-    let pr = link.pull_request.as_ref();
-    let mut out = link_updates::header(
-        PULL_REQUEST,
-        &pr.map_or("the linked pull request".to_owned(), |pr| {
-            format!("{} #{}", pr.repo, pr.number)
-        }),
-        link.url.as_deref().unwrap_or_default(),
-        fresh.len(),
-    );
-    for thread in &threads.threads {
-        let comments: Vec<_> = thread
-            .comments
-            .iter()
-            .filter(|c| fresh.iter().any(|(t, id)| *t == thread.id && *id == c.id))
-            .collect();
-        if comments.is_empty() {
-            continue;
-        }
-        let place = match (&thread.path, thread.line) {
-            (Some(path), Some(line)) => format!("{path}:{line}"),
-            (Some(path), None) => path.clone(),
-            _ => "conversation".into(),
+/// Failing checks a message names; the rest are only counted.
+const CHECKS_LISTED: usize = 20;
+
+/// What a pull request's agent has not been told yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct News {
+    /// Merged or closed.
+    ended: Option<State>,
+    /// CI on the last commit: failing, or passing again after a failure the
+    /// agent was told about.
+    ci: Option<Checks>,
+    reviews: Vec<Review>,
+    /// (thread id, comment id).
+    comments: Vec<(String, String)>,
+}
+
+impl News {
+    /// What `reading` says that `link` does not record as told.
+    fn of(service: &Service, pr: &PrRef, link: &Link, reading: &Reading) -> Self {
+        let mut news = Self {
+            comments: fresh(service, pr, link, &reading.threads),
+            ..Default::default()
         };
-        out.push_str(&link_updates::entry(&place, &thread.id));
-        for comment in comments {
-            out.push_str(&link_updates::comment(&comment.author, &comment.body));
+        let Some(details) = &reading.details else {
+            return news;
+        };
+        let told = &link.told;
+        let ended = ended(details.state);
+        if ended && told.state.is_some_and(|state| state != details.state) {
+            news.ended = Some(details.state);
         }
-        if out.len() > MESSAGE_LIMIT {
-            out.truncate(out.floor_char_boundary(MESSAGE_LIMIT));
-            out.push_str("\n  … (more in the pull_request tool)\n");
-            break;
+        // A finished pull request's checks are nobody's to fix.
+        if !ended
+            && let (Some(told), Some(checks)) = (&told.ci, &details.checks)
+            && checks.settled()
+        {
+            let new = match checks.state {
+                CheckState::Failing => told.failed.as_deref() != Some(&checks.commit),
+                CheckState::Passing => told.broken,
+                _ => false,
+            };
+            news.ci = new.then(|| checks.clone());
         }
+        if let (Some(told), Some(reviews)) = (&told.reviews, &details.reviews) {
+            news.reviews = reviews
+                .iter()
+                .filter(|review| !told.contains(&review.id) && worth_telling(review))
+                .cloned()
+                .collect();
+        }
+        news
     }
-    out.push_str(&link_updates::tail(PULL_REQUEST));
-    out
+
+    fn count(&self) -> usize {
+        usize::from(self.ended.is_some())
+            + usize::from(self.ci.is_some())
+            + self.reviews.len()
+            + self.comments.len()
+    }
+
+    /// The agent's message: what happened, where each comment is and who
+    /// wrote it, and what to do. Short parts come first, so what a long one
+    /// cuts off is never a whole event.
+    fn message(&self, link: &Link, threads: &Threads) -> String {
+        let mut entries = Vec::new();
+        let mut asks = Vec::new();
+        let mut inform = false;
+        if let Some(state) = self.ended {
+            let (title, kind) = match state {
+                State::Merged => ("Merged", "merged"),
+                _ => ("Closed without merging", "closed"),
+            };
+            entries.push(link_updates::event(title, kind));
+            inform = true;
+        }
+        if let Some(checks) = &self.ci {
+            entries.push(ci_entry(checks));
+            match checks.state {
+                CheckState::Failing => asks.push("ci-failed"),
+                _ => inform = true,
+            }
+        }
+        for review in &self.reviews {
+            let (what, kind) = match review.verdict {
+                Verdict::Approved => ("Approved by", "approved"),
+                Verdict::ChangesRequested => ("Changes requested by", "changes-requested"),
+                _ => ("Reviewed by", "reviewed"),
+            };
+            let author = match review.author.trim() {
+                "" => "a reviewer",
+                author => author,
+            };
+            let mut entry = link_updates::event(&format!("{what} {author}"), kind);
+            if !review.body.trim().is_empty() {
+                entry.push_str(&link_updates::quote(&review.body));
+            }
+            entries.push(entry);
+            match kind {
+                "approved" => inform = true,
+                ask if !asks.contains(&ask) => asks.push(ask),
+                _ => {}
+            }
+        }
+        let header = if entries.is_empty() {
+            "comments"
+        } else {
+            "updates"
+        };
+        for thread in &threads.threads {
+            let comments: String = thread
+                .comments
+                .iter()
+                .filter(|c| {
+                    self.comments
+                        .iter()
+                        .any(|(t, id)| *t == thread.id && *id == c.id)
+                })
+                .map(|c| link_updates::comment(&c.author, &c.body))
+                .collect();
+            if comments.is_empty() {
+                continue;
+            }
+            let place = match (&thread.path, thread.line) {
+                (Some(path), Some(line)) => format!("{path}:{line}"),
+                (Some(path), None) => path.clone(),
+                _ => "conversation".into(),
+            };
+            entries.push(link_updates::entry(&place, &thread.id) + &comments);
+        }
+        if !self.comments.is_empty() {
+            asks.push("comments");
+        }
+        if inform {
+            asks.push(if asks.is_empty() {
+                "information"
+            } else {
+                "rest"
+            });
+        }
+        let pr = link.pull_request.as_ref();
+        let mut out = link_updates::header(
+            PULL_REQUEST,
+            header,
+            &pr.map_or("the linked pull request".to_owned(), |pr| {
+                format!("{} #{}", pr.repo, pr.number)
+            }),
+            link.url.as_deref().unwrap_or_default(),
+            self.count(),
+        );
+        for entry in entries {
+            out.push_str(&entry);
+            if out.len() > MESSAGE_LIMIT {
+                out.truncate(out.floor_char_boundary(MESSAGE_LIMIT));
+                out.push_str("\n  … (more in the pull_request tool)\n");
+                break;
+            }
+        }
+        out.push_str(&link_updates::tail(PULL_REQUEST, &asks));
+        out
+    }
+}
+
+fn ended(state: State) -> bool {
+    matches!(state, State::Merged | State::Closed)
+}
+
+/// A review that only carries comments on lines says nothing of its own.
+fn worth_telling(review: &Review) -> bool {
+    match review.verdict {
+        Verdict::Approved | Verdict::ChangesRequested => true,
+        Verdict::Commented => !review.body.trim().is_empty(),
+        Verdict::Dismissed => false,
+    }
+}
+
+fn ci_entry(checks: &Checks) -> String {
+    let commit: String = checks.commit.chars().take(8).collect();
+    if checks.state != CheckState::Failing {
+        return link_updates::event(&format!("CI passes again on {commit}"), "ci-recovered");
+    }
+    let mut entry = link_updates::event(
+        &format!(
+            "CI failed on {commit}: {} of {} checks",
+            checks.failed, checks.total
+        ),
+        "ci-failed",
+    );
+    let mut lines: Vec<String> = checks
+        .failing
+        .iter()
+        .take(CHECKS_LISTED)
+        .map(|check| {
+            let name = link_updates::one_line(&check.name);
+            match &check.url {
+                Some(url) => format!("{name} {}", link_updates::one_line(url)),
+                None => name,
+            }
+        })
+        .collect();
+    if checks.failed > lines.len() {
+        lines.push(format!("and {} more", checks.failed - lines.len()));
+    }
+    entry.push_str(&link_updates::quote(&lines.join("\n")));
+    entry
 }
 
 /// What one read of a pull request brings.
 pub(super) struct Snapshot {
     pr: PrRef,
-    /// None: only the threads could be read.
-    details: Option<PullRequest>,
-    threads: Threads,
+    reading: Reading,
 }
 
 /// The pull requests sessions are linked to, watched.
@@ -88,8 +262,7 @@ pub(super) struct PullRequests<'a> {
 
 /// The comments (thread id, comment id) `link` has not been told about,
 /// other than this hub's own.
-fn fresh(service: &Service, link: &Link, snapshot: &Snapshot) -> Vec<(String, String)> {
-    let Snapshot { pr, threads, .. } = snapshot;
+fn fresh(service: &Service, pr: &PrRef, link: &Link, threads: &Threads) -> Vec<(String, String)> {
     threads
         .comments()
         .filter(|(thread, id)| {
@@ -107,6 +280,43 @@ fn mark_seen(link: &mut Link, pr: &PrRef, threads: &Threads) {
             .comments()
             .map(|(thread, id)| pr.comment_key(thread, id)),
     );
+}
+
+/// The parts of `told` that `details` is the first to say become the
+/// baseline; all of them when `everything` was told (or is not to be).
+fn note_told(told: &mut Told, details: &PullRequest, everything: bool) {
+    // Reopened or ready for review is not news, but a later end is.
+    if everything || told.state.is_none() || !ended(details.state) {
+        told.state = Some(details.state);
+    }
+    if let Some(reviews) = &details.reviews {
+        let ids = || reviews.iter().map(|r| r.id.clone());
+        match &mut told.reviews {
+            Some(told) if !everything => {
+                // A vote taken back can be cast again. So a review that is
+                // gone is forgotten.
+                let current: BTreeSet<String> = ids().collect();
+                told.retain(|id| current.contains(id));
+            }
+            told => *told = Some(ids().collect()),
+        }
+    }
+    if let Some(checks) = &details.checks {
+        let first = told.ci.is_none();
+        let ci = told.ci.get_or_insert_default();
+        if (first || everything) && checks.settled() {
+            match checks.state {
+                CheckState::Failing => {
+                    // A failure from before the link is not the agent's to
+                    // hear the end of.
+                    ci.broken = !first && (ci.broken || ci.failed.as_ref() != Some(&checks.commit));
+                    ci.failed = Some(checks.commit.clone());
+                }
+                CheckState::Passing => ci.broken = false,
+                _ => {}
+            }
+        }
+    }
 }
 
 fn note_read(link: &mut Link, threads: &Threads) {
@@ -180,11 +390,15 @@ impl<'a> PullRequests<'a> {
         };
         let mut link = Link::new(found.url.clone(), Source::Branch, Some(found));
         // What is already there is not news.
-        if let Ok(pr) = service.parse(link.url.as_deref().unwrap_or_default(), None)
-            && let Ok(threads) = service.threads(&pr).await
+        if let Some(pr) = link.url.as_deref().and_then(linked)
+            && let Ok(Reading { details, threads }) = service.read(&pr).await
         {
             mark_seen(&mut link, &pr, &threads);
             note_read(&mut link, &threads);
+            if let Some(details) = details {
+                note_told(&mut link.told, &details, true);
+                link.pull_request = Some(details.brief());
+            }
         }
         // Read again: one may have been linked, unlinked or ended since.
         for session in self.unlinked().remove(cwd).unwrap_or_default() {
@@ -203,31 +417,22 @@ impl Adapter for PullRequests<'_> {
         live.iter()
             .filter_map(|session| {
                 let link = self.service.links.get(session)?;
-                let settled = link
-                    .pull_request
-                    .is_some_and(|pr| matches!(pr.state, State::Merged | State::Closed));
+                // Only once its agent knows: until then the news waits for
+                // it to be idle.
+                let settled = link.told.state.is_some_and(ended);
                 Some(Watched {
                     session: session.clone(),
                     subject: link.url?,
-                    every: if settled {
-                        SETTLED_EVERY
-                    } else {
-                        THREADS_EVERY
-                    },
+                    every: if settled { SETTLED_EVERY } else { READ_EVERY },
                 })
             })
             .collect()
     }
 
     async fn fetch(&self, subject: &str) -> Result<Snapshot> {
-        let pr = self.service.parse(subject, None)?;
-        let (details, threads) =
-            tokio::join!(self.service.pull_request(&pr), self.service.threads(&pr));
-        Ok(Snapshot {
-            threads: threads?,
-            details: details.ok(),
-            pr,
-        })
+        let pr = linked(subject).ok_or_else(|| anyhow!("not a pull request URL: {subject}"))?;
+        let reading = self.service.read(&pr).await?;
+        Ok(Snapshot { pr, reading })
     }
 
     async fn observe(&self, session: &str, subject: &str, snapshot: &Snapshot) {
@@ -237,8 +442,7 @@ impl Adapter for PullRequests<'_> {
         let notify = self.service.settings().notify;
         let Snapshot {
             pr,
-            details,
-            threads,
+            reading: Reading { details, threads },
         } = snapshot;
         // Asked before the record is opened: both hold the links' lock.
         let ours: Vec<String> = threads
@@ -249,13 +453,21 @@ impl Adapter for PullRequests<'_> {
         self.record(session, subject, |link| {
             link.upgrade_seen(pr, threads);
             link.seen.extend(ours);
+            // Through 0.171.0 only the oldest 100 comments were read, so
+            // those past them were never seen.
+            let unseen_before = threads.truncated && link.told == Told::default();
             // Read on first sight, or when the user turned notifications
             // off; otherwise only once delivered.
-            if link.checked_at.is_none() || !notify {
+            if link.checked_at.is_none() || !notify || unseen_before {
                 mark_seen(link, pr, threads);
             }
             if let Some(details) = details {
-                link.pull_request = Some(details.clone());
+                note_told(&mut link.told, details, !notify);
+                if !notify && let Some(ci) = &mut link.told.ci {
+                    // Not told of the failure: its end is not news later.
+                    ci.broken = false;
+                }
+                link.pull_request = Some(details.brief());
             }
             note_read(link, threads);
         });
@@ -270,13 +482,17 @@ impl Adapter for PullRequests<'_> {
             return None;
         }
         let link = self.link(session, subject)?;
-        let fresh = fresh(&self.service, &link, snapshot);
-        (!fresh.is_empty()).then(|| message(&link, &snapshot.threads, &fresh))
+        let news = News::of(&self.service, &snapshot.pr, &link, &snapshot.reading);
+        (news.count() > 0).then(|| news.message(&link, &snapshot.reading.threads))
     }
 
     fn delivered(&self, session: &str, subject: &str, snapshot: &Snapshot) {
+        let Snapshot { pr, reading } = snapshot;
         self.record(session, subject, |link| {
-            mark_seen(link, &snapshot.pr, &snapshot.threads);
+            mark_seen(link, pr, &reading.threads);
+            if let Some(details) = &reading.details {
+                note_told(&mut link.told, details, true);
+            }
         });
     }
 }
@@ -320,7 +536,11 @@ mod tests {
             }],
         };
         let link = Link::new("https://github.com/o/r/pull/3".into(), Source::Agent, None);
-        let text = message(&link, &threads, &[("T1".into(), "new".into())]);
+        let news = News {
+            comments: vec![("T1".into(), "new".into())],
+            ..Default::default()
+        };
+        let text = news.message(&link, &threads);
         assert!(text.contains("- src/lib.rs:4 (thread T1)"));
         assert!(text.contains("  rev:\n  > Also rename the test\n  > please\n"));
         assert!(!text.contains("Seen before"));
@@ -347,7 +567,16 @@ mod tests {
                 .collect();
             let pr = serde_json::from_value(case["pullRequest"].clone()).unwrap();
             let link = Link::new(case["url"].as_str().unwrap().into(), Source::Agent, pr);
-            let text = message(&link, &threads, &fresh);
+            let given = |part: &str| case["news"][part].clone();
+            let news = News {
+                ended: serde_json::from_value(given("ended")).unwrap(),
+                ci: serde_json::from_value(given("ci")).unwrap(),
+                reviews: serde_json::from_value::<Option<_>>(given("reviews"))
+                    .unwrap()
+                    .unwrap_or_default(),
+                comments: fresh,
+            };
+            let text = news.message(&link, &threads);
             assert_eq!(text, case["expected"].as_str().unwrap(), "{}", case["name"]);
             assert!(link_updates::is_link_update(&text));
         }
@@ -398,7 +627,11 @@ mod tests {
                     }],
                 }],
             };
-            message(&link, &threads, &[("T1".into(), "new".into())])
+            let news = News {
+                comments: vec![("T1".into(), "new".into())],
+                ..Default::default()
+            };
+            news.message(&link, &threads)
         };
         let start = render("BODY".into()).find("BODY").unwrap();
         // The emoji's four bytes straddle the limit at every inner offset.

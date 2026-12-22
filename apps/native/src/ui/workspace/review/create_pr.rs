@@ -50,7 +50,7 @@ pub(in crate::ui) struct PrUi {
 /// What the header offers.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum PrOffer {
-    Open(Link),
+    Open(Box<Link>),
     Create,
 }
 
@@ -182,7 +182,7 @@ impl Workspace {
             return None;
         }
         if let Some(link) = self.branch_pull_request() {
-            return Some(PrOffer::Open(link));
+            return Some(PrOffer::Open(Box::new(link)));
         }
         self.pr_proposal()
             .filter(|draft| draft.problem.is_none())

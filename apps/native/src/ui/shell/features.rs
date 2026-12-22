@@ -832,6 +832,7 @@ impl Workspace {
             self.alert_attention(next, cx);
         }
         self.refresh_review_after_turn(next, cx);
+        self.sync_pull_request(next, cx);
         // The deny note belongs to one approval; a new or resolved one closes it.
         let approval_of = |view: &View| {
             view.sessions

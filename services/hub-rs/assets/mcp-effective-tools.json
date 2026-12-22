@@ -1438,7 +1438,7 @@
     },
     {
       "name": "pull_request",
-      "description": "The pull request linked to your session: its title, state and branches, and its review threads with every comment (path and line for code comments, threadId for replying and resolving). When nothing is linked yet it returns the open pull request for your session's branch as a suggestion; link it with link_pull_request. Works for GitHub and Azure DevOps through the user's own gh / az sign-in on the host. Resolved threads are left out unless includeResolved.",
+      "description": "The pull request linked to your session: its title, description, state, author and branches; reviewDecision and submitted reviews with their text; checks (CI on the last commit: state, how many are pending or failed, and each failing check's name and URL); mergeable (clean or conflicts); and its review threads with every comment (path and line for code comments, threadId for replying and resolving). A part the provider would not show is left out. When nothing is linked yet it returns the open pull request for your session's branch as a suggestion; link it with link_pull_request. Works for GitHub and Azure DevOps through the user's own gh / az sign-in on the host. Resolved threads are left out unless includeResolved.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -5,7 +5,7 @@ related_paths:
   - "services/hub/cmd/brain/git.go"
   - "services/hub/cmd/brain/gitactions.go"
 owner: Damien Touchette
-last_reviewed: 2026-09-26
+last_reviewed: 2026-12-22
 ---
 
 # Host-side git service and review pane flows
@@ -145,3 +145,30 @@ source implements `Adapter` and gets one more `watch.pass(…)` in
 - `pr-links.json` also keeps the last 2,000 ids the hub posted, and
   `sessions.forget` drops the session's entry. Closing a session does not: it
   stays in History and may be resumed with its link or its explicit unlink.
+- What an agent has been told besides comments is `Link.told`: the state, the
+  ids of its reviews, and the last commit whose failure was announced. Each
+  part is `None` until it was read once, and then starts from what is there:
+  a `pr-links.json` written by 0.171.0 announces nothing old. It is separate
+  from the stored details, which `pr.get` and every read refresh, so a
+  refreshed row never swallows news.
+- CI is news only when every check on the head commit has ended
+  (`Checks::settled`), once per commit; passing is news only after an
+  announced failure. A pull request whose required check never reports
+  therefore never announces a failure, though its row shows one.
+- Details are optional part by part. GitHub answers one query for everything
+  and keeps what it could read next to `errors[].path`; a server that does
+  not know a field is asked again for the plain ones. `None` (unknown) and
+  `CheckState::None` (no checks) are not the same.
+- Lists are asked newest first (`last:100`) and flagged `truncated` when
+  older entries exist, so what is missing is never the news.
+- A stored link is parsed by `links::linked`, with GitHub as the hint: its
+  host was accepted when it was linked, and a GitHub Enterprise address does
+  not say what it is. Requests about a link send its `provider`.
+- `sessions/link_updates.rs` writes the message: discussions
+  (`- place (thread id)`) and events (`- title (event kind)`). Provider text
+  in a title goes through `titled`, everything else is quoted. Clients draw
+  kinds they do not know, so a new source or kind needs no client change.
+  `contracts/link-update-message-cases.json` pins the writer and the three
+  readers (native, `/m` and `/remote`).
+- The switches are `pullRequests.autoLink` and `pullRequests.notifyAgent` in
+  config.yaml (Settings, Workspace, Pull requests in native); both default on.

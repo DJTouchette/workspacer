@@ -490,7 +490,7 @@
     },
     "pr.get": {
       "authority": "git.status",
-      "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user and only the repository's own pull requests are returned. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written locally or remotely."
+      "reason": "Rust pull-request read: url is parsed into host, owner, repository and number (never a local path) and the provider's API is read as the signed-in user and only the repository's own pull requests are returned. Credentials come from the user's own gh/az CLI sign-in at call time, are held only in the hub's memory, never persisted or returned, and are sent only to the host parsed from the pull request URL or git remote. Nothing is written remotely; locally only the hub's own stored details of sessions already linked to that pull request are refreshed."
     },
     "pr.threads": {
       "authority": "git.status",
