@@ -308,15 +308,21 @@ impl ControllerLoop {
                     request.resume_session_id.as_deref().map(SessionId::from);
                 // A resume of the session held warm adopts it at the hub.
                 self.prewarm_launched(request.resume_session_id.as_deref());
+                if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
+                    params["messageUuid"] = json!(uuid);
+                }
                 if let Some(id) = request.resume_session_id.as_deref() {
                     self.resume_out(number, &id.into(), request.message.trim());
-                    if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
-                        params["messageUuid"] = json!(uuid);
-                    }
                 }
                 self.show_resume(number, &request);
-                if let Some(id) = self.show_launch(number, &request).await {
+                let shown = self.show_launch(number, &request).await;
+                if let Some(id) = &shown {
                     params["sessionId"] = json!(id.as_str());
+                }
+                if request.resume_session_id.is_none() && !request.message.trim().is_empty() {
+                    // Named by the receipt where nothing was shown.
+                    let id = shown.unwrap_or_default();
+                    self.launch_out(number, &id, request.message.trim());
                 }
                 self.spawn(number, request, params);
             }
@@ -589,6 +595,9 @@ impl ControllerLoop {
             self.place_launch(&id, number, request);
             self.open_launch(&id).await;
         }
+        if let Some(uuid) = params["message"].is_string().then(mint_uuid) {
+            params["messageUuid"] = json!(uuid);
+        }
         self.view.launch.creating = true;
         self.spawn(number, request.clone(), params);
         None
@@ -769,11 +778,23 @@ impl ControllerLoop {
             provider: request.successor.provider.clone(),
             stage: crate::launch::handoff::Stage::Brief(request.brief),
         });
+        // One conversation runs one agent: a source still at work ends before
+        // its successor starts, so the two never edit the folder at once. One
+        // at its prompt ends after (see `spawned`), so a launch that fails
+        // costs nothing.
+        let end_first = request.switch
+            && self
+                .sessions
+                .get(&request.source)
+                .is_some_and(|source| !source.stopped() && !source.at_prompt());
         let backend = self.backend.clone();
         self.push_in_flight(Box::pin(async move {
-            let result = backend
-                .handoff_brief(request.source.as_str(), request.brief)
-                .await;
+            let (id, brief) = (request.source.as_str(), request.brief);
+            let result = if end_first {
+                backend.handoff_brief_ending_source(id, brief).await
+            } else {
+                backend.handoff_brief(id, brief).await
+            };
             Completion::HandoffBrief(number, request, result)
         }));
         self.dirty = true;
@@ -1057,7 +1078,9 @@ impl ControllerLoop {
                 // Preserve the acknowledged identity across an older fleet read.
                 if !self.sessions.contains_key(&id) {
                     self.upsert_patch(&row);
-                } else if self.sessions.get(&id).is_some_and(Session::stopped) {
+                } else if request.resume_session_id.is_some()
+                    && self.sessions.get(&id).is_some_and(Session::stopped)
+                {
                     // A resume of the same id: the held row still
                     // says it ended. The hub accepted the restart, so
                     // it reads Starting until the next snapshot.
@@ -1126,6 +1149,7 @@ impl ControllerLoop {
                     // One conversation runs one agent: the source's ends now
                     // that its successor has started (its history stays).
                     if handoff.switch
+                        && !handoff.brief.source_ended
                         && self
                             .sessions
                             .get(&handoff.source)

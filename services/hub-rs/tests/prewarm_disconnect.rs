@@ -246,18 +246,14 @@ async fn run(root: PathBuf) {
         .unwrap();
     assert_eq!(receipt["sessionId"], "staying", "{receipt}");
     let received = root.join("received-staying.jsonl");
+    // The file is there before its first line is: wait for the whole line.
+    let mut lines = String::new();
     until("the adopted CLI got the message", async || {
-        received.exists()
+        lines = std::fs::read_to_string(&received).unwrap_or_default();
+        lines.contains('\n')
     })
     .await;
-    let got: Value = serde_json::from_str(
-        std::fs::read_to_string(&received)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap();
+    let got: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
     assert_eq!(got["pid"], json!(stayed), "the pre-warmed CLI was adopted");
     assert_eq!(resumes_of(&root, "staying"), [stayed]);
     // The closed client's resume never started again.

@@ -15,7 +15,7 @@ related_paths:
   - "apps/native/src/sessions/checkpoints.rs"
   - "apps/native/src/ui/sessions/turn_changes.rs"
 owner: Damien Touchette
-last_reviewed: 2026-11-01
+last_reviewed: 2026-12-22
 ---
 
 # Session Lifecycle
@@ -92,6 +92,24 @@ between failure cleanup and retaining a previously used session.
 but keeps the viewer stream, allowing a later life of the same ID to reappear.
 A 404 tears the viewer down. `exitNotified` prevents duplicate exit banners.
 A stopped retained row, an absent row, and an unreachable daemon are distinct.
+
+## Model changes, live and paused
+
+A running session's `sessions.setModel` goes to the daemon's driver. One whose
+process has ended has no driver (the daemon answers 409/404), so the hub keeps
+the pick in the launch record (`Lifecycle::note_next_start`), shows it on the
+row, and answers `disposition: "next-start"`; `sessions.setEffort` does the
+same. Whatever resumes the session (native composer, the hub's auto-resume, a
+phone) inherits it through `resume_selection`. A session this hub never
+launched has no record and is refused. Access modes are still live-only.
+
+Both paths rewrite the record's `launchSelection` (identity, window, effort),
+not only `settings.model`: a resume or fork reads the window and identity from
+there, and a stale one pairs the new model with the old model's. The record's
+`settings.model` is the launch spelling (`opus[1m]`) while clients name the
+identity (`opus`), so `resume_selection` matches either. An accepted `model` +
+`modelIdentity` + 1M request may spell `model` bare;
+`normalize_model_input` adds the marker.
 
 ## Message delivery
 
@@ -249,7 +267,7 @@ A typed refusal (`error` frame `code`) also carries `sessionId`: the session it
 was routed to, which may be the successor of the one written to. Native then
 names and opens that one.
 
-Native keeps one record per message a resume carried
+Native keeps one record per message a resume, or a new session's launch, carried
 (`apps/native/src/sessions/resumes.rs`, owned by the controller loop); the
 window only holds the draft until the record's outcome (`resumes_settled`).
 
@@ -268,6 +286,18 @@ window only holds the draft until the record's outcome (`resumes_settled`).
   whether it was read.
 - `resumeRefused`, or the CLI's "No conversation found" error under the message,
   makes it Ended instead.
+- `startFailed` (engine `provider_status.start_failed`) settles it as not
+  started. The engine says it of a new Claude conversation whose CLI could not
+  be run, or exited by itself, with no transcript where it writes one
+  (`claude_stream::driver::note_failed_start`): the value is the CLI's last
+  stderr line naming an error, else how it exited. The row reads "Couldn't
+  start", the composer gets the text back and its hint says why, and the next
+  message is an ordinary `launch.spawn` with `resumeSessionId`. The engine
+  begins a new conversation under the same id for it (`--session-id`, not
+  `--resume`), so the name, folder, ticket and links stay. A launch that must
+  rejoin (`require_resume`) is left to the CLI's refusal.
+  The mark lives as long as the engine does: after an app restart the session
+  counts as used, and a resume of it is refused as having no conversation.
 
 A linked machine's roster read keeps the snapshot events that arrived while it
 was on its way (`PeerSeed::overlay`), like the local one, so it cannot roll a
@@ -315,7 +345,11 @@ per-client retention rule: clients render the hub's list.
 - live/starting adds a session and clears its `ended` mark;
 - a stop it saw happen records `ended` before publishing the stop;
 - shutdown fences `ended` marks, so a session stopped by quitting reads
-  **Paused** (stopped ∧ open ∧ ¬ended);
+  **Paused** (stopped ∧ open ∧ ¬ended); an engine started again before the
+  agents it had stopped are gone does not take them back (`agent-shim.md`), or
+  their exit would be seen as a stop that happened now, and marked. `ended`
+  holds a time and no reason, so a mark an earlier version set that way cannot
+  be told from a real end;
 - archive (the user's Hide, everywhere) removes the id; unarchive re-adds it.
 
 Nothing leaves the sidebar on its own. The `cleanup` block (threshold

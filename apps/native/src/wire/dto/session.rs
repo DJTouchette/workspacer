@@ -368,6 +368,11 @@ impl ActionReply {
     pub fn queued(&self) -> bool {
         self.queued || self.disposition.as_deref() == Some("queued")
     }
+
+    /// The session is not running: the change waits for its next start.
+    pub fn next_start(&self) -> bool {
+        self.disposition.as_deref() == Some(workspacer_kernel::MODEL_NEXT_START)
+    }
 }
 
 /// Whose log a `sessions.taskOutput` read returned (`task_id`, and the
@@ -537,6 +542,10 @@ pub struct SessionPatch {
     /// read may still say so of the life before.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub resume_refused: Option<bool>,
+    /// Why its latest life's start failed, as folded (empty: it did not),
+    /// for the same reason.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub start_failed: Option<String>,
 }
 
 impl SessionPatch {
@@ -598,7 +607,8 @@ impl SessionPatch {
             tool_calls,
             subagents,
             workflows,
-            resume_refused
+            resume_refused,
+            start_failed
         );
     }
 

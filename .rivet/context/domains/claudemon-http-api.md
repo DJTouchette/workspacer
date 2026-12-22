@@ -126,6 +126,9 @@ provider, unlike the fake-CLI unit fixtures.
 Hook delivery is per launch, never global: `spawn::attach_launch_hooks` (PTY
 Claude only) writes `type: "http"` hooks when the CLI is >= 2.1.63
 (`HTTP_HOOKS_SINCE`, probed via the cached `cli_version`), else the curl command.
+`SessionStart` is the curl command always: the CLI skips HTTP hooks for it, and
+without that event the row stays `unknown` (unlisted) and a queued first message
+is never typed.
 Global command hooks fired for every Claude process, stream sessions included,
 and on Windows each started Git Bash plus curl; that was the bursty slowdown with
 several agents. Launch files (`<db dir>/claude-settings/`) unused for a week and named by no

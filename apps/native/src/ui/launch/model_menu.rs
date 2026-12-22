@@ -7,8 +7,9 @@
 //! It serves two places. On New Agent ([`Target::Launch`]) it edits the
 //! draft, and a model on another harness switches the harness. On a running
 //! session ([`Target::Session`]) each pick is applied to the session at once
-//! (`SetModel`, `SetEffort`, `SetPermission`), and only the session's own
-//! harness is offered: another harness is a handoff, not a model change.
+//! (`SetModel`, `SetEffort`, `SetPermission`). It offers the session's own
+//! harness and the provider the conversation can switch to, which is a
+//! handoff (`switch_session_provider`).
 use super::*;
 use gpui::{AnyElement, Bounds, MouseButton, Pixels};
 use gpui_component::tooltip::Tooltip;
