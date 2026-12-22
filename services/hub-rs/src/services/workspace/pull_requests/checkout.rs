@@ -6,23 +6,13 @@ use super::{
     remote::{Kind, PrRef, Repo, encode},
 };
 use crate::services::{
-    launch::review::{Review, ReviewSource},
+    launch::review::{Review, ReviewSource, Selection},
     workspace::worktrees::PullRequestHead,
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use futures_util::future::BoxFuture;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::path::Path;
-
-/// `{ url, provider? }`, exactly.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    url: String,
-    #[serde(default)]
-    provider: Option<String>,
-}
 
 fn same(a: &Repo, b: &Repo) -> bool {
     a.kind == b.kind && a.host == b.host && a.display().eq_ignore_ascii_case(&b.display())
@@ -71,9 +61,7 @@ pub(super) fn head_of(pr: &PrRef, from: &HeadRef, remote: &str) -> Result<PullRe
 }
 
 impl Service {
-    async fn find_review(&self, project: &Path, selection: &Value) -> Result<Review> {
-        let selection = Selection::deserialize(selection)
-            .map_err(|error| anyhow!("reviewPullRequest must be {{ url, provider? }}: {error}"))?;
+    async fn find_review(&self, project: &Path, selection: &Selection) -> Result<Review> {
         let detected = self.detect(project).await?;
         let hint =
             super::provider_hint(selection.provider.as_deref())?.or(detected.settings.provider);
@@ -106,7 +94,7 @@ impl ReviewSource for Service {
     fn find<'a>(
         &'a self,
         project: &'a Path,
-        selection: &'a Value,
+        selection: &'a Selection,
     ) -> BoxFuture<'a, Result<Review>> {
         Box::pin(self.find_review(project, selection))
     }

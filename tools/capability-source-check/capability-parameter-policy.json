@@ -1338,6 +1338,9 @@
     "brief."
   ],
   "opaqueDecisions": {
+    "pr.inbox": {
+      "projects": "A list of strings, at most 300 with config.yaml's own projects. Entries that are not absolute are dropped; each other one is only the working directory of pr.detect's fixed read-only git commands, whose remotes choose the repositories asked about. Never an executable, argument or policy value."
+    },
     "agents.spawn": {
       "$": "Authenticated spawn payload is transformed into a provider launch plan by agent_spawn::spawn_owned. Internal project/reservation claims are removed and recomposed by host admission. Dynamic templateParams are validated against the selected template and used as prompt substitutions, never as shell argv; explicit executable, permission and cwd decisions remain separately required."
     },
@@ -1418,6 +1421,10 @@
       }
     },
     "agents.spawn": {
+      "reviewPullRequest.url": {
+        "kind": "url",
+        "reason": "the pull request a new session reviews: parsed into host/owner/repository/number and refused unless the chosen project has a remote for that same repository, so the signed-in user's gh/az credentials go only to that remote's host. The commit is then fetched from the project's own remote (or the fork the provider names on the same host) into a dedicated ref, never from this address"
+      },
       "references.url": {
         "kind": "url",
         "reason": "the web address of a ticket or link the new session starts about, checked by the same session_references::admit as sessions.attachReference before anything starts: only http(s) without credentials is accepted, and a pull request URL refuses the launch. Stored and shown, never requested by the hub"
@@ -1498,6 +1505,10 @@
       }
     },
     "launch.prewarm": {
+      "reviewPullRequest.url": {
+        "kind": "url",
+        "reason": "the launch.spawn field, only read to be refused: a pre-warm that names a pull request to review is refused as unsupported before any provider is asked, so the address is neither requested nor stored"
+      },
       "references.url": {
         "kind": "url",
         "reason": "the launch.spawn field, checked by the same session_references::admit_launch: only http(s) without credentials is accepted, and a pull request URL refuses the pre-warm. spawn_owned returns a pre-warm before references are attached, so it is neither stored nor requested; the launch.spawn that follows carries and stores its own"

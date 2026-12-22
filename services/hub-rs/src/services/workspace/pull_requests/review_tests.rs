@@ -443,7 +443,10 @@ async fn a_review_is_found_only_in_a_clone_of_its_repository() {
     .await;
     let find = |folder: &str, selection: Value| {
         let (service, folder) = (&service, std::path::PathBuf::from(folder));
-        async move { service.find(&folder, &selection).await }
+        async move {
+            let selection = serde_json::from_value(selection)?;
+            service.find(&folder, &selection).await
+        }
     };
     let found = find(&ours, json!({"url": GITHUB})).await.unwrap();
     assert_eq!(found.head.url, "https://github.com/O/r.git");

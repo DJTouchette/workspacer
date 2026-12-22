@@ -1009,13 +1009,17 @@ impl SpawnCoordinator {
             spawn_plan::can_isolate(&preliminary.provider)?;
         }
         let review_source = if reviewing {
-            Some(
-                self.reviews
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .ok_or_else(|| anyhow!("pull requests are not available on this hub"))?,
-            )
+            let selection: super::review::Selection =
+                serde_json::from_value(params["reviewPullRequest"].clone()).map_err(|error| {
+                    anyhow!("reviewPullRequest must be {{ url, provider? }}: {error}")
+                })?;
+            let source = self
+                .reviews
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| anyhow!("pull requests are not available on this hub"))?;
+            Some((source, selection))
         } else {
             None
         };
@@ -1085,9 +1089,9 @@ impl SpawnCoordinator {
             if let Some(schema)=params.get("resultSchema").filter(|v|!v.is_null()){super::result_contracts::check_schema(schema).map_err(|error|anyhow!(error))?;}
             let mut reservation:Option<Reservation>=None;let mut worktree=None;let mut execution=project.clone();
             let mut review=None;
-            if let Some(reviews)=&review_source{
+            if let Some((reviews,selection))=&review_source{
                 let directory=PathBuf::from(&project);
-                let found=self.preparation(reviews.find(&directory,&params["reviewPullRequest"])).await?;
+                let found=self.preparation(reviews.find(&directory,selection)).await?;
                 let name=match text(&params,"label").trim(){""=>format!("review-{}",found.number),label=>label.to_owned()};
                 // Unlike an ordinary worktree launch there is no falling back
                 // to the project's folder: the review would read other code.
@@ -1188,7 +1192,7 @@ impl SpawnCoordinator {
             }
             // Linked before it starts too: a review that lost its link would be
             // told to fix what it only reads.
-            if let (Some(reviews),Some((found,commit)))=(&review_source,&review){
+            if let (Some((reviews,_)),Some((found,commit)))=(&review_source,&review){
                 reviews.link(&id,found,commit,source==session_references::Source::Agent)?;
             }
             if let Some(state)=&replacements {
@@ -1248,7 +1252,7 @@ impl SpawnCoordinator {
                 .record(&id)
                 .is_some_and(|r| r.engine_attempted && !r.definitive_rejection);
         if never_started
-            && let Some(reviews) = &review_source
+            && let Some((reviews, _)) = &review_source
             && let Err(error) = reviews.unlink(&id)
         {
             tracing::debug!(%error, "a failed launch's pull request link was not cleared");

@@ -463,7 +463,7 @@
         "evidenceKind": "implementation",
         "evidence": [
           "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|self.worktrees.create_review(&directory,&name,&found.head)",
-          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|spawn_plan::isolate(&mut plan,"
+          "services::launch::agent_spawn::SpawnCoordinator::spawn_owned|spawn_plan::isolate(&mut plan,&runs_in,&foreign_code_guard(&runs_in).await?)?;"
         ]
       }
     },

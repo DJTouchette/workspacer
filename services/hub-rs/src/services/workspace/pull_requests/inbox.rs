@@ -67,13 +67,18 @@ impl Source {
 }
 
 pub(super) async fn inbox(service: &Service, params: Inbox) -> Result<Value> {
-    let mut folders: Vec<String> = Vec::new();
     let config = service.config.as_ref().map(|c| c.get()).unwrap_or_default();
-    let configured = config["projects"].as_object().into_iter().flatten();
-    for folder in configured
+    let mut named: Vec<String> = config["projects"]
+        .as_object()
+        .into_iter()
+        .flatten()
         .map(|(folder, _)| folder.clone())
-        .chain(params.projects.unwrap_or_default())
-    {
+        .collect();
+    for folder in params.projects.unwrap_or_default() {
+        named.push(folder);
+    }
+    let mut folders: Vec<String> = Vec::new();
+    for folder in named {
         if Path::new(&folder).is_absolute() && !folders.contains(&folder) {
             folders.push(folder);
         }

@@ -1766,11 +1766,11 @@ impl workspacer_hub::services::launch::review::ReviewSource for Reviews {
     fn find<'a>(
         &'a self,
         _: &'a Path,
-        selection: &'a Value,
+        selection: &'a workspacer_hub::services::launch::review::Selection,
     ) -> Operation<'a, workspacer_hub::services::launch::review::Review> {
         Box::pin(async move {
             Ok(workspacer_hub::services::launch::review::Review {
-                url: selection["url"].as_str().unwrap().into(),
+                url: selection.url.clone(),
                 number: 7,
                 head: self.head.clone(),
                 details: Value::Null,
